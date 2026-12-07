@@ -127,9 +127,7 @@ import {
   loadCheck,
   modelEntries,
   parseLocalModelRefusalDetails,
-  poolFreeBytes,
-  poolOf,
-  requiredLoadBytes,
+  readyLoadCheck,
   type LocalModelRefusalDetails,
   type ModelCardGroup,
   type ModelEntry,
@@ -699,6 +697,7 @@ function ComputerModels({
   }
 
   const showHeaderUtilities = Boolean(view?.available) && shownTab !== "byok";
+  const gpuCount = view?.computer.host?.gpus.length ?? 0;
   const showTabsSkeleton =
     !status && hasOwnedSource && !offline && source.isPending;
 
@@ -757,7 +756,22 @@ function ComputerModels({
                   size="compact"
                   tone="subtle"
                 >
-                  {t(m.details)}
+                  {gpuCount > 1 ? (
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <span>{t(m.details)}</span>{" "}
+                      <span
+                        aria-hidden="true"
+                        className="text-muted-foreground/60"
+                      >
+                        ·
+                      </span>{" "}
+                      <span className="tabular-nums text-muted-foreground">
+                        {t(m.gpuCount, { count: gpuCount })}
+                      </span>
+                    </span>
+                  ) : (
+                    t(m.details)
+                  )}
                 </Button>
               ) : null}
             </>
@@ -1427,21 +1441,10 @@ function Library({
     dialog && "modelId" in dialog && dialog.modelId
       ? find(dialog.modelId)
       : undefined;
-  const dialogPool = dialogEntry
-    ? poolOf(view, dialogEntry.model.pool)
-    : undefined;
   const makeRoom =
     dialog?.kind === "makeRoom" && dialogEntry
       ? (loadCheck(view, dialogEntry.model) ??
-        (dialogPool
-          ? {
-              freeBytes: poolFreeBytes(dialogPool),
-              kept: [],
-              loaded: [],
-              needBytes: requiredLoadBytes(dialogEntry.model),
-              pool: dialogPool,
-            }
-          : null))
+        readyLoadCheck(view, dialogEntry.model))
       : null;
   const failedEntry = failure ? find(failure.modelId) : undefined;
   const debugCopy =
