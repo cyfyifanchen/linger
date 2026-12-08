@@ -298,32 +298,35 @@ func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
 				t.Fatal(err)
 			}
 			daemon.daemonID = device.DaemonID
-			if err := daemon.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
-				t.Fatalf("runConnection error = %v, want EOF", err)
-			}
-			var foundLoadingEvent bool
-			deadline := time.Now().Add(5 * time.Second)
-			for time.Now().Before(deadline) {
-				events := stream.snapshotEvents()
-				var terminal bool
-				for _, ev := range events {
-					if ev.Type == protocol.EventOperationFailed {
-						terminal = true
-					}
-					if ev.Type == protocol.EventOperationEvent {
-						var body map[string]any
-						if json.Unmarshal(ev.Payload, &body) == nil &&
-							body["type"] == "status.changed" &&
-							body["status"] == "queued" &&
-							body["stage"] == "loading_local_model" {
-							foundLoadingEvent = true
-						}
-					}
+			// The accepted operation runs asynchronously. Keep its negotiated
+			// loading status feature active until the load attempt finishes.
+			streamRelease := make(chan struct{})
+			stream.wait = streamRelease
+			done := make(chan error, 1)
+			go func() { done <- daemon.runConnection(context.Background(), device) }()
+			defer func() {
+				close(streamRelease)
+				if err := <-done; !errors.Is(err, io.EOF) {
+					t.Errorf("runConnection error = %v, want EOF", err)
 				}
-				if terminal {
+			}()
+			awaitAcceptedOperationEvent(t, stream, "op-loading-1", protocol.EventOperationFailed)
+			var foundLoadingEvent bool
+			for _, ev := range stream.snapshotEvents() {
+				if ev.Type == protocol.EventOperationFailed {
 					break
 				}
-				time.Sleep(10 * time.Millisecond)
+				if ev.Type != protocol.EventOperationEvent {
+					continue
+				}
+				var body map[string]any
+				if json.Unmarshal(ev.Payload, &body) == nil &&
+					body["type"] == "status.changed" &&
+					body["status"] == "queued" &&
+					body["stage"] == "loading_local_model" {
+					foundLoadingEvent = true
+					break
+				}
 			}
 			if foundLoadingEvent != tc.wantPreStart {
 				t.Fatalf("foundLoadingEvent = %v, want %v", foundLoadingEvent, tc.wantPreStart)

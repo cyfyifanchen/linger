@@ -9,6 +9,9 @@ import {
 import type {
   LocalModelActionAck,
   LocalModelActionCommand,
+  LocalModelCustomDownloadCommand,
+  LocalModelCustomProbeCommand,
+  LocalModelCustomSearchCommand,
 } from "./runner-local-models.js";
 import type {
   LocalModelsKitActionAck,
@@ -35,6 +38,8 @@ import type {
   ByokTestResult,
   ComputerPermissionStatus,
   LocalModel,
+  LocalModelCustomProbeResult,
+  LocalModelCustomSearchResult,
   LocalModelsSnapshot,
   ModelSourceStatus,
   RuntimeSetupStatus,
@@ -193,6 +198,11 @@ export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
 // additionalProperties: false and close the connection on unknown fields.
 export const FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION = "0.80.0";
 
+// The first release that understands the `local_models_custom` welcome feature
+// and handles `execute` kind `local_models_custom` plus `custom_download` and
+// `smoke_test` actions on `local_models`.
+export const FIRST_LOCAL_MODELS_CUSTOM_COMPUTER_VERSION = "0.81.0";
+
 /** Reports whether the Computer Daemon decodes `warm_prefix` on `provider.prepare`. */
 export function supportsProviderPrepareWarmPrefix(
   daemonVersion: string | undefined,
@@ -332,6 +342,17 @@ export interface LocalComputerManagement {
   transcribeLocalAsr?(
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult>;
+  searchCustomLocalModels?(
+    command: LocalModelCustomSearchCommand,
+  ): Promise<LocalModelCustomSearchResult>;
+
+  probeCustomLocalModel?(
+    command: LocalModelCustomProbeCommand,
+  ): Promise<LocalModelCustomProbeResult>;
+
+  downloadCustomLocalModel?(
+    command: LocalModelCustomDownloadCommand,
+  ): Promise<LocalModelActionAck>;
 
   actOnLocalTts?(command: LocalTtsActionCommand): Promise<LocalTtsActionAck>;
 
