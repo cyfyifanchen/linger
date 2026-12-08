@@ -509,3 +509,227 @@ it("keeps English and SimpChinese NSIS LangStrings and placeholders in 1-to-1 pa
     );
   }
 });
+
+it("checks native 64-bit VC++ runtime after writing files, skipping silent and /update installs", () => {
+  expect(script).toContain('!include "x64.nsh"');
+  expect(script).toContain(
+    '!define VCREDIST_DOWNLOAD_URL "https://aka.ms/vs/17/release/vc_redist.x64.exe"',
+  );
+  expect(script).toContain(
+    'LangString VCREDIST_MISSING_PROMPT ${LANG_ENGLISH} "Local AI models require Microsoft Visual C++ 2015-2022 Redistributable (x64) version 14.40 or newer, which is missing or outdated on this PC.$\\r$\\n$\\r$\\nDownload the official Microsoft installer (vc_redist.x64.exe) now? (You can still continue installing Linger and install it later.)"',
+  );
+  const zhScript = readFileSync(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../i18n/locales/win-installer-zh-CN.nsh",
+    ),
+    "utf8",
+  );
+  const zhPromptLine = zhScript
+    .split(/\r?\n/)
+    .find((line) => line.startsWith("LangString VCREDIST_MISSING_PROMPT "));
+  expect(zhPromptLine).toContain("vc_redist.x64.exe");
+
+  order(
+    block('Section "Linger"', "SectionEnd"),
+    'WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1',
+    "Call CheckVcRedist",
+  );
+
+  const check = block("Function CheckVcRedist", "FunctionEnd");
+  expect(check).not.toMatch(/\bAbort\b/);
+  order(
+    check,
+    "IfSilent done",
+    "StrCmp $Updating 1 done",
+    "${If} ${RunningX64}",
+    "${DisableX64FSRedirection}",
+    'IfFileExists "$SYSDIR\\vcruntime140.dll" 0 vcredist_checked',
+    'IfFileExists "$SYSDIR\\vcruntime140_1.dll" 0 vcredist_checked',
+    'IfFileExists "$SYSDIR\\msvcp140.dll" 0 vcredist_checked',
+    "ClearErrors",
+    'GetDLLVersion "$SYSDIR\\msvcp140.dll" $R0 $R1',
+    "IfErrors vcredist_checked",
+    "vcredist_checked:",
+    "${EnableX64FSRedirection}",
+    'MessageBox MB_YESNO|MB_ICONINFORMATION "$(VCREDIST_MISSING_PROMPT)" /SD IDNO IDYES open_vcredist',
+    'ExecShell "open" "${VCREDIST_DOWNLOAD_URL}"',
+    "${EndIf}",
+  );
+});
+
+it("restores WoW64 filesystem redirection on every CheckVcRedist path and balances registers", () => {
+  const check = block("Function CheckVcRedist", "FunctionEnd");
+  expect(check.match(/\$\{DisableX64FSRedirection\}/g)).toHaveLength(1);
+  expect(check.match(/\$\{EnableX64FSRedirection\}/g)).toHaveLength(1);
+
+  const disableIdx = check.indexOf("${DisableX64FSRedirection}");
+  const enableIdx = check.indexOf("${EnableX64FSRedirection}");
+  expect(disableIdx).toBeGreaterThan(-1);
+  expect(enableIdx).toBeGreaterThan(disableIdx);
+
+  // Every label jumped to while WoW64 redirection is disabled must resolve
+  // before or at ${EnableX64FSRedirection}, so redirection can never leak.
+  const disabledWindow = check.slice(disableIdx, enableIdx);
+  const labelOffset = (label: string) => {
+    const match = check.match(new RegExp(`^\\s*${label}:`, "m"));
+    expect(match?.index, `label ${label}:`).toBeGreaterThanOrEqual(0);
+    return match!.index!;
+  };
+  for (const rawLine of disabledWindow.split(/\r?\n/)) {
+    const line = rawLine.replace(/;.*$/, "").trim();
+    if (!line || line.endsWith(":") || line.startsWith("${")) continue;
+    const parts = line.split(/\s+/);
+    const op = parts[0];
+    const targets: string[] = [];
+    if (op === "IfFileExists") targets.push(...parts.slice(2));
+    else if (op === "IfErrors") targets.push(...parts.slice(1));
+    else if (op === "IntCmpU") targets.push(...parts.slice(3));
+    else if (op === "Goto") targets.push(...parts.slice(1));
+    for (const target of targets) {
+      if (target === "0") continue;
+      expect(
+        labelOffset(target),
+        `jump target "${target}" from "${line}"`,
+      ).toBeLessThan(enableIdx);
+    }
+  }
+
+  // UI and shell launch must execute only after redirection is restored.
+  expect(check.indexOf("MessageBox")).toBeGreaterThan(enableIdx);
+  expect(check.indexOf("ExecShell")).toBeGreaterThan(enableIdx);
+
+  const pushes = [...check.matchAll(/^\s*Push\s+(\$\w+)/gm)].map((m) => m[1]);
+  const pops = [...check.matchAll(/^\s*Pop\s+(\$\w+)/gm)].map((m) => m[1]);
+  expect(pushes.length).toBeGreaterThan(0);
+  expect(pops).toEqual([...pushes].reverse());
+});
+
+it("compares msvcp140.dll >= 14.40.33810.0 with unsigned 16-bit extraction and no signed int32 bug", () => {
+  const check = block("Function CheckVcRedist", "FunctionEnd");
+  expect(check).not.toMatch(/\bIntCmp\b/);
+  expect(check).not.toMatch(/\s>>\s/);
+
+  const defines = new Map<string, number>();
+  for (const match of script.matchAll(
+    /^!define\s+(VCREDIST_MIN_\w+)\s+(\d+)$/gm,
+  )) {
+    defines.set(match[1]!, Number(match[2]!));
+  }
+  expect(Object.fromEntries(defines)).toEqual({
+    VCREDIST_MIN_MAJOR: 14,
+    VCREDIST_MIN_MINOR: 40,
+    VCREDIST_MIN_BUILD: 33810,
+    VCREDIST_MIN_REVISION: 0,
+  });
+
+  // Execute the actual IntOp/IntCmpU version-comparison block from
+  // CheckVcRedist, feeding GetDLLVersion's signed 32-bit decimal strings
+  // (where build 33810 sets bit 31: 0x84120000 -> -2079195136).
+  const versionSlice = check.slice(
+    check.indexOf("IntOp"),
+    check.indexOf("vcredist_checked:"),
+  );
+  const instructions = versionSlice
+    .split(/\r?\n/)
+    .map((line) => line.replace(/;.*$/, "").trim())
+    .filter(Boolean);
+
+  const evaluateNsisVersion = (
+    major: number,
+    minor: number,
+    build: number,
+    revision: number,
+  ): boolean => {
+    const regs = new Map<string, number>([
+      ["$R0", ((major & 0xffff) << 16) | (minor & 0xffff) | 0],
+      ["$R1", ((build & 0xffff) << 16) | (revision & 0xffff) | 0],
+      ["$4", 0],
+    ]);
+    const resolve = (token: string): number => {
+      const def = token.match(/^\$\{(\w+)\}$/);
+      if (def) {
+        const value = defines.get(def[1]!);
+        if (value === undefined) throw new Error(`unknown define: ${token}`);
+        return value;
+      }
+      if (token.startsWith("$")) {
+        const value = regs.get(token);
+        if (value === undefined) throw new Error(`unknown register: ${token}`);
+        return value;
+      }
+      return token.startsWith("0x")
+        ? Number.parseInt(token.slice(2), 16)
+        : Number(token);
+    };
+    const labels = new Map<string, number>();
+    instructions.forEach((line, idx) => {
+      if (line.endsWith(":")) labels.set(line.slice(0, -1), idx);
+    });
+
+    let pc = 0;
+    while (pc < instructions.length) {
+      const line = instructions[pc]!;
+      if (line.endsWith(":")) {
+        pc += 1;
+        continue;
+      }
+      const parts = line.split(/\s+/);
+      const op = parts[0];
+      if (op === "IntOp") {
+        const [, dst, lhs, operator, rhs] = parts;
+        const a = resolve(lhs!);
+        const b = resolve(rhs!);
+        let out: number;
+        if (operator === ">>>") out = (a >>> b) | 0;
+        else if (operator === "&") out = (a & b) | 0;
+        else throw new Error(`unexpected IntOp operator: ${operator}`);
+        regs.set(dst!, out);
+        pc += 1;
+      } else if (op === "IntCmpU") {
+        const [, lhs, rhs, jEq, jLt, jGt] = parts;
+        const a = resolve(lhs!) >>> 0;
+        const b = resolve(rhs!) >>> 0;
+        const target = a === b ? jEq! : a < b ? jLt! : jGt!;
+        if (target === "0") {
+          pc += 1;
+        } else if (target === "vcredist_checked") {
+          break;
+        } else {
+          const next = labels.get(target);
+          if (next === undefined) throw new Error(`unknown label: ${target}`);
+          pc = next;
+        }
+      } else if (op === "StrCpy") {
+        regs.set(parts[1]!, Number(parts[2]!));
+        pc += 1;
+      } else {
+        throw new Error(`unexpected instruction: ${line}`);
+      }
+    }
+    return regs.get("$4") === 1;
+  };
+
+  const cases: Array<[[number, number, number, number], boolean]> = [
+    [[0, 0, 0, 0], false],
+    [[13, 99, 65535, 65535], false],
+    [[14, 29, 30133, 0], false],
+    [[14, 38, 33135, 0], false],
+    [[14, 39, 65535, 65535], false],
+    [[14, 40, 32767, 0], false],
+    [[14, 40, 33809, 65535], false],
+    [[14, 40, 33810, 0], true],
+    [[14, 40, 33810, 1], true],
+    [[14, 40, 33816, 0], true],
+    [[14, 40, 65535, 65535], true],
+    [[14, 42, 34433, 0], true],
+    [[14, 44, 35211, 0], true],
+    [[15, 0, 0, 0], true],
+  ];
+  for (const [[major, minor, build, revision], expected] of cases) {
+    expect(
+      evaluateNsisVersion(major, minor, build, revision),
+      `version ${major}.${minor}.${build}.${revision}`,
+    ).toBe(expected);
+  }
+});

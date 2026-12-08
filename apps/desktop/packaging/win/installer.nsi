@@ -6,6 +6,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
+!include "x64.nsh"
 
 Name "Linger"
 Caption "$(SETUP_CAPTION)"
@@ -20,6 +21,11 @@ InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 !define LEGACY_APP_ID "ai.simplex.desktop.preview"
 !define APP_ID "com.simplexai.linger.desktop.preview"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define VCREDIST_MIN_MAJOR 14
+!define VCREDIST_MIN_MINOR 40
+!define VCREDIST_MIN_BUILD 33810
+!define VCREDIST_MIN_REVISION 0
+!define VCREDIST_DOWNLOAD_URL "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 RequestExecutionLevel user
 ; Use zlib without datablock deduplication: single-threaded LZMA spends
 ; minutes re-compressing bundled archives, and datablock optimization scans
@@ -102,6 +108,7 @@ LangString FINISH_TITLE_UPGRADE ${LANG_ENGLISH} "Linger updated to ${VERSION}"
 LangString FINISH_TITLE_REINSTALL ${LANG_ENGLISH} "Linger ${VERSION} is reinstalled"
 LangString FINISH_TEXT ${LANG_ENGLISH} "Linger is ready on your computer. Click Finish to close Setup."
 LangString FINISH_RUN_TEXT ${LANG_ENGLISH} "Launch Linger"
+LangString VCREDIST_MISSING_PROMPT ${LANG_ENGLISH} "Local AI models require Microsoft Visual C++ 2015-2022 Redistributable (x64) version 14.40 or newer, which is missing or outdated on this PC.$\r$\n$\r$\nDownload the official Microsoft installer (vc_redist.x64.exe) now? (You can still continue installing Linger and install it later.)"
 !include "win-installer-zh-CN.nsh"
 
 Function .onInit
@@ -394,6 +401,70 @@ Function StopEarlierLinger
   done:
 FunctionEnd
 
+; Checks native 64-bit System32 for the VC++ 2015-2022 (x64) runtime DLLs
+; required by local AI inference engines (msvcp140.dll >= 14.40.33810.0).
+; Skips silent (/S) and self-update (/update) runs, never aborts setup, and
+; always restores WoW64 filesystem redirection before showing any UI or exiting.
+Function CheckVcRedist
+  IfSilent done
+  StrCmp $Updating 1 done
+
+  ${If} ${RunningX64}
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    Push $R0
+    Push $R1
+
+    StrCpy $4 0
+    ${DisableX64FSRedirection}
+    IfFileExists "$SYSDIR\vcruntime140.dll" 0 vcredist_checked
+    IfFileExists "$SYSDIR\vcruntime140_1.dll" 0 vcredist_checked
+    IfFileExists "$SYSDIR\msvcp140.dll" 0 vcredist_checked
+    ClearErrors
+    GetDLLVersion "$SYSDIR\msvcp140.dll" $R0 $R1
+    IfErrors vcredist_checked
+
+    ; Unpack 16-bit version parts with unsigned shift/mask and compare unsigned
+    ; because build 33810 (0x84120000) sets bit 31 in a signed 32-bit int.
+    IntOp $0 $R0 >>> 16
+    IntOp $1 $R0 & 0xFFFF
+    IntOp $2 $R1 >>> 16
+    IntOp $3 $R1 & 0xFFFF
+    IntCmpU $0 ${VCREDIST_MIN_MAJOR} 0 vcredist_checked vcredist_ok
+    IntCmpU $1 ${VCREDIST_MIN_MINOR} 0 vcredist_checked vcredist_ok
+    IntCmpU $2 ${VCREDIST_MIN_BUILD} 0 vcredist_checked vcredist_ok
+    IntCmpU $3 ${VCREDIST_MIN_REVISION} vcredist_ok vcredist_checked vcredist_ok
+
+    vcredist_ok:
+    StrCpy $4 1
+
+    vcredist_checked:
+    ${EnableX64FSRedirection}
+
+    StrCmp $4 1 vcredist_restore
+    MessageBox MB_YESNO|MB_ICONINFORMATION "$(VCREDIST_MISSING_PROMPT)" /SD IDNO IDYES open_vcredist
+    Goto vcredist_restore
+
+    open_vcredist:
+    ExecShell "open" "${VCREDIST_DOWNLOAD_URL}"
+    ClearErrors
+
+    vcredist_restore:
+    Pop $R1
+    Pop $R0
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+  ${EndIf}
+
+  done:
+FunctionEnd
+
 Section "Linger"
   SetOutPath "$INSTDIR"
   Call StopEarlierLinger
@@ -426,6 +497,7 @@ Section "Linger"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall Linger.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  Call CheckVcRedist
 SectionEnd
 
 ; Neither a silent install nor an update shows the finish page to start

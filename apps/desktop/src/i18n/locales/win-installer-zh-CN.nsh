@@ -23,3 +23,4 @@ LangString FINISH_TITLE_UPGRADE ${LANG_SIMPCHINESE} "已完成 Linger ${VERSION}
 LangString FINISH_TITLE_REINSTALL ${LANG_SIMPCHINESE} "已完成 Linger ${VERSION} 重新安装"
 LangString FINISH_TEXT ${LANG_SIMPCHINESE} "Linger 已就绪。点击「完成」关闭安装程序。"
 LangString FINISH_RUN_TEXT ${LANG_SIMPCHINESE} "运行 Linger"
+LangString VCREDIST_MISSING_PROMPT ${LANG_SIMPCHINESE} "本地 AI 模型需要 Microsoft Visual C++ 2015-2022 Redistributable (x64) 14.40 或更高版本，当前电脑缺失或版本过旧。$\r$\n$\r$\n是否立即下载微软官方安装程序（vc_redist.x64.exe）？（你仍可继续完成 Linger 安装，稍后再安装该运行库。）"

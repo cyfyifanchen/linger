@@ -48,7 +48,13 @@ Gateway and runs Agents. The daemon exits with the app.
   Install/Update/Reinstall primary verbs, 24-bit Linger sidebar/header bitmaps
   with `AspectFitHeight` scaling, and English / `src/i18n/locales/win-installer-zh-CN.nsh`
   bilingual `LangString`s), which `SkipWhenUpdating` skips on `/update /relaunch`
-  and NSIS skips on `/S`. Needs the
+  and NSIS skips on `/S`. After writing the app files, interactive installs on
+  64-bit Windows also run `CheckVcRedist` (skipped on `/S` and `/update`),
+  temporarily disabling WoW64 filesystem redirection to verify native 64-bit
+  `$SYSDIR` contains `vcruntime140.dll`, `vcruntime140_1.dll`, and
+  `msvcp140.dll >= 14.40.33810.0` using unsigned 16-bit component comparisons;
+  when missing or outdated, it prompts to download Microsoft's official
+  `vc_redist.x64.exe` installer directly without aborting setup. Needs the
   `wintool` image from `packaging/win/Dockerfile`. Neither is
   Authenticode-signed. Installed Windows builds prefer the signed
   `win32-x64-archive` portable zip for background pre-staged self-updates (via
