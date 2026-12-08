@@ -305,9 +305,9 @@ describe("LocalModelsPage", () => {
     expect(
       screen.getByRole("heading", { level: 2, name: "Model Market" }),
     ).toBeVisible();
-    // Installed models first; what can be downloaded needs no status line.
+    // Installed models first; downloadable rows without speed need no status line.
     expect(statuses()).toEqual([
-      "Qwen3 Coder 30B: Running",
+      "Qwen3 Coder 30B: Running · 46 tok/s",
       "Gemma 3 27B: Stopped",
       "GPT-OSS 20B",
       "Gemma 3 4B",
@@ -1374,7 +1374,7 @@ describe("LocalModelsPage", () => {
     );
     await findModels();
 
-    expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running");
+    expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running · 46 tok/s");
     fireEvent.click(screen.getByRole("button", { name: "Qwen3 Coder 30B" }));
     const details = screen.getByRole("region", {
       name: "Qwen3 Coder 30B details",
@@ -1398,7 +1398,9 @@ describe("LocalModelsPage", () => {
         screen.getByText("Address search: ?computer=computer-lab"),
       ).toBeVisible(),
     );
-    await waitFor(() => expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running"));
+    await waitFor(() =>
+      expect(statuses()[0]).toBe("Qwen3 Coder 30B: Running · 46 tok/s"),
+    );
   });
 
   it("opens the desktop app's own Computer when the address names none", async () => {
@@ -4279,7 +4281,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     // right above the Model Market, without duplicating controls or a second
     // row below.
     expect(statuses()).toEqual([
-      "Qwen3 Coder 30B: Running",
+      "Qwen3 Coder 30B: Running · 46 tok/s",
       "Gemma 3 27B: Stopped",
       "Inkling 2 Mini",
       "GPT-OSS 20B",
@@ -4396,7 +4398,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
     expect(statuses().slice(0, 3)).toEqual([
-      "Qwen3 Coder 30B: Running",
+      "Qwen3 Coder 30B: Running · 46 tok/s",
       "Inkling 2 Mini: Stopped",
       "Gemma 3 27B: Stopped",
     ]);
@@ -6628,7 +6630,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(inklingCard.querySelector("[data-engine]")).toBeNull();
     expect(inklingCard).not.toHaveTextContent("Saves 5.8 GB");
     expect(within(inklingCard).queryByRole("combobox")).toBeNull();
-    expect(statusOf("Inkling 2 Mini")).toBe("");
+    expect(statusOf("Inkling 2 Mini")).toBe("~96 tok/s");
 
     // With nothing wrong, the info icon shows the description, which the
     // details no longer repeat.
@@ -7205,5 +7207,155 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     ).toBeVisible();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+});
+
+describe("Collapsed row speed readout", () => {
+  it("shows measured and estimated speeds across My Models and Model Market while omitting invalid, downloading, or error states", async () => {
+    const view = labView({
+      models: [
+        modelView(
+          localModel({
+            download_bytes: gb(18.6),
+            estimated_tokens_per_second: 51.4,
+            id: "loaded-measured:Q4_K_M",
+            memory_bytes: gb(21.4),
+            name: "Measured Loaded",
+            pool: "gpu:0",
+            state: "loaded",
+            tokens_per_second: 34.4,
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(12.1),
+            estimated_tokens_per_second: 62.6,
+            id: "loaded-estimated:Q4_K_M",
+            memory_bytes: gb(14.3),
+            name: "Estimated Loaded",
+            pool: "gpu:1",
+            state: "loaded",
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(16.5),
+            estimated_tokens_per_second: 50.6,
+            id: "standby-estimated:Q4_K_M",
+            memory_bytes: gb(19.2),
+            name: "Standby Model",
+            pool: "gpu:1",
+            state: "idle",
+            // Non-loaded rows ignore stale measured throughput in favor of estimated speed.
+            tokens_per_second: 88.1,
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(16.5),
+            estimated_tokens_per_second: 41.2,
+            id: "standby-no-room:Q4_K_M",
+            memory_bytes: gb(19.2),
+            name: "Standby No Room",
+            note: { code: "NO_ROOM_TO_LOAD" },
+            pool: "gpu:1",
+            state: "idle",
+          }),
+        ),
+        modelView(
+          localModel({
+            download: {
+              bytes_per_second: 50 * 1024 ** 2,
+              done_bytes: gb(3),
+              step: "download",
+              total_bytes: gb(10),
+            },
+            download_bytes: gb(10),
+            estimated_tokens_per_second: 64,
+            id: "downloading-model:Q4_K_M",
+            memory_bytes: gb(11),
+            name: "Downloading Model",
+            pool: "gpu:1",
+            state: "downloading",
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(8.2),
+            estimated_tokens_per_second: 74.6,
+            id: "market-fast:Q4_K_M",
+            memory_bytes: gb(9.5),
+            name: "Market Fast",
+            pool: "gpu:1",
+            state: "absent",
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(3.3),
+            estimated_tokens_per_second: 0,
+            id: "market-zero:Q4_K_M",
+            memory_bytes: gb(4.1),
+            name: "Zero Speed",
+            pool: "gpu:1",
+            state: "absent",
+            tokens_per_second: 0,
+          }),
+        ),
+        modelView(
+          localModel({
+            download_bytes: gb(4.5),
+            estimated_tokens_per_second: Number.NaN,
+            id: "market-nan:Q4_K_M",
+            memory_bytes: gb(5.1),
+            name: "NaN Speed",
+            pool: "gpu:1",
+            state: "absent",
+            tokens_per_second: Number.POSITIVE_INFINITY,
+          }),
+        ),
+      ],
+      pools: [gpuPool(0, 24), gpuPool(1, 24), memoryPool("system", 64)],
+    });
+
+    await renderPage(setup([view]));
+    await findModels();
+
+    expect(statusOf("Measured Loaded")).toBe("Running · 34 tok/s");
+    expect(statusOf("Estimated Loaded")).toBe("Running · ~63 tok/s");
+    expect(statusOf("Standby Model")).toBe("Stopped · ~51 tok/s");
+    expect(statusOf("Standby No Room")).toBe("Not enough memory");
+    expect(statusOf("Downloading Model")).toBe("Downloading · 30%");
+    expect(statusOf("Market Fast")).toBe("~75 tok/s");
+    expect(statusOf("Zero Speed")).toBe("");
+    expect(statusOf("NaN Speed")).toBe("");
+
+    const measuredCard = card("Measured Loaded");
+    const marketFastCard = card("Market Fast");
+    const measuredToken = measuredCard.querySelector("[data-row-speed]");
+    expect(measuredToken).toHaveTextContent("34 tok/s");
+    expect(measuredToken).toHaveClass("whitespace-nowrap");
+    expect(
+      card("Standby No Room").querySelector("[data-row-speed]"),
+    ).not.toBeInTheDocument();
+    expect(
+      card("Downloading Model").querySelector("[data-row-speed]"),
+    ).not.toBeInTheDocument();
+    expect(
+      card("Zero Speed").querySelector("[data-row-speed]"),
+    ).not.toBeInTheDocument();
+    expect(
+      card("NaN Speed").querySelector("[data-row-speed]"),
+    ).not.toBeInTheDocument();
+
+    await reactAct(async () => {
+      await setLanguage("zh-CN");
+    });
+    expect(marketFastCard.querySelector("[data-row-speed]")).toHaveTextContent(
+      zhCN.localModels.rowEstimatedSpeed.replace("{speed}", "75"),
+    );
+    expect(measuredCard.querySelector("[data-row-speed]")).toHaveTextContent(
+      zhCN.localModels.rowSpeed.replace("{speed}", "34"),
+    );
   });
 });

@@ -82,6 +82,8 @@ export const localModelsMessages = defineMessages("localModels", {
   hoursLeft: "{hours}h left",
   percent: "{percent}%",
   perSecond: "{size}/s",
+  rowSpeed: "{speed} tok/s",
+  rowEstimatedSpeed: "~{speed} tok/s",
 
   // A model row.
   statusAvailable: "Not downloaded",

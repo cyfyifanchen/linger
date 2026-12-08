@@ -1349,6 +1349,8 @@
     "hoursLeft": "剩余 {hours} 小时",
     "percent": "{percent}%",
     "perSecond": "{size}/s",
+    "rowSpeed": "{speed} tok/s",
+    "rowEstimatedSpeed": "约 {speed} tok/s",
     "statusAvailable": "未下载",
     "statusNotEnoughMemory": "内存不足",
     "statusDownloadFailed": "下载失败",

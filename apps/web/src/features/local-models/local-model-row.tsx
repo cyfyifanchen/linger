@@ -12,6 +12,7 @@ import { Icon } from "@/components/ui/icon";
 import { Hint } from "@/features/local-computer/computer-hint";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
+import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
@@ -107,43 +108,91 @@ function stopRowClick(event: MouseEvent) {
   event.stopPropagation();
 }
 
-// One short label for the row's state; a model that can simply be
-// downloaded, or sits in standby, needs none.
+function positiveRoundedSpeed(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : undefined;
+}
+
+function rowSpeedCopy(
+  model: LocalModel,
+  status: ModelStatus,
+  t: Translate,
+): string | undefined {
+  if (status === "loaded") {
+    const measured = positiveRoundedSpeed(model.tokens_per_second);
+    if (measured !== undefined) {
+      return t(m.rowSpeed, { speed: measured });
+    }
+  }
+  if (
+    status === "loaded" ||
+    status === "idle" ||
+    status === "available" ||
+    status === "loading"
+  ) {
+    const estimated = positiveRoundedSpeed(model.estimated_tokens_per_second);
+    if (estimated !== undefined) {
+      return t(m.rowEstimatedSpeed, { speed: estimated });
+    }
+  }
+  return undefined;
+}
+
+// One short label for the row's state and compact speed readout; a model that
+// can simply be downloaded with no reported speed needs none.
 function RowStatusLine({
   progress,
+  speed,
   status,
   tag,
 }: {
   progress?: number;
+  speed?: string;
   status: ModelStatus;
   tag?: { dot?: string; label: Message<string>; working?: boolean };
 }) {
   const t = useT();
-  if (!tag) return null;
+  if (!tag && !speed) return null;
+  const speedToken = speed ? (
+    <span className="whitespace-nowrap" data-row-speed="">
+      {speed}
+    </span>
+  ) : null;
   return (
     <span
       className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground"
       data-status-line=""
     >
-      {tag.dot ? (
+      {tag?.dot ? (
         <span
           aria-hidden
           className={cn("mt-[5px] size-1.5 shrink-0 rounded-full", tag.dot)}
         />
       ) : null}
-      <span
-        className={cn(
-          "min-w-0 leading-snug",
-          tag.working && "town-shimmer-text",
-          status === "loaded"
-            ? "font-medium text-app-success"
-            : status === "failed"
-              ? "text-app-danger"
-              : tag.dot && "text-foreground",
-        )}
-      >
-        {t(tag.label)}
-        {progress === undefined ? null : ` · ${progress}%`}
+      <span className="min-w-0 leading-snug tabular-nums">
+        {tag ? (
+          <span
+            className={
+              tag.working
+                ? "town-shimmer-text"
+                : status === "loaded"
+                  ? "font-medium text-app-success"
+                  : status === "failed"
+                    ? "text-app-danger"
+                    : tag.dot
+                      ? "text-foreground"
+                      : undefined
+            }
+          >
+            {t(tag.label)}
+            {progress === undefined ? null : ` · ${progress}%`}
+          </span>
+        ) : null}
+        {tag && speedToken ? " · " : null}
+        {speedToken}
       </span>
     </span>
   );
@@ -321,6 +370,8 @@ export function ModelRow({
               ? undefined
               : statusTags[status];
   const progress = downloadPercent(steadyModel);
+  const speed =
+    ending || standbyNoRoom ? undefined : rowSpeedCopy(model, status, t);
   // One Recommended pill: the catalog's pick before download, and the best
   // fit for this computer once it is installed. The status line says the rest.
   const bestForHost =
@@ -482,6 +533,7 @@ export function ModelRow({
                     ? progress
                     : undefined
                 }
+                speed={speed}
                 status={status}
                 tag={tag}
               />

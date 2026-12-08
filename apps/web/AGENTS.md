@@ -207,7 +207,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `Stopped`, or `Stopped · starts when needed` for a model the Agents use,
   `Starting`, `Not enough memory`, `Failed to start`, `Downloading`,
   `Download failed`, or the blocked reason; dimmed rows in the unavailable group
-  show none) and one main action (`Download`, `Cancel`, `Retry`, `Start`,
+  show none), an inline compact throughput readout (`{speed} tok/s` from
+  `tokens_per_second` when `Running`, else `~{speed} tok/s` from
+  `estimated_tokens_per_second` on runnable rows including downloadable ones,
+  omitted when absent, non-positive, or in downloading/error/blocked/ending
+  states), and one main action (`Download`, `Cancel`, `Retry`, `Start`,
   `Resume` for a stopped model the Agents use that has room to run, `Stop`,
   or `Remove` for damaged files), with only a Featured pill
   (no Agent-usage or posture pills; who uses a model shows before Unload or
