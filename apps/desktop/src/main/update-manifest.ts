@@ -15,24 +15,46 @@ import {
 import { isSafeRelativePath } from "@linger/local-installation/release-descriptor";
 import { z } from "zod";
 
-// The update feed has the layout of GitHub Releases: the newest stable
-// release's manifest.json plus manifest.json.sig (an Ed25519 signature over
-// the exact manifest bytes) at <feed>/latest/download/, and each package in
-// the release of the version the signed manifest names, at
-// <feed>/download/desktop-v<version>/. A prerelease never becomes the latest
-// release, so it is never offered.
-export const DEFAULT_FEED_URL =
-  "https://github.com/simplexai-labs/linger/releases";
+import { DESKTOP_FLAVOR, STABLE_FLAVOR } from "./flavor.js";
+
+// The update feed has the layout of GitHub Releases: the newest release's
+// manifest.json plus manifest.json.sig (an Ed25519 signature over the exact
+// manifest bytes) at <feed>/latest/download/, and each package in the release
+// of the version the signed manifest names, at <feed>/download/desktop-v<version>/.
+// Official stable releases default to GitHub Releases; non-stable flavors (such
+// as Canary) point at their dedicated HTTPS feed.
+export const DEFAULT_FEED_URL = DESKTOP_FLAVOR.release.feedUrl;
 export const MANIFEST_FILE = "manifest.json";
 export const SIGNATURE_FILE = "manifest.json.sig";
 export const APP_MANIFEST_FILE = "app-manifest.json";
 export const APP_SIGNATURE_FILE = "app-manifest.json.sig";
 export const CHANGELOG_FILE = "changelog.json";
 
-// Preview release key. Single source of truth lives in
+// Preview release key for stable builds. Single source of truth lives in
 // `@linger/local-installation/desktop-app-manifest`; the private half never
-// leaves the release machine.
-export const UPDATE_PUBLIC_KEY = DESKTOP_UPDATE_PUBLIC_KEY_PEM;
+// leaves the release machine. Non-stable flavors inject their own Ed25519
+// public key at build time through __DESKTOP_UPDATE_PUBLIC_KEY__ and never
+// fall back to this key.
+const STABLE_UPDATE_PUBLIC_KEY = DESKTOP_UPDATE_PUBLIC_KEY_PEM;
+
+declare const __DESKTOP_UPDATE_PUBLIC_KEY__: string | null | undefined;
+
+export function resolveUpdatePublicKey(
+  flavorId: string,
+  injectedKey?: string | null,
+): string {
+  if (flavorId === STABLE_FLAVOR.id) {
+    return STABLE_UPDATE_PUBLIC_KEY;
+  }
+  return injectedKey?.trim() ?? "";
+}
+
+export const UPDATE_PUBLIC_KEY = resolveUpdatePublicKey(
+  DESKTOP_FLAVOR.id,
+  typeof __DESKTOP_UPDATE_PUBLIC_KEY__ === "undefined"
+    ? null
+    : __DESKTOP_UPDATE_PUBLIC_KEY__,
+);
 
 const VERSION = DESKTOP_APP_VERSION_PATTERN;
 const CLI_CONTRACT = CLI_CONTRACT_MAJOR_MINOR_PATTERN;
@@ -375,7 +397,21 @@ export function resolveArtifactUrl(feed: string, candidate: string): URL {
 }
 
 // The release's page, where a person downloads the package themselves.
-export function releasePageUrl(feed: string, version: string): string {
+// Flavors hosted outside GitHub Releases (e.g. Canary on R2) supply a direct
+// downloadPageUrl so manual download links never 404 on tag/desktop-v<version>.
+export function releasePageUrl(
+  feed: string,
+  version: string,
+  downloadPageUrl?: string,
+): string {
+  const configured =
+    downloadPageUrl ??
+    (releases(feed) === releases(DEFAULT_FEED_URL)
+      ? DESKTOP_FLAVOR.release.downloadPageUrl
+      : undefined);
+  if (configured) {
+    return configured;
+  }
   return new URL(`tag/desktop-v${version}`, releases(feed)).toString();
 }
 
@@ -384,6 +420,9 @@ function verifySignatureAndParseJson(
   signature: string,
   publicKey: string,
 ): unknown {
+  if (!publicKey.trim()) {
+    throw new ManifestError("Update public key is not configured");
+  }
   try {
     return verifyDesktopAppManifestSignatureAndParseJson(
       bytes,
