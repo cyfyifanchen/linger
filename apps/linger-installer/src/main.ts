@@ -1,5 +1,8 @@
 import path from "node:path";
-import { lingerHome } from "@linger/local-installation/home";
+import {
+  legacyMigrationEnabled,
+  lingerHome,
+} from "@linger/local-installation/home";
 import {
   windowsPrivateRefusal,
   type WindowsPrivateRefusal,
@@ -924,6 +927,7 @@ if (
   // Setup commands run before an installation and need no migration.
   if (
     options &&
+    legacyMigrationEnabled() &&
     !options.inspect &&
     !options.stop &&
     !options.stopServices &&
