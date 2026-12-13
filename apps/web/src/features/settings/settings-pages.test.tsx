@@ -143,6 +143,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/phones",
       "/t/tenant-northstar/settings/channels",
       "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/plugins",
       "/t/tenant-northstar/settings/voice",
       "/t/tenant-northstar/settings/services",
     ]);
@@ -301,6 +302,7 @@ describe("Settings surfaces", () => {
       "/t/tenant-northstar/settings/phones",
       "/t/tenant-northstar/settings/channels",
       "/t/tenant-northstar/settings/models",
+      "/t/tenant-northstar/settings/plugins",
       "/t/tenant-northstar/settings/voice",
       "/t/tenant-northstar/settings/services",
     ]);
@@ -322,7 +324,7 @@ describe("Settings surfaces", () => {
       within(aiAndVoice)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Models", "Voice", "Third party"]);
+    ).toEqual(["Models", "Plugins", "Voice", "Third party"]);
     const services = within(aiAndVoice).getByRole("link", {
       name: "Third party",
     });

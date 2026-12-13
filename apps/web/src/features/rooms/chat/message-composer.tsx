@@ -344,9 +344,14 @@ function useMessageComposer(
   // relies on: material sync, attachment cleanup, handle and layout, then the
   // Voice Mode session binding.
   const voice = useComposerVoiceState(voiceModeTarget);
+  const defaultSkillAgent =
+    voiceModeTarget?.recipient?.kind === "agent"
+      ? voiceModeTarget.recipient
+      : undefined;
   const draft = useComposerDraft({
     agentOptionsReady,
     catalogDocumentOptions,
+    defaultSkillAgent,
     documentOptionsReady,
     initialDocumentContexts,
     initialDocumentReferences,
@@ -368,6 +373,7 @@ function useMessageComposer(
     voiceModeEntered: voice.voiceMode.entered,
   });
   const picker = useComposerPicker({
+    defaultSkillAgent,
     documentMentionsEnabled,
     draft,
     mentionOptions,
@@ -398,6 +404,7 @@ function useMessageComposer(
     onStageAttachment,
     picker,
     resolveDocumentLink,
+    skillOptions,
     voice,
     voiceModeTarget,
   });
@@ -488,6 +495,7 @@ function useMessageComposer(
     skillOptions,
     skillReferences: currentReferences.skillReferences,
     skillTokenMap: picker.skillTokenMap,
+    defaultSkillAgent,
     submitting: draft.submitting,
     textareaRef: draft.textareaRef,
     updateBody,
@@ -702,6 +710,7 @@ function ComposerEditor({
     body,
     chatComposer,
     closePicker,
+    defaultSkillAgent,
     disabled,
     documentOptions,
     documentReferences,
@@ -818,6 +827,7 @@ function ComposerEditor({
       <ComposerHighlight
         body={visibleBody}
         composition={composition}
+        defaultSkillAgent={defaultSkillAgent}
         documentOptions={documentOptions}
         documentReferences={documentReferences}
         highlightContentRef={highlightContentRef}
@@ -1024,6 +1034,7 @@ interface ComposerComposition {
 function ComposerHighlight({
   body,
   composition,
+  defaultSkillAgent,
   documentOptions,
   documentReferences,
   highlightContentRef,
@@ -1035,6 +1046,7 @@ function ComposerHighlight({
 }: {
   body: string;
   composition: ComposerComposition | null;
+  defaultSkillAgent?: TeamHubActorRef;
   documentOptions: MessageDocumentOption[];
   documentReferences: RoomComposerDocumentReference[];
   highlightContentRef: RefObject<HTMLDivElement | null>;
@@ -1052,6 +1064,7 @@ function ComposerHighlight({
     documentOptions,
     skillReferences,
     skillOptions,
+    defaultSkillAgent,
   );
   const content = [];
   let cursor = 0;
@@ -1187,6 +1200,7 @@ function findComposerReferenceMatches(
   documentOptions: MessageDocumentOption[],
   skillReferences: TeamHubMessageSkillReference[],
   skillOptions: MessageSkillOption[],
+  defaultSkillAgent?: TeamHubActorRef,
 ) {
   if (
     mentions.length === 0 &&
@@ -1220,7 +1234,8 @@ function findComposerReferenceMatches(
   );
 
   const matches: ComposerReferenceMatch[] = [];
-  let activeAgentId: string | null = null;
+  let activeAgentId: string | null =
+    defaultSkillAgent?.kind === "agent" ? defaultSkillAgent.id : null;
   const tokens = new Set([
     ...actorsByToken.keys(),
     ...documentsByToken.keys(),

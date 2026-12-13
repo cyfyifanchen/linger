@@ -829,6 +829,13 @@ function createSettingsRoute(): RouteObject {
         path: "models",
       },
       {
+        path: "plugins",
+        lazy: async () => ({
+          Component: (await import("@/features/plugins/plugins-page"))
+            .PluginsPage,
+        }),
+      },
+      {
         lazy: async () => ({
           Component: (await import("@/features/settings/phones-settings-page"))
             .PhonesSettingsPage,

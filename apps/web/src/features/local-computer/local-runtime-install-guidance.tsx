@@ -8,11 +8,15 @@ import { installCommand, updateCommand } from "./local-runtime-commands";
 
 export function LocalRuntimeInstallGuidance({
   action = "install",
+  acpAppName,
+  acpInstallCommand,
   runtimeTypes,
   platform,
   computerName,
 }: {
   action?: "install" | "update";
+  acpAppName?: string;
+  acpInstallCommand?: string;
   runtimeTypes: readonly TeamHubLocalRuntimeType[];
   platform?: ComputerPlatform;
   computerName: string;
@@ -44,8 +48,14 @@ export function LocalRuntimeInstallGuidance({
                 ),
               }}
               values={{
-                app: appNames[runtimeType],
-                command: command(runtimeType, platform),
+                app:
+                  runtimeType === "acp" && acpAppName
+                    ? acpAppName
+                    : appNames[runtimeType],
+                command:
+                  runtimeType === "acp" && acpInstallCommand
+                    ? acpInstallCommand
+                    : command(runtimeType, platform),
               }}
             />
           </li>

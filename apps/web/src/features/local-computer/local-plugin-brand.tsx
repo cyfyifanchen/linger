@@ -1,0 +1,123 @@
+import type {
+  TeamHubPluginCapability,
+  TeamHubLocalComputer,
+  TeamHubLocalComputerPlugin,
+} from "@/features/teamhub/teamhub-types";
+import { cn } from "@/lib/cn";
+
+import acpFallbackLogo from "./runtime-logos/acp.svg";
+
+/**
+ * Encodes a sanitized static SVG string into an isolated `data:image/svg+xml`
+ * URL safe for `<img src>` (which never executes scripts or external fetches).
+ */
+export function sanitizeClientSvgDataUrl(
+  iconSvg: string | undefined | null,
+): string | undefined {
+  if (typeof iconSvg !== "string") return undefined;
+  const trimmed = iconSvg.trim();
+  if (trimmed.length === 0 || trimmed.length > 16_384) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (
+    !lower.startsWith("<svg") ||
+    !lower.endsWith("</svg>") ||
+    lower.includes("<script") ||
+    lower.includes("<foreignobject") ||
+    lower.includes("javascript:") ||
+    /\bon[a-z]+\s*=/iu.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
+}
+
+export function PluginLogo({
+  active = true,
+  className,
+  iconSvg,
+  size = 18,
+}: {
+  active?: boolean;
+  className?: string;
+  iconSvg?: string | null;
+  size?: number;
+}) {
+  const src = sanitizeClientSvgDataUrl(iconSvg) ?? acpFallbackLogo;
+  return (
+    <img
+      alt=""
+      aria-hidden
+      className={cn(
+        "shrink-0 object-contain transition-[filter,opacity] duration-150",
+        !active && "opacity-45 grayscale",
+        className,
+      )}
+      height={size}
+      src={src}
+      width={size}
+    />
+  );
+}
+
+export function splitPluginModelId(
+  modelId: string | undefined | null,
+): { readonly pluginId: string; readonly rawModel: string } | undefined {
+  if (!modelId) return undefined;
+  const trimmed = modelId.trim();
+  const slashIndex = trimmed.indexOf("/");
+  if (slashIndex <= 0 || slashIndex >= trimmed.length - 1) return undefined;
+  return {
+    pluginId: trimmed.slice(0, slashIndex),
+    rawModel: trimmed.slice(slashIndex + 1),
+  };
+}
+
+export function stripPluginPrefixFromModelLabel(
+  label: string,
+  harnessName: string,
+): string {
+  const trimmedName = harnessName.trim();
+  if (!trimmedName) return label;
+  for (const separator of [" \u00b7 ", " - ", ": "]) {
+    const prefix = `${trimmedName}${separator}`;
+    if (label.startsWith(prefix)) {
+      return label.slice(prefix.length).trim() || label;
+    }
+  }
+  return label;
+}
+
+export function resolvePluginCapabilities(
+  plugin: Pick<TeamHubLocalComputerPlugin, "capabilities">,
+): readonly TeamHubPluginCapability[] {
+  return plugin.capabilities && plugin.capabilities.length > 0
+    ? plugin.capabilities
+    : ["runtime"];
+}
+
+export function hasAcpRuntimeCapability(
+  plugin: Pick<TeamHubLocalComputerPlugin, "capabilities">,
+): boolean {
+  return resolvePluginCapabilities(plugin).includes("runtime");
+}
+
+export function resolveAgentPlugin(
+  computer: Pick<TeamHubLocalComputer, "local_plugins"> | undefined,
+  runtimeType: string | undefined,
+  modelId: string | undefined | null,
+): TeamHubLocalComputerPlugin | undefined {
+  if (runtimeType !== "acp") return undefined;
+  const plugins = (computer?.local_plugins ?? []).filter(
+    hasAcpRuntimeCapability,
+  );
+  if (plugins.length === 0) return undefined;
+  const parsed = splitPluginModelId(modelId);
+  if (parsed) {
+    return plugins.find((item) => item.id === parsed.pluginId);
+  }
+  return (
+    plugins.find((item) => item.enabled && item.status === "ready") ??
+    plugins.find((item) => item.enabled) ??
+    plugins[0]
+  );
+}

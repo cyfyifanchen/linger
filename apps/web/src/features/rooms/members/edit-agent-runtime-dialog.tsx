@@ -1,12 +1,18 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  PluginLogo,
+  hasAcpRuntimeCapability,
+  resolveAgentPlugin,
+  stripPluginPrefixFromModelLabel,
+} from "@/features/local-computer/local-plugin-brand";
 import {
   appNames,
   runtimeStatusLabels,
@@ -96,6 +102,7 @@ export function EditAgentRuntimeDialog({
 }) {
   const t = useT();
   const formId = useId();
+  const [selectedPluginId, setSelectedPluginId] = useState("");
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -105,7 +112,43 @@ export function EditAgentRuntimeDialog({
   const selection = useAgentMoveTarget(registration, computers.data?.items);
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
-  const modelIsAvailable = Boolean(selection.selectedModel);
+  const enabledPlugins = (computer?.local_plugins ?? []).filter(
+    (item) => item.enabled && hasAcpRuntimeCapability(item),
+  );
+  const explicitPlugin = selectedPluginId
+    ? enabledPlugins.find((item) => item.id === selectedPluginId)
+    : undefined;
+  const activePlugin =
+    selection.runtimeType === "acp"
+      ? (explicitPlugin ??
+        resolveAgentPlugin(computer, "acp", model) ??
+        enabledPlugins[0])
+      : undefined;
+  const effectiveRuntime =
+    runtime?.type === "acp" && activePlugin
+      ? {
+          ...runtime,
+          status: activePlugin.status,
+          message: activePlugin.message ?? runtime.message,
+        }
+      : runtime;
+  const effectiveLocalReady =
+    selection.runtimeType === "acp" && activePlugin
+      ? localReady && activePlugin.status === "ready"
+      : localReady;
+  const filteredModelOptions =
+    selection.runtimeType === "acp" && activePlugin
+      ? selection.modelOptions.filter((item) =>
+          item.id.startsWith(`${activePlugin.id}/`),
+        )
+      : selection.modelOptions;
+  const effectiveModelValue =
+    activePlugin && !model.startsWith(`${activePlugin.id}/`) ? "" : model;
+  const modelIsAvailable = Boolean(
+    selection.selectedModel &&
+    (!activePlugin ||
+      selection.selectedModel.id.startsWith(`${activePlugin.id}/`)),
+  );
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
       (item) => item.type === "pi" && item.status === "authentication_required",
@@ -146,7 +189,7 @@ export function EditAgentRuntimeDialog({
   const noWritableGrant = Boolean(computer) && !grant;
   const unavailable =
     (computers.isError && !computers.data) || (!loading && !computer);
-  const canSave = Boolean(modelIsAvailable && localReady && target);
+  const canSave = Boolean(modelIsAvailable && effectiveLocalReady && target);
 
   const modelsLink = (text: string) =>
     selection.computerId ? (
@@ -166,6 +209,20 @@ export function EditAgentRuntimeDialog({
       className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
       onClick={onClose}
       to={`/t/${encodeURIComponent(tenantId)}/settings/computers`}
+    >
+      {text}
+    </Link>
+  );
+
+  const pluginsLink = (text: string) => (
+    <Link
+      className="whitespace-nowrap font-medium text-foreground underline underline-offset-2"
+      onClick={onClose}
+      to={
+        selection.computerId
+          ? `/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(selection.computerId)}`
+          : `/t/${encodeURIComponent(tenantId)}/settings/plugins`
+      }
     >
       {text}
     </Link>
@@ -215,7 +272,10 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.computer)}
-            onValueChange={selection.selectComputer}
+            onValueChange={(nextComputerId) => {
+              setSelectedPluginId("");
+              selection.selectComputer(nextComputerId);
+            }}
             placeholder={t(agentRuntimeMessages.chooseComputer)}
             value={selection.computerId}
           >
@@ -242,42 +302,96 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.runtimeLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
-            onValueChange={(value) =>
-              selection.selectRuntime(value as TeamHubLocalRuntimeType)
-            }
+            onValueChange={(value) => {
+              if (value.startsWith("acp:")) {
+                const nextPluginId = value.slice(4);
+                setSelectedPluginId(nextPluginId);
+                const nextHarness = enabledPlugins.find(
+                  (item) => item.id === nextPluginId,
+                );
+                selection.selectRuntime("acp");
+                if (nextHarness?.models[0]?.id) {
+                  selection.selectModel(nextHarness.models[0].id);
+                }
+                return;
+              }
+              setSelectedPluginId("");
+              selection.selectRuntime(value as TeamHubLocalRuntimeType);
+            }}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
-            value={selection.runtimeType}
+            value={
+              selection.runtimeType === "acp" && activePlugin
+                ? `acp:${activePlugin.id}`
+                : selection.runtimeType
+            }
           >
-            {(computer?.runtimes ?? []).map((item) => (
-              <SelectItem
-                key={item.type}
-                triggerLabel={
+            {(computer?.runtimes ?? []).flatMap((item) => {
+              if (item.type === "acp") {
+                if (enabledPlugins.length > 0) {
+                  return enabledPlugins.map((plugin) => (
+                    <SelectItem
+                      key={`acp:${plugin.id}`}
+                      triggerLabel={
+                        <ChoiceLabel
+                          leading={<PluginLogo iconSvg={plugin.icon_svg} />}
+                          name={plugin.name}
+                        />
+                      }
+                      value={`acp:${plugin.id}`}
+                    >
+                      <ChoiceLabel
+                        leading={<PluginLogo iconSvg={plugin.icon_svg} />}
+                        name={plugin.name}
+                        status={
+                          <>
+                            <StatusDot
+                              tone={plugin.status === "ready" ? "ok" : "warn"}
+                            />
+                            {t(runtimeStatusLabels[plugin.status])}
+                          </>
+                        }
+                      />
+                    </SelectItem>
+                  ));
+                }
+                if (
+                  item.status === "not_installed" &&
+                  selection.runtimeType !== "acp"
+                ) {
+                  return [];
+                }
+              }
+              return [
+                <SelectItem
+                  key={item.type}
+                  triggerLabel={
+                    <ChoiceLabel
+                      leading={<RuntimeLogo type={item.type} />}
+                      name={runtimeLabels[item.type]}
+                    />
+                  }
+                  value={item.type}
+                >
                   <ChoiceLabel
                     leading={<RuntimeLogo type={item.type} />}
                     name={runtimeLabels[item.type]}
+                    status={
+                      <>
+                        <StatusDot
+                          tone={item.status === "ready" ? "ok" : "warn"}
+                        />
+                        {t(
+                          item.type === "pi" &&
+                            item.status === "authentication_required"
+                            ? piAuthRequiredStatusMessage(piModelsState)
+                            : runtimeStatusLabels[item.status],
+                        )}
+                      </>
+                    }
                   />
-                }
-                value={item.type}
-              >
-                <ChoiceLabel
-                  leading={<RuntimeLogo type={item.type} />}
-                  name={runtimeLabels[item.type]}
-                  status={
-                    <>
-                      <StatusDot
-                        tone={item.status === "ready" ? "ok" : "warn"}
-                      />
-                      {t(
-                        item.type === "pi" &&
-                          item.status === "authentication_required"
-                          ? piAuthRequiredStatusMessage(piModelsState)
-                          : runtimeStatusLabels[item.status],
-                      )}
-                    </>
-                  }
-                />
-              </SelectItem>
-            ))}
+                </SelectItem>,
+              ];
+            })}
           </SettingSelect>
           <SettingSelect
             aria-label={t(agentRuntimeMessages.modelLabel)}
@@ -289,24 +403,30 @@ export function EditAgentRuntimeDialog({
             onValueChange={selection.selectModel}
             placeholder={t(agentRuntimeMessages.noModels)}
             popupClassName="runtime-model-select-popup"
-            value={model}
+            value={effectiveModelValue}
           >
             {/* Until the computers load, the saved model is shown as it is;
                 only a loaded catalog that lacks it marks it unavailable. */}
-            {model && !modelIsAvailable ? (
-              <SelectItem disabled value={model}>
+            {effectiveModelValue && !modelIsAvailable ? (
+              <SelectItem disabled value={effectiveModelValue}>
                 {loading
-                  ? model
+                  ? effectiveModelValue
                   : t(agentRuntimeMessages.unavailableOption, {
                       name: unavailableModelLabel,
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => {
+            {filteredModelOptions.map((item) => {
+              const displayLabel = activePlugin
+                ? stripPluginPrefixFromModelLabel(item.label, activePlugin.name)
+                : item.label;
               const localModel = localPiModels?.get(
                 normalizeLocalPiModel(item.id),
               );
-              const formatted = formatRuntimeModel(item, t);
+              const formatted = formatRuntimeModel(
+                { ...item, label: displayLabel },
+                t,
+              );
               return (
                 <SelectItem
                   key={item.id}
@@ -350,15 +470,17 @@ export function EditAgentRuntimeDialog({
           />
           <div className="space-y-3 px-2.5 pb-2 pt-2 empty:hidden">
             <EditAgentRuntimeFeedback
+              acpAppName={activePlugin?.name}
+              acpInstallCommand={activePlugin?.install_hint}
               busy={busy}
               computer={computer}
               computersLink={computersLink}
               error={error}
-              hasModelOptions={selection.modelOptions.length > 0}
+              hasModelOptions={filteredModelOptions.length > 0}
               isLoadingLocalModels={localModels.isLoading}
               loading={loading}
               localModelsAvailable={localModels.data?.available}
-              localReady={localReady}
+              localReady={effectiveLocalReady}
               modelIsAvailable={modelIsAvailable}
               modelsLink={modelsLink}
               moving={moving}
@@ -367,9 +489,10 @@ export function EditAgentRuntimeDialog({
               piGuidanceCoversLocalModels={piGuidanceCoversLocalModels}
               piModelsState={piModelsState}
               placementLocked={placementLocked}
+              pluginsLink={pluginsLink}
               reboundGrant={reboundGrant}
               registration={registration}
-              runtime={runtime}
+              runtime={effectiveRuntime}
               runtimeType={selection.runtimeType}
               unavailable={unavailable}
             />
@@ -381,6 +504,8 @@ export function EditAgentRuntimeDialog({
 }
 
 function EditAgentRuntimeFeedback({
+  acpAppName,
+  acpInstallCommand,
   busy,
   computer,
   computersLink,
@@ -398,12 +523,15 @@ function EditAgentRuntimeFeedback({
   piGuidanceCoversLocalModels,
   piModelsState,
   placementLocked,
+  pluginsLink,
   reboundGrant,
   registration,
   runtime,
   runtimeType,
   unavailable,
 }: {
+  acpAppName?: string;
+  acpInstallCommand?: string;
   busy: boolean;
   computer: LocalComputer | undefined;
   computersLink: (text: string) => ReactNode;
@@ -421,6 +549,7 @@ function EditAgentRuntimeFeedback({
   piGuidanceCoversLocalModels: boolean;
   piModelsState: PiLocalModelsState;
   placementLocked: boolean;
+  pluginsLink: (text: string) => ReactNode;
   reboundGrant?: LocalComputer["workspace_grants"][number];
   registration: TeamHubTenantAgent;
   runtime: LocalComputer["runtimes"][number] | undefined;
@@ -496,11 +625,14 @@ function EditAgentRuntimeFeedback({
       ) : null}
       {!localReady && !loading && !unavailable && computer && runtime ? (
         <RuntimeSetupGuidance
+          acpAppName={acpAppName}
+          acpInstallCommand={acpInstallCommand}
           computer={computer}
           computersLink={computersLink}
           isLoadingLocalModels={isLoadingLocalModels}
           modelsLink={modelsLink}
           piModelsState={piModelsState}
+          pluginsLink={pluginsLink}
           runtime={runtime}
         />
       ) : null}
@@ -550,21 +682,29 @@ function EditAgentRuntimeFeedback({
    runtimes usually show up here not installed or signed out. Say which, and
    give the command that fixes it on that computer. */
 function RuntimeSetupGuidance({
+  acpAppName,
+  acpInstallCommand,
   computer,
   computersLink,
   isLoadingLocalModels,
   modelsLink,
   piModelsState,
+  pluginsLink,
   runtime,
 }: {
+  acpAppName?: string;
+  acpInstallCommand?: string;
   computer: LocalComputer;
   computersLink: (text: string) => ReactNode;
   isLoadingLocalModels: boolean;
   modelsLink: (text: string) => ReactNode;
   piModelsState: PiLocalModelsState;
+  pluginsLink: (text: string) => ReactNode;
   runtime: LocalComputer["runtimes"][number];
 }) {
   const t = useT();
+  const displayAppName =
+    runtime.type === "acp" && acpAppName ? acpAppName : appNames[runtime.type];
   if (computer.upgrade_required)
     return (
       <div
@@ -600,6 +740,8 @@ function RuntimeSetupGuidance({
     return (
       <div role="status">
         <LocalRuntimeInstallGuidance
+          acpAppName={acpAppName}
+          acpInstallCommand={acpInstallCommand}
           computerName={computer.display_name}
           platform={computer.platform}
           runtimeTypes={[runtime.type]}
@@ -623,8 +765,10 @@ function RuntimeSetupGuidance({
         role="status"
       >
         <LocalRuntimeAuthenticationGuidance
+          appName={acpAppName}
           computer={computer}
           computerName={computer.display_name}
+          pluginsLink={pluginsLink}
           runtimeType={runtime.type}
         />
       </div>
@@ -639,12 +783,12 @@ function RuntimeSetupGuidance({
         <p className="flex items-center gap-2 font-medium text-foreground">
           <Spinner size={14} />
           {t(computerSetupMessages.checkingRuntimeTitle, {
-            app: appNames[runtime.type],
+            app: displayAppName,
           })}
         </p>
         <p className="mt-1 text-muted-foreground">
           {t(computerSetupMessages.checkingRuntimeBody, {
-            app: appNames[runtime.type],
+            app: displayAppName,
             computer: computer.display_name,
           })}
         </p>
@@ -658,7 +802,7 @@ function RuntimeSetupGuidance({
       >
         <p className="font-medium text-foreground">
           {t(computerSetupMessages.runtimeCheckFailedTitle, {
-            app: appNames[runtime.type],
+            app: displayAppName,
           })}
         </p>
         {runtime.message ? (
@@ -669,9 +813,11 @@ function RuntimeSetupGuidance({
         <p className="mt-2 text-xs text-muted-foreground">
           <RichMessage
             message={computerSetupMessages.runtimeCheckFailedBody}
-            tags={{ link: computersLink }}
+            tags={{
+              link: runtime.type === "acp" ? pluginsLink : computersLink,
+            }}
             values={{
-              app: appNames[runtime.type],
+              app: displayAppName,
               computer: computer.display_name,
             }}
           />

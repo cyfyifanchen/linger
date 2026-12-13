@@ -13,6 +13,7 @@ export const loginCommands = {
   claude: "claude auth login",
   pi: "pi",
   antigravity: "agy",
+  acp: "dsh --profile acp",
 } satisfies Record<TeamHubLocalRuntimeType, string>;
 
 // The first Computer CLI with `runtime login`, which opens a Runtime with the
@@ -66,6 +67,7 @@ export function installCommand(
     return platform === "win32"
       ? "irm https://antigravity.google/cli/install.ps1 | iex"
       : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+  if (runtimeType === "acp") return "npm install -g @deepseek-ai/dsh";
   return runtimeType === "codex"
     ? "npm install -g @openai/codex"
     : "npm install -g @earendil-works/pi-coding-agent";

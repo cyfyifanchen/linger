@@ -1,0 +1,27 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "plugin_version": "0.2.2",
+  "description": "DeepSeek coding agent plugin (dsh) over Agent Client Protocol.",
+  "command": "dsh",
+  "args": ["--profile", "acp"],
+  "npm_package": "@deepseek-ai/dsh@0.2.2-rc.5",
+  "install_hint": "npm install -g @deepseek-ai/dsh",
+  "docs_url": "https://platform.deepseek.com/api_keys",
+  "allowed_env": [
+    {
+      "key": "DEEPSEEK_API_KEY",
+      "label": "DeepSeek API key",
+      "secret": true,
+      "required": true,
+      "placeholder": "sk-..."
+    },
+    {
+      "key": "DEEPSEEK_BASE_URL",
+      "label": "Custom base URL",
+      "secret": false,
+      "required": false,
+      "placeholder": "https://api.deepseek.com"
+    }
+  ]
+}

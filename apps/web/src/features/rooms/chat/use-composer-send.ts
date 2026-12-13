@@ -5,6 +5,10 @@ import type {
   MessageComposerProps,
   MessageComposition,
 } from "./message-composer";
+import {
+  activeSkillReferences,
+  type MessageSkillOption,
+} from "./message-composer-references";
 import { formatMentionToken } from "./message-mentions";
 import type { ComposerAttachments } from "./use-composer-attachments";
 import {
@@ -28,6 +32,7 @@ export interface ComposerSendInput {
   onStageAttachment?: MessageComposerProps["onStageAttachment"];
   picker: ComposerPicker;
   resolveDocumentLink?: MessageComposerProps["resolveDocumentLink"];
+  skillOptions: MessageSkillOption[];
   voice: ComposerVoiceState;
   voiceModeTarget?: VoiceModeTarget;
 }
@@ -60,6 +65,7 @@ export function useComposerSend({
   onStageAttachment,
   picker: { applyMentionQuery, setSkillQuery },
   resolveDocumentLink,
+  skillOptions,
   voice: { voiceMaterials, voiceMode },
   voiceModeTarget,
 }: ComposerSendInput) {
@@ -108,6 +114,21 @@ export function useComposerSend({
     const committedAttachments = selectedFiles;
     const attachmentIdempotencyKey = attachmentIntentKeyRef.current;
     const committedDocumentContexts = documentContexts;
+    const nonLocalSkillReferences = skillReferences.filter(
+      (reference) =>
+        !skillOptions.some(
+          (option) =>
+            option.localOnly &&
+            option.agent.id === reference.target &&
+            option.skillId === reference.skillId &&
+            option.manifestVersion === reference.manifestVersion,
+        ),
+    );
+    const wireSkillReferences = activeSkillReferences(
+      normalized,
+      nonLocalSkillReferences,
+      mentions,
+    );
     try {
       const value: MessageComposition = {
         ...(attachmentIdempotencyKey && onStageAttachment
@@ -134,7 +155,9 @@ export function useComposerSend({
               ),
             }
           : {}),
-        ...(skillReferences.length ? { skillReferences } : {}),
+        ...(wireSkillReferences.length
+          ? { skillReferences: wireSkillReferences }
+          : {}),
       };
       const materials =
         voiceMaterials?.materials.map((item) => ({ ...item })) ?? [];

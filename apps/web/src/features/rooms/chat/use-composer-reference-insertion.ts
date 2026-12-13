@@ -3,6 +3,7 @@ import { translate } from "@/i18n/language";
 import { composerMessages } from "./composer.messages";
 import type { MessageComposerProps } from "./message-composer";
 import {
+  findNearestMentionedAgent,
   formatDocumentToken,
   formatSkillToken,
   type MessageDocumentOption,
@@ -155,8 +156,26 @@ export function useComposerReferenceInsertion({
   function insertSkill(skill: MessageSkillOption) {
     if (!skillQuery) return;
     const token = formatSkillToken(skill, skillOptions);
-    const next = replaceComposerToken(body, skillQuery, token);
+    const needsAgentMention =
+      !skill.localOnly &&
+      findNearestMentionedAgent(
+        body.slice(0, skillQuery.start),
+        selectedMentionsRef.current,
+      )?.id !== skill.agent.id;
+    const replacementToken = needsAgentMention
+      ? `${formatMentionToken(skill.agent)} ${token}`
+      : token;
+    const next = replaceComposerToken(body, skillQuery, replacementToken);
     pendingCaretRef.current = next.cursor;
+    if (
+      needsAgentMention &&
+      !selectedMentionsRef.current.some((item) => item.id === skill.agent.id)
+    ) {
+      selectedMentionsRef.current = [
+        ...selectedMentionsRef.current,
+        skill.agent,
+      ];
+    }
     selectedSkillsRef.current = [
       ...selectedSkillsRef.current.filter(
         (item) => !(item.target === skill.agent.id && item.token === token),

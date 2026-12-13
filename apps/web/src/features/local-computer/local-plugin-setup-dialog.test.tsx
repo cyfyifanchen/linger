@@ -1,0 +1,179 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import type {
+  TeamHubLocalComputerPlugin,
+  TeamHubLocalComputerPage,
+} from "@/features/teamhub/teamhub-types";
+
+import { PluginSetupDialog } from "./local-plugin-setup-dialog";
+
+type LocalComputer = TeamHubLocalComputerPage["items"][number];
+
+const dshHarness: TeamHubLocalComputerPlugin = {
+  id: "dsh",
+  name: "DeepSeek Harness",
+  description: "DeepSeek official ACP 1.0 coding agent CLI",
+  source: "builtin",
+  enabled: true,
+  installed: true,
+  status: "authentication_required",
+  version: "0.2.2",
+  install_hint: "npm install -g @deepseek-ai/dsh",
+  docs_url: "https://platform.deepseek.com/api_keys",
+  allowed_env: [
+    {
+      key: "DEEPSEEK_API_KEY",
+      label: "DeepSeek API key",
+      secret: true,
+      required: true,
+      placeholder: "sk-...",
+    },
+    {
+      key: "DEEPSEEK_BASE_URL",
+      label: "Custom API base URL",
+      secret: false,
+      required: false,
+      placeholder: "https://api.deepseek.com",
+    },
+  ],
+  configured_env_keys: [],
+  models: [],
+};
+
+function sampleComputer(
+  plugins: TeamHubLocalComputerPlugin[] = [dshHarness],
+): LocalComputer {
+  return {
+    active_operations: 0,
+    local_plugins: plugins,
+    computer_id: "mac-studio",
+    daemon_version: "0.80.0",
+    display_name: "Mac Studio",
+    platform: "darwin",
+    runtimes: [{ models: [], status: "ready", type: "codex" }],
+    status: "online",
+    upgrade_required: false,
+    workspace_grants: [],
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("PluginSetupDialog", () => {
+  it("sends data-only env keys and advanced options for the Computer owner", async () => {
+    const secret = "sk-deepseek-secret-token";
+    const onConfigurePlugin = vi.fn(async () => ({
+      computer_id: "mac-studio",
+      viewer_is_owner: true,
+      online: true,
+      plugin: {
+        ...dshHarness,
+        status: "ready" as const,
+        configured_env_keys: ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"],
+        models: [
+          {
+            id: "dsh/deepseek-flash",
+            label: "DeepSeek Harness - DeepSeek Flash",
+            is_default: true,
+          },
+        ],
+      },
+    }));
+
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer()}
+        plugin={dshHarness}
+        onSave={onConfigurePlugin}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Configure DeepSeek Harness" }),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Get a key ↗" })).toHaveAttribute(
+      "href",
+      "https://platform.deepseek.com/api_keys",
+    );
+
+    const keyInput = screen.getByLabelText("DeepSeek API key");
+    expect(keyInput).toHaveAttribute("type", "password");
+    fireEvent.change(keyInput, { target: { value: `  ${secret}  ` } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Show value" }));
+    expect(keyInput).toHaveAttribute("type", "text");
+
+    fireEvent.click(screen.getByRole("button", { name: "Advanced options" }));
+    fireEvent.change(screen.getByLabelText("Custom API base URL"), {
+      target: { value: "https://proxy.example.com/v1" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
+
+    await waitFor(() => {
+      expect(onConfigurePlugin).toHaveBeenCalledWith({
+        enabled: true,
+        env: {
+          DEEPSEEK_API_KEY: secret,
+          DEEPSEEK_BASE_URL: "https://proxy.example.com/v1",
+        },
+      });
+    });
+  });
+
+  it("masks saved keys, supports clearing them, and reports rejected credentials", async () => {
+    const configuredHarness: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      status: "ready",
+      configured_env_keys: ["DEEPSEEK_API_KEY"],
+      models: [
+        {
+          id: "dsh/deepseek-flash",
+          label: "DeepSeek Harness - DeepSeek Flash",
+          is_default: true,
+        },
+      ],
+    };
+
+    const onConfigurePlugin = vi.fn(async () => {
+      throw new TeamHubError({
+        code: "LOCAL_PLUGIN_AUTH_FAILED",
+        message: "auth failed",
+        status: 502,
+      });
+    });
+
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer()}
+        plugin={configuredHarness}
+        onSave={onConfigurePlugin}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Saved")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
+
+    await waitFor(() => {
+      expect(onConfigurePlugin).toHaveBeenCalledWith({
+        enabled: true,
+        clear_env_keys: ["DEEPSEEK_API_KEY"],
+      });
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The plugin rejected these credentials.",
+    );
+  });
+});

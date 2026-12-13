@@ -38,6 +38,7 @@ export const appNames = {
   codex: "Codex",
   pi: "Pi",
   antigravity: "Antigravity",
+  acp: "ACP",
 } satisfies Record<TeamHubLocalRuntimeType, string>;
 
 export const appDescriptions = {
@@ -45,6 +46,7 @@ export const appDescriptions = {
   codex: computersMessages.descriptionCodex,
   pi: computersMessages.descriptionPi,
   antigravity: computersMessages.descriptionAntigravity,
+  acp: computersMessages.descriptionAcp,
 } satisfies Record<TeamHubLocalRuntimeType, Message<string>>;
 
 export const runtimeStatusLabels = {
@@ -81,6 +83,7 @@ export function appStatus(
 // cannot change that; only updating Linger there can.
 const firstComputerVersion: Partial<Record<TeamHubLocalRuntimeType, string>> = {
   antigravity: "0.56.0",
+  acp: "0.80.0",
 };
 
 /** Whether the Computer's Linger can run the app once it is installed. */
@@ -89,6 +92,11 @@ export function appSupported(
   app: TeamHubLocalRuntimeType,
 ): boolean {
   const first = firstComputerVersion[app];
+  if (app === "acp" && first)
+    return (
+      !!computer.daemon_version &&
+      (compareComputerVersion(computer.daemon_version, first) ?? -1) >= 0
+    );
   if (!first || !computer.daemon_version) return true;
   // A build between releases may run it before its version says so.
   if (computer.runtimes.some((runtime) => runtime.type === app)) return true;
@@ -126,7 +134,7 @@ export function preferredComputerRuntime(
   if (anotherMeRuntime) return anotherMeRuntime;
   let best: TeamHubLocalRuntimeType | undefined;
   let bestCount = 0;
-  for (const app of appOrder) {
+  for (const app of [...appOrder, "acp" as const]) {
     const count = counts.get(app) ?? 0;
     if (count > bestCount) {
       best = app;
@@ -153,7 +161,9 @@ export function computerReadiness(
   const ready =
     (preferredRuntime && appStatus(computer, preferredRuntime) === "ready"
       ? preferredRuntime
-      : undefined) ?? firstApp(computer, "ready", appOrder);
+      : undefined) ??
+    firstApp(computer, "ready", appOrder) ??
+    (appStatus(computer, "acp") === "ready" ? "acp" : undefined);
   if (ready) return { kind: "ready", app: ready };
   const signIn = firstApp(
     computer,

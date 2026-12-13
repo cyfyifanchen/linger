@@ -1,0 +1,16 @@
+{
+  "id": "memory-kit",
+  "name": "Memory Kit",
+  "plugin_version": "1.0.0",
+  "description": "Local knowledge graph MCP connector and structured memory curation skill.",
+  "connectors": [
+    {
+      "id": "memory-graph",
+      "name": "Memory Graph",
+      "description": "Persistent local entity and relation graph over Model Context Protocol.",
+      "transport": "stdio",
+      "command": "mcp-server-memory",
+      "npm_package": "@modelcontextprotocol/server-memory@2.2.3"
+    }
+  ]
+}

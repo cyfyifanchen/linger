@@ -32,6 +32,8 @@ export const agentInfoMessages = defineMessages("agentInfo", {
   instructionsUnset: UNSET_AGENT_INSTRUCTIONS,
   showMore: "Show more",
   showLess: "Show less",
+  pluginSkills: "Plugin skills",
+  managePluginSkills: "Manage",
 
   // Where the Agent runs.
   runtimeConfiguration: "Runtime configuration",

@@ -2146,6 +2146,124 @@ describe("MessageComposer", () => {
     });
   });
 
+  it("highlights local plugin skills in @Agent / and direct-Agent rooms without sending cloud skillReferences", () => {
+    const onSend = vi.fn();
+    const linger = {
+      display_name: "Linger",
+      id: "actor-linger",
+      kind: "agent" as const,
+      tenant_id: "tenant-1",
+    };
+    const pluginSkill = {
+      agent: linger,
+      description: "Curate durable entities and observations in Memory Graph.",
+      localOnly: true,
+      manifestVersion: "1.0.0",
+      name: "memory-curator",
+      skillId: "plugin:memory-kit:memory-curator",
+    };
+
+    const { unmount } = render(
+      <MessageComposer
+        mentionOptions={[linger]}
+        onSend={onSend}
+        skillOptions={[pluginSkill]}
+      />,
+    );
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+
+    fireEvent.change(editor, {
+      target: { selectionStart: 4, value: "@Lin" },
+    });
+    fireEvent.click(screen.getByRole("option", { name: /Linger/ }));
+    fireEvent.change(editor, {
+      target: { selectionStart: 9, value: "@Linger /" },
+    });
+
+    expect(
+      screen.getByRole("listbox", { name: "Skills for Linger" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /memory-curator/i }),
+    ).toBeVisible();
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(editor).toHaveValue("@Linger /memory-curator ");
+    const pill = screen.getByLabelText("Skill /memory-curator");
+    expect(pill).toHaveAttribute("data-reference-kind", "skill");
+    fireEvent.mouseEnter(pill);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
+      "Curate durable entities and observations in Memory Graph.",
+    );
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).toHaveBeenLastCalledWith({
+      body: "@Linger /memory-curator",
+      files: [],
+      mentions: [linger],
+    });
+    unmount();
+
+    // Direct 1-on-1 Agent Room also opens `/` directly without `@Linger`,
+    // keeping localOnly plugin skills bare while anchoring cloud-bound skills
+    // with `@Linger` so TeamHub ValidateSkills accepts the wire segment.
+    const cloudSkill = {
+      agent: linger,
+      description: "Review pull request diffs.",
+      manifestVersion: "1.0.0",
+      name: "review-pr",
+      skillId: "skill-review-pr",
+    };
+    render(
+      <MessageComposer
+        mentionOptions={[linger]}
+        onSend={onSend}
+        skillOptions={[pluginSkill, cloudSkill]}
+        voiceModeTarget={{
+          accountId: "account-1",
+          recipient: linger,
+          roomId: "room-direct-1",
+          roomName: "Linger",
+          tenantId: "tenant-1",
+        }}
+      />,
+    );
+    const directEditor =
+      screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(directEditor, {
+      target: { selectionStart: 4, value: "/mem" },
+    });
+    expect(
+      screen.getByRole("listbox", { name: "Skills for Linger" }),
+    ).toBeVisible();
+    fireEvent.keyDown(directEditor, { key: "Enter" });
+    expect(directEditor).toHaveValue("/memory-curator ");
+    expect(screen.getByLabelText("Skill /memory-curator")).toHaveAttribute(
+      "data-reference-kind",
+      "skill",
+    );
+
+    fireEvent.change(directEditor, {
+      target: { selectionStart: 4, value: "/rev" },
+    });
+    fireEvent.keyDown(directEditor, { key: "Enter" });
+    expect(directEditor).toHaveValue("@Linger /review-pr ");
+    fireEvent.keyDown(directEditor, { key: "Enter" });
+    expect(onSend).toHaveBeenLastCalledWith({
+      body: "@Linger /review-pr",
+      files: [],
+      mentions: [linger],
+      skillReferences: [
+        {
+          manifestVersion: "1.0.0",
+          skillId: "skill-review-pr",
+          target: linger.id,
+          token: "/review-pr",
+        },
+      ],
+    });
+  });
+
   it("reports and rejects selections above the five-file limit", () => {
     const onSend = vi.fn();
     render(<MessageComposer attachmentEnabled onSend={onSend} />);

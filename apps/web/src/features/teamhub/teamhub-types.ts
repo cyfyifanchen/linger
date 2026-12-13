@@ -27,8 +27,20 @@ export type TeamHubAnotherMe = components["schemas"]["AnotherMe"];
 export type TeamHubPocketNote = components["schemas"]["PocketNote"];
 export type TeamHubPocketNotePage = components["schemas"]["PocketNotePage"];
 export type TeamHubLocalRuntimeType = components["schemas"]["LocalRuntimeType"];
+export type TeamHubLocalComputer = components["schemas"]["LocalComputer"];
 export type TeamHubLocalComputerPage =
   components["schemas"]["LocalComputerPage"];
+export type TeamHubLocalComputerPlugin =
+  components["schemas"]["LocalComputerPlugin"];
+export type TeamHubPluginEnvKeySpec = components["schemas"]["PluginEnvKeySpec"];
+export type TeamHubPluginConfigureRequest =
+  components["schemas"]["PluginConfigureRequest"];
+export type TeamHubPluginConfigureView =
+  components["schemas"]["PluginConfigureView"];
+export type TeamHubPluginErrorCode = components["schemas"]["PluginErrorCode"];
+export type TeamHubPluginCapability = components["schemas"]["PluginCapability"];
+export type TeamHubPluginSkill = components["schemas"]["PluginSkill"];
+export type TeamHubPluginConnector = components["schemas"]["PluginConnector"];
 export type TeamHubLocalComputerAppGrant =
   components["schemas"]["LocalComputerAppGrant"];
 export type TeamHubLocalComputerAppGrantList =
