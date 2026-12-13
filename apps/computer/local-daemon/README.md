@@ -17,7 +17,14 @@ setting from existing Computer configuration on first load. Existing
 
 - `internal/daemon`: daemon lifecycle and local reconciliation loop.
 - `internal/process`: process ownership, cancellation, and cleanup.
-- `internal/provider`: Codex/Claude/Pi/Antigravity execution adapters.
+- `internal/provider`: Codex/Claude/Pi/Antigravity/ACP execution adapters, sharing
+  the unified ACP 1.0 runner (`internal/provider/native/acp_*.go`) across
+  Antigravity and external ACP 1.0 CLIs.
+- `internal/plugins` owns the Computer's installed plugin registry, owner
+  grants, ACP model and MCP tool discovery, and effective Skill mounts.
+  `internal/provider/native` shares the ACP session runner between Antigravity
+  and external plugins. A model ID includes the plugin and the provider's
+  complete route. A legacy bare model with multiple providers needs reselection.
 - `internal/workspace`: local workspace and Runtime-home preparation.
 - `internal/protocol`: the Daemon's routed command/event model. The wire shapes
   come from the generated `contracts/generated/go/runnergateway` module
@@ -27,6 +34,43 @@ setting from existing Computer configuration on first load. Existing
 
 The Go daemon must not own TeamHub records, Agent scheduling, Context authority,
 MCP policy, or Artifact publication. Those remain in TeamHub and Agent Service.
+
+## Local plugins
+
+Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`
+(or YAML) or use a flat `*.json`, `*.yaml` or `*.yml` file. Discovery hashes the
+package tree, including bundled executables and npm links. A new package starts
+disabled. Enabling, editing credentials and uninstalling require the fingerprint
+that the owner reviewed. Changing the package invalidates its previous grant
+and credentials on rediscovery. Programs resolved through the system PATH
+remain managed by the host. Uninstall removes the registered source and local
+settings, leaving host installations alone.
+
+The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB limit.
+Read errors suspend grants. Restore a valid private file before editing.
+Only required system variables and the configured allowlisted values reach
+child processes. The Computer-wide unverified plugin switch controls community
+ACP and stdio processes and Skills containing scripts. It does not disable
+HTTP connectors or plain Markdown Skills. Enabling a plugin shares its active
+capabilities across Agents on this Computer.
+
+Each Operation gets loopback MCP endpoints. New tool requests check the
+connection, current grant and connector before dispatch. A refused request
+reports `not_dispatched`. A transport failure after dispatch may leave the
+external result `unknown`. Check that result before retrying. Revocation
+cannot undo an already dispatched operation.
+
+Discovery publishes usable Skills under `~/.linger/active-skills/<name>/`.
+ACP and Pi use a cached index when preparing turns. Updating this index adds
+no network request or package scan to their message path. Local slash entries
+insert a hint for the model. They do not pin or force a particular execution.
+
+Deploy the TeamHub migration and updated Agent Service before Computer 0.80.0.
+The Gateway advertises `local_plugins` in its welcome. Older Computers never
+receive configuration frames. Before rolling the service back, drain ACP
+Operations, reassign ACP Agents and ensure each Computer advertises a legacy
+runtime. Assigned ACP Agents and ACP-only inventory can require the new
+hello schema. The database migration is forward-only.
 
 ## Control CLI
 

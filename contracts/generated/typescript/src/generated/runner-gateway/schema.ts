@@ -76,6 +76,9 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityRuntimeSetup",
         },
         {
+          $ref: "#/$defs/CapabilityPlugin",
+        },
+        {
           $ref: "#/$defs/OperationPrepare",
         },
         {
@@ -236,6 +239,12 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityRuntimeSetupFailed",
         },
         {
+          $ref: "#/$defs/CapabilityPluginSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityPluginFailed",
+        },
+        {
           $ref: "#/$defs/OperationPrepared",
         },
         {
@@ -336,6 +345,7 @@ export const runnerGatewayEnvelopeSchema = {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     },
     ReasoningEffort: {
@@ -366,7 +376,7 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["type", "status", "protocol", "checked_at", "models"],
       properties: {
         type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         status: {
           enum: [
@@ -433,6 +443,18 @@ export const runnerGatewayEnvelopeSchema = {
         managed_services: {
           $ref: "#/$defs/ManagedServices",
         },
+        plugins: {
+          description:
+            "Computer-wide plugin inventory on one diagnostic after runner.welcome advertises local_plugins. The carrier runtime does not own the plugins. Excludes secrets and executable commands.",
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/PluginDiagnostic",
+          },
+        },
+        allow_unverified: {
+          type: "boolean",
+        },
       },
     },
     RuntimeModel: {
@@ -490,7 +512,7 @@ export const runnerGatewayEnvelopeSchema = {
     RuntimeDiagnostics: {
       type: "array",
       minItems: 1,
-      maxItems: 4,
+      maxItems: 5,
       items: {
         $ref: "#/$defs/RuntimeDiagnostic",
       },
@@ -600,7 +622,7 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         provider_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         status: {
           enum: ["online", "offline", "unavailable"],
@@ -983,7 +1005,7 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         kind: {
           const: "run.start",
@@ -6206,7 +6228,7 @@ export const runnerGatewayEnvelopeSchema = {
           minItems: 0,
           uniqueItems: true,
           items: {
-            enum: ["codex", "claude", "pi", "antigravity"],
+            enum: ["codex", "claude", "pi", "antigravity", "acp"],
           },
         },
         runtime_diagnostics: {
@@ -6517,7 +6539,7 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["type"],
       properties: {
         type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         model: {
           type: "string",
@@ -7129,7 +7151,7 @@ export const runnerGatewayEnvelopeSchema = {
       required: ["provider_type", "session_id"],
       properties: {
         provider_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         session_id: {
           type: "string",
@@ -7266,7 +7288,7 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         host_access: {
           const: "trusted",
@@ -7402,7 +7424,7 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
       },
     },
@@ -7730,7 +7752,7 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/Id",
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         execution_context_key: {
           $ref: "#/$defs/ExecutionContextKey",
@@ -9085,7 +9107,7 @@ export const runnerGatewayEnvelopeSchema = {
           ],
         },
         runtime_type: {
-          enum: ["codex", "claude", "pi", "antigravity"],
+          enum: ["codex", "claude", "pi", "antigravity", "acp"],
         },
         runtime_version: {
           type: "string",
@@ -9335,6 +9357,382 @@ export const runnerGatewayEnvelopeSchema = {
           const: "computer_tool",
         },
       },
+    },
+    PluginId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 32,
+      pattern: "^[a-z0-9][a-z0-9_-]{0,31}$",
+    },
+    PluginEnvKeySpec: {
+      type: "object",
+      additionalProperties: false,
+      required: ["key", "label", "secret"],
+      properties: {
+        key: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[A-Z][A-Z0-9_]{0,63}$",
+        },
+        label: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        secret: {
+          type: "boolean",
+        },
+        required: {
+          type: "boolean",
+        },
+        placeholder: {
+          type: "string",
+          maxLength: 160,
+        },
+      },
+    },
+    PluginEnvEntry: {
+      type: "object",
+      additionalProperties: false,
+      required: ["key", "value"],
+      properties: {
+        key: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[A-Z][A-Z0-9_]{0,63}$",
+        },
+        value: {
+          type: "string",
+          maxLength: 4096,
+        },
+      },
+    },
+    PluginSkill: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "description"],
+      properties: {
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        },
+        description: {
+          type: "string",
+          minLength: 1,
+          maxLength: 1024,
+        },
+        has_scripts: {
+          type: "boolean",
+        },
+      },
+    },
+    PluginConnector: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name", "transport", "status", "tool_names"],
+      properties: {
+        id: {
+          $ref: "#/$defs/PluginId",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        description: {
+          type: "string",
+          maxLength: 280,
+        },
+        transport: {
+          enum: ["stdio", "http"],
+        },
+        status: {
+          enum: [
+            "not_installed",
+            "authentication_required",
+            "ready",
+            "incompatible",
+            "error",
+          ],
+        },
+        tool_names: {
+          type: "array",
+          maxItems: 128,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128,
+          },
+        },
+        message: {
+          type: "string",
+          maxLength: 512,
+        },
+      },
+    },
+    PluginDiagnostic: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "id",
+        "name",
+        "source",
+        "enabled",
+        "installed",
+        "status",
+        "allowed_env",
+        "configured_env_keys",
+        "models",
+      ],
+      properties: {
+        id: {
+          $ref: "#/$defs/PluginId",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+        },
+        description: {
+          type: "string",
+          maxLength: 280,
+        },
+        source: {
+          enum: ["builtin", "local"],
+        },
+        enabled: {
+          type: "boolean",
+        },
+        installed: {
+          type: "boolean",
+        },
+        status: {
+          enum: [
+            "not_installed",
+            "authentication_required",
+            "ready",
+            "incompatible",
+            "error",
+          ],
+        },
+        version: {
+          type: "string",
+          maxLength: 120,
+        },
+        fingerprint: {
+          type: "string",
+          pattern: "^[a-f0-9]{64}$",
+        },
+        plugin_version: {
+          type: "string",
+          maxLength: 64,
+        },
+        icon_svg: {
+          type: "string",
+          maxLength: 16384,
+        },
+        uninstalled: {
+          type: "boolean",
+        },
+        allow_unverified: {
+          type: "boolean",
+        },
+        install_hint: {
+          type: "string",
+          maxLength: 240,
+        },
+        docs_url: {
+          type: "string",
+          maxLength: 512,
+        },
+        allowed_env: {
+          type: "array",
+          maxItems: 16,
+          items: {
+            $ref: "#/$defs/PluginEnvKeySpec",
+          },
+        },
+        configured_env_keys: {
+          type: "array",
+          maxItems: 16,
+          uniqueItems: true,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 64,
+          },
+        },
+        models: {
+          type: "array",
+          maxItems: 100,
+          items: {
+            $ref: "#/$defs/RuntimeModel",
+          },
+        },
+        capabilities: {
+          type: "array",
+          maxItems: 3,
+          uniqueItems: true,
+          items: {
+            enum: ["runtime", "connector", "skill"],
+          },
+        },
+        skills: {
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/PluginSkill",
+          },
+        },
+        connectors: {
+          type: "array",
+          maxItems: 16,
+          items: {
+            $ref: "#/$defs/PluginConnector",
+          },
+        },
+        error: {
+          type: "object",
+          additionalProperties: false,
+          required: ["code", "message"],
+          properties: {
+            code: {
+              enum: [
+                "RUNTIME_NOT_INSTALLED",
+                "RUNTIME_AUTHENTICATION_REQUIRED",
+                "RUNTIME_INCOMPATIBLE",
+                "RUNTIME_DIAGNOSTIC_FAILED",
+              ],
+            },
+            message: {
+              type: "string",
+              minLength: 1,
+              maxLength: 240,
+            },
+          },
+        },
+      },
+    },
+    CapabilityPlugin: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "plugin_id"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_plugin",
+            },
+            action: {
+              enum: ["configure"],
+            },
+            fingerprint: {
+              type: "string",
+              pattern: "^[a-f0-9]{64}$",
+            },
+            plugin_id: {
+              $ref: "#/$defs/PluginId",
+            },
+            enabled: {
+              type: "boolean",
+            },
+            allow_unverified: {
+              type: "boolean",
+            },
+            uninstall: {
+              type: "boolean",
+            },
+            env_entries: {
+              type: "array",
+              maxItems: 16,
+              items: {
+                $ref: "#/$defs/PluginEnvEntry",
+              },
+            },
+            clear_env_keys: {
+              type: "array",
+              maxItems: 16,
+              uniqueItems: true,
+              items: {
+                type: "string",
+                minLength: 1,
+                maxLength: 64,
+              },
+            },
+          },
+        },
+      ],
+    },
+    CapabilityPluginSucceeded: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "outcome", "plugin"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_plugin",
+            },
+            action: {
+              enum: ["configure"],
+            },
+            outcome: {
+              const: "succeeded",
+            },
+            plugin: {
+              $ref: "#/$defs/PluginDiagnostic",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityPluginFailed: {
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "error", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_plugin",
+            },
+            action: {
+              enum: ["configure"],
+            },
+            error: {
+              $ref: "#/$defs/AgentRunnerError",
+            },
+            outcome: {
+              const: "failed",
+            },
+          },
+        },
+      ],
     },
   },
 } as const;

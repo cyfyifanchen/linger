@@ -380,6 +380,61 @@ describe("Runtime model call", () => {
     expect(none.invokeModel.mock.calls[0]![1].runtimeType).toBe("antigravity");
   });
 
+  it("falls back from an external local plugin Agent to Pi, then Claude, then Codex", async () => {
+    const acpPlacement: ModelPlacement = {
+      ...alice,
+      runtimeType: "acp",
+      model: "dsh/deepseek-flash",
+    };
+
+    const viaPi = setup({
+      placements: [acpPlacement],
+      ready: (_computer, runtime) => runtime !== "acp",
+      runtimeModels: (_computer, runtime) =>
+        runtime === "pi"
+          ? [
+              {
+                id: "localmodels-byok/deepseek-chat",
+                runtimeModel: "localmodels-byok/deepseek-chat",
+                isDefault: true,
+              },
+            ]
+          : [],
+    });
+    await viaPi.modelCall.call({ ...ask, input: "x" });
+    expect(viaPi.invokeModel.mock.calls[0]![1].runtimeType).toBe("pi");
+    expect(viaPi.invokeModel.mock.calls[0]![1].model).toBe(
+      "localmodels-byok/deepseek-chat",
+    );
+
+    const viaClaude = setup({
+      placements: [acpPlacement],
+      ready: (_computer, runtime) =>
+        runtime === "claude" || runtime === "codex",
+    });
+    await viaClaude.modelCall.call({ ...ask, input: "x" });
+    expect(viaClaude.invokeModel.mock.calls[0]![1].runtimeType).toBe("claude");
+
+    const viaCodex = setup({
+      placements: [acpPlacement],
+      ready: (_computer, runtime) => runtime === "codex",
+    });
+    await viaCodex.modelCall.call({ ...ask, input: "x" });
+    expect(viaCodex.invokeModel.mock.calls[0]![1].runtimeType).toBe("codex");
+
+    const none = setup({
+      placements: [acpPlacement],
+      ready: () => false,
+      outcomes: [
+        new ModelCallError("runtime_unavailable", "Runtime pi is not ready"),
+      ],
+    });
+    await expect(
+      none.modelCall.call({ ...ask, input: "x" }),
+    ).rejects.toMatchObject({ kind: "runtime_unavailable" });
+    expect(none.invokeModel.mock.calls[0]![1].runtimeType).toBe("pi");
+  });
+
   it("caches an owner's placement for 30 seconds and drops it when the Computer is offline", async () => {
     const { modelCall, placements, advance } = setup({
       placements: [alice],

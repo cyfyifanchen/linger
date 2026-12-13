@@ -39,6 +39,7 @@ import {
   type LocalPlacementRequirement,
   type LocalReasoningEffort,
   type LocalRuntimeModelCatalog,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import type { LocalComputerRegistry } from "./local-computer-registry.js";
 import type { RunnerCliCredentials } from "./runner-cli-credentials.js";
@@ -167,7 +168,7 @@ export interface RunnerRunOperationRecord {
   readonly epoch: string;
   readonly runId: string;
   readonly operationId: string;
-  readonly runtimeType: "codex" | "claude" | "pi" | "antigravity";
+  readonly runtimeType: LocalRuntimeType;
   /** The Runtime turn the Operation started, once the Daemon reported it. */
   readonly turnId?: string;
   readonly usage?: readonly Record<string, unknown>[];

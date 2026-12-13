@@ -136,6 +136,23 @@ Gateway and runs Agents. The daemon exits with the app.
   `desktop.config_unreadable` with the file and reason and shows a dialog
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
+- `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
+  a native `.zip` file picker in the main process, accepts composite
+  `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
+  standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter),
+  validates archive limits, forbidden environment keys, `npm_package`
+  specifiers, HTTP connector URLs (HTTPS, or plain HTTP for localhost and
+  private network endpoints, blocking cloud metadata hosts), and static SVG
+  icons, extracts bundled `bin/` executables and
+  `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
+  `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
+  (`--ignore-scripts`), and writes owner-only
+  `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
+  Windows private ACLs) without sending archive bytes or executable commands
+  over TeamHub. Check the selected Computer before and after file selection and
+  again before publishing the manifest. Reserve the ID exclusively and publish
+  the manifest last. Imported packages start disabled. Replacing one requires
+  explicit uninstall followed by a fresh import and owner approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the

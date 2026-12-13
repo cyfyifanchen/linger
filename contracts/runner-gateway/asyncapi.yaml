@@ -23,7 +23,7 @@ info:
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
     computer_permission, local_models, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
-    local_tts_stream, model_source, download_source, runtime_setup,
+    local_tts_stream, model_source, download_source, runtime_setup, local_plugin,
     debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
     (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the

@@ -116,11 +116,6 @@ func antigravityResolveProgram(program string) (string, error) {
 	return exec.LookPath(program)
 }
 
-func startACP(inv Invocation, dir string, logger *slog.Logger, handle func(acpFrame), extraArgs ...string) (*acpProcess, error) {
-	args := append([]string{"acp"}, extraArgs...)
-	return startACPProcess(inv, args, dir, "antigravity", "Antigravity", logger, handle)
-}
-
 var antigravityACPDialect = &acpDialect{
 	CheckTool: func(t *acpTurn, call acpUpdate) bool {
 		// ACP may be the only check when native hooks are unavailable.

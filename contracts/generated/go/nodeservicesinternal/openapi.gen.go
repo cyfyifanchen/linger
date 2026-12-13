@@ -1211,6 +1211,66 @@ func (e LocalModelsKitUpdateState) Valid() bool {
 	}
 }
 
+// Defines values for LocalRuntimeDiagnosticErrorCode.
+const (
+	LOCALCOMPUTEROFFLINE          LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LOCALCOMPUTERUPGRADEREQUIRED  LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_UPGRADE_REQUIRED"
+	RUNTIMEAUTHENTICATIONREQUIRED LocalRuntimeDiagnosticErrorCode = "RUNTIME_AUTHENTICATION_REQUIRED"
+	RUNTIMEDIAGNOSTICFAILED       LocalRuntimeDiagnosticErrorCode = "RUNTIME_DIAGNOSTIC_FAILED"
+	RUNTIMEINCOMPATIBLE           LocalRuntimeDiagnosticErrorCode = "RUNTIME_INCOMPATIBLE"
+	RUNTIMENOTINSTALLED           LocalRuntimeDiagnosticErrorCode = "RUNTIME_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticErrorCode enum.
+func (e LocalRuntimeDiagnosticErrorCode) Valid() bool {
+	switch e {
+	case LOCALCOMPUTEROFFLINE:
+		return true
+	case LOCALCOMPUTERUPGRADEREQUIRED:
+		return true
+	case RUNTIMEAUTHENTICATIONREQUIRED:
+		return true
+	case RUNTIMEDIAGNOSTICFAILED:
+		return true
+	case RUNTIMEINCOMPATIBLE:
+		return true
+	case RUNTIMENOTINSTALLED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalRuntimeDiagnosticStatus.
+const (
+	LocalRuntimeDiagnosticStatusAuthenticationRequired LocalRuntimeDiagnosticStatus = "authentication_required"
+	LocalRuntimeDiagnosticStatusError                  LocalRuntimeDiagnosticStatus = "error"
+	LocalRuntimeDiagnosticStatusIncompatible           LocalRuntimeDiagnosticStatus = "incompatible"
+	LocalRuntimeDiagnosticStatusNotInstalled           LocalRuntimeDiagnosticStatus = "not_installed"
+	LocalRuntimeDiagnosticStatusReady                  LocalRuntimeDiagnosticStatus = "ready"
+	LocalRuntimeDiagnosticStatusUnknown                LocalRuntimeDiagnosticStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticStatus enum.
+func (e LocalRuntimeDiagnosticStatus) Valid() bool {
+	switch e {
+	case LocalRuntimeDiagnosticStatusAuthenticationRequired:
+		return true
+	case LocalRuntimeDiagnosticStatusError:
+		return true
+	case LocalRuntimeDiagnosticStatusIncompatible:
+		return true
+	case LocalRuntimeDiagnosticStatusNotInstalled:
+		return true
+	case LocalRuntimeDiagnosticStatusReady:
+		return true
+	case LocalRuntimeDiagnosticStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalSkillCandidateImportability.
 const (
 	LocalSkillCandidateReady       LocalSkillCandidateImportability = "ready"
@@ -1979,6 +2039,63 @@ func (e PersonalKnowledgeSessionFactFactType) Valid() bool {
 	}
 }
 
+// Defines values for PluginCapability.
+const (
+	PluginCapabilityConnector PluginCapability = "connector"
+	PluginCapabilityRuntime   PluginCapability = "runtime"
+	PluginCapabilitySkill     PluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the PluginCapability enum.
+func (e PluginCapability) Valid() bool {
+	switch e {
+	case PluginCapabilityConnector:
+		return true
+	case PluginCapabilityRuntime:
+		return true
+	case PluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorTransport.
+const (
+	PluginConnectorTransportHTTP  PluginConnectorTransport = "http"
+	PluginConnectorTransportStdio PluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorTransport enum.
+func (e PluginConnectorTransport) Valid() bool {
+	switch e {
+	case PluginConnectorTransportHTTP:
+		return true
+	case PluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginSource.
+const (
+	PluginSourceBuiltin PluginSource = "builtin"
+	PluginSourceLocal   PluginSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the PluginSource enum.
+func (e PluginSource) Valid() bool {
+	switch e {
+	case PluginSourceBuiltin:
+		return true
+	case PluginSourceLocal:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RuntimeSetupAction.
 const (
 	RuntimeSetupActionCancel     RuntimeSetupAction = "cancel"
@@ -2211,6 +2328,17 @@ type AgentDebugRuntimeHistorySource string
 
 // AgentId defines model for AgentId.
 type AgentId = string
+
+// AgentModel defines model for AgentModel.
+type AgentModel struct {
+	AllowedReasoningEffort *[]AgentReasoningEffort `json:"allowed_reasoning_effort,omitempty"`
+	DefaultReasoningEffort *AgentReasoningEffort   `json:"default_reasoning_effort,omitempty"`
+	Id                     string                  `json:"id"`
+
+	// IsDefault The model the Runtime runs when none is selected.
+	IsDefault *bool  `json:"is_default,omitempty"`
+	Label     string `json:"label"`
+}
 
 // AgentReasoningEffort defines model for AgentReasoningEffort.
 type AgentReasoningEffort = string
@@ -2876,6 +3004,37 @@ type LocalAsrTranscribeSegment struct {
 	Text  string  `json:"text"`
 }
 
+// LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+type LocalComputerPlugin struct {
+	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
+	AllowedEnv        []PluginEnvKeySpec               `json:"allowed_env"`
+	Capabilities      *[]PluginCapability              `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id            PluginId       `json:"id"`
+	InstallHint   *string        `json:"install_hint,omitempty"`
+	Installed     bool           `json:"installed"`
+	Message       *string        `json:"message,omitempty"`
+	Models        []AgentModel   `json:"models"`
+	Name          string         `json:"name"`
+	PluginVersion *string        `json:"plugin_version,omitempty"`
+	Skills        *[]PluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+	Source      PluginSource                 `json:"source"`
+	Status      LocalRuntimeDiagnosticStatus `json:"status"`
+	Uninstalled *bool                        `json:"uninstalled,omitempty"`
+	Version     *string                      `json:"version,omitempty"`
+}
+
 // LocalComputerToolCall defines model for LocalComputerToolCall.
 type LocalComputerToolCall struct {
 	AgentId    string                 `json:"agent_id"`
@@ -3086,6 +3245,12 @@ type LocalModelsKitUpdateStatus struct {
 	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
 	State LocalModelsKitUpdateState `json:"state"`
 }
+
+// LocalRuntimeDiagnosticErrorCode defines model for LocalRuntimeDiagnosticErrorCode.
+type LocalRuntimeDiagnosticErrorCode string
+
+// LocalRuntimeDiagnosticStatus defines model for LocalRuntimeDiagnosticStatus.
+type LocalRuntimeDiagnosticStatus string
 
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
@@ -3794,6 +3959,59 @@ type PersonalKnowledgeSessionFact struct {
 // PersonalKnowledgeSessionFactFactType defines model for PersonalKnowledgeSessionFact.FactType.
 type PersonalKnowledgeSessionFactFactType string
 
+// PluginCapability Product capability aspect provided by a local plugin bundle.
+type PluginCapability string
+
+// PluginConfigureRequest Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
+type PluginConfigureRequest struct {
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	ClearEnvKeys    *[]string          `json:"clear_env_keys,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Env             *map[string]string `json:"env,omitempty"`
+	Fingerprint     *string            `json:"fingerprint,omitempty"`
+	Uninstall       *bool              `json:"uninstall,omitempty"`
+}
+
+// PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type PluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id        PluginId                     `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport PluginConnectorTransport `json:"transport"`
+}
+
+// PluginConnectorTransport Transport used by a plugin MCP connector.
+type PluginConnectorTransport string
+
+// PluginEnvKeySpec One allowlisted business environment variable declared by a trusted local local plugin.
+type PluginEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// PluginId Stable identifier of a curated or locally registered plugin.
+type PluginId = string
+
+// PluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type PluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
+// PluginSource Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+type PluginSource string
+
 // PocketNoteTrackingRefreshRequest defines model for PocketNoteTrackingRefreshRequest.
 type PocketNoteTrackingRefreshRequest struct {
 	// Date The Pocket Note day in TeamHub's local time zone.
@@ -4365,6 +4583,9 @@ type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
 // ActOnLocalComputerModelsKitJSONRequestBody defines body for ActOnLocalComputerModelsKit for application/json ContentType.
 type ActOnLocalComputerModelsKitJSONRequestBody = LocalModelsKitActionCommand
+
+// ConfigureLocalComputerPluginJSONRequestBody defines body for ConfigureLocalComputerPlugin for application/json ContentType.
+type ConfigureLocalComputerPluginJSONRequestBody = PluginConfigureRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionCommand
@@ -5458,6 +5679,11 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ConfigureLocalComputerPluginWithBody request with any body
+	ConfigureLocalComputerPluginWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ConfigureLocalComputerPlugin(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, body ConfigureLocalComputerPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerSpeechWithBody request with any body
 	ActOnLocalComputerSpeechWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6382,6 +6608,30 @@ func (c *Client) ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenant
 
 func (c *Client) ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsKitRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfigureLocalComputerPluginWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigureLocalComputerPluginRequestWithBody(c.Server, tenantId, ownerActorId, computerId, pluginId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfigureLocalComputerPlugin(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, body ConfigureLocalComputerPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfigureLocalComputerPluginRequest(c.Server, tenantId, ownerActorId, computerId, pluginId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -8715,6 +8965,74 @@ func NewActOnLocalComputerModelsKitRequestWithBody(server string, tenantId Tenan
 	return req, nil
 }
 
+// NewConfigureLocalComputerPluginRequest calls the generic ConfigureLocalComputerPlugin builder with application/json body
+func NewConfigureLocalComputerPluginRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, body ConfigureLocalComputerPluginJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfigureLocalComputerPluginRequestWithBody(server, tenantId, ownerActorId, computerId, pluginId, "application/json", bodyReader)
+}
+
+// NewConfigureLocalComputerPluginRequestWithBody generates requests for ConfigureLocalComputerPlugin with any type of body
+func NewConfigureLocalComputerPluginRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "pluginId", pluginId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-plugins/%s", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewActOnLocalComputerSpeechRequest calls the generic ActOnLocalComputerSpeech builder with application/json body
 func NewActOnLocalComputerSpeechRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -9675,6 +9993,11 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
 
 	ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
+
+	// ConfigureLocalComputerPluginWithBodyWithResponse request with any body
+	ConfigureLocalComputerPluginWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerPluginResponse, error)
+
+	ConfigureLocalComputerPluginWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, body ConfigureLocalComputerPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerPluginResponse, error)
 
 	// ActOnLocalComputerSpeechWithBodyWithResponse request with any body
 	ActOnLocalComputerSpeechWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
@@ -11250,6 +11573,42 @@ func (r ActOnLocalComputerModelsKitResponse) ContentType() string {
 	return ""
 }
 
+type ConfigureLocalComputerPluginResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalComputerPlugin
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ConfigureLocalComputerPluginResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ConfigureLocalComputerPluginResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ConfigureLocalComputerPluginResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerSpeechResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -12338,6 +12697,23 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsKitResponse(rsp)
+}
+
+// ConfigureLocalComputerPluginWithBodyWithResponse request with arbitrary body returning *ConfigureLocalComputerPluginResponse
+func (c *ClientWithResponses) ConfigureLocalComputerPluginWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerPluginResponse, error) {
+	rsp, err := c.ConfigureLocalComputerPluginWithBody(ctx, tenantId, ownerActorId, computerId, pluginId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfigureLocalComputerPluginResponse(rsp)
+}
+
+func (c *ClientWithResponses) ConfigureLocalComputerPluginWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, pluginId PluginId, body ConfigureLocalComputerPluginJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerPluginResponse, error) {
+	rsp, err := c.ConfigureLocalComputerPlugin(ctx, tenantId, ownerActorId, computerId, pluginId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfigureLocalComputerPluginResponse(rsp)
 }
 
 // ActOnLocalComputerSpeechWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerSpeechResponse
@@ -14770,6 +15146,74 @@ func ParseActOnLocalComputerModelsKitResponse(rsp *http.Response) (*ActOnLocalCo
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest LocalModelsKitActionAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseConfigureLocalComputerPluginResponse parses an HTTP response from a ConfigureLocalComputerPluginWithResponse call
+func ParseConfigureLocalComputerPluginResponse(rsp *http.Response) (*ConfigureLocalComputerPluginResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ConfigureLocalComputerPluginResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalComputerPlugin
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -1,8 +1,12 @@
 import { type Context, Hono } from "hono";
 import * as AgentManagementRoutes from "@linger/wire-contracts/node-services-internal/server";
-import type { ByokConfigInput } from "@linger/wire-contracts/runner-gateway/types";
+import type {
+  PluginEnvEntry,
+  ByokConfigInput,
+} from "@linger/wire-contracts/runner-gateway/types";
 import {
   isManagedSetupRuntime,
+  LocalPluginError,
   LocalComputerBusyError,
   LocalComputerHasAgentsError,
   LocalComputerCapabilityError,
@@ -120,6 +124,7 @@ export interface LocalComputerRouteHandlers {
   redetectLocalComputerDownloadSource(
     context: Context,
   ): Promise<Response> | Response;
+  configureLocalComputerPlugin(context: Context): Promise<Response> | Response;
 }
 
 export const createLocalComputerRouteHandlers = (options: {
@@ -805,7 +810,245 @@ export const createLocalComputerRouteHandlers = (options: {
   },
   redetectLocalComputerDownloadSource: (context) =>
     readDownloadSource(options, context, "redetect"),
+  configureLocalComputerPlugin: async (context) => {
+    const management = requirePluginManagement(options.localComputerManagement);
+    const pluginId = options.pathId(context, "pluginId");
+    if (!LOCAL_PLUGIN_ID_PATTERN.test(pluginId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "LOCAL_PLUGIN_INVALID_CONFIG",
+        "local plugin id is invalid",
+      );
+    }
+    const body = parsePluginConfigureBody(await options.readJsonBody(context));
+    try {
+      const plugin = await management.configurePlugin({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        pluginId,
+        ...(body.fingerprint ? { fingerprint: body.fingerprint } : {}),
+        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.allowUnverified !== undefined
+          ? { allowUnverified: body.allowUnverified }
+          : {}),
+        ...(body.uninstall ? { uninstall: true } : {}),
+        ...(body.envEntries ? { envEntries: body.envEntries } : {}),
+        ...(body.clearEnvKeys ? { clearEnvKeys: body.clearEnvKeys } : {}),
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, projectPluginDiagnostic(plugin));
+    } catch (error) {
+      throw localPluginRequestError(error);
+    }
+  },
 });
+
+const projectPluginDiagnostic = (
+  plugin: import("@linger/wire-contracts/runner-gateway/types").PluginDiagnostic,
+) => ({
+  id: plugin.id,
+  name: plugin.name,
+  ...(plugin.plugin_version ? { plugin_version: plugin.plugin_version } : {}),
+  ...(plugin.icon_svg ? { icon_svg: plugin.icon_svg } : {}),
+  ...(plugin.description ? { description: plugin.description } : {}),
+  source: plugin.source,
+  enabled: plugin.enabled,
+  ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
+  installed: plugin.installed,
+  ...(plugin.uninstalled ? { uninstalled: true } : {}),
+  ...(plugin.allow_unverified !== undefined
+    ? { allow_unverified: plugin.allow_unverified }
+    : {}),
+  status: plugin.status,
+  ...(plugin.version ? { version: plugin.version } : {}),
+  ...(plugin.error?.code ? { error_code: plugin.error.code } : {}),
+  ...(plugin.error?.message ? { message: plugin.error.message } : {}),
+  allowed_env: plugin.allowed_env,
+  configured_env_keys: plugin.configured_env_keys,
+  models: plugin.models.map((model) => ({
+    id: model.id,
+    label: model.label,
+    ...(model.allowed_reasoning_effort.length > 0
+      ? { allowed_reasoning_effort: model.allowed_reasoning_effort }
+      : {}),
+    ...(model.default_reasoning_effort
+      ? { default_reasoning_effort: model.default_reasoning_effort }
+      : {}),
+    ...(model.is_default ? { is_default: true } : {}),
+  })),
+  ...(plugin.capabilities && plugin.capabilities.length > 0
+    ? { capabilities: plugin.capabilities }
+    : {}),
+  ...(plugin.skills && plugin.skills.length > 0
+    ? { skills: plugin.skills }
+    : {}),
+  ...(plugin.connectors && plugin.connectors.length > 0
+    ? { connectors: plugin.connectors }
+    : {}),
+  ...(plugin.install_hint ? { install_hint: plugin.install_hint } : {}),
+  ...(plugin.docs_url ? { docs_url: plugin.docs_url } : {}),
+});
+
+const LOCAL_PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const LOCAL_PLUGIN_ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
+const requirePluginManagement = (
+  management: LocalComputerManagement | undefined,
+): LocalComputerManagement &
+  Required<Pick<LocalComputerManagement, "configurePlugin">> => {
+  const available = requireLocalComputerManagement(management);
+  if (!available.configurePlugin) {
+    throw new LocalComputerHttpError(
+      503,
+      "LOCAL_PLUGIN_UNAVAILABLE",
+      "External local plugin management is unavailable",
+    );
+  }
+  return available as LocalComputerManagement &
+    Required<Pick<LocalComputerManagement, "configurePlugin">>;
+};
+
+// Never echo or serialize the request body in an error; it carries secret keys.
+const parsePluginConfigureBody = (
+  value: unknown,
+): {
+  readonly fingerprint?: string;
+  readonly enabled?: boolean;
+  readonly allowUnverified?: boolean;
+  readonly uninstall?: boolean;
+  readonly envEntries?: readonly PluginEnvEntry[];
+  readonly clearEnvKeys?: readonly string[];
+} => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "enabled",
+          "fingerprint",
+          "allow_unverified",
+          "uninstall",
+          "env",
+          "clear_env_keys",
+        ].includes(key),
+    ) ||
+    (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
+    (value.fingerprint !== undefined &&
+      (typeof value.fingerprint !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(value.fingerprint))) ||
+    (value.allow_unverified !== undefined &&
+      typeof value.allow_unverified !== "boolean") ||
+    (value.uninstall !== undefined && typeof value.uninstall !== "boolean")
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "LOCAL_PLUGIN_INVALID_CONFIG",
+      "local plugin configuration request is invalid",
+    );
+  }
+  let envEntries: PluginEnvEntry[] | undefined;
+  if (value.env !== undefined) {
+    if (!isRecord(value.env) || Object.keys(value.env).length > 16) {
+      throw new LocalComputerHttpError(
+        400,
+        "LOCAL_PLUGIN_INVALID_CONFIG",
+        "local plugin env map is invalid",
+      );
+    }
+    envEntries = [];
+    for (const [key, rawVal] of Object.entries(value.env)) {
+      if (
+        !LOCAL_PLUGIN_ENV_KEY_PATTERN.test(key) ||
+        typeof rawVal !== "string" ||
+        rawVal.length > 4096
+      ) {
+        throw new LocalComputerHttpError(
+          400,
+          "LOCAL_PLUGIN_INVALID_CONFIG",
+          "local plugin env entry is invalid",
+        );
+      }
+      envEntries.push({ key, value: rawVal });
+    }
+  }
+  let clearEnvKeys: string[] | undefined;
+  if (value.clear_env_keys !== undefined) {
+    if (
+      !Array.isArray(value.clear_env_keys) ||
+      value.clear_env_keys.length > 16 ||
+      value.clear_env_keys.some(
+        (key) =>
+          typeof key !== "string" || !LOCAL_PLUGIN_ENV_KEY_PATTERN.test(key),
+      )
+    ) {
+      throw new LocalComputerHttpError(
+        400,
+        "LOCAL_PLUGIN_INVALID_CONFIG",
+        "local plugin clear_env_keys list is invalid",
+      );
+    }
+    clearEnvKeys = [...value.clear_env_keys];
+  }
+  return {
+    ...(value.fingerprint ? { fingerprint: value.fingerprint } : {}),
+    ...(value.enabled !== undefined ? { enabled: value.enabled } : {}),
+    ...(value.allow_unverified !== undefined
+      ? { allowUnverified: value.allow_unverified }
+      : {}),
+    ...(value.uninstall ? { uninstall: true } : {}),
+    ...(envEntries ? { envEntries } : {}),
+    ...(clearEnvKeys ? { clearEnvKeys } : {}),
+  };
+};
+
+const localPluginRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_PLUGIN_UNAVAILABLE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalPluginError) {
+    if (
+      error.code === "LOCAL_PLUGIN_TIMEOUT" ||
+      error.code === "LOCAL_PLUGIN_EXPIRED"
+    ) {
+      return new LocalComputerHttpError(503, error.code, error.message);
+    }
+    if (error.code === "LOCAL_PLUGIN_NOT_FOUND") {
+      return new LocalComputerHttpError(404, error.code, error.message);
+    }
+    if (error.code === "LOCAL_PLUGIN_INVALID_CONFIG") {
+      return new LocalComputerHttpError(400, error.code, error.message);
+    }
+    if (
+      error.code === "LOCAL_PLUGIN_UNAVAILABLE" ||
+      error.code === "RUNTIME_NOT_ENABLED"
+    ) {
+      return new LocalComputerHttpError(409, error.code, error.message);
+    }
+    return new LocalComputerHttpError(502, error.code, error.message);
+  }
+  return error instanceof Error
+    ? error
+    : new Error("local plugin configuration failed");
+};
 
 const requireModelSourceManagement = (
   management: LocalComputerManagement | undefined,
@@ -1143,6 +1386,16 @@ export function registerLocalComputerModelSourceRoutes(
   app.all(testPath, (context) => methodNotAllowed(context, "POST"));
   app.post(modelsPath, handlers.listLocalComputerByokModels);
   app.all(modelsPath, (context) => methodNotAllowed(context, "POST"));
+}
+
+export function registerLocalComputerPluginRoutes(
+  app: Hono,
+  handlers: Pick<LocalComputerRouteHandlers, "configureLocalComputerPlugin">,
+): void {
+  const harnessPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-plugins/:pluginId";
+  app.post(harnessPath, handlers.configureLocalComputerPlugin);
+  app.all(harnessPath, (context) => methodNotAllowed(context, "POST"));
 }
 
 const computerPermissions = async (

@@ -29,6 +29,8 @@ import type {
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
 import type {
+  PluginDiagnostic,
+  PluginEnvEntry,
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -40,7 +42,68 @@ import type {
   RuntimeSetupStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
-export type LocalRuntimeType = "claude" | "codex" | "pi" | "antigravity";
+export type LocalRuntimeType =
+  | "claude"
+  | "codex"
+  | "pi"
+  | "antigravity"
+  | "acp";
+
+export const ALL_LOCAL_RUNTIME_TYPES: readonly LocalRuntimeType[] = [
+  "claude",
+  "codex",
+  "pi",
+  "antigravity",
+  "acp",
+];
+
+export interface LocalRuntimeTraits {
+  readonly sessionIdentityMode: "server_assigned" | "client_assigned";
+  readonly supportsIdleCompaction: boolean;
+  readonly supportsModelInvoke: boolean;
+  readonly supportsDetachedHistory: boolean;
+  readonly supportsTurnSteering: boolean;
+}
+
+export const LOCAL_RUNTIME_TRAITS: Readonly<
+  Record<LocalRuntimeType, LocalRuntimeTraits>
+> = {
+  codex: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: true,
+  },
+  claude: {
+    sessionIdentityMode: "client_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: false,
+  },
+  pi: {
+    sessionIdentityMode: "client_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: false,
+  },
+  antigravity: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: true,
+    supportsModelInvoke: true,
+    supportsDetachedHistory: true,
+    supportsTurnSteering: true,
+  },
+  acp: {
+    sessionIdentityMode: "server_assigned",
+    supportsIdleCompaction: false,
+    supportsModelInvoke: false,
+    supportsDetachedHistory: false,
+    supportsTurnSteering: false,
+  },
+};
 
 export const isSupportedLocalRuntimeType = (
   value: unknown,
@@ -48,7 +111,8 @@ export const isSupportedLocalRuntimeType = (
   value === "codex" ||
   value === "claude" ||
   value === "pi" ||
-  value === "antigravity";
+  value === "antigravity" ||
+  value === "acp";
 // A Computer below this release is refused with `upgrade_required` and the
 // user reruns the installer.
 export const MINIMUM_COMPUTER_VERSION = "0.22.0";
@@ -187,6 +251,9 @@ export const FIRST_MODEL_INVOKE_DELTA_COMPUTER_VERSION = "0.78.0";
 // `model_source` commands (reporting `status.runtime: "antigravity"` once
 // welcomed with `antigravity_model_source`).
 export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
+// The first release that understands `local_plugins` and decodes
+// `execute:local_plugin` on the Runner Gateway.
+export const FIRST_LOCAL_PLUGIN_COMPUTER_VERSION = "0.80.0";
 
 // The first release that decodes `warm_prefix` on `prepare` (`target: provider`)
 // for typing-intent Layer-2 cold-Room prefix warm-up. Older Computers enforce
@@ -280,6 +347,13 @@ export const DEFAULT_LOCAL_RUNTIME_MODELS: LocalRuntimeModelCatalog = {
       allowedReasoningEffort: [],
     },
   ],
+  acp: [
+    {
+      id: "acp-default",
+      label: "ACP default",
+      allowedReasoningEffort: [],
+    },
+  ],
 };
 
 export interface LocalPlacementRequirement {
@@ -354,6 +428,9 @@ export interface LocalComputerManagement {
   runtimeSetup?(
     command: LocalRuntimeSetupCommand,
   ): Promise<LocalRuntimeSetupStatus>;
+  configurePlugin?(
+    command: LocalPluginConfigureCommand,
+  ): Promise<PluginDiagnostic>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
@@ -715,6 +792,32 @@ export class LocalRuntimeSetupError extends Error {
   }
 }
 
+export interface LocalPluginConfigureCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly pluginId: string;
+  readonly fingerprint?: string;
+  readonly enabled?: boolean;
+  readonly allowUnverified?: boolean;
+  readonly uninstall?: boolean;
+  readonly envEntries?: readonly PluginEnvEntry[];
+  readonly clearEnvKeys?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+
+/** The Computer rejected a local plugin configuration command or did not answer. */
+export class LocalPluginError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalPluginError";
+  }
+}
+
 export class LocalComputerHasAgentsError extends Error {
   readonly code = "local_computer_has_agents";
 
@@ -930,7 +1033,7 @@ export const runtimeModelCatalogForComputer = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of ALL_LOCAL_RUNTIME_TYPES) {
     const diagnostic = hello.runtime_diagnostics.find(
       ({ type }) => type === runtimeType,
     );
@@ -1008,7 +1111,7 @@ export const validateRuntimeModelCatalog = (
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
   >;
-  for (const runtimeType of ["claude", "codex", "pi", "antigravity"] as const) {
+  for (const runtimeType of ALL_LOCAL_RUNTIME_TYPES) {
     const models = catalog[runtimeType];
     const ids = new Set<string>();
     if (!Array.isArray(models) || models.length > 100) {

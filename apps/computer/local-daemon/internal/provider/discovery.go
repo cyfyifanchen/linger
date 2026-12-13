@@ -17,17 +17,20 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 type RuntimeDiagnostic struct {
-	Type              string         `json:"type"`
-	Status            string         `json:"status"`
-	Protocol          string         `json:"protocol"`
-	CheckedAt         time.Time      `json:"checked_at"`
-	Version           string         `json:"version,omitempty"`
-	AvailableVersion  string         `json:"available_version,omitempty"`
-	Models            []RuntimeModel `json:"models"`
-	ModelCatalogError string         `json:"model_catalog_error,omitempty"`
+	Type              string                  `json:"type"`
+	Status            string                  `json:"status"`
+	Protocol          string                  `json:"protocol"`
+	CheckedAt         time.Time               `json:"checked_at"`
+	Version           string                  `json:"version,omitempty"`
+	AvailableVersion  string                  `json:"available_version,omitempty"`
+	Models            []RuntimeModel          `json:"models"`
+	Plugins           []wire.PluginDiagnostic `json:"plugins,omitempty"`
+	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
+	ModelCatalogError string                  `json:"model_catalog_error,omitempty"`
 	// Preferred marks the Runtime the person chose at installation.
 	Preferred      bool             `json:"preferred,omitempty"`
 	Error          *DiagnosticError `json:"error,omitempty"`
@@ -204,7 +207,7 @@ func ValidateRuntimeSelection(types []string) error {
 	}
 	seen := make(map[string]bool, len(types))
 	for _, kind := range types {
-		supported := false
+		supported := kind == "acp"
 		for _, definition := range runtimeDefinitions {
 			supported = supported || definition.Type == kind
 		}
@@ -1100,6 +1103,40 @@ func canonicalExecutable(path string) (string, error) {
 	}
 	return resolved, nil
 }
+
+// ResolvePluginExecutable resolves a trusted local plugin command (either an
+// absolute path or a bare command name on PATH) to its entry path, canonical
+// executable path, and file modification timestamp.
+func ResolvePluginExecutable(command string, environment map[string]string) (entryPath, canonicalPath string, modUnixNs int64) {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return "", "", 0
+	}
+	var candidates []string
+	if filepath.IsAbs(trimmed) {
+		candidates = []string{trimmed}
+	} else {
+		env := platformEnvironment(environment)
+		pathValue := env["PATH"]
+		if pathValue == "" {
+			pathValue = os.Getenv("PATH")
+		}
+		candidates = executableCandidates(trimmed, pathValue, env)
+	}
+	for _, entry := range candidates {
+		canonical, err := canonicalExecutable(entry)
+		if err != nil {
+			continue
+		}
+		info, statErr := os.Stat(canonical)
+		if statErr != nil {
+			continue
+		}
+		return entry, canonical, info.ModTime().UnixNano()
+	}
+	return "", "", 0
+}
+
 func ValidateRuntimeExecutable(entry, expected string) error {
 	resolved, err := canonicalExecutable(entry)
 	if err != nil {

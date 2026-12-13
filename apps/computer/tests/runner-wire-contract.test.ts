@@ -270,6 +270,15 @@ const agentFrames = [
     code: "auth_code_fixture",
   },
   {
+    type: "execute",
+    kind: "local_plugin",
+    ...localCapability,
+    action: "configure",
+    plugin_id: "dsh",
+    enabled: true,
+    env_entries: [{ key: "DEEPSEEK_API_KEY", value: "sk-fixture" }],
+  },
+  {
     type: "prepare",
     target: "operation",
     ...operation,

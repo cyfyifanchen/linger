@@ -19,7 +19,20 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
+// HarnessExecution binds a locally registered external ACP 1.0 CLI plugin for
+// one Operation without accepting executable commands over the wire.
+type HarnessExecution struct {
+	PluginID       string
+	PluginName     string
+	ExecutablePath string
+	EntryPath      string
+	LaunchArgs     []string
+	Environment    map[string]string
+	RawModel       string
+}
+
 type ProviderInstallation struct {
+	PluginSkills   func() provider.PluginSkills
 	Type           string
 	ExecutablePath string
 	EntryPath      string
@@ -45,6 +58,9 @@ type ProviderInstallation struct {
 	// web search may not run there, so its Agents are told to search with the
 	// TeamHub CLI. Codex and Claude reach every model through one link.
 	APILink bool
+	// ResolveModelHarness resolves the trusted binary, fixed argv, isolated
+	// environment, and raw model ID for a namespaced external ACP model.
+	ResolveModelHarness func(model string) (HarnessExecution, bool)
 }
 
 type WorkspaceGrant struct {
@@ -341,10 +357,37 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		developerInstructions,
 		daemonStaticGuides,
 	)
+	resolvedExecutable := installation.ExecutablePath
+	resolvedModel := request.Runtime.Model
+	resolvedEnv := cloneEnvironment(installation.Environment)
+	contextWindow := installation.ContextWindows[request.Runtime.Model]
+	var pluginID, pluginName string
+	var pluginArgs []string
+	if installation.ResolveModelHarness != nil {
+		pluginExec, resolvedOK := installation.ResolveModelHarness(request.Runtime.Model)
+		if !resolvedOK || pluginExec.ExecutablePath == "" {
+			return provider.OperationSpec{}, errors.New("selected local plugin or model is unavailable on this Computer")
+		}
+		if pluginExec.EntryPath != "" {
+			if err := provider.ValidateRuntimeExecutable(pluginExec.EntryPath, pluginExec.ExecutablePath); err != nil {
+				return provider.OperationSpec{}, err
+			}
+		}
+		resolvedExecutable = pluginExec.ExecutablePath
+		resolvedModel = pluginExec.RawModel
+		resolvedEnv = cloneEnvironment(pluginExec.Environment)
+		pluginID = pluginExec.PluginID
+		pluginName = pluginExec.PluginName
+		pluginArgs = slices.Clone(pluginExec.LaunchArgs)
+		if contextWindow == 0 && pluginID != "" && resolvedModel != "" {
+			contextWindow = installation.ContextWindows[pluginID+"/"+resolvedModel]
+		}
+	}
 	spec := provider.OperationSpec{
 		OperationKind: request.Kind, Provider: command.RuntimeType,
-		ExecutablePath: installation.ExecutablePath, WorkingDirectory: workingDirectory,
-		Model: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		ExecutablePath: resolvedExecutable, WorkingDirectory: workingDirectory,
+		Model: resolvedModel, RequestedModel: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		PluginID: pluginID, PluginName: pluginName, PluginArgs: pluginArgs,
 		Prompt:            request.Input.Text,
 		ExecutionRunRef:   strings.TrimSpace(request.RunContext.ExecutionRunRef),
 		ResumeAfterYield:  request.RunContext.ResumeAfterYield,
@@ -353,8 +396,8 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		StopHook:          request.RunContext.StopHook,
 		TeamHubCLIBin:     r.TeamHubCLIBin,
 		ThinkingLevel:     request.Runtime.ReasoningEffort,
-		ContextWindow:     installation.ContextWindows[request.Runtime.Model],
-		ResumeSessionID:   resumeSessionID, Environment: cloneEnvironment(installation.Environment),
+		ContextWindow:     contextWindow,
+		ResumeSessionID:   resumeSessionID, Environment: resolvedEnv,
 		ThreadName: request.SessionOptions.ThreadName, SystemPrompt: systemPrompt,
 		BaseInstructions:      request.SessionOptions.BaseInstructions,
 		DeveloperInstructions: request.SessionOptions.DeveloperInstructions,
@@ -448,6 +491,12 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 		spec.ClaudeSkillNames = authorizedClaudeSkillNames(view.View.Mappings)
 	}
 	spec.ContextSkillDigest = contextSkillDigest(view.View.Mappings)
+	if installation.PluginSkills != nil {
+		spec.PluginSkills = installation.PluginSkills()
+		if spec.PluginSkills.Digest != "" {
+			spec.ContextSkillDigest += ":" + spec.PluginSkills.Digest
+		}
+	}
 	if (command.RuntimeType == "claude" || command.RuntimeType == "pi") && resumeSessionID != "" && !spec.ResumeAfterYield && !request.Session.materialized() {
 		spec.CreateProviderSessionID = resumeSessionID
 		spec.ResumeSessionID = ""

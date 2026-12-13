@@ -22,6 +22,13 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - `internal/app`: routing, authentication, request decoding, response encoding,
   and error mapping. `app.go` and `feature*.go` build the domain services.
+  `POST /v0/tenants/:tenantId/local-computers/:computerId/local-plugins/:pluginId`
+  forwards the owner's reviewed package `fingerprint` with enable, credential
+  and uninstall changes to the target Computer through Agent Management.
+  An empty request refreshes discovery. `local-policy` accepts only the
+  Computer-wide execution policy. Keep secret values out of storage and logs.
+  Project the redacted inventory as `local_plugins` even when no plugin provides
+  a runtime. Connector-only and Skill-only packages cannot create a placement.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio. For a
   paired phone session, omit loopback callbacks so Composio renders its own

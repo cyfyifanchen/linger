@@ -8,6 +8,7 @@ import {
   type AgentRunnerDesiredRecord,
   type AgentRunnerDesiredState,
   AgentRunnerDesiredStateError,
+  type AgentRunnerIdentity,
   type AgentRunnerOutcome,
   type AgentRunnerPlacement,
 } from "./agent-runner-desired-state.js";
@@ -48,8 +49,14 @@ export class AgentRunnerConnectionReconciliation {
   async start(
     placements: readonly AgentRunnerPlacement[],
     reported: readonly AgentRunnerSnapshot[],
+    deferredIdentities?: readonly AgentRunnerIdentity[],
   ): Promise<void> {
-    this.#desiredState.reconnect(this.#computerId, placements, reported);
+    this.#desiredState.reconnect(
+      this.#computerId,
+      placements,
+      reported,
+      deferredIdentities,
+    );
     await this.#dispatch(this.#snapshotCommands());
     if (this.#pending.size === 0) await this.#onReady();
   }

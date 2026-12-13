@@ -33,8 +33,16 @@ const operationProviderPrepareKind = "internal.provider.prepare"
 // heading before publishing buffered single-line thinking as its title.
 const reasoningFlushDelay = 1500 * time.Millisecond
 
+// PluginSkills is a snapshot of successfully mounted Computer-local Skills.
+type PluginSkills struct {
+	Root   string
+	Prompt string
+	Digest string
+}
+
 // OperationSpec binds one admitted operation to its runtime and negotiated features.
 type OperationSpec struct {
+	PluginSkills PluginSkills
 	// A continuation prompt requires the exact native history of the interrupted Task.
 	ResumeAfterYield  bool
 	HumanInteractions bool
@@ -59,8 +67,12 @@ type OperationSpec struct {
 	ExecutablePath       string
 	WorkingDirectory     string
 	Model                string
+	RequestedModel       string
 	DefaultModel         string
 	LocalEngine          string
+	PluginID             string
+	PluginName           string
+	PluginArgs           []string
 	Prompt               string
 	ResumeSessionID      string
 	PreviousSession      *PreviousSession
@@ -286,8 +298,8 @@ type SteerError struct {
 // when the Run adopts the process, so a prepare carries none. A compatible
 // resident is left parked as it is.
 func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Result, error) {
-	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
-		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, and Antigravity")
+	if spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
+		return Result{}, errors.New("provider prepare is supported only for Codex, Claude, Pi, Antigravity, and ACP")
 	}
 	spec.OperationKind = operationProviderPrepareKind
 	spec.Prompt = ""
@@ -614,6 +626,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		retainProcessTemp = operationTemp.Retain
 	}
 	backend, err := newBackend(spec.Provider, native.Profile{
+		PluginSkillPrompt: spec.PluginSkills.Prompt, PluginSkillRoot: spec.PluginSkills.Root,
 		Program:             spec.ExecutablePath,
 		ManagedMCPExtension: e.PiMCPExtension,
 		WindowsGitBashPath:  e.activeWindowsGitBashPath(),
@@ -632,6 +645,9 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		PiConfigDigest:      piConfigDigest,
 		ResidentSkillDigest: residentSkillDigest,
 		LocalEngine:         spec.LocalEngine,
+		PluginID:            spec.PluginID,
+		PluginName:          spec.PluginName,
+		PluginArgs:          slices.Clone(spec.PluginArgs),
 	})
 	if err != nil {
 		if runtimeHome != nil {
@@ -804,7 +820,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		execution.mu.Unlock()
 		close(execution.ready)
 		var executionFailure string
-		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" {
+		if spec.OperationKind == "run.start" && spec.Provider != "codex" && spec.Provider != "claude" && spec.Provider != "pi" && spec.Provider != "antigravity" && spec.Provider != "acp" {
 			payload, marshalErr := json.Marshal(map[string]any{
 				"type": "run.started", "turn_id": stableEventID("turn", spec.TaskID),
 			})

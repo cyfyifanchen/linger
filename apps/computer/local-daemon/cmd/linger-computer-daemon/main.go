@@ -36,6 +36,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/plugins"
 	localprocess "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -324,10 +325,28 @@ func run(args []string) (resultErr error) {
 			Environment:      currentProviderEnvironment(),
 		}
 	}
-	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
-		return shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
-	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
+	var onPluginChanged func(context.Context)
+	acpEnabled := computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp")
+	localPlugins := plugins.NewManager(plugins.Options{
+		DisableACP:     !acpEnabled,
+		StateDirectory: computer.StateDirectory,
+		TempBase:       operationTempBase,
+		Environment: func() map[string]string {
+			return terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false)
+		},
+		OnChanged: func(changeCtx context.Context) {
+			if onPluginChanged != nil {
+				onPluginChanged(changeCtx)
+			}
+		},
+	})
+	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
+		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
+		snapshot := localPlugins.Discover(context.Background(), terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false))
+		snapshot.Preferred = computer.PreferredRuntime == "acp"
+		return withPluginInventory(shaped, snapshot, acpEnabled)
+	}
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
 		result, err := terminalCache.Discover(ctx, options)
 		if err == nil {
@@ -385,7 +404,7 @@ func run(args []string) (resultErr error) {
 		return err
 	}
 	initialRoots := managedPiRoots.Refresh(providerEnvironment)
-	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir)
+	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir, localPlugins)
 	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, withPiSettingsSync)
 	providerCatalog := lingercontext.NewProviderCatalog(providers)
 	workspaceGrants := make(map[string]lingercontext.WorkspaceGrant)
@@ -585,7 +604,19 @@ func run(args []string) (resultErr error) {
 			providerCatalog,
 			controller,
 			inventory,
+			localPlugins,
 		)
+	}
+	onPluginChanged = func(changeCtx context.Context) {
+		if next, discoverErr := discover(changeCtx, currentDiscoveryOptions()); discoverErr == nil {
+			if pubErr := applyDiscovered(changeCtx, next); pubErr != nil {
+				slog.Warn("local_plugin.runtime_publish_failed", "error", pubErr)
+			}
+		}
+		select {
+		case runtimeRefresh <- struct{}{}:
+		default:
+		}
 	}
 	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
 		activeDaemon.Load().InvalidateRoomPrefixWarmups()
@@ -711,6 +742,7 @@ func run(args []string) (resultErr error) {
 		LocalTts:                 localTts,
 		ModelSource:              modelSource,
 		RuntimeSetup:             runtimeSetup,
+		Plugin:                   localPlugins,
 		WarmupRoomPrefix:         prefixWarmupRunner.WarmupRoomPrefix,
 		ProbeRoomWarmupCapabilities: func(probeCtx context.Context, model string) localmodels.PolyStrataWarmupCapabilities {
 			baseURL, apiKey, ok := localModels.PolyStrataWarmupEndpoint(model)
@@ -1389,8 +1421,9 @@ func applyRuntimeDiscovery(
 	providerCatalog *lingercontext.ProviderCatalog,
 	controller *controlController,
 	inventory *runtimeInventory,
+	acpManagers ...*plugins.Manager,
 ) error {
-	nextProviders, nextRuntimes := providerInstallations(next, environment, localModelsStateDir)
+	nextProviders, nextRuntimes := providerInstallations(next, environment, localModelsStateDir, acpManagers...)
 	providerCatalog.Replace(nextProviders)
 	if controller != nil {
 		controller.UpdateDiagnostics(next.Diagnostics)
@@ -1568,6 +1601,23 @@ func runtimeCredentialFiles(environment map[string]string) map[string]string {
 	return files
 }
 
+// The Gateway transports Computer-wide inventory on a single diagnostic.
+// A Skill or connector alone must never register a disabled ACP runtime.
+func withPluginInventory(result provider.DiscoveryResult, snapshot provider.RuntimeDiagnostic, acpEnabled bool) provider.DiscoveryResult {
+	if acpEnabled && (len(result.Diagnostics) == 0 || len(snapshot.Models) > 0 || slices.ContainsFunc(snapshot.Plugins, func(p wire.PluginDiagnostic) bool {
+		return p.Enabled && slices.Contains(p.Capabilities, "runtime")
+	})) {
+		return provider.MergeRuntimeDiagnostics(result.Diagnostics, []provider.RuntimeDiagnostic{snapshot})
+	}
+	if len(result.Diagnostics) > 0 && (len(snapshot.Plugins) > 0 || snapshot.AllowUnverified != nil && *snapshot.AllowUnverified) {
+		// Discovery orders Antigravity last, so the first row survives GatewayDiagnostics.
+		result.Diagnostics = slices.Clone(result.Diagnostics)
+		result.Diagnostics[0].Plugins = snapshot.Plugins
+		result.Diagnostics[0].AllowUnverified = snapshot.AllowUnverified
+	}
+	return result
+}
+
 func runtimeObservations(computer computerconfig.Config, diagnostics []provider.RuntimeDiagnostic, revision uint64) []transport.RegistrationObservation {
 	result := make([]transport.RegistrationObservation, 0, len(computer.Owners)*len(diagnostics))
 	for _, owner := range computer.Owners {
@@ -1578,6 +1628,8 @@ func runtimeObservations(computer computerconfig.Config, diagnostics []provider.
 				status = "online"
 				capabilities = []string{"turn"}
 			}
+			// Per-owner registrations are included in the legacy hello.
+			diagnostic.Plugins, diagnostic.AllowUnverified = nil, nil
 			encoded, _ := json.Marshal(diagnostic)
 			result = append(result, transport.RegistrationObservation{
 				TenantID: owner.TenantID, OwnerActorID: owner.OwnerActorID,
@@ -1589,7 +1641,11 @@ func runtimeObservations(computer computerconfig.Config, diagnostics []provider.
 	return result
 }
 
-func providerInstallations(discovered provider.DiscoveryResult, environment map[string]string, localModelsStateDir string) (map[string]lingercontext.ProviderInstallation, []string) {
+func providerInstallations(discovered provider.DiscoveryResult, environment map[string]string, localModelsStateDir string, acpManagers ...*plugins.Manager) (map[string]lingercontext.ProviderInstallation, []string) {
+	var acpManager *plugins.Manager
+	if len(acpManagers) > 0 {
+		acpManager = acpManagers[0]
+	}
 	providers := make(map[string]lingercontext.ProviderInstallation, len(discovered.Installations))
 	runtimes := make([]string, 0, len(discovered.Installations))
 	for runtimeType, diagnostic := range discovered.Installations {
@@ -1609,12 +1665,33 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 			}
 		}
 		gateway := localmodels.GatewayRuntime(environment, localModelsStateDir, runtimeType)
-		providers[runtimeType] = lingercontext.ProviderInstallation{
+		installation := lingercontext.ProviderInstallation{
 			Type: runtimeType, ExecutablePath: diagnostic.ExecutablePath, EntryPath: diagnostic.EntryPath,
 			Environment: runtimeEnvironment, Version: diagnostic.Version, ContextWindows: contextWindows,
 			DefaultModel: defaultModel, Models: slices.Clone(diagnostic.Models), ModelGateway: gateway,
 			APILink: gateway || slices.ContainsFunc(diagnostic.Models, provider.RuntimeModel.OnAPILink),
 		}
+		if acpManager != nil {
+			installation.PluginSkills = acpManager.ActiveSkills
+		}
+		if runtimeType == "acp" && acpManager != nil {
+			installation.ResolveModelHarness = func(model string) (lingercontext.HarnessExecution, bool) {
+				execSpec, ok := acpManager.ResolveModelExecution(model, runtimeEnvironment)
+				if !ok {
+					return lingercontext.HarnessExecution{}, false
+				}
+				return lingercontext.HarnessExecution{
+					PluginID:       execSpec.PluginID,
+					PluginName:     execSpec.PluginName,
+					ExecutablePath: execSpec.ExecutablePath,
+					EntryPath:      execSpec.EntryPath,
+					LaunchArgs:     execSpec.LaunchArgs,
+					Environment:    execSpec.Environment,
+					RawModel:       execSpec.RawModel,
+				}, true
+			}
+		}
+		providers[runtimeType] = installation
 		runtimes = append(runtimes, runtimeType)
 	}
 	sort.Strings(runtimes)

@@ -10,6 +10,10 @@ import {
 } from "../contracts.js";
 import type { FeatureTimers, TrackBackground } from "../host-ports.js";
 import {
+  ALL_LOCAL_RUNTIME_TYPES,
+  LOCAL_RUNTIME_TRAITS,
+} from "../../runner-gateway/local-computer-management.js";
+import {
   CONTEXT_COMPACTED_NOTICE,
   renderCompactInstructions,
 } from "./prompt.js";
@@ -18,7 +22,11 @@ export const CONTEXT_RESTART_FEATURE_ID = "context-restart";
 
 const COMPACTION_PERIOD_MS = 12 * 60 * 60 * 1000;
 const IDLE_TIMER = `${CONTEXT_RESTART_FEATURE_ID}.idle`;
-const COMPACTING_RUNTIMES = new Set(["codex", "claude", "pi", "antigravity"]);
+const COMPACTING_RUNTIMES = new Set<string>(
+  ALL_LOCAL_RUNTIME_TYPES.filter(
+    (kind) => LOCAL_RUNTIME_TRAITS[kind].supportsIdleCompaction,
+  ),
+);
 
 export interface ContextRestartFeatureDeps {
   readonly timers: FeatureTimers;

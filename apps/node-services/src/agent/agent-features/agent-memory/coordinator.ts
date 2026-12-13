@@ -13,6 +13,11 @@ import type { AgentId } from "../../executor/types.js";
 import type { LocalRuntimeSettings } from "../../runtime-settings.js";
 import type { TeamHubRuntimeStateClient } from "../../executor/teamhub-runtime-state-client.js";
 import type { AgentLogger } from "../../observability/agent-log.js";
+import {
+  isSupportedLocalRuntimeType,
+  LOCAL_RUNTIME_TRAITS,
+  type LocalRuntimeType,
+} from "../../runner-gateway/local-computer-management.js";
 import { ModelCallError, type ModelCall } from "../../../runtime-model-call.js";
 import type { MemoryClient } from "./client.js";
 import { memoryInstructions, memoryOutputSchema } from "./prompts.js";
@@ -542,7 +547,7 @@ export class AgentMemoryCoordinator {
        */
       canReadHistory?: (
         computerId: string,
-        runtimeType: "codex" | "claude" | "pi" | "antigravity",
+        runtimeType: LocalRuntimeType,
       ) => boolean;
       now?: () => number;
     },
@@ -689,13 +694,7 @@ export class AgentMemoryCoordinator {
       return true;
     }
     const runtime = ghost.runtime.placement.runtimeType;
-    if (
-      runtime !== "codex" &&
-      runtime !== "claude" &&
-      runtime !== "pi" &&
-      runtime !== "antigravity"
-    )
-      return true;
+    if (!isSupportedLocalRuntimeType(runtime)) return true;
     const computerId = ghost.runtime.placement.computerId;
     // Both stages run on the Agent's own Computer and Runtime.
     const placement = {
@@ -740,7 +739,18 @@ export class AgentMemoryCoordinator {
       this.#lastRunAt.set(agentId, this.#now());
     // Reading history is not an execution demand: an offline or sleeping
     // Computer is skipped. Pending stages and consolidation need no Computer.
-    const readable = this.options.canReadHistory?.(computerId, runtime) ?? true;
+    const supportsHistory =
+      LOCAL_RUNTIME_TRAITS[runtime].supportsDetachedHistory;
+    const readable =
+      supportsHistory &&
+      (this.options.canReadHistory?.(computerId, runtime) ?? true);
+    if (
+      !supportsHistory &&
+      !document.pending &&
+      !Object.values(document.sessions).some((session) => session.raw_memory)
+    ) {
+      return true;
+    }
     let settled = true;
     let completedStages = 0;
     let hadInvalidRequestShrink = false;

@@ -114,6 +114,9 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	// after welcome when supported.
 	helloDiagnostics, _ := filterGatewayDiagnosticsJSON(runtimeDiagnostics, false, false, false)
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
+	if !hasAssignedOrActiveACP(assignedRunners, activeOperations) {
+		runtimes, helloDiagnostics, registrations = filterAcpForLegacyHello(runtimes, helloDiagnostics, registrations)
+	}
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
 		ProtocolVersion:    d.protocolVersion,
@@ -388,6 +391,15 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("runtime_setup.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityPlugin:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("local plugin command uses a stale connection epoch")
+		}
+		go func() {
+			if err := d.handlePluginCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_plugin.outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandOperationCancel:
 		if !dispatch.followOperation(command, func() error { return d.handleOperationCancel(command) }) {
 			if err := d.handleOperationCancel(command); err != nil {
@@ -458,6 +470,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.modelInvokeDelta.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeDelta))
 	d.sessionCompactUsage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureSessionCompactUsage))
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
+	d.localPlugins.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePlugins))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localModelsKit := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitUpdate)
 	d.localModelsKitCurrentEngines.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsKitCurrentEngines))
@@ -554,6 +567,13 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 		return nil
 	}
 	payload, _ = filterGatewayDiagnosticsJSON(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load(), d.byokConcurrency.Load())
+	if !d.localPlugins.Load() {
+		var nonEmpty bool
+		payload, _, nonEmpty = filterAcpDiagnosticsJSON(payload)
+		if !nonEmpty {
+			return nil
+		}
+	}
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
@@ -695,6 +715,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.activityProgress.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
+		d.localPlugins.Store(false)
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil
@@ -923,12 +944,17 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	allowAvailableVersion := d.runtimeAvailableVersion.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
 	allowByokConcurrency := d.byokConcurrency.Load()
+	allowPlugins := d.localPlugins.Load()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
 	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false, false)
 	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
+	helloFiltered, _, _ = filterAcpDiagnosticsJSON(helloFiltered)
+	if !allowPlugins {
+		postWelcomeDiag, _, _ = filterAcpDiagnosticsJSON(postWelcomeDiag)
+	}
 	unlockedByWelcome := !bytes.Equal(helloFiltered, postWelcomeDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
@@ -952,6 +978,84 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		d.sentDiagnosticsRevision = max(d.sentDiagnosticsRevision, latestRev)
 	}
 	return nil
+}
+
+func hasAssignedOrActiveACP(assigned []assignment.Record, activeOperations json.RawMessage) bool {
+	for _, record := range assigned {
+		if len(record.Runtime) == 0 {
+			continue
+		}
+		var rt struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(record.Runtime, &rt) == nil && rt.Type == "acp" {
+			return true
+		}
+	}
+	if len(activeOperations) > 0 {
+		var ops []struct {
+			RuntimeType string `json:"runtime_type"`
+		}
+		if json.Unmarshal(activeOperations, &ops) == nil {
+			for _, op := range ops {
+				if op.RuntimeType == "acp" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func filterAcpForLegacyHello(
+	runtimes []string,
+	rawDiagnostics json.RawMessage,
+	registrations []transport.RegistrationObservation,
+) ([]string, json.RawMessage, []transport.RegistrationObservation) {
+	filteredDiag, stripped, nonEmpty := filterAcpDiagnosticsJSON(rawDiagnostics)
+	if !stripped || !nonEmpty {
+		return runtimes, rawDiagnostics, registrations
+	}
+	filteredRuntimes := slices.DeleteFunc(slices.Clone(runtimes), func(kind string) bool {
+		return kind == "acp"
+	})
+	filteredRegistrations := slices.DeleteFunc(slices.Clone(registrations), func(obs transport.RegistrationObservation) bool {
+		return obs.ProviderType == "acp"
+	})
+	return filteredRuntimes, filteredDiag, filteredRegistrations
+}
+
+func filterAcpDiagnosticsJSON(raw json.RawMessage) (filtered json.RawMessage, stripped bool, nonEmpty bool) {
+	if len(raw) == 0 {
+		return raw, false, false
+	}
+	var diagnostics []provider.RuntimeDiagnostic
+	if json.Unmarshal(raw, &diagnostics) != nil {
+		return raw, false, true
+	}
+	kept := make([]provider.RuntimeDiagnostic, 0, len(diagnostics))
+	for _, diag := range diagnostics {
+		if diag.Type == "acp" {
+			stripped = true
+			continue
+		}
+		if len(diag.Plugins) > 0 || diag.AllowUnverified != nil {
+			diag.Plugins, diag.AllowUnverified = nil, nil
+			stripped = true
+		}
+		kept = append(kept, diag)
+	}
+	if len(kept) == 0 {
+		return raw, stripped, false
+	}
+	if !stripped {
+		return raw, false, true
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return raw, false, true
+	}
+	return encoded, true, true
 }
 
 // filterLegacyAgentRunnerEfforts returns a copy of records with any non-legacy

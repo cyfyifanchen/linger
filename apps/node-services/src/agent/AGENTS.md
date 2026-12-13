@@ -43,7 +43,11 @@ request. The Live route must not retry it again, with or without tools.
   (`FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION`), an Antigravity owner
   runs on Antigravity (tool-free, without workspace mode), falling back to
   Claude and then Codex on the same Computer when Antigravity is unavailable
-  (such as on older Computers). Agent Memory supports Codex, Claude, Pi, and
+  (such as on older Computers). Runtime capability flags are centralized in
+  `LOCAL_RUNTIME_TRAITS`; when an Agent's placement Runtime does not support
+  `model.invoke` (such as `acp`), `runtime-model-call.ts` falls back on the same
+  Computer to ready `pi` (built-in Pi / BYOK / local model) first, then `claude`
+  and `codex`. Agent Memory supports Codex, Claude, Pi, and
   Antigravity (reading Antigravity native transcripts on Computer 0.67.0 or
   later, `FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`).
   It is not a Runtime turn and never creates a Context, Local Run, or
@@ -63,6 +67,10 @@ request. The Live route must not retry it again, with or without tools.
   `model_call.background_report_failed`. TeamHub counts the failures in a row
   and the Another Me Chat shows a banner from the third until the next
   completed call.
+- The Gateway advertises `local_plugins` and sends owner configuration only to
+  Computers at or above `FIRST_LOCAL_PLUGIN_COMPUTER_VERSION` (0.80.0).
+  Keep the package fingerprint intact. A disconnect after dispatch can leave
+  the update unconfirmed. Refresh Computer inventory before retrying.
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,
   accepted input, Inbox cursor, Local Run, RuntimeSession, Runtime status,
   Local Computer and Agent placement state. Agent Runners and Operations live

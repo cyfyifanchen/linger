@@ -137,7 +137,7 @@ export type RuntimeStopHookDecision =
   | { readonly action: "block"; readonly reason: string };
 
 export interface PreviousRuntimeSession {
-  readonly providerType: "codex" | "claude" | "pi" | "antigravity";
+  readonly providerType: "codex" | "claude" | "pi" | "antigravity" | "acp";
   readonly sessionId: string;
 }
 
@@ -530,7 +530,7 @@ export interface RuntimeExecutionFailure {
     | "response_too_large"
     | "unclassified";
   /** Absent when the failure was observed without a selected Runtime. */
-  runtime_type?: "codex" | "claude" | "pi" | "antigravity";
+  runtime_type?: "codex" | "claude" | "pi" | "antigravity" | "acp";
   runtime_version?: string;
   /** Redacted, single-line diagnostic summary (at most 500 code points). */
   detail?: string;

@@ -130,7 +130,7 @@ func reportedRunUsage(spec provider.OperationSpec, result provider.Result, featu
 			providerName = "pi"
 		}
 	}
-	includeReasoning := spec.Provider == "codex" || spec.Provider == "antigravity" || spec.Provider == "pi" || spec.Provider == "claude"
+	includeReasoning := spec.Provider == "codex" || spec.Provider == "antigravity" || spec.Provider == "pi" || spec.Provider == "claude" || spec.Provider == "acp"
 	models := make([]string, 0, len(result.Usage))
 	for model := range result.Usage {
 		models = append(models, model)

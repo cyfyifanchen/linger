@@ -70,6 +70,7 @@ const (
 	KindModelSource        = "model_source"
 	KindDownloadSource     = "download_source"
 	KindRuntimeSetup       = "runtime_setup"
+	KindLocalPlugin        = "local_plugin"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
 	KindSessionCompact     = "session_compact"
@@ -118,6 +119,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "CapabilityDownloadSource", Type: "execute", Match: map[string]string{"kind": "download_source"}},
 	{Name: "CapabilityRuntimeSetup", Type: "execute", Match: map[string]string{"kind": "runtime_setup"}},
+	{Name: "CapabilityPlugin", Type: "execute", Match: map[string]string{"kind": "local_plugin"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompact", Type: "execute", Match: map[string]string{"kind": "session_compact"}},
@@ -174,6 +176,8 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityDownloadSourceFailed", Type: "executed", Match: map[string]string{"kind": "download_source", "outcome": "failed"}},
 	{Name: "CapabilityRuntimeSetupSucceeded", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "succeeded"}},
 	{Name: "CapabilityRuntimeSetupFailed", Type: "executed", Match: map[string]string{"kind": "runtime_setup", "outcome": "failed"}},
+	{Name: "CapabilityPluginSucceeded", Type: "executed", Match: map[string]string{"kind": "local_plugin", "outcome": "succeeded"}},
+	{Name: "CapabilityPluginFailed", Type: "executed", Match: map[string]string{"kind": "local_plugin", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepared", Type: "prepared", Match: map[string]string{"target": "provider"}},
 	{Name: "SessionCompacted", Type: "executed", Match: map[string]string{"kind": "session_compact"}},
@@ -259,6 +263,99 @@ func (ManagedService) RequiredFields() []string {
 	return []string{"name", "command", "cwd", "log_path", "pid", "state", "observed_at"}
 }
 
+// PluginEnvKeySpec mirrors the PluginEnvKeySpec schema shape.
+type PluginEnvKeySpec struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Secret      bool   `json:"secret"`
+	Required    *bool  `json:"required,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginEnvKeySpec.
+func (PluginEnvKeySpec) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginEnvKeySpec must carry.
+func (PluginEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
+
+// PluginSkill mirrors the PluginSkill schema shape.
+type PluginSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginSkill.
+func (PluginSkill) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginSkill must carry.
+func (PluginSkill) RequiredFields() []string { return []string{"name", "description"} }
+
+// PluginConnector mirrors the PluginConnector schema shape.
+type PluginConnector struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Transport   string   `json:"transport"`
+	Status      string   `json:"status"`
+	ToolNames   []string `json:"tool_names"`
+	Message     string   `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginConnector.
+func (PluginConnector) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginConnector must carry.
+func (PluginConnector) RequiredFields() []string {
+	return []string{"id", "name", "transport", "status", "tool_names"}
+}
+
+// PluginDiagnosticError mirrors the PluginDiagnosticError schema shape.
+type PluginDiagnosticError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginDiagnosticError.
+func (PluginDiagnosticError) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginDiagnosticError must carry.
+func (PluginDiagnosticError) RequiredFields() []string { return []string{"code", "message"} }
+
+// PluginDiagnostic mirrors the PluginDiagnostic schema shape.
+type PluginDiagnostic struct {
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	Description       string                 `json:"description,omitempty"`
+	Source            string                 `json:"source"`
+	Enabled           bool                   `json:"enabled"`
+	Installed         bool                   `json:"installed"`
+	Status            string                 `json:"status"`
+	Version           string                 `json:"version,omitempty"`
+	Fingerprint       string                 `json:"fingerprint,omitempty"`
+	PluginVersion     string                 `json:"plugin_version,omitempty"`
+	IconSvg           string                 `json:"icon_svg,omitempty"`
+	Uninstalled       *bool                  `json:"uninstalled,omitempty"`
+	AllowUnverified   *bool                  `json:"allow_unverified,omitempty"`
+	InstallHint       string                 `json:"install_hint,omitempty"`
+	DocsURL           string                 `json:"docs_url,omitempty"`
+	AllowedEnv        []PluginEnvKeySpec     `json:"allowed_env"`
+	ConfiguredEnvKeys []string               `json:"configured_env_keys"`
+	Models            []RuntimeModel         `json:"models"`
+	Capabilities      []string               `json:"capabilities,omitempty"`
+	Skills            []PluginSkill          `json:"skills,omitempty"`
+	Connectors        []PluginConnector      `json:"connectors,omitempty"`
+	Error             *PluginDiagnosticError `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginDiagnostic.
+func (PluginDiagnostic) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginDiagnostic must carry.
+func (PluginDiagnostic) RequiredFields() []string {
+	return []string{"id", "name", "source", "enabled", "installed", "status", "allowed_env", "configured_env_keys", "models"}
+}
+
 // RuntimeDiagnostic mirrors the RuntimeDiagnostic schema shape.
 type RuntimeDiagnostic struct {
 	Type              string                  `json:"type"`
@@ -272,6 +369,8 @@ type RuntimeDiagnostic struct {
 	Preferred         *bool                   `json:"preferred,omitempty"`
 	Error             *RuntimeDiagnosticError `json:"error,omitempty"`
 	ManagedServices   []ManagedService        `json:"managed_services,omitempty"`
+	Plugins           []PluginDiagnostic      `json:"plugins,omitempty"`
+	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RuntimeDiagnostic.
@@ -4565,6 +4664,101 @@ func (ComputerToolResult) FixedFields() map[string]string {
 // RequiredFields lists the keys a ComputerToolResult must carry.
 func (ComputerToolResult) RequiredFields() []string {
 	return []string{"type", "protocol_version", "command_id", "runner_id", "connection_epoch", "tenant_id", "owner_actor_id", "agent_id", "result", "kind"}
+}
+
+// PluginEnvEntry mirrors the PluginEnvEntry schema shape.
+type PluginEnvEntry struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginEnvEntry.
+func (PluginEnvEntry) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginEnvEntry must carry.
+func (PluginEnvEntry) RequiredFields() []string { return []string{"key", "value"} }
+
+// CapabilityPlugin mirrors the CapabilityPlugin schema shape.
+type CapabilityPlugin struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Action          string           `json:"action"`
+	Fingerprint     string           `json:"fingerprint,omitempty"`
+	PluginID        string           `json:"plugin_id"`
+	Enabled         *bool            `json:"enabled,omitempty"`
+	AllowUnverified *bool            `json:"allow_unverified,omitempty"`
+	Uninstall       *bool            `json:"uninstall,omitempty"`
+	EnvEntries      []PluginEnvEntry `json:"env_entries,omitempty"`
+	ClearEnvKeys    []string         `json:"clear_env_keys,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityPlugin.
+func (CapabilityPlugin) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_plugin"}
+}
+
+// RequiredFields lists the keys a CapabilityPlugin must carry.
+func (CapabilityPlugin) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "plugin_id"}
+}
+
+// CapabilityPluginSucceeded mirrors the CapabilityPluginSucceeded schema shape.
+type CapabilityPluginSucceeded struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Action          string           `json:"action"`
+	Outcome         string           `json:"outcome"`
+	Plugin          PluginDiagnostic `json:"plugin"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityPluginSucceeded.
+func (CapabilityPluginSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_plugin", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityPluginSucceeded must carry.
+func (CapabilityPluginSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome", "plugin"}
+}
+
+// CapabilityPluginFailed mirrors the CapabilityPluginFailed schema shape.
+type CapabilityPluginFailed struct {
+	ProtocolVersion string           `json:"protocol_version"`
+	CommandID       string           `json:"command_id"`
+	RunnerID        string           `json:"runner_id"`
+	TenantID        string           `json:"tenant_id"`
+	OwnerActorID    string           `json:"owner_actor_id"`
+	ConnectionEpoch uint64           `json:"connection_epoch"`
+	ExpiresAt       string           `json:"expires_at"`
+	Type            string           `json:"type"`
+	Kind            string           `json:"kind"`
+	Action          string           `json:"action"`
+	Error           AgentRunnerError `json:"error"`
+	Outcome         string           `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityPluginFailed.
+func (CapabilityPluginFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_plugin", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityPluginFailed must carry.
+func (CapabilityPluginFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "error", "outcome"}
 }
 
 // Shape is a generated message shape.

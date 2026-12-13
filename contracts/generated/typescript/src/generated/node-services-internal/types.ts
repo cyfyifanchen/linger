@@ -288,6 +288,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-plugins/{pluginId}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        pluginId: components["parameters"]["PluginId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 plugin on an owned Local Computer */
+    post: operations["configureLocalComputerPlugin"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/models": {
     parameters: {
       query?: never;
@@ -2338,6 +2360,108 @@ export interface components {
       local_model_id?: components["schemas"]["LocalModelId"];
       byok?: components["schemas"]["ByokInput"];
     };
+    /** @description Stable identifier of a curated or locally registered plugin. */
+    PluginId: string;
+    /** @description Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
+    PluginConfigureRequest: {
+      fingerprint?: string;
+      enabled?: boolean;
+      allow_unverified?: boolean;
+      uninstall?: boolean;
+      env?: {
+        [key: string]: string;
+      };
+      clear_env_keys?: string[];
+    };
+    /**
+     * @description Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+     * @enum {string}
+     */
+    PluginSource: "builtin" | "local";
+    /** @enum {string} */
+    LocalRuntimeDiagnosticStatus:
+      | "not_installed"
+      | "authentication_required"
+      | "ready"
+      | "incompatible"
+      | "error"
+      | "unknown";
+    /** @description One allowlisted business environment variable declared by a trusted local local plugin. */
+    PluginEnvKeySpec: {
+      key: string;
+      label: string;
+      secret: boolean;
+      required?: boolean;
+      placeholder?: string;
+    };
+    AgentModel: {
+      id: string;
+      label: string;
+      allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
+      default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description The model the Runtime runs when none is selected. */
+      is_default?: boolean;
+    };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    PluginCapability: "runtime" | "connector" | "skill";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    PluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    PluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    PluginConnector: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["PluginConnectorTransport"];
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      tool_names: string[];
+      message?: string;
+    };
+    /** @enum {string} */
+    LocalRuntimeDiagnosticErrorCode:
+      | "RUNTIME_NOT_INSTALLED"
+      | "RUNTIME_AUTHENTICATION_REQUIRED"
+      | "RUNTIME_INCOMPATIBLE"
+      | "RUNTIME_DIAGNOSTIC_FAILED"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_COMPUTER_UPGRADE_REQUIRED";
+    /** @description Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included. */
+    LocalComputerPlugin: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      source: components["schemas"]["PluginSource"];
+      enabled: boolean;
+      installed: boolean;
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      version?: string;
+      fingerprint?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
+      install_hint?: string;
+      docs_url?: string;
+      allowed_env: components["schemas"]["PluginEnvKeySpec"][];
+      configured_env_keys: string[];
+      models: components["schemas"]["AgentModel"][];
+      capabilities?: components["schemas"]["PluginCapability"][];
+      skills?: components["schemas"]["PluginSkill"][];
+      connectors?: components["schemas"]["PluginConnector"][];
+      error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
+      message?: string;
+    };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {
       base_url: string;
@@ -3074,6 +3198,7 @@ export interface components {
     OwnerActorId: components["schemas"]["Id"];
     ComputerId: components["schemas"]["Id"];
     DocumentId: components["schemas"]["DocumentInternalId"];
+    PluginId: components["schemas"]["PluginId"];
   };
   requestBodies: never;
   headers: never;
@@ -3583,6 +3708,41 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ModelSourceStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  configureLocalComputerPlugin: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        pluginId: components["parameters"]["PluginId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PluginConfigureRequest"];
+      };
+    };
+    responses: {
+      /** @description Updated redacted local plugin status and probed catalog without secret values. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalComputerPlugin"];
         };
       };
       400: components["responses"]["BadRequest"];

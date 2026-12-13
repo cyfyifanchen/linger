@@ -18,8 +18,10 @@ import {
   findRuntimeModel,
   FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION,
   isComputerVersionAtLeast,
+  LOCAL_RUNTIME_TRAITS,
   LocalComputerOfflineError,
   resolveRuntimeModel,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import { isServingConnection } from "./runner-connections.js";
 import type {
@@ -134,8 +136,11 @@ export class RunnerDebugInspection {
   /** Whether detached native history can be read from this Computer now. */
   canReadDetachedHistory(
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ): boolean {
+    if (!LOCAL_RUNTIME_TRAITS[runtimeType].supportsDetachedHistory) {
+      return false;
+    }
     const connection = this.owners.connections().getConnection(computerId);
     if (!isServingConnection(connection)) return false;
     if (

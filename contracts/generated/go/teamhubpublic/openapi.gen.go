@@ -3361,6 +3361,7 @@ func (e LocalRuntimeDiagnosticStatus) Valid() bool {
 
 // Defines values for LocalRuntimeType.
 const (
+	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
 	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
 	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
 	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
@@ -3370,6 +3371,8 @@ const (
 // Valid indicates whether the value is a known member of the LocalRuntimeType enum.
 func (e LocalRuntimeType) Valid() bool {
 	switch e {
+	case LocalRuntimeTypeAcp:
+		return true
 	case LocalRuntimeTypeAntigravity:
 		return true
 	case LocalRuntimeTypeClaude:
@@ -4553,6 +4556,102 @@ func (e PhonePlatform) Valid() bool {
 	case Android:
 		return true
 	case Ios:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginCapability.
+const (
+	PluginCapabilityConnector PluginCapability = "connector"
+	PluginCapabilityRuntime   PluginCapability = "runtime"
+	PluginCapabilitySkill     PluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the PluginCapability enum.
+func (e PluginCapability) Valid() bool {
+	switch e {
+	case PluginCapabilityConnector:
+		return true
+	case PluginCapabilityRuntime:
+		return true
+	case PluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorTransport.
+const (
+	PluginConnectorTransportHTTP  PluginConnectorTransport = "http"
+	PluginConnectorTransportStdio PluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorTransport enum.
+func (e PluginConnectorTransport) Valid() bool {
+	switch e {
+	case PluginConnectorTransportHTTP:
+		return true
+	case PluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginErrorCode.
+const (
+	PluginErrorCodeAuthFailed           PluginErrorCode = "LOCAL_PLUGIN_AUTH_FAILED"
+	PluginErrorCodeForbidden            PluginErrorCode = "LOCAL_PLUGIN_FORBIDDEN"
+	PluginErrorCodeInvalidConfig        PluginErrorCode = "LOCAL_PLUGIN_INVALID_CONFIG"
+	PluginErrorCodeLocalComputerOffline PluginErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	PluginErrorCodeNotFound             PluginErrorCode = "LOCAL_PLUGIN_NOT_FOUND"
+	PluginErrorCodeProbeFailed          PluginErrorCode = "LOCAL_PLUGIN_PROBE_FAILED"
+	PluginErrorCodeServiceUnavailable   PluginErrorCode = "LOCAL_PLUGIN_SERVICE_UNAVAILABLE"
+	PluginErrorCodeUnavailable          PluginErrorCode = "LOCAL_PLUGIN_UNAVAILABLE"
+	PluginErrorCodeUnconfirmed          PluginErrorCode = "LOCAL_PLUGIN_UNCONFIRMED"
+)
+
+// Valid indicates whether the value is a known member of the PluginErrorCode enum.
+func (e PluginErrorCode) Valid() bool {
+	switch e {
+	case PluginErrorCodeAuthFailed:
+		return true
+	case PluginErrorCodeForbidden:
+		return true
+	case PluginErrorCodeInvalidConfig:
+		return true
+	case PluginErrorCodeLocalComputerOffline:
+		return true
+	case PluginErrorCodeNotFound:
+		return true
+	case PluginErrorCodeProbeFailed:
+		return true
+	case PluginErrorCodeServiceUnavailable:
+		return true
+	case PluginErrorCodeUnavailable:
+		return true
+	case PluginErrorCodeUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginSource.
+const (
+	PluginSourceBuiltin PluginSource = "builtin"
+	PluginSourceLocal   PluginSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the PluginSource enum.
+func (e PluginSource) Valid() bool {
+	switch e {
+	case PluginSourceBuiltin:
+		return true
+	case PluginSourceLocal:
 		return true
 	default:
 		return false
@@ -8905,6 +9004,9 @@ type LocalComputer struct {
 	// ActiveOperations Active Operations the Computer reported at its last heartbeat; 0 while it is offline.
 	ActiveOperations int `json:"active_operations"`
 
+	// AllowUnverifiedPlugins Whether the owner enabled execution of unverified community local plugins on this Computer.
+	AllowUnverifiedPlugins *bool `json:"allow_unverified_plugins,omitempty"`
+
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ComputerId Id `json:"computer_id"`
 
@@ -8914,6 +9016,9 @@ type LocalComputer struct {
 
 	// LastSeenAt UTC timestamp in RFC 3339 format with an explicit offset.
 	LastSeenAt *Timestamp `json:"last_seen_at,omitempty"`
+
+	// LocalPlugins Plugin inventory with runtime, connector and Skill diagnostics. Secret values and executable commands stay on this Computer.
+	LocalPlugins *[]LocalComputerPlugin `json:"local_plugins,omitempty"`
 
 	// Platform Last native host platform reported by this Computer. Omission preserves an existing observation; unknown legacy Computers omit this field.
 	Platform *LocalComputerPlatform `json:"platform,omitempty"`
@@ -9008,6 +9113,37 @@ type LocalComputerEnrollmentExchangeRequest struct {
 // LocalComputerPage defines model for LocalComputerPage.
 type LocalComputerPage struct {
 	Items []LocalComputer `json:"items"`
+}
+
+// LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+type LocalComputerPlugin struct {
+	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
+	AllowedEnv        []PluginEnvKeySpec               `json:"allowed_env"`
+	Capabilities      *[]PluginCapability              `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id            PluginId       `json:"id"`
+	InstallHint   *string        `json:"install_hint,omitempty"`
+	Installed     bool           `json:"installed"`
+	Message       *string        `json:"message,omitempty"`
+	Models        []AgentModel   `json:"models"`
+	Name          string         `json:"name"`
+	PluginVersion *string        `json:"plugin_version,omitempty"`
+	Skills        *[]PluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+	Source      PluginSource                 `json:"source"`
+	Status      LocalRuntimeDiagnosticStatus `json:"status"`
+	Uninstalled *bool                        `json:"uninstalled,omitempty"`
+	Version     *string                      `json:"version,omitempty"`
 }
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
@@ -11196,6 +11332,90 @@ type PhonePushPreferences struct {
 	// WhenActive Alert even while the Human looks at the Room on another device.
 	WhenActive bool `json:"when_active"`
 }
+
+// PluginCapability Product capability aspect provided by a local plugin bundle.
+type PluginCapability string
+
+// PluginConfigureRequest Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
+type PluginConfigureRequest struct {
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	ClearEnvKeys    *[]string          `json:"clear_env_keys,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Env             *map[string]string `json:"env,omitempty"`
+	Fingerprint     *string            `json:"fingerprint,omitempty"`
+	Uninstall       *bool              `json:"uninstall,omitempty"`
+}
+
+// PluginConfigureView Updated local plugin state on one Local Computer after an owner configuration request.
+type PluginConfigureView struct {
+	AllowUnverified *bool `json:"allow_unverified,omitempty"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id   `json:"computer_id"`
+	Online     bool `json:"online"`
+
+	// Plugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+	Plugin        LocalComputerPlugin `json:"plugin"`
+	ViewerIsOwner bool                `json:"viewer_is_owner"`
+}
+
+// PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type PluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id        PluginId                     `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport PluginConnectorTransport `json:"transport"`
+}
+
+// PluginConnectorTransport Transport used by a plugin MCP connector.
+type PluginConnectorTransport string
+
+// PluginEnvKeySpec One allowlisted business environment variable declared by a trusted local local plugin.
+type PluginEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// PluginError The common error body with error.code narrowed to PluginErrorCode.
+type PluginError struct {
+	// Code error.code of a refused local plugin configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+	Code      PluginErrorCode `json:"code"`
+	Details   *[]ErrorDetail  `json:"details,omitempty"`
+	Message   string          `json:"message"`
+	RequestId string          `json:"request_id"`
+}
+
+// PluginErrorCode error.code of a refused local plugin configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+type PluginErrorCode string
+
+// PluginErrorResponse defines model for PluginErrorResponse.
+type PluginErrorResponse struct {
+	// Error The common error body with error.code narrowed to PluginErrorCode.
+	Error PluginError `json:"error"`
+}
+
+// PluginId Stable identifier of a curated or locally registered plugin.
+type PluginId = string
+
+// PluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type PluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
+// PluginSource Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+type PluginSource string
 
 // PocketNote defines model for PocketNote.
 type PocketNote struct {
@@ -13692,6 +13912,9 @@ type NotFound = ErrorResponse
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = ErrorResponse
 
+// PluginRefused defines model for PluginRefused.
+type PluginRefused = PluginErrorResponse
+
 // ServiceUnavailable defines model for ServiceUnavailable.
 type ServiceUnavailable = ErrorResponse
 
@@ -14389,6 +14612,9 @@ type ActOnLocalComputerModelsKitUpdateJSONRequestBody = LocalModelsKitUpdateActi
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest
+
+// ConfigureLocalComputerPluginJSONRequestBody defines body for ConfigureLocalComputerPlugin for application/json ContentType.
+type ConfigureLocalComputerPluginJSONRequestBody = PluginConfigureRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionRequest

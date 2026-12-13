@@ -1,6 +1,9 @@
 import type {
+  PluginDiagnostic,
   ByokModelList,
   ByokTestResult,
+  CapabilityPluginFailed,
+  CapabilityPluginSucceeded,
   CapabilityDownloadSourceFailed,
   CapabilityDownloadSourceSucceeded,
   CapabilityBrowserConnected,
@@ -21,6 +24,7 @@ import {
   parseAgentToDaemonEnvelope,
 } from "@linger/wire-contracts/runner-gateway/validator";
 import {
+  FIRST_LOCAL_PLUGIN_COMPUTER_VERSION,
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
@@ -28,6 +32,7 @@ import {
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   FIRST_RUNTIME_SETUP_COMPUTER_VERSION,
   isComputerVersionAtLeast,
+  LocalPluginError,
   LocalBrowserConnectionError,
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
@@ -37,6 +42,7 @@ import {
   LocalModelSourceError,
   LocalRuntimeSetupError,
   LocalSkillOperationError,
+  type LocalPluginConfigureCommand,
   type LocalBrowserConnectionCommand,
   type LocalBrowserConnectionStatus,
   type LocalComputerPermissionCommand,
@@ -137,6 +143,19 @@ export class RunnerLocalCapabilities {
       readonly action: LocalRuntimeSetupCommand["action"];
       readonly resolve: (
         outcome: CapabilityRuntimeSetupSucceeded | CapabilityRuntimeSetupFailed,
+      ) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  >();
+
+  readonly #localPluginWaiters = new Map<
+    string,
+    {
+      readonly connection: ConnectedRunner;
+      readonly tenantId: string;
+      readonly ownerActorId: string;
+      readonly resolve: (
+        outcome: CapabilityPluginSucceeded | CapabilityPluginFailed,
       ) => void;
       readonly reject: (error: unknown) => void;
     }
@@ -679,6 +698,109 @@ export class RunnerLocalCapabilities {
     return result.status;
   }
 
+  /**
+   * Sends one owner-scoped local plugin configuration command to the Computer.
+   * Allowlisted secret values travel only inside the transient envelope and are
+   * never logged, stored in TeamHub, or echoed back.
+   */
+  async configurePlugin(
+    command: LocalPluginConfigureCommand,
+  ): Promise<PluginDiagnostic> {
+    command.signal?.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(command.computerId);
+    if (!isServingConnection(connection)) {
+      throw new LocalComputerOfflineError();
+    }
+    if (
+      connection.tenantOwners.get(command.tenantId) !== command.ownerActorId
+    ) {
+      throw new LocalComputerNotFoundError();
+    }
+    if (
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_LOCAL_PLUGIN_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to configure external local plugins",
+      );
+    }
+    const commandId = this.context.createId();
+    const envelope = parseAgentToDaemonEnvelope({
+      type: "execute",
+      kind: "local_plugin",
+      protocol_version: RUNNER_GATEWAY_PROTOCOL_VERSION,
+      command_id: commandId,
+      runner_id: command.computerId,
+      tenant_id: command.tenantId,
+      owner_actor_id: command.ownerActorId,
+      connection_epoch: connection.connectionEpoch,
+      expires_at: new Date(Date.now() + LOCAL_PLUGIN_TIMEOUT_MS).toISOString(),
+      action: "configure",
+      plugin_id: command.pluginId,
+      ...(command.fingerprint ? { fingerprint: command.fingerprint } : {}),
+      ...(command.enabled !== undefined ? { enabled: command.enabled } : {}),
+      ...(command.allowUnverified !== undefined
+        ? { allow_unverified: command.allowUnverified }
+        : {}),
+      ...(command.uninstall ? { uninstall: true } : {}),
+      ...(command.envEntries && command.envEntries.length > 0
+        ? { env_entries: [...command.envEntries] }
+        : {}),
+      ...(command.clearEnvKeys && command.clearEnvKeys.length > 0
+        ? { clear_env_keys: [...command.clearEnvKeys] }
+        : {}),
+    });
+    const signal = command.signal;
+    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = new Promise<
+      CapabilityPluginSucceeded | CapabilityPluginFailed
+    >((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new LocalPluginError(
+            "LOCAL_PLUGIN_TIMEOUT",
+            "Local Computer did not answer the local plugin command",
+            true,
+          ),
+        );
+      }, LOCAL_PLUGIN_TIMEOUT_MS);
+      timer.unref();
+      onAbort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.#localPluginWaiters.set(commandId, {
+        connection,
+        tenantId: command.tenantId,
+        ownerActorId: command.ownerActorId,
+        resolve,
+        reject,
+      });
+    });
+    let result: CapabilityPluginSucceeded | CapabilityPluginFailed;
+    try {
+      [, result] = await Promise.all([
+        this.owners.connections().sendToCurrentRunner(envelope),
+        outcome,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.#localPluginWaiters.delete(commandId);
+    }
+    if (result.outcome === "failed") {
+      throw new LocalPluginError(
+        result.error.code,
+        result.error.message,
+        result.error.retryable,
+      );
+    }
+    return result.plugin;
+  }
+
   /** Fails every browser, permission, model-source, download-source, runtime-setup, and local-skill command waiting on this connection. */
   rejectConnectionWaiters(connection: ConnectedRunner): void {
     for (const [commandId, waiter] of this.#browserWaiters) {
@@ -704,6 +826,11 @@ export class RunnerLocalCapabilities {
     for (const [commandId, waiter] of this.#runtimeSetupWaiters) {
       if (waiter.connection !== connection) continue;
       this.#runtimeSetupWaiters.delete(commandId);
+      waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const [commandId, waiter] of this.#localPluginWaiters) {
+      if (waiter.connection !== connection) continue;
+      this.#localPluginWaiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
     }
     for (const [commandId, waiters] of this.#localSkillWaiters) {
@@ -1007,6 +1134,35 @@ export class RunnerLocalCapabilities {
     this.#runtimeSetupWaiters.delete(envelope.command_id);
     waiter.resolve(envelope);
   }
+
+  receivePluginOutcome(
+    connection: ConnectedRunner,
+    envelope: CapabilityPluginSucceeded | CapabilityPluginFailed,
+  ): void {
+    if (
+      envelope.connection_epoch !== connection.connectionEpoch ||
+      connection.tenantOwners.get(envelope.tenant_id) !==
+        envelope.owner_actor_id
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner local plugin outcome identity mismatch",
+      );
+    }
+    const waiter = this.#localPluginWaiters.get(envelope.command_id);
+    if (!waiter) return;
+    if (
+      waiter.connection !== connection ||
+      waiter.tenantId !== envelope.tenant_id ||
+      waiter.ownerActorId !== envelope.owner_actor_id ||
+      envelope.action !== "configure"
+    ) {
+      throw new RunnerGatewayProtocolError(
+        "Runner local plugin command identity mismatch",
+      );
+    }
+    this.#localPluginWaiters.delete(envelope.command_id);
+    waiter.resolve(envelope);
+  }
 }
 
 export const isLocalSkillOutcome = (
@@ -1021,6 +1177,7 @@ const BROWSER_CONNECTION_TIMEOUT_MS = 60_000;
 const COMPUTER_PERMISSION_TIMEOUT_MS = 30_000;
 const MODEL_SOURCE_STATUS_TIMEOUT_MS = 45_000;
 const MODEL_SOURCE_APPLY_TIMEOUT_MS = 180_000;
+const LOCAL_PLUGIN_TIMEOUT_MS = 45_000;
 const RUNTIME_SETUP_TIMEOUT_MS = 35_000;
 
 const requireLocalSkillScan = (

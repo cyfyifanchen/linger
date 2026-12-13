@@ -1,0 +1,306 @@
+components:
+  parameters:
+    PluginId:
+      name: pluginId
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/PluginId"
+  responses:
+    PluginRefused:
+      description: >-
+        The Computer or TeamHub refused the local plugin configuration request;
+        error.code is one of PluginErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PluginErrorResponse"
+  schemas:
+    PluginId:
+      description: Stable identifier of a curated or locally registered plugin.
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: "^[a-z0-9][a-z0-9_-]{0,31}$"
+    PluginSource:
+      description: >-
+        Where the Computer loaded this executable plugin definition from:
+        builtin (curated in the Daemon) or local (an owner-only manifest in
+        ~/.linger/plugins/). Executable commands never come from the network.
+      type: string
+      enum: [builtin, local]
+      x-enum-varnames:
+        - PluginSourceBuiltin
+        - PluginSourceLocal
+    PluginEnvKeySpec:
+      description: One allowlisted business environment variable declared by a trusted local local plugin.
+      type: object
+      additionalProperties: false
+      required: [key, label, secret]
+      properties:
+        key:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Z][A-Z0-9_]{0,63}$"
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        secret:
+          type: boolean
+        required:
+          type: boolean
+        placeholder:
+          type: string
+          maxLength: 160
+    PluginCapability:
+      description: Product capability aspect provided by a local plugin bundle.
+      type: string
+      enum: [runtime, connector, skill]
+      x-enum-varnames:
+        - PluginCapabilityRuntime
+        - PluginCapabilityConnector
+        - PluginCapabilitySkill
+    PluginSkill:
+      description: Metadata of one Agent Skill bundled inside a local plugin.
+      type: object
+      additionalProperties: false
+      required: [name, description]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        has_scripts:
+          type: boolean
+    PluginConnectorTransport:
+      description: Transport used by a plugin MCP connector.
+      type: string
+      enum: [stdio, http]
+      x-enum-varnames:
+        - PluginConnectorTransportStdio
+        - PluginConnectorTransportHTTP
+    PluginConnector:
+      description: Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+      type: object
+      additionalProperties: false
+      required: [id, name, transport, status, tool_names]
+      properties:
+        id:
+          $ref: "#/components/schemas/PluginId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 280
+        transport:
+          $ref: "#/components/schemas/PluginConnectorTransport"
+        status:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+        tool_names:
+          type: array
+          maxItems: 128
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
+        message:
+          type: string
+          maxLength: 512
+    LocalComputerPlugin:
+      description: >-
+        Redacted status of a local plugin and its runtime, connectors and Skills.
+        Secret values and executable arguments are never included.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          name,
+          source,
+          enabled,
+          installed,
+          status,
+          allowed_env,
+          configured_env_keys,
+          models,
+        ]
+      properties:
+        id:
+          $ref: "#/components/schemas/PluginId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 280
+        source:
+          $ref: "#/components/schemas/PluginSource"
+        enabled:
+          type: boolean
+        installed:
+          type: boolean
+        status:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+        version:
+          type: string
+          maxLength: 120
+        fingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+        plugin_version:
+          type: string
+          maxLength: 64
+        icon_svg:
+          type: string
+          maxLength: 16384
+        uninstalled:
+          type: boolean
+        allow_unverified:
+          type: boolean
+        install_hint:
+          type: string
+          maxLength: 240
+        docs_url:
+          type: string
+          maxLength: 512
+        allowed_env:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/PluginEnvKeySpec"
+        configured_env_keys:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+        models:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "./domain.yaml#/components/schemas/AgentModel"
+        capabilities:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/PluginCapability"
+        skills:
+          type: array
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/PluginSkill"
+        connectors:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/PluginConnector"
+        error_code:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticErrorCode"
+        message:
+          type: string
+          maxLength: 512
+    PluginConfigureRequest:
+      description: >-
+        Owner data-only configuration update for a locally trusted local plugin.
+        Never carries executable commands, arguments, or archive payloads; secret
+        values are persisted only on the target Computer in a private 0600 file.
+      type: object
+      additionalProperties: false
+      properties:
+        fingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+        enabled:
+          type: boolean
+        allow_unverified:
+          type: boolean
+        uninstall:
+          type: boolean
+        env:
+          type: object
+          maxProperties: 16
+          additionalProperties:
+            type: string
+            maxLength: 4096
+        clear_env_keys:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+    PluginConfigureView:
+      description: Updated local plugin state on one Local Computer after an owner configuration request.
+      type: object
+      additionalProperties: false
+      required: [computer_id, viewer_is_owner, online, plugin]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        viewer_is_owner:
+          type: boolean
+        online:
+          type: boolean
+        allow_unverified:
+          type: boolean
+        plugin:
+          $ref: "#/components/schemas/LocalComputerPlugin"
+    PluginErrorCode:
+      description: >-
+        error.code of a refused local plugin configuration request (403, 404, 409,
+        502, 503, 504); 400 and 401 use the common codes.
+      type: string
+      enum:
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_PLUGIN_FORBIDDEN
+        - LOCAL_PLUGIN_UNAVAILABLE
+        - LOCAL_PLUGIN_NOT_FOUND
+        - LOCAL_PLUGIN_INVALID_CONFIG
+        - LOCAL_PLUGIN_AUTH_FAILED
+        - LOCAL_PLUGIN_PROBE_FAILED
+        - LOCAL_PLUGIN_SERVICE_UNAVAILABLE
+        - LOCAL_PLUGIN_UNCONFIRMED
+      x-enum-varnames:
+        - PluginErrorCodeLocalComputerOffline
+        - PluginErrorCodeForbidden
+        - PluginErrorCodeUnavailable
+        - PluginErrorCodeNotFound
+        - PluginErrorCodeInvalidConfig
+        - PluginErrorCodeAuthFailed
+        - PluginErrorCodeProbeFailed
+        - PluginErrorCodeServiceUnavailable
+        - PluginErrorCodeUnconfirmed
+    PluginError:
+      description: The common error body with error.code narrowed to PluginErrorCode.
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/PluginErrorCode"
+        message:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+    PluginErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/PluginError"

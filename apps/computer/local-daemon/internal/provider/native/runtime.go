@@ -71,10 +71,12 @@ type Run struct {
 
 // Profile is resolved by trusted Computer composition, never from wire paths.
 type Profile struct {
+	PluginSkillRoot     string
+	PluginSkillPrompt   string
 	Program             string
-	PluginID           string
-	PluginName         string
-	PluginArgs         []string
+	PluginID            string
+	PluginName          string
+	PluginArgs          []string
 	Env                 map[string]string
 	Logger              *slog.Logger
 	ToolVersion         string

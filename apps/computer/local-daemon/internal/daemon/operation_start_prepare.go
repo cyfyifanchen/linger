@@ -13,7 +13,7 @@ import (
 
 func (d *Daemon) operationMCPProxies(ctx context.Context, command protocol.Command, spec provider.OperationSpec, prepared *preparedOperation) (*mcpproxy.Set, error) {
 	proxies, err := d.claimPreparedOperation(ctx, command, spec, prepared)
-	if err != nil || proxies != nil || (spec.MCPRelays == nil && d.localTools == nil) {
+	if err != nil || proxies != nil || (spec.MCPRelays == nil && d.localTools == nil && !d.hasActivePluginConnectors()) {
 		return proxies, err
 	}
 	return d.openOperationMCP(ctx, spec, mcpproxy.OperationIdentity{
@@ -41,6 +41,11 @@ func (d *Daemon) openOperationMCP(ctx context.Context, spec provider.OperationSp
 			return nil, errors.Join(err, proxies.Close())
 		}
 		if err := d.localTools.BindUI(ctx, spec, identity, proxies); err != nil {
+			return nil, errors.Join(err, proxies.Close())
+		}
+	}
+	if binder, ok := d.localPlugin.(pluginConnectorBinder); ok && binder.HasActiveConnectors() {
+		if err := binder.BindMCPConnectors(ctx, identity, proxies); err != nil {
 			return nil, errors.Join(err, proxies.Close())
 		}
 	}

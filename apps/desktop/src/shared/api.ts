@@ -66,6 +66,18 @@ export type LocalModelsStorageActionResult =
       readonly message?: string;
     };
 
+export type DesktopPluginImportResult =
+  | {
+      readonly ok: true;
+      readonly pluginId: string;
+      readonly name: string;
+    }
+  | {
+      readonly ok: false;
+      readonly canceled?: boolean;
+      readonly message?: string;
+    };
+
 export type DesktopPermissionId =
   | "screen_recording"
   | "accessibility"
@@ -527,6 +539,12 @@ export interface LingerDesktopApi {
     set(patch: IMessagePatch): Promise<IMessageSetResult>;
     act(action: IMessageAction): Promise<IMessageStatus>;
   };
+  // Native local plugin `.zip` importer: opens a file picker in the main
+  // process, validates the manifest, and writes owner-only (`0600`) metadata
+  // under `~/.linger/plugins/<id>/manifest.json`.
+  readonly plugins?: {
+    importZip(computerId: string): Promise<DesktopPluginImportResult>;
+  };
 }
 
 // Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
@@ -580,6 +598,7 @@ export const IPC = {
   imessageStatusEvent: "imessage.status.event",
   imessageSet: "imessage.set",
   imessageAct: "imessage.act",
+  pluginImportZip: "plugin.import-zip",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localAccountSyncEmail: "local-account.sync-email",

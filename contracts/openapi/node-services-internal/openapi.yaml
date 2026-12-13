@@ -547,6 +547,42 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-plugins/{pluginId}:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "../components/local-plugin.yaml#/components/parameters/PluginId"
+    post:
+      summary: Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 plugin on an owned Local Computer
+      operationId: configureLocalComputerPlugin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-plugin.yaml#/components/schemas/PluginConfigureRequest
+      responses:
+        "200":
+          description: Updated redacted local plugin status and probed catalog without secret values.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-plugin.yaml#/components/schemas/LocalComputerPlugin
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: "#/components/parameters/TenantId"

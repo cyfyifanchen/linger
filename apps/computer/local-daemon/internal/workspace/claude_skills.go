@@ -88,6 +88,11 @@ func DiscoverClaudeSkills(configHome string) ([]ClaudeSkill, error) {
 	if err := scan(filepath.Join(configHome, "skills"), "user"); err != nil {
 		return nil, err
 	}
+	if filepath.Base(configHome) == ".claude" {
+		if err := scan(filepath.Join(filepath.Dir(configHome), ".linger", "active-skills"), "plugin"); err != nil {
+			return nil, err
+		}
+	}
 	for _, plugin := range installedClaudePlugins(configHome) {
 		if err := scan(filepath.Join(plugin.installPath, "skills"), plugin.name); err != nil {
 			return nil, err

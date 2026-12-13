@@ -1459,6 +1459,44 @@ paths:
           $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
         '504':
           $ref: '../components/model-source.yaml#/components/responses/ModelSourceRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '../components/local-plugin.yaml#/components/parameters/PluginId'
+    post:
+      tags: [Local Computers]
+      operationId: configureLocalComputerPlugin
+      summary: Configure allowlisted environment keys or enabled state for a locally trusted ACP 1.0 plugin on an owned Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-plugin.yaml#/components/schemas/PluginConfigureRequest'
+      responses:
+        '200':
+          description: Updated local plugin configuration and probed catalog view.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-plugin.yaml#/components/schemas/PluginConfigureView'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
+        '502':
+          $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
+        '503':
+          $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
+        '504':
+          $ref: '../components/local-plugin.yaml#/components/responses/PluginRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

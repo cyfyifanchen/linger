@@ -2,6 +2,10 @@ import { defineFeature, type FeatureDeclaration } from "../contracts.js";
 import type { ExecutionContextRef } from "../../executor/context-ref.js";
 import type { AgentLogger } from "../../observability/agent-log.js";
 import type { MessageSegment } from "../../executor/types.js";
+import {
+  isSupportedLocalRuntimeType,
+  LOCAL_RUNTIME_TRAITS,
+} from "../../runner-gateway/local-computer-management.js";
 import type { Flashback } from "../../../flashback.js";
 import {
   DEFAULT_FLASHBACK_SETTINGS,
@@ -83,11 +87,11 @@ export const createFlashbackFeature = (
               readonly placement?: { readonly runtimeType?: string };
             };
             const runtimeType = runtime.placement?.runtimeType;
-            // Codex and Antigravity inject steers into an active turn without
-            // interrupting the reply; Claude steers by interrupting it, so
-            // non-steering runtimes only get follow-ups.
+            // Runtimes with non-interrupting turn steering inject steers into
+            // an active turn; others only get follow-ups.
             const steers =
-              runtimeType === "codex" || runtimeType === "antigravity";
+              isSupportedLocalRuntimeType(runtimeType) &&
+              LOCAL_RUNTIME_TRAITS[runtimeType].supportsTurnSteering;
             deps.trackBackground(
               session.recall({
                 signal: bound.signal,

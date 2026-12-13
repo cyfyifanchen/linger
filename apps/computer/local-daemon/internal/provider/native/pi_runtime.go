@@ -122,6 +122,9 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 		}
 	}
 	plan.effectiveSystemPrompt = piEffectiveSystemPrompt(spec)
+	if usesMinimalSkillIndex(spec) {
+		plan.effectiveSystemPrompt = withPluginSkills(plan.effectiveSystemPrompt, p.profile.PluginSkillPrompt)
+	}
 	if spec.providerPrepare() {
 		return p.prestart(ctx, root, plan)
 	}
@@ -404,6 +407,9 @@ func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []s
 			if info, err := os.Stat(skills); err == nil && info.IsDir() {
 				args = append(args, "--skill", skills)
 			}
+		}
+		if pluginSkills := p.profile.PluginSkillRoot; pluginSkills != "" {
+			args = append(args, "--skill", pluginSkills)
 		}
 	}
 	// The managed extension carries bash pipefail, the shell text check (for

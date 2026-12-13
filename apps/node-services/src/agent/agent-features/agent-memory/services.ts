@@ -1,4 +1,7 @@
-import type { ModelCall } from "../../../runtime-model-call.js";
+import type {
+  ModelCall,
+  LocalRuntimeType,
+} from "../../../runtime-model-call.js";
 import type { AgentLogger } from "../../observability/agent-log.js";
 import type { TeamHubRuntimeStateClient } from "../../executor/teamhub-runtime-state-client.js";
 import type { MemoryClient } from "./client.js";
@@ -31,7 +34,7 @@ export interface AgentMemoryServicesOptions {
    */
   readonly canReadHistory?: (
     computerId: string,
-    runtimeType: "codex" | "claude" | "pi" | "antigravity",
+    runtimeType: LocalRuntimeType,
   ) => boolean;
   readonly now?: () => number;
 }

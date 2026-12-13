@@ -108,6 +108,7 @@ func acpPromptHash(prompt string) string {
 
 func (r *acpRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Run, error) {
 	name := r.dialect.displayName()
+	spec.SystemPrompt = withPluginSkills(spec.SystemPrompt, r.profile.PluginSkillPrompt)
 	if spec.AssignSessionID != "" {
 		return nil, fmt.Errorf("%s names its own sessions", name)
 	}

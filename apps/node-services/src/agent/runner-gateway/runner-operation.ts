@@ -2,6 +2,10 @@ import { runPriorities, RunPriority, type RunKind } from "../../model-tasks.js";
 import { EventEmitter, once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 
+import {
+  isSupportedLocalRuntimeType,
+  LOCAL_RUNTIME_TRAITS,
+} from "./local-computer-management.js";
 import { logAgentEvent } from "../observability/agent-log.js";
 import {
   formatRuntimeFailureDiagnostics,
@@ -1604,7 +1608,10 @@ const encodedBytes = (value: unknown): number => {
 // Codex and Antigravity name their own sessions and keep them as a thread
 // id; Claude and Pi run a session id that Linger materialized.
 function namesOwnSession(runtime: string): boolean {
-  return runtime === "codex" || runtime === "antigravity";
+  return (
+    isSupportedLocalRuntimeType(runtime) &&
+    LOCAL_RUNTIME_TRAITS[runtime].sessionIdentityMode === "server_assigned"
+  );
 }
 
 const assertNever = (value: never): never => {

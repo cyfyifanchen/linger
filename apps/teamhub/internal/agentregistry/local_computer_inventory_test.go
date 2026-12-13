@@ -243,3 +243,19 @@ func TestStoredRuntimeModelsCapsEffortsAndResolvesDefaultAlias(t *testing.T) {
 		t.Fatalf("claude-default without is_default resolved to found=%v id=%q, want claude-first", found, claudeDefault.Id)
 	}
 }
+
+func TestSkillsOnlyPluginDoesNotCreateRuntime(t *testing.T) {
+	raw := []byte(`[{"type":"acp","protocol":"acp","status":"not_installed","models":[],"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"fingerprint":"abcdef"}]}]`)
+	runtimes, plugins, policy, err := projectStoredRuntimesAndPlugins(raw)
+	if err != nil || len(runtimes) != 0 || len(plugins) != 1 || plugins[0].Fingerprint == nil || *plugins[0].Fingerprint != "abcdef" || plugins[0].Skills == nil || len(*plugins[0].Skills) != 1 || policy == nil || *policy {
+		t.Fatalf("runtimes=%v plugins=%+v policy=%v err=%v", runtimes, plugins, policy, err)
+	}
+}
+
+func TestPluginInventoryDoesNotRequireAnACPRuntime(t *testing.T) {
+	raw := []byte(`[{"type":"pi","protocol":"rpc","status":"ready","models":[],"allow_unverified":true,"plugins":[{"id":"notes","name":"Notes","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"notes","description":"Read notes"}]}]}]`)
+	runtimes, plugins, policy, err := projectStoredRuntimesAndPlugins(raw)
+	if err != nil || len(runtimes) != 1 || runtimes[0].Type != "pi" || len(plugins) != 1 || plugins[0].Id != "notes" || policy == nil || !*policy {
+		t.Fatalf("runtimes=%v plugins=%+v policy=%v err=%v", runtimes, plugins, policy, err)
+	}
+}

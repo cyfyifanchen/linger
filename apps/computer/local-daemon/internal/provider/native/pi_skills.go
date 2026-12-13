@@ -36,6 +36,16 @@ func UsesMinimalSkillIndex(spec RunSpec) bool {
 	return usesMinimalSkillIndex(spec)
 }
 
+func withPluginSkills(prompt, index string) string {
+	if index == "" {
+		return prompt
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return index
+	}
+	return strings.TrimRight(prompt, "\n") + "\n\n" + index
+}
+
 func usesMinimalSkillIndex(spec RunSpec) bool {
 	limit := piMinimalSkillsMaxContextWindow
 	if spec.DisableMicroPrefix {

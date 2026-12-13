@@ -196,6 +196,48 @@ const versions = (registry: TestLocalComputerRegistry) =>
     .localModels(target.computerId)
     .map((recorded) => recorded.tool_version);
 
+describe("Runner Gateway plugin management", () => {
+  it.each(["0.78.0", "0.79.0"])(
+    "never sends a plugin frame to %s",
+    async (version) => {
+      const { gateway, sent } = await connect(undefined, version);
+      await expect(
+        gateway.configurePlugin({ ...target, pluginId: "demo", enabled: true }),
+      ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+      expect(
+        sent.some(
+          (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+        ),
+      ).toBe(false);
+    },
+  );
+  it("pins consent to the installed package and rejects a disconnected request", async () => {
+    const { gateway, sent, connection } = await connect(undefined, "0.80.0");
+    const fingerprint = "a".repeat(64);
+    const pending = gateway.configurePlugin({
+      ...target,
+      pluginId: "demo",
+      enabled: true,
+      fingerprint,
+    });
+    const rejected = expect(pending).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
+    await vi.waitFor(() =>
+      expect(sent).toContainEqual(
+        expect.objectContaining({
+          type: "execute",
+          kind: "local_plugin",
+          fingerprint,
+          plugin_id: "demo",
+        }),
+      ),
+    );
+    connection.disconnect();
+    await rejected;
+  });
+});
+
 describe("Runner Gateway local models", () => {
   // A Computer sends runner.local_models only when the welcome names the
   // family; a release before 0.52.0 rejects the unknown welcome key, so it
@@ -246,6 +288,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -291,6 +334,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -335,6 +379,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -379,6 +424,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -422,6 +468,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -465,6 +512,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -508,6 +556,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -550,6 +599,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -591,6 +641,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -632,6 +683,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -672,6 +724,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -712,6 +765,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -751,6 +805,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     [
@@ -790,6 +845,7 @@ describe("Runner Gateway local models", () => {
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
+        "local_plugins",
       ],
     ],
     ["0.51.0", undefined],

@@ -210,6 +210,7 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/model-source", nil, session, a.switchLocalComputerModelSource),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/model-source/test", nil, session, a.testLocalComputerModelSource),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/model-source/models", nil, session, a.listLocalComputerByokModels),
+		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/local-plugins/:pluginId", nil, session, a.configureLocalComputerPlugin),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/permissions", nil, session, a.getLocalComputerPermissions),
 		route(http.MethodPost, "/v0/tenants/:tenantId/local-computers/:computerId/permissions", nil, session, a.actOnLocalComputerPermission),
 		route(http.MethodGet, "/v0/tenants/:tenantId/local-computers/:computerId/runtime-setup/:runtimeType", nil, session, a.getLocalComputerRuntimeSetup),

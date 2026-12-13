@@ -126,6 +126,9 @@ func DiscoverCodexSkills(sharedHome, userHome string) ([]CodexSkill, error) {
 		if err := scan(filepath.Join(userHome, ".agents", "skills"), "user"); err != nil {
 			return nil, err
 		}
+		if err := scan(filepath.Join(userHome, ".linger", "active-skills"), "plugin"); err != nil {
+			return nil, err
+		}
 	}
 	if err := scan(filepath.Join(sharedHome, "skills"), "codex"); err != nil {
 		return nil, err

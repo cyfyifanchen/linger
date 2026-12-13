@@ -123,13 +123,14 @@ components:
       default: general
     LocalRuntimeType:
       type: string
-      enum: [codex, claude, pi, antigravity]
+      enum: [codex, claude, pi, antigravity, acp]
       x-enum-varnames:
         [
           LocalRuntimeTypeCodex,
           LocalRuntimeTypeClaude,
           LocalRuntimeTypePi,
           LocalRuntimeTypeAntigravity,
+          LocalRuntimeTypeAcp,
         ]
     AgentRuntimePlacement:
       type: object
@@ -311,10 +312,19 @@ components:
           description: Active Operations the Computer reported at its last heartbeat; 0 while it is offline.
         runtimes:
           type: array
-          maxItems: 4
+          maxItems: 5
           description: Runtimes and models as the Computer last reported them, kept while it is offline so an Agent can be placed there.
           items:
             $ref: "#/components/schemas/LocalComputerRuntime"
+        local_plugins:
+          type: array
+          maxItems: 32
+          description: Plugin inventory with runtime, connector and Skill diagnostics. Secret values and executable commands stay on this Computer.
+          items:
+            $ref: "./local-plugin.yaml#/components/schemas/LocalComputerPlugin"
+        allow_unverified_plugins:
+          type: boolean
+          description: Whether the owner enabled execution of unverified community local plugins on this Computer.
         workspace_grants:
           type: array
           maxItems: 100

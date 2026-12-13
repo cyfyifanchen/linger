@@ -1,7 +1,10 @@
 import { logAgentEvent } from "../observability/agent-log.js";
 import { acceptedNotificationInput } from "../prompt/accepted-notification.js";
 import type { RecentContextMessages } from "../prompt/inbox-notification.js";
-import { isSupportedLocalRuntimeType } from "../runner-gateway/local-computer-management.js";
+import {
+  isSupportedLocalRuntimeType,
+  LOCAL_RUNTIME_TRAITS,
+} from "../runner-gateway/local-computer-management.js";
 import {
   encodeExecutionContextRef,
   type ExecutionContextRef,
@@ -1273,20 +1276,13 @@ const extractPersistedSessionIdentity = (
   // `sessionId`), so never misattribute a threadId-only checkpoint to Claude
   // or Pi or a sessionId-only checkpoint to Codex or Antigravity.
   const hasThreadId = Boolean(directThreadId || nativeThreadId);
-  if (
-    hasThreadId &&
-    !nativeSessionId &&
-    fallbackProviderType !== "codex" &&
-    fallbackProviderType !== "antigravity"
-  ) {
+  const identityMode = isSupportedLocalRuntimeType(fallbackProviderType)
+    ? LOCAL_RUNTIME_TRAITS[fallbackProviderType].sessionIdentityMode
+    : undefined;
+  if (hasThreadId && !nativeSessionId && identityMode !== "server_assigned") {
     return null;
   }
-  if (
-    !hasThreadId &&
-    nativeSessionId &&
-    fallbackProviderType !== "claude" &&
-    fallbackProviderType !== "pi"
-  ) {
+  if (!hasThreadId && nativeSessionId && identityMode !== "client_assigned") {
     return null;
   }
   return { providerType: fallbackProviderType, sessionId };

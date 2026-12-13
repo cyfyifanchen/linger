@@ -27,6 +27,7 @@ import type { EnrollmentModule } from "./enrollment.js";
 import type { IMessageModule } from "./imessage.js";
 import type { LanguageModule } from "./language.js";
 import type { LocalModelsStorageHost } from "./local-models-storage.js";
+import type { LocalPluginImporterHost } from "./local-plugins.js";
 import type { LocalServerModule } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { sameOrigin } from "./navigation.js";
@@ -199,6 +200,7 @@ export class DesktopIpcModule implements Module {
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
   readonly #artifactFiles: ArtifactFilesHost | undefined;
   readonly #artifactFolders: ArtifactFoldersHost | undefined;
+  readonly #localPluginImporter: LocalPluginImporterHost | undefined;
   readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
   readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
@@ -211,6 +213,7 @@ export class DesktopIpcModule implements Module {
     localModelsStorage?: LocalModelsStorageHost;
     artifactFiles?: ArtifactFilesHost;
     artifactFolders?: ArtifactFoldersHost;
+    localPluginImporter?: LocalPluginImporterHost;
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
     imessage?: boolean;
@@ -235,6 +238,7 @@ export class DesktopIpcModule implements Module {
     this.#localModelsStorage = options.localModelsStorage;
     this.#artifactFiles = options.artifactFiles;
     this.#artifactFolders = options.artifactFolders;
+    this.#localPluginImporter = options.localPluginImporter;
     this.#piPrewarmer = options.piPrewarmer;
     this.#changelog = options.changelog;
   }
@@ -631,6 +635,22 @@ export class DesktopIpcModule implements Module {
       this.#unsubscribe.push(
         ctx.bus.on("imessage.changed", (next) => {
           windows.webContents()?.send(IPC.imessageStatusEvent, next);
+        }),
+      );
+    }
+    const localPluginImporter = this.#localPluginImporter;
+    if (localPluginImporter) {
+      handleMainFrame(IPC.pluginImportZip, (expectedId) =>
+        localPluginImporter.importZip(() => {
+          if (
+            typeof expectedId !== "string" ||
+            !expectedId ||
+            ctx.config.get().computerId !== expectedId
+          ) {
+            throw new Error(
+              "The selected Computer changed. Select this Computer and try again.",
+            );
+          }
         }),
       );
     }
