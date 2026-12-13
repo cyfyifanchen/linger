@@ -146,7 +146,8 @@ Gateway and runs Agents. The daemon exits with the app.
   icons, extracts bundled `bin/` executables and
   `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
   `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
-  (`--ignore-scripts`), and writes owner-only
+  (`--ignore-scripts`). Ignore ancestor pnpm workspaces so dependencies stay
+  inside the reviewed plugin directory. Write owner-only
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub. Check the selected Computer before and after file selection and

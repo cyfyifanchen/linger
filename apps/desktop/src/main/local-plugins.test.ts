@@ -1,12 +1,15 @@
 import { createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 import yazl from "yazl";
 
-import { LocalPluginImporter } from "./local-plugins.js";
+import {
+  createDefaultNpmPackageProvisioner,
+  LocalPluginImporter,
+} from "./local-plugins.js";
 
 async function writeZip(
   zipPath: string,
@@ -35,6 +38,45 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps pnpm dependencies out of ancestor workspaces",
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-test-"));
+      try {
+        await writeFile(
+          path.join(dir, "pnpm"),
+          `#!/bin/sh
+set -eu
+for arg; do
+  if [ "$arg" = "--ignore-workspace" ]; then isolated=yes; fi
+  if [ "$arg" = "--dir" ]; then stage="$2"; fi
+  shift
+done
+test "$isolated" = yes
+/bin/mkdir -p "$stage/node_modules/.bin"
+: > "$stage/node_modules/.bin/sample"
+`,
+          { mode: 0o700 },
+        );
+        const install = createDefaultNpmPackageProvisioner({
+          resolveEnv: () => ({ PATH: dir }),
+        });
+        await install({
+          pluginId: "sample",
+          pluginDir: dir,
+          command: "sample",
+          npmPackage: "sample",
+        });
+        expect(
+          (
+            await stat(path.join(dir, "runtime/node_modules/.bin/sample"))
+          ).isFile(),
+        ).toBe(true);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
   it.each(["before selection", "during selection", "during staging"])(
     "cancels import if the Computer changes %s",
     async (phase) => {

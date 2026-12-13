@@ -1207,6 +1207,7 @@ export function createDefaultNpmPackageProvisioner(options: {
         const pnpmArgs = [
           "add",
           "--prefer-offline",
+          "--ignore-workspace",
           "--dir",
           stageDir,
           "--ignore-scripts",
