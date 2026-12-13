@@ -1715,6 +1715,66 @@ func (e LocalModelsUnavailableCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalRuntimeDiagnosticErrorCode.
+const (
+	LOCALCOMPUTEROFFLINE          LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LOCALCOMPUTERUPGRADEREQUIRED  LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_UPGRADE_REQUIRED"
+	RUNTIMEAUTHENTICATIONREQUIRED LocalRuntimeDiagnosticErrorCode = "RUNTIME_AUTHENTICATION_REQUIRED"
+	RUNTIMEDIAGNOSTICFAILED       LocalRuntimeDiagnosticErrorCode = "RUNTIME_DIAGNOSTIC_FAILED"
+	RUNTIMEINCOMPATIBLE           LocalRuntimeDiagnosticErrorCode = "RUNTIME_INCOMPATIBLE"
+	RUNTIMENOTINSTALLED           LocalRuntimeDiagnosticErrorCode = "RUNTIME_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticErrorCode enum.
+func (e LocalRuntimeDiagnosticErrorCode) Valid() bool {
+	switch e {
+	case LOCALCOMPUTEROFFLINE:
+		return true
+	case LOCALCOMPUTERUPGRADEREQUIRED:
+		return true
+	case RUNTIMEAUTHENTICATIONREQUIRED:
+		return true
+	case RUNTIMEDIAGNOSTICFAILED:
+		return true
+	case RUNTIMEINCOMPATIBLE:
+		return true
+	case RUNTIMENOTINSTALLED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalRuntimeDiagnosticStatus.
+const (
+	LocalRuntimeDiagnosticStatusAuthenticationRequired LocalRuntimeDiagnosticStatus = "authentication_required"
+	LocalRuntimeDiagnosticStatusError                  LocalRuntimeDiagnosticStatus = "error"
+	LocalRuntimeDiagnosticStatusIncompatible           LocalRuntimeDiagnosticStatus = "incompatible"
+	LocalRuntimeDiagnosticStatusNotInstalled           LocalRuntimeDiagnosticStatus = "not_installed"
+	LocalRuntimeDiagnosticStatusReady                  LocalRuntimeDiagnosticStatus = "ready"
+	LocalRuntimeDiagnosticStatusUnknown                LocalRuntimeDiagnosticStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticStatus enum.
+func (e LocalRuntimeDiagnosticStatus) Valid() bool {
+	switch e {
+	case LocalRuntimeDiagnosticStatusAuthenticationRequired:
+		return true
+	case LocalRuntimeDiagnosticStatusError:
+		return true
+	case LocalRuntimeDiagnosticStatusIncompatible:
+		return true
+	case LocalRuntimeDiagnosticStatusNotInstalled:
+		return true
+	case LocalRuntimeDiagnosticStatusReady:
+		return true
+	case LocalRuntimeDiagnosticStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalRuntimeType.
 const (
 	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
@@ -2171,6 +2231,63 @@ func (e PersonalWikiDocumentRevisionWikiState) Valid() bool {
 	case PersonalWikiDocumentRevisionWikiStateIdle:
 		return true
 	case PersonalWikiDocumentRevisionWikiStateRefreshing:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginCapability.
+const (
+	PluginCapabilityConnector PluginCapability = "connector"
+	PluginCapabilityRuntime   PluginCapability = "runtime"
+	PluginCapabilitySkill     PluginCapability = "skill"
+)
+
+// Valid indicates whether the value is a known member of the PluginCapability enum.
+func (e PluginCapability) Valid() bool {
+	switch e {
+	case PluginCapabilityConnector:
+		return true
+	case PluginCapabilityRuntime:
+		return true
+	case PluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorTransport.
+const (
+	PluginConnectorTransportHTTP  PluginConnectorTransport = "http"
+	PluginConnectorTransportStdio PluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorTransport enum.
+func (e PluginConnectorTransport) Valid() bool {
+	switch e {
+	case PluginConnectorTransportHTTP:
+		return true
+	case PluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginSource.
+const (
+	PluginSourceBuiltin PluginSource = "builtin"
+	PluginSourceLocal   PluginSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the PluginSource enum.
+func (e PluginSource) Valid() bool {
+	switch e {
+	case PluginSourceBuiltin:
+		return true
+	case PluginSourceLocal:
 		return true
 	default:
 		return false
@@ -3374,6 +3491,17 @@ type AgentMemoryDocument struct {
 // AgentMemoryDocumentPendingStage defines model for AgentMemoryDocument.Pending.Stage.
 type AgentMemoryDocumentPendingStage string
 
+// AgentModel defines model for AgentModel.
+type AgentModel struct {
+	AllowedReasoningEffort *[]AgentReasoningEffort `json:"allowed_reasoning_effort,omitempty"`
+	DefaultReasoningEffort *AgentReasoningEffort   `json:"default_reasoning_effort,omitempty"`
+	Id                     string                  `json:"id"`
+
+	// IsDefault The model the Runtime runs when none is selected.
+	IsDefault *bool  `json:"is_default,omitempty"`
+	Label     string `json:"label"`
+}
+
 // AgentParticipantTaskResolution Managed Task identity derived from the current frozen participant snapshot. It is not a projection of mutable Work Item Assignment or access relations.
 type AgentParticipantTaskResolution struct {
 	ExecutionGeneration int64 `json:"execution_generation"`
@@ -4491,6 +4619,37 @@ type ListRecentlyUsedAgentRuntimeContextsResult struct {
 	Contexts []RecentlyUsedAgentRuntimeContext `json:"contexts"`
 }
 
+// LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+type LocalComputerPlugin struct {
+	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
+	AllowedEnv        []PluginEnvKeySpec               `json:"allowed_env"`
+	Capabilities      *[]PluginCapability              `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
+	Description       *string                          `json:"description,omitempty"`
+	DocsUrl           *string                          `json:"docs_url,omitempty"`
+	Enabled           bool                             `json:"enabled"`
+	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                          `json:"fingerprint,omitempty"`
+	IconSvg           *string                          `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id            PluginId       `json:"id"`
+	InstallHint   *string        `json:"install_hint,omitempty"`
+	Installed     bool           `json:"installed"`
+	Message       *string        `json:"message,omitempty"`
+	Models        []AgentModel   `json:"models"`
+	Name          string         `json:"name"`
+	PluginVersion *string        `json:"plugin_version,omitempty"`
+	Skills        *[]PluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+	Source      PluginSource                 `json:"source"`
+	Status      LocalRuntimeDiagnosticStatus `json:"status"`
+	Uninstalled *bool                        `json:"uninstalled,omitempty"`
+	Version     *string                      `json:"version,omitempty"`
+}
+
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.
 type LocalModel struct {
 	// ActiveParameters Parameters active per token on an moe model, such as 3B.
@@ -5074,6 +5233,12 @@ type LocalModelsUnavailableReason struct {
 	Detail *string `json:"detail,omitempty"`
 }
 
+// LocalRuntimeDiagnosticErrorCode defines model for LocalRuntimeDiagnosticErrorCode.
+type LocalRuntimeDiagnosticErrorCode string
+
+// LocalRuntimeDiagnosticStatus defines model for LocalRuntimeDiagnosticStatus.
+type LocalRuntimeDiagnosticStatus string
+
 // LocalRuntimeType defines model for LocalRuntimeType.
 type LocalRuntimeType string
 
@@ -5525,6 +5690,49 @@ type PersonalWikiDocumentRevision struct {
 
 // PersonalWikiDocumentRevisionWikiState The Wiki's refresh state, the same projection as the Personal Wiki state; failed publication must not be reported as completed.
 type PersonalWikiDocumentRevisionWikiState string
+
+// PluginCapability Product capability aspect provided by a local plugin bundle.
+type PluginCapability string
+
+// PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
+type PluginConnector struct {
+	Description *string `json:"description,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id        PluginId                     `json:"id"`
+	Message   *string                      `json:"message,omitempty"`
+	Name      string                       `json:"name"`
+	Status    LocalRuntimeDiagnosticStatus `json:"status"`
+	ToolNames []string                     `json:"tool_names"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport PluginConnectorTransport `json:"transport"`
+}
+
+// PluginConnectorTransport Transport used by a plugin MCP connector.
+type PluginConnectorTransport string
+
+// PluginEnvKeySpec One allowlisted business environment variable declared by a trusted local local plugin.
+type PluginEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// PluginId Stable identifier of a curated or locally registered plugin.
+type PluginId = string
+
+// PluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type PluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
+// PluginSource Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+type PluginSource string
 
 // ProactiveGuideline defines model for ProactiveGuideline.
 type ProactiveGuideline struct {
@@ -6096,8 +6304,14 @@ type TouchAgentRuntimeLocalComputerRequest struct {
 	ActiveOperations *int `json:"active_operations,omitempty"`
 
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	ComputerId         Id                                               `json:"computer_id"`
-	DaemonVersion      *string                                          `json:"daemon_version,omitempty"`
+	ComputerId    Id      `json:"computer_id"`
+	DaemonVersion *string `json:"daemon_version,omitempty"`
+
+	// PluginInventory Redacted Computer snapshot from the same diagnostics revision. Heartbeats omit it.
+	PluginInventory *struct {
+		AllowUnverified bool                  `json:"allow_unverified"`
+		Plugins         []LocalComputerPlugin `json:"plugins"`
+	} `json:"plugin_inventory,omitempty"`
 	RecommendedVersion *string                                          `json:"recommended_version,omitempty"`
 	RuntimeDiagnostics *[]map[string]interface{}                        `json:"runtime_diagnostics,omitempty"`
 	Runtimes           *[]TouchAgentRuntimeLocalComputerRequestRuntimes `json:"runtimes,omitempty"`

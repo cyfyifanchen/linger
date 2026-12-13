@@ -527,7 +527,8 @@ func (d *Daemon) Reconciled() bool {
 	return d.reconciled && d.gatewayState == "connected"
 }
 
-func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, diagnostics json.RawMessage, observations []transport.RegistrationObservation) error {
+// UpdateRuntimeInventory publishes the Computer snapshot under one revision.
+func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, diagnostics json.RawMessage, observations []transport.RegistrationObservation, inventory *wire.PluginInventory) error {
 	if err := validateRuntimeInventoryScope(d.enabledRuntimes, runtimes, diagnostics, observations); err != nil {
 		return err
 	}
@@ -549,6 +550,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	}
 	d.runtimes = append([]string(nil), runtimes...)
 	d.runtimeDiagnostics = append(json.RawMessage(nil), diagnostics...)
+	d.pluginInventory = inventory
 	if observations != nil {
 		d.runtimeObservations = append([]transport.RegistrationObservation(nil), observations...)
 	}
@@ -568,6 +570,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	}
 	payload, _ = filterGatewayDiagnosticsJSON(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load(), d.byokConcurrency.Load())
 	if !d.localPlugins.Load() {
+		inventory = nil
 		var nonEmpty bool
 		payload, _, nonEmpty = filterAcpDiagnosticsJSON(payload)
 		if !nonEmpty {
@@ -577,8 +580,9 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
-		WindowsGitBash: d.WindowsGitBashReport(),
-		Payload:        payload,
+		WindowsGitBash:  d.WindowsGitBashReport(),
+		PluginInventory: inventory,
+		Payload:         payload,
 	}); err != nil {
 		return err
 	}
@@ -952,10 +956,12 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false, false)
 	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
 	helloFiltered, _, _ = filterAcpDiagnosticsJSON(helloFiltered)
+	inventory := d.pluginInventory
 	if !allowPlugins {
+		inventory = nil
 		postWelcomeDiag, _, _ = filterAcpDiagnosticsJSON(postWelcomeDiag)
 	}
-	unlockedByWelcome := !bytes.Equal(helloFiltered, postWelcomeDiag)
+	unlockedByWelcome := inventory != nil || !bytes.Equal(helloFiltered, postWelcomeDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
 			unlockedByWelcome ||
@@ -970,8 +976,9 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 		if err := stream.Send(ctx, protocol.Event{
 			Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 			RunnerID: d.computerID, Revision: latestRev, SentAt: time.Now().UTC(),
-			WindowsGitBash: reportWindowsGitBash,
-			Payload:        latestDiag,
+			WindowsGitBash:  reportWindowsGitBash,
+			PluginInventory: inventory,
+			Payload:         latestDiag,
 		}); err != nil {
 			return err
 		}
@@ -1038,10 +1045,6 @@ func filterAcpDiagnosticsJSON(raw json.RawMessage) (filtered json.RawMessage, st
 		if diag.Type == "acp" {
 			stripped = true
 			continue
-		}
-		if len(diag.Plugins) > 0 || diag.AllowUnverified != nil {
-			diag.Plugins, diag.AllowUnverified = nil, nil
-			stripped = true
 		}
 		kept = append(kept, diag)
 	}

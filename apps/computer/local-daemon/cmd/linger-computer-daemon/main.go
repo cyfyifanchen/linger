@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -538,7 +539,7 @@ func run(args []string) (resultErr error) {
 		computer,
 		provider.NewRejectedModels(runtimeCredentialFiles(providerEnvironment)),
 		runtimes,
-		discovered.Diagnostics,
+		discovered,
 		runtimeObservationRevision,
 	)
 	if err != nil {
@@ -702,9 +703,11 @@ func run(args []string) (resultErr error) {
 	}
 	localDaemon, err = daemon.New(daemon.Options{
 		ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
-		Runtimes:           runtimes,
-		EnabledRuntimes:    computer.EnabledRuntimes,
-		RuntimeDiagnostics: diagnostics, WorkspaceGrants: encodedGrants,
+		Runtimes:            runtimes,
+		EnabledRuntimes:     computer.EnabledRuntimes,
+		RuntimeDiagnostics:  diagnostics,
+		PluginInventory:     discovered.PluginInventory,
+		WorkspaceGrants:     encodedGrants,
 		StateDirectory:      computer.StateDirectory,
 		RuntimeHomeRoot:     filepath.Join(computer.StateDirectory, "runtime-homes"),
 		AntigravityHome:     antigravityHome,
@@ -1428,7 +1431,7 @@ func applyRuntimeDiscovery(
 	if controller != nil {
 		controller.UpdateDiagnostics(next.Diagnostics)
 	}
-	published, pubErr := inventory.publishIfChanged(publishCtx, nextRuntimes, next.Diagnostics)
+	published, pubErr := inventory.publishIfChanged(publishCtx, nextRuntimes, next)
 	if published && pubErr == nil {
 		logRuntimeDiagnostics(next.Diagnostics)
 	}
@@ -1449,15 +1452,20 @@ type runtimeInventory struct {
 	hasPublished      bool
 	publishedRuntimes []string
 	publishedGateway  []byte
+	plugins           *wire.PluginInventory
+	publishedPlugins  *wire.PluginInventory
 }
 
-func newRuntimeInventory(computer computerconfig.Config, rejected *provider.RejectedModels, runtimes []string, diagnostics []provider.RuntimeDiagnostic, revision uint64) (*runtimeInventory, error) {
+func newRuntimeInventory(computer computerconfig.Config, rejected *provider.RejectedModels, runtimes []string, initial provider.DiscoveryResult, revision uint64) (*runtimeInventory, error) {
+	diagnostics := initial.Diagnostics
 	inventory := &runtimeInventory{
-		computer:    computer,
-		rejected:    rejected,
-		runtimes:    slices.Clone(runtimes),
-		diagnostics: slices.Clone(diagnostics),
-		revision:    revision,
+		computer:         computer,
+		rejected:         rejected,
+		runtimes:         slices.Clone(runtimes),
+		diagnostics:      slices.Clone(diagnostics),
+		plugins:          initial.PluginInventory,
+		publishedPlugins: initial.PluginInventory,
+		revision:         revision,
 	}
 	payload, err := inventory.gatewayPayloadLocked(diagnostics)
 	if err != nil {
@@ -1491,20 +1499,18 @@ func (i *runtimeInventory) start(ctx context.Context, localDaemon *daemon.Daemon
 	}()
 }
 
-func (i *runtimeInventory) publishIfChanged(ctx context.Context, runtimes []string, diagnostics []provider.RuntimeDiagnostic) (bool, error) {
+func (i *runtimeInventory) publishIfChanged(ctx context.Context, runtimes []string, next provider.DiscoveryResult) (bool, error) {
+	diagnostics := next.Diagnostics
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	nextGateway, err := i.gatewayPayloadLocked(diagnostics)
 	if err != nil {
 		return false, err
 	}
-	clonedRuntimes := slices.Clone(runtimes)
-	clonedDiagnostics := slices.Clone(diagnostics)
-	if i.hasPublished && slices.Equal(i.publishedRuntimes, clonedRuntimes) && bytes.Equal(i.publishedGateway, nextGateway) {
-		i.runtimes, i.diagnostics = clonedRuntimes, clonedDiagnostics
+	i.runtimes, i.diagnostics, i.plugins = slices.Clone(runtimes), slices.Clone(diagnostics), next.PluginInventory
+	if i.hasPublished && slices.Equal(i.publishedRuntimes, runtimes) && bytes.Equal(i.publishedGateway, nextGateway) && reflect.DeepEqual(i.publishedPlugins, i.plugins) {
 		return false, nil
 	}
-	i.runtimes, i.diagnostics = clonedRuntimes, clonedDiagnostics
 	if err := i.publishLocked(ctx); err != nil {
 		return false, err
 	}
@@ -1544,13 +1550,14 @@ func (i *runtimeInventory) publishLocked(ctx context.Context) error {
 			return err
 		}
 		i.revision++
-		if err := i.daemon.UpdateRuntimeInventory(ctx, i.runtimes, encoded, runtimeObservations(i.computer, visible, i.revision)); err != nil {
+		if err := i.daemon.UpdateRuntimeInventory(ctx, i.runtimes, encoded, runtimeObservations(i.computer, visible, i.revision), i.plugins); err != nil {
 			return err
 		}
 	}
 	i.hasPublished = true
 	i.publishedRuntimes = slices.Clone(i.runtimes)
 	i.publishedGateway = gatewayPayload
+	i.publishedPlugins = i.plugins
 	return nil
 }
 
@@ -1601,21 +1608,12 @@ func runtimeCredentialFiles(environment map[string]string) map[string]string {
 	return files
 }
 
-// The Gateway transports Computer-wide inventory on a single diagnostic.
 // A Skill or connector alone must never register a disabled ACP runtime.
-func withPluginInventory(result provider.DiscoveryResult, snapshot provider.RuntimeDiagnostic, acpEnabled bool) provider.DiscoveryResult {
-	if acpEnabled && (len(result.Diagnostics) == 0 || len(snapshot.Models) > 0 || slices.ContainsFunc(snapshot.Plugins, func(p wire.PluginDiagnostic) bool {
-		return p.Enabled && slices.Contains(p.Capabilities, "runtime")
-	})) {
-		return provider.MergeRuntimeDiagnostics(result.Diagnostics, []provider.RuntimeDiagnostic{snapshot})
+func withPluginInventory(result provider.DiscoveryResult, snapshot plugins.Snapshot, acpEnabled bool) provider.DiscoveryResult {
+	if acpEnabled && (len(result.Diagnostics) == 0 || snapshot.HasRuntime) {
+		result = provider.MergeRuntimeDiagnostics(result.Diagnostics, []provider.RuntimeDiagnostic{snapshot.RuntimeDiagnostic})
 	}
-	// A false policy distinguishes an empty inventory from a legacy Computer.
-	if len(result.Diagnostics) > 0 && (len(snapshot.Plugins) > 0 || snapshot.AllowUnverified != nil) {
-		// Discovery orders Antigravity last, so the first row survives GatewayDiagnostics.
-		result.Diagnostics = slices.Clone(result.Diagnostics)
-		result.Diagnostics[0].Plugins = snapshot.Plugins
-		result.Diagnostics[0].AllowUnverified = snapshot.AllowUnverified
-	}
+	result.PluginInventory = snapshot.PluginInventory
 	return result
 }
 
@@ -1629,8 +1627,6 @@ func runtimeObservations(computer computerconfig.Config, diagnostics []provider.
 				status = "online"
 				capabilities = []string{"turn"}
 			}
-			// Per-owner registrations are included in the legacy hello.
-			diagnostic.Plugins, diagnostic.AllowUnverified = nil, nil
 			encoded, _ := json.Marshal(diagnostic)
 			result = append(result, transport.RegistrationObservation{
 				TenantID: owner.TenantID, OwnerActorID: owner.OwnerActorID,

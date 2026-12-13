@@ -26,14 +26,10 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if err := installLowCostIntegrationPasswordHashes(ctx, url); err != nil {
+	// Seed the previous schema without running the new Computer queries against it.
+	const id = "actor_acme_official"
+	if _, err := db.ExecContext(ctx, `INSERT INTO local_computers(computer_id,display_name,owner_tenant_id,owner_actor_id,runtime_diagnostics) VALUES('computer_acme_alice','Existing','tenant_acme','actor_acme_alice','[{"type":"codex","status":"ready"}]')`); err != nil {
 		t.Fatal(err)
-	}
-	env, _ := newTaskWorkerEnvWithDatabase(t, url, withAgentManagement(&recordingAgentManagement{}))
-	const owner = "actor_acme_alice"
-	id := connectAnotherMeComputer(t, env, acmeTenant, owner)
-	if id == "" {
-		t.Fatal("missing existing agent")
 	}
 	const change = `UPDATE agent_registrations SET local_runtime_type='acp' WHERE actor_id=$1`
 	if _, err := db.ExecContext(ctx, change, id); err == nil {
@@ -42,8 +38,9 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err := migrations.UpFrom(ctx, url, dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := anotherMeActorID(t, env, acmeTenant, owner); got != id {
-		t.Fatalf("agent changed from %q to %q", id, got)
+	var preserved bool
+	if err := db.QueryRowContext(ctx, `SELECT c.plugin_inventory IS NULL AND c.runtime_diagnostics->0->>'type'='codex' AND a.local_runtime_type='codex' FROM runtime_local_computers c JOIN agent_registrations a USING(computer_id) WHERE a.actor_id=$1`, id).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("previous placement or Computer changed: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, change, id); err != nil {
 		t.Fatal(err)

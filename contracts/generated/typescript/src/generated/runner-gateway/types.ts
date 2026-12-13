@@ -2193,13 +2193,6 @@ export interface RuntimeDiagnostic {
     message: string;
   };
   managed_services?: ManagedServices;
-  /**
-   * Computer-wide plugin inventory on one diagnostic after runner.welcome advertises local_plugins. The carrier runtime does not own the plugins. Excludes secrets and executable commands.
-   *
-   * @maxItems 32
-   */
-  plugins?: PluginDiagnostic[];
-  allow_unverified?: boolean;
 }
 export interface RuntimeModel {
   id: string;
@@ -2243,6 +2236,49 @@ export interface ManagedService {
     http_status?: number;
     checked_at: Timestamp;
   };
+}
+export interface WorkspaceGrant {
+  grant_id: Id;
+  tenant_id: Id;
+  label?: string;
+  mode: "read-only" | "workspace-write";
+  scope?: "owner" | "bindings";
+}
+export interface AgentRunnerError {
+  code: Id;
+  message: string;
+  retryable: boolean;
+}
+export interface RunnerHeartbeat {
+  type: "runner.heartbeat";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  sent_at: Timestamp;
+  active_operation_ids: Id[];
+  managed_services?: ManagedServices;
+}
+export interface RunnerRuntimeDiagnostics {
+  type: "runner.runtime_diagnostics";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  runtime_diagnostics: RuntimeDiagnostics;
+  plugin_inventory?: PluginInventory;
+  /**
+   * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.
+   */
+  windows_git_bash?: boolean;
+}
+/**
+ * Redacted Computer snapshot after local_plugins negotiation. An empty array means no plugins are installed.
+ */
+export interface PluginInventory {
+  /**
+   * @maxItems 32
+   */
+  plugins: PluginDiagnostic[];
+  allow_unverified: boolean;
 }
 export interface PluginDiagnostic {
   id: PluginId;
@@ -2759,38 +2795,6 @@ export interface PluginConnector {
    */
   tool_names: string[];
   message?: string;
-}
-export interface WorkspaceGrant {
-  grant_id: Id;
-  tenant_id: Id;
-  label?: string;
-  mode: "read-only" | "workspace-write";
-  scope?: "owner" | "bindings";
-}
-export interface AgentRunnerError {
-  code: Id;
-  message: string;
-  retryable: boolean;
-}
-export interface RunnerHeartbeat {
-  type: "runner.heartbeat";
-  protocol_version: ProtocolVersion;
-  runner_id: Id;
-  sent_at: Timestamp;
-  active_operation_ids: Id[];
-  managed_services?: ManagedServices;
-}
-export interface RunnerRuntimeDiagnostics {
-  type: "runner.runtime_diagnostics";
-  protocol_version: ProtocolVersion;
-  runner_id: Id;
-  sent_at: Timestamp;
-  revision: PositiveInteger;
-  runtime_diagnostics: RuntimeDiagnostics;
-  /**
-   * Whether this Windows Computer has a usable non-WSL Git Bash runtime for dual-shell Pi runs. Sent only when runner.welcome service_features advertises windows_git_bash.
-   */
-  windows_git_bash?: boolean;
 }
 /**
  * The Computer's model library. Sent after a runner.welcome whose service_features names local_models, after every library change, and at most every 2 seconds while a download or load runs. revision grows within one connection.

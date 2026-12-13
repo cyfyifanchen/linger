@@ -300,7 +300,7 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			return err
 		}
 		shaped := shape(next)
-		if !envChanged && sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) {
+		if !envChanged && sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) && reflect.DeepEqual(published.PluginInventory, shaped.PluginInventory) {
 			// Retain internal probe provenance even when the public status did not
 			// change; only this provenance permits a safe auth-only recovery.
 			current = next
@@ -718,8 +718,6 @@ func sameRuntimeDiagnostics(left, right []RuntimeDiagnostic) bool {
 	for index := range left {
 		if left[index].Type != right[index].Type || left[index].Status != right[index].Status ||
 			left[index].ModelCatalogError != right[index].ModelCatalogError || !reflect.DeepEqual(left[index].Models, right[index].Models) ||
-			!reflect.DeepEqual(left[index].Plugins, right[index].Plugins) ||
-			!reflect.DeepEqual(left[index].AllowUnverified, right[index].AllowUnverified) ||
 			left[index].Protocol != right[index].Protocol || left[index].Version != right[index].Version ||
 			left[index].AvailableVersion != right[index].AvailableVersion ||
 			left[index].EntryPath != right[index].EntryPath || left[index].ExecutionPath != right[index].ExecutionPath ||

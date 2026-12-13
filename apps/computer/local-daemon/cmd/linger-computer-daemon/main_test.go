@@ -31,9 +31,11 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/registration"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/plugins"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // Extend the transient protocol failure regression through the real discovery
@@ -697,7 +699,7 @@ func TestShapeDiscoveredResultReappliesByokOverlayAcrossPeriodicRefreshes(t *tes
 		nextProviders, nextRuntimes := providerInstallations(shaped, env, stateDir)
 		providerCatalog.Replace(nextProviders)
 		controller.UpdateDiagnostics(shaped.Diagnostics)
-		if _, err := inventory.publishIfChanged(t.Context(), nextRuntimes, shaped.Diagnostics); err != nil {
+		if _, err := inventory.publishIfChanged(t.Context(), nextRuntimes, shaped); err != nil {
 			t.Fatalf("refresh %d publish failed: %v", refresh+1, err)
 		}
 		if !reflect.DeepEqual(unshaped.Diagnostics[0].Models, nativeSnapshot) {
@@ -923,7 +925,7 @@ done
 				nextProviders, nextRuntimes := providerInstallations(next, currentEnv(), stateDir)
 				providerCatalog.Replace(nextProviders)
 				controller.UpdateDiagnostics(next.Diagnostics)
-				if _, pubErr := inventory.publishIfChanged(ctx, nextRuntimes, next.Diagnostics); pubErr != nil {
+				if _, pubErr := inventory.publishIfChanged(ctx, nextRuntimes, next); pubErr != nil {
 					return pubErr
 				}
 				return recovered
@@ -1330,7 +1332,7 @@ done
 				runtimes = append(runtimes, diag.Type)
 			}
 		}
-		if err := d.UpdateRuntimeInventory(t.Context(), runtimes, diagJSON, nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), runtimes, diagJSON, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1970,7 +1972,7 @@ done
 				if err != nil {
 					return err
 				}
-				if err := fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil); err != nil {
+				if err := fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil, nil); err != nil {
 					return err
 				}
 				cancelMonitor()
@@ -2051,7 +2053,7 @@ done
 				if err != nil {
 					return err
 				}
-				return fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil)
+				return fx.localDaemon.UpdateRuntimeInventory(monitorCtx, []string{"antigravity"}, diagJSON, nil, nil)
 			},
 		})
 		if !errors.Is(monitorErr, context.Canceled) {
@@ -2269,7 +2271,7 @@ func TestApplyRuntimeDiscoverySkipsGatewayPublishWhenOnlyExecutionPathOrCheckedA
 	}
 
 	controller := &controlController{daemon: localDaemon, diagnostics: initialResult.Diagnostics}
-	inventory, err := newRuntimeInventory(computer, rejected, initialRuntimes, initialResult.Diagnostics, 10)
+	inventory, err := newRuntimeInventory(computer, rejected, initialRuntimes, initialResult, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2440,7 +2442,7 @@ func TestApplyRuntimeDiscoveryCommitsOnlyAfterGatewayPublishSucceeds(t *testing.
 	}
 
 	controller := &controlController{daemon: localDaemon, diagnostics: initialResult.Diagnostics}
-	inventory, err := newRuntimeInventory(computer, provider.NewRejectedModels(nil), initialRuntimes, initialResult.Diagnostics, 10)
+	inventory, err := newRuntimeInventory(computer, provider.NewRejectedModels(nil), initialRuntimes, initialResult, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2687,7 +2689,7 @@ exec /bin/sh -c "$2"
 
 	initialProviders, initialRuntimes := providerInstallations(initial, baseEnv, "")
 	providerCatalog := lingercontext.NewProviderCatalog(initialProviders)
-	inventory, err := newRuntimeInventory(computerconfig.Config{ComputerID: "comp-1"}, provider.NewRejectedModels(nil), initialRuntimes, initial.Diagnostics, 1)
+	inventory, err := newRuntimeInventory(computerconfig.Config{ComputerID: "comp-1"}, provider.NewRejectedModels(nil), initialRuntimes, initial, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3447,14 +3449,23 @@ func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
 	}
 }
 
-func TestEmptyPluginInventoryRetainsExplicitPolicy(t *testing.T) {
+func TestComputerPluginInventoryChangesWithoutRuntimeChanges(t *testing.T) {
 	base := provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "codex"}}}
-	allow := false
-	result := withPluginInventory(base, provider.RuntimeDiagnostic{Type: "acp", AllowUnverified: &allow}, true)
-	if len(result.Diagnostics) != 1 || result.Diagnostics[0].Type != "codex" || result.Diagnostics[0].AllowUnverified == nil || *result.Diagnostics[0].AllowUnverified {
-		t.Fatal("uninstall must publish an empty inventory without advertising ACP")
+	inventory, err := newRuntimeInventory(computerconfig.Config{}, nil, nil, base, 1)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if base.Diagnostics[0].AllowUnverified != nil {
-		t.Fatal("mutated original diagnostics")
+	for index, want := range []bool{true, false, true, true, false} {
+		snapshot := plugins.Snapshot{PluginInventory: &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{}}}
+		if index == 2 {
+			snapshot.Plugins = append(snapshot.Plugins, wire.PluginDiagnostic{ID: "notes"})
+		}
+		next := withPluginInventory(base, snapshot, true)
+		if !reflect.DeepEqual(base.Diagnostics, next.Diagnostics) || next.PluginInventory == nil || base.PluginInventory != nil {
+			t.Fatal("plugin list depends on a runtime")
+		}
+		if changed, err := inventory.publishIfChanged(t.Context(), nil, next); err != nil || changed != want {
+			t.Fatalf("step %d: published=%v, err=%v", index, changed, err)
+		}
 	}
 }

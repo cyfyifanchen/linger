@@ -21,16 +21,14 @@ import (
 )
 
 type RuntimeDiagnostic struct {
-	Type              string                  `json:"type"`
-	Status            string                  `json:"status"`
-	Protocol          string                  `json:"protocol"`
-	CheckedAt         time.Time               `json:"checked_at"`
-	Version           string                  `json:"version,omitempty"`
-	AvailableVersion  string                  `json:"available_version,omitempty"`
-	Models            []RuntimeModel          `json:"models"`
-	Plugins           []wire.PluginDiagnostic `json:"plugins,omitempty"`
-	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
-	ModelCatalogError string                  `json:"model_catalog_error,omitempty"`
+	Type              string         `json:"type"`
+	Status            string         `json:"status"`
+	Protocol          string         `json:"protocol"`
+	CheckedAt         time.Time      `json:"checked_at"`
+	Version           string         `json:"version,omitempty"`
+	AvailableVersion  string         `json:"available_version,omitempty"`
+	Models            []RuntimeModel `json:"models"`
+	ModelCatalogError string         `json:"model_catalog_error,omitempty"`
 	// Preferred marks the Runtime the person chose at installation.
 	Preferred      bool             `json:"preferred,omitempty"`
 	Error          *DiagnosticError `json:"error,omitempty"`
@@ -82,8 +80,9 @@ type DiagnosticError struct {
 }
 
 type DiscoveryResult struct {
-	Diagnostics   []RuntimeDiagnostic
-	Installations map[string]RuntimeDiagnostic
+	PluginInventory *wire.PluginInventory
+	Diagnostics     []RuntimeDiagnostic
+	Installations   map[string]RuntimeDiagnostic
 }
 
 type DiscoveryOptions struct {

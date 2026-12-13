@@ -169,7 +169,7 @@ func (m *Manager) ActiveSkills() provider.PluginSkills {
 
 // syncActiveSkills runs under writeMu. Only published directories enter the
 // Agent prompt and the Computer inventory. Plugin IDs break name ties.
-func (m *Manager) syncActiveSkills(resolved []resolvedPlugin, allowUnverified bool) map[string][]SkillSpec {
+func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnverified bool) map[string][]SkillSpec {
 	mounted := map[string][]SkillSpec{}
 	root := m.activeSkillsDir()
 	if root == "" {

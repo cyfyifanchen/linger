@@ -168,7 +168,7 @@ WHERE computer_id=$4::text
           AND daemon_identity_version=$3::bigint
       )
   )
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 type BindAgentRuntimeLocalComputerDaemonIdentityParams struct {
@@ -207,6 +207,7 @@ func (q *Queries) BindAgentRuntimeLocalComputerDaemonIdentity(ctx context.Contex
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -1098,7 +1099,7 @@ func (q *Queries) GetAgentRuntimeInput(ctx context.Context, arg GetAgentRuntimeI
 }
 
 const getAgentRuntimeLocalComputer = `-- name: GetAgentRuntimeLocalComputer :one
-SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 FROM runtime_local_computers
 WHERE computer_id=$1::text
 `
@@ -1127,6 +1128,7 @@ func (q *Queries) GetAgentRuntimeLocalComputer(ctx context.Context, computerID s
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -1908,7 +1910,7 @@ INSERT INTO runtime_local_computers(
     $1::text,$2::text,'offline',
     $3::text,$4::text
 )
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 type InsertAgentRuntimeLocalComputerParams struct {
@@ -1947,6 +1949,7 @@ func (q *Queries) InsertAgentRuntimeLocalComputer(ctx context.Context, arg Inser
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -2666,7 +2669,7 @@ func (q *Queries) ListAgentRunnerPlacementsOnComputer(ctx context.Context, compu
 }
 
 const listAgentRuntimeLocalComputers = `-- name: ListAgentRuntimeLocalComputers :many
-SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 FROM runtime_local_computers
 WHERE status<>'removed'
 ORDER BY display_name,computer_id
@@ -2702,6 +2705,7 @@ func (q *Queries) ListAgentRuntimeLocalComputers(ctx context.Context) ([]Runtime
 			&i.RecommendedVersion,
 			&i.OwnerTenantID,
 			&i.OwnerActorID,
+			&i.PluginInventory,
 		); err != nil {
 			return nil, err
 		}
@@ -2909,7 +2913,7 @@ func (q *Queries) ListMaterializableAgentRuntimeRegistrationsAfter(ctx context.C
 }
 
 const listOwnedLocalComputers = `-- name: ListOwnedLocalComputers :many
-SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 FROM runtime_local_computers
 WHERE owner_tenant_id=$1::text
   AND owner_actor_id=$2::text
@@ -2952,6 +2956,7 @@ func (q *Queries) ListOwnedLocalComputers(ctx context.Context, arg ListOwnedLoca
 			&i.RecommendedVersion,
 			&i.OwnerTenantID,
 			&i.OwnerActorID,
+			&i.PluginInventory,
 		); err != nil {
 			return nil, err
 		}
@@ -3811,7 +3816,7 @@ func (q *Queries) LockAgentRunStatusRoom(ctx context.Context, roomID string) (bo
 }
 
 const lockAgentRuntimeLocalComputer = `-- name: LockAgentRuntimeLocalComputer :one
-SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 FROM runtime_local_computers
 WHERE computer_id=$1::text
 FOR UPDATE
@@ -3841,12 +3846,13 @@ func (q *Queries) LockAgentRuntimeLocalComputer(ctx context.Context, computerID 
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
 
 const lockAgentRuntimeLocalComputerByDaemonID = `-- name: LockAgentRuntimeLocalComputerByDaemonID :one
-SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+SELECT computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 FROM runtime_local_computers
 WHERE daemon_id=$1::text
   AND status<>'removed'
@@ -3877,6 +3883,7 @@ func (q *Queries) LockAgentRuntimeLocalComputerByDaemonID(ctx context.Context, d
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -4080,7 +4087,7 @@ const markAgentRuntimeLocalComputersOffline = `-- name: MarkAgentRuntimeLocalCom
 UPDATE runtime_local_computers
 SET status='offline',active_operations=0,updated_at=clock_timestamp()
 WHERE status IN ('online','upgrade_required')
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 func (q *Queries) MarkAgentRuntimeLocalComputersOffline(ctx context.Context) ([]RuntimeLocalComputer, error) {
@@ -4113,6 +4120,7 @@ func (q *Queries) MarkAgentRuntimeLocalComputersOffline(ctx context.Context) ([]
 			&i.RecommendedVersion,
 			&i.OwnerTenantID,
 			&i.OwnerActorID,
+			&i.PluginInventory,
 		); err != nil {
 			return nil, err
 		}
@@ -4161,13 +4169,14 @@ SET display_name=$1::text,
     platform=COALESCE($3::text,platform),
     runtime_inventory=$4::jsonb,
     runtime_diagnostics=$5::jsonb,
+    plugin_inventory=NULL,
     workspace_grants=$6::jsonb,
     daemon_version=COALESCE($7::text,daemon_version),
     recommended_version=COALESCE($8::text,recommended_version),
     last_seen_at=$9::timestamptz,
     updated_at=clock_timestamp()
 WHERE computer_id=$10::text AND status<>'removed'
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 type ObserveAgentRuntimeLocalComputerParams struct {
@@ -4218,6 +4227,7 @@ func (q *Queries) ObserveAgentRuntimeLocalComputer(ctx context.Context, arg Obse
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -4329,7 +4339,7 @@ UPDATE runtime_local_computers
 SET status='removed',removed_at=clock_timestamp(),updated_at=clock_timestamp(),
     daemon_id=NULL,daemon_public_key=NULL
 WHERE computer_id=$1::text AND status<>'removed'
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 // A Daemon keeps its identity key across pairings, so the removed Computer
@@ -4358,6 +4368,7 @@ func (q *Queries) RemoveAgentRuntimeLocalComputer(ctx context.Context, computerI
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -4528,7 +4539,7 @@ SET display_name=$1::text,
 WHERE computer_id=$2::text
   AND status<>'removed'
   AND credential_generation<9007199254740991
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 type RotateAgentRuntimeLocalComputerCredentialParams struct {
@@ -4560,6 +4571,7 @@ func (q *Queries) RotateAgentRuntimeLocalComputerCredential(ctx context.Context,
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }
@@ -5081,20 +5093,23 @@ UPDATE runtime_local_computers
 SET status=$1::text,
     runtime_inventory=COALESCE($2::jsonb,runtime_inventory),
     runtime_diagnostics=COALESCE($3::jsonb,runtime_diagnostics),
-    daemon_version=COALESCE($4::text,daemon_version),
-    recommended_version=COALESCE($5::text,recommended_version),
+    plugin_inventory=CASE WHEN $3::jsonb IS NULL
+        THEN plugin_inventory ELSE $4::jsonb END,
+    daemon_version=COALESCE($5::text,daemon_version),
+    recommended_version=COALESCE($6::text,recommended_version),
     active_operations=CASE WHEN $1::text='online'
-        THEN COALESCE($6::integer,active_operations) ELSE 0 END,
-    last_seen_at=$7::timestamptz,
+        THEN COALESCE($7::integer,active_operations) ELSE 0 END,
+    last_seen_at=$8::timestamptz,
     updated_at=clock_timestamp()
-WHERE computer_id=$8::text AND status<>'removed'
-RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id
+WHERE computer_id=$9::text AND status<>'removed'
+RETURNING computer_id, display_name, status, credential_generation, active_operations, runtime_inventory, workspace_grants, runtime_diagnostics, last_seen_at, removed_at, created_at, updated_at, daemon_id, daemon_public_key, daemon_identity_version, platform, daemon_version, recommended_version, owner_tenant_id, owner_actor_id, plugin_inventory
 `
 
 type TouchAgentRuntimeLocalComputerParams struct {
 	Status             string             `json:"status"`
 	RuntimeInventory   []byte             `json:"runtime_inventory"`
 	RuntimeDiagnostics []byte             `json:"runtime_diagnostics"`
+	PluginInventory    []byte             `json:"plugin_inventory"`
 	DaemonVersion      pgtype.Text        `json:"daemon_version"`
 	RecommendedVersion pgtype.Text        `json:"recommended_version"`
 	ActiveOperations   pgtype.Int4        `json:"active_operations"`
@@ -5107,6 +5122,7 @@ func (q *Queries) TouchAgentRuntimeLocalComputer(ctx context.Context, arg TouchA
 		arg.Status,
 		arg.RuntimeInventory,
 		arg.RuntimeDiagnostics,
+		arg.PluginInventory,
 		arg.DaemonVersion,
 		arg.RecommendedVersion,
 		arg.ActiveOperations,
@@ -5135,6 +5151,7 @@ func (q *Queries) TouchAgentRuntimeLocalComputer(ctx context.Context, arg TouchA
 		&i.RecommendedVersion,
 		&i.OwnerTenantID,
 		&i.OwnerActorID,
+		&i.PluginInventory,
 	)
 	return i, err
 }

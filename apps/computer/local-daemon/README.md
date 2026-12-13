@@ -79,7 +79,16 @@ including empty lists after revocation. This adds no network request or
 package scan to their message path. Local slash entries
 insert a hint for the model. They do not pin or force a particular execution.
 
-Deploy the TeamHub migration and updated Agent Service before Computer 0.80.0.
+The plugin manager publishes one effective grant set for configuration,
+discovery, revocation and unreadable settings. Unchanged grants survive a
+refresh. Discovery retries under the writer lock if another publication won
+during a probe. Never run filesystem or process cleanup under the cache lock.
+
+After welcome, the Computer sends a redacted `plugin_inventory` beside
+`runtime_diagnostics` under the same revision. Only an enabled ACP runtime
+contributes a plugin model. A Skill or connector can be available without ACP.
+
+Deploy the TeamHub migrations and server, then Agent Service, then Computer 0.80.0.
 The Gateway advertises `local_plugins` in its welcome. Older Computers never
 receive configuration frames. Before rolling the service back, drain ACP
 Operations, reassign ACP Agents and ensure each Computer advertises a legacy

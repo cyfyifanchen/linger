@@ -4,13 +4,15 @@ import type {
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
   LocalTtsSnapshot,
+  PluginInventory,
   RunnerHello,
   RuntimeDiagnostics,
 } from "@linger/wire-contracts/runner-gateway/types";
 
-import type {
-  LocalReasoningEffort,
-  LocalRuntimeType,
+import {
+  projectPluginDiagnostic,
+  type LocalReasoningEffort,
+  type LocalRuntimeType,
 } from "./local-computer-management.js";
 import {
   TeamHubRuntimeStateError,
@@ -57,6 +59,7 @@ export interface LocalComputerTouch {
   readonly activeOperations?: number;
   readonly runtimes?: readonly LocalRuntimeType[];
   readonly runtimeDiagnostics?: RuntimeDiagnostics;
+  readonly pluginInventory?: PluginInventory;
   readonly daemonVersion?: string;
   readonly recommendedVersion?: string;
 }
@@ -227,6 +230,12 @@ const buildTeamHubLocalComputerRegistry = (
       ...(touch.runtimeDiagnostics === undefined
         ? {}
         : { runtime_diagnostics: jsonObjects(touch.runtimeDiagnostics) }),
+      ...(touch.pluginInventory && {
+        plugin_inventory: {
+          allow_unverified: touch.pluginInventory.allow_unverified,
+          plugins: touch.pluginInventory.plugins.map(projectPluginDiagnostic),
+        },
+      }),
       ...(touch.daemonVersion === undefined
         ? {}
         : { daemon_version: touch.daemonVersion }),

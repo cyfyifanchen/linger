@@ -443,18 +443,6 @@ export const runnerGatewayEnvelopeSchema = {
         managed_services: {
           $ref: "#/$defs/ManagedServices",
         },
-        plugins: {
-          description:
-            "Computer-wide plugin inventory on one diagnostic after runner.welcome advertises local_plugins. The carrier runtime does not own the plugins. Excludes secrets and executable commands.",
-          type: "array",
-          maxItems: 32,
-          items: {
-            $ref: "#/$defs/PluginDiagnostic",
-          },
-        },
-        allow_unverified: {
-          type: "boolean",
-        },
       },
     },
     RuntimeModel: {
@@ -6366,6 +6354,25 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    PluginInventory: {
+      description:
+        "Redacted Computer snapshot after local_plugins negotiation. An empty array means no plugins are installed.",
+      type: "object",
+      additionalProperties: false,
+      required: ["plugins", "allow_unverified"],
+      properties: {
+        plugins: {
+          type: "array",
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/PluginDiagnostic",
+          },
+        },
+        allow_unverified: {
+          type: "boolean",
+        },
+      },
+    },
     RunnerRuntimeDiagnostics: {
       type: "object",
       additionalProperties: false,
@@ -6395,6 +6402,9 @@ export const runnerGatewayEnvelopeSchema = {
         },
         runtime_diagnostics: {
           $ref: "#/$defs/RuntimeDiagnostics",
+        },
+        plugin_inventory: {
+          $ref: "#/$defs/PluginInventory",
         },
         windows_git_bash: {
           description:

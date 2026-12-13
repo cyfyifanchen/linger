@@ -155,6 +155,11 @@ Progress and outcomes travel back only as snapshots:
    TeamHub accepting a new
    provider before the Agent Service advertises its usage provider feature, so
    older TeamHub instances do not skip those entries.
+   With `local_plugins`, a Computer sends `plugin_inventory` alongside
+   `runtime_diagnostics` on each post-welcome diagnostics frame. The snapshot
+   contains the Computer policy and a required, possibly empty `plugins`
+   array. Omission means unknown. Never attach it to a Runtime registration
+   or send it in the hello. Deploy TeamHub before enabling Gateway forwarding.
    Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
    `requested_posture`, `effective_posture`, `degradation_reason`,
    `memory_pressure_warning`, `oom_retries`, `forced`, and `shortfall_bytes` /

@@ -27,8 +27,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   and uninstall changes to the target Computer through Agent Management.
   An empty request refreshes discovery. `local-policy` accepts only the
   Computer-wide execution policy. Keep secret values out of storage and logs.
-  Project the redacted inventory as `local_plugins` even when no plugin provides
-  a runtime. Connector-only and Skill-only packages cannot create a placement.
+  Store the redacted `plugin_inventory` on the Computer in the same update
+  as its Runtime diagnostics. A new hello resets it, heartbeats preserve it.
+  Expose `local_plugins: []` for an empty snapshot and omit the property until
+  reported. Connector-only and Skill-only packages cannot create a placement.
 - Connector authorization defaults to the public Web callback. For a desktop
   request, pass only a validated one-time loopback address to Composio. For a
   paired phone session, omit loopback callbacks so Composio renders its own

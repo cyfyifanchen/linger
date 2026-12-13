@@ -889,6 +889,7 @@ type LocalComputer struct {
 	RecommendedVersion    pgtype.Text        `json:"recommended_version"`
 	OwnerTenantID         string             `json:"owner_tenant_id"`
 	OwnerActorID          string             `json:"owner_actor_id"`
+	PluginInventory       []byte             `json:"plugin_inventory"`
 }
 
 type LocalComputerAppGrant struct {
@@ -1762,6 +1763,7 @@ type RuntimeLocalComputer struct {
 	RecommendedVersion    pgtype.Text        `json:"recommended_version"`
 	OwnerTenantID         string             `json:"owner_tenant_id"`
 	OwnerActorID          string             `json:"owner_actor_id"`
+	PluginInventory       []byte             `json:"plugin_inventory"`
 }
 
 type Skill struct {

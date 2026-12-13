@@ -2905,6 +2905,97 @@ export interface components {
       /** @description Whether TeamHub currently has a Runtime permission judge enabled. */
       permission_review?: boolean;
     };
+    /** @description Stable identifier of a curated or locally registered plugin. */
+    PluginId: string;
+    /**
+     * @description Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+     * @enum {string}
+     */
+    PluginSource: "builtin" | "local";
+    /** @enum {string} */
+    LocalRuntimeDiagnosticStatus:
+      | "not_installed"
+      | "authentication_required"
+      | "ready"
+      | "incompatible"
+      | "error"
+      | "unknown";
+    /** @description One allowlisted business environment variable declared by a trusted local local plugin. */
+    PluginEnvKeySpec: {
+      key: string;
+      label: string;
+      secret: boolean;
+      required?: boolean;
+      placeholder?: string;
+    };
+    AgentModel: {
+      id: string;
+      label: string;
+      allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
+      default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description The model the Runtime runs when none is selected. */
+      is_default?: boolean;
+    };
+    /**
+     * @description Product capability aspect provided by a local plugin bundle.
+     * @enum {string}
+     */
+    PluginCapability: "runtime" | "connector" | "skill";
+    /** @description Metadata of one Agent Skill bundled inside a local plugin. */
+    PluginSkill: {
+      name: string;
+      description: string;
+      has_scripts?: boolean;
+    };
+    /**
+     * @description Transport used by a plugin MCP connector.
+     * @enum {string}
+     */
+    PluginConnectorTransport: "stdio" | "http";
+    /** @description Redacted status and discovered MCP tools of one connector bundled in a local plugin. */
+    PluginConnector: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      transport: components["schemas"]["PluginConnectorTransport"];
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      tool_names: string[];
+      message?: string;
+    };
+    /** @enum {string} */
+    LocalRuntimeDiagnosticErrorCode:
+      | "RUNTIME_NOT_INSTALLED"
+      | "RUNTIME_AUTHENTICATION_REQUIRED"
+      | "RUNTIME_INCOMPATIBLE"
+      | "RUNTIME_DIAGNOSTIC_FAILED"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_COMPUTER_UPGRADE_REQUIRED";
+    /** @description Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included. */
+    LocalComputerPlugin: {
+      id: components["schemas"]["PluginId"];
+      name: string;
+      description?: string;
+      source: components["schemas"]["PluginSource"];
+      enabled: boolean;
+      installed: boolean;
+      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      version?: string;
+      fingerprint?: string;
+      plugin_version?: string;
+      icon_svg?: string;
+      uninstalled?: boolean;
+      allow_unverified?: boolean;
+      install_hint?: string;
+      docs_url?: string;
+      allowed_env: components["schemas"]["PluginEnvKeySpec"][];
+      configured_env_keys: string[];
+      models: components["schemas"]["AgentModel"][];
+      capabilities?: components["schemas"]["PluginCapability"][];
+      skills?: components["schemas"]["PluginSkill"][];
+      connectors?: components["schemas"]["PluginConnector"][];
+      error_code?: components["schemas"]["LocalRuntimeDiagnosticErrorCode"];
+      message?: string;
+    };
     TouchAgentRuntimeLocalComputerRequest: {
       computer_id: components["schemas"]["Id"];
       /**
@@ -2918,6 +3009,11 @@ export interface components {
       runtime_diagnostics?: {
         [key: string]: unknown;
       }[];
+      /** @description Redacted Computer snapshot from the same diagnostics revision. Heartbeats omit it. */
+      plugin_inventory?: {
+        plugins: components["schemas"]["LocalComputerPlugin"][];
+        allow_unverified: boolean;
+      };
       /** @description Operations running on the Computer; an offline Computer runs none. */
       active_operations?: number;
       daemon_version?: string;

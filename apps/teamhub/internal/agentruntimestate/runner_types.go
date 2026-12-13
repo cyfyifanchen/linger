@@ -79,6 +79,7 @@ type TouchLocalComputerInput struct {
 	// report them; the stored ones are kept.
 	Runtimes           json.RawMessage `json:"runtimes,omitempty"`
 	RuntimeDiagnostics json.RawMessage `json:"runtime_diagnostics,omitempty"`
+	PluginInventory    json.RawMessage `json:"plugin_inventory,omitempty"`
 	// ActiveOperations is nil when the heartbeat does not report it.
 	ActiveOperations *int32 `json:"active_operations,omitempty"`
 	// DaemonVersion and RecommendedVersion are empty when the touch carries no

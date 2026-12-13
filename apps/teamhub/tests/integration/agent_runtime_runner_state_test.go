@@ -507,6 +507,58 @@ func TestAgentRuntimeLocalComputerFreshnessPublishesCommittedHints(t *testing.T)
 	assertFreshness(8)
 }
 
+func TestComputerPluginInventoryFollowsDiagnosticsRevision(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	ctx := t.Context()
+	const id = "computer_plugin_inventory"
+	enrollRuntimeComputer(t, env, id)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	connect := func(at int) {
+		t.Helper()
+		input := runtimeConnectInput(id, 0, now.Add(time.Duration(at)*time.Second))
+		input.Status = "online"
+		if _, err := env.service.ConnectLocalComputer(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(0)
+	hints := listenTenantHints(t, env.pool)
+	check := func(want int, notify bool) {
+		t.Helper()
+		var count int
+		if err := env.pool.QueryRow(ctx, `SELECT coalesce(jsonb_array_length(plugin_inventory->'plugins'),-1) FROM runtime_local_computers WHERE computer_id=$1`, id).Scan(&count); err != nil || count != want {
+			t.Fatalf("plugins=%d, want %d, err=%v", count, want, err)
+		}
+		if got := hints()[realtime.InvalidationKindPrefix+realtime.InvalidateComputers]; (got != 0) != notify {
+			t.Fatalf("computer hints=%d, notify=%t", got, notify)
+		}
+	}
+	touch := func(at int, snapshot string) {
+		t.Helper()
+		input := agentruntimestate.TouchLocalComputerInput{ComputerID: id, Status: "online", SeenAt: now.Add(time.Duration(at) * time.Second)}
+		if snapshot != "" {
+			input.RuntimeDiagnostics = json.RawMessage(`[]`)
+			input.PluginInventory = json.RawMessage(snapshot)
+		}
+		if _, err := env.service.TouchLocalComputer(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const installed = `{"plugins":[{"id":"notes"}],"allow_unverified":false}`
+	check(-1, false)
+	touch(1, installed)
+	check(1, true)
+	touch(2, "")
+	check(1, false)
+	touch(3, `{"plugins":[],"allow_unverified":false}`)
+	check(0, true)
+	touch(1, installed)
+	check(0, false)
+	connect(4)
+	check(-1, true)
+}
+
 func runtimeConnectInput(computerID string, generation int64, seenAt time.Time) agentruntimestate.ConnectLocalComputerInput {
 	// Each Computer has its own Daemon, whose ID is derived from its public key
 	// as the Daemon derives it; one Daemon identity binds to one Computer.

@@ -134,6 +134,9 @@ func (s *Service) TouchLocalComputer(ctx context.Context, input TouchLocalComput
 		len(input.DaemonVersion) > 64 || len(input.RecommendedVersion) > 64 {
 		return LocalComputer{}, ErrInvalid
 	}
+	if len(input.PluginInventory) > 0 && len(input.RuntimeDiagnostics) == 0 {
+		return LocalComputer{}, ErrInvalid
+	}
 	var runtimes, diagnostics []byte
 	var err error
 	if len(input.Runtimes) > 0 {
@@ -159,7 +162,8 @@ func (s *Service) TouchLocalComputer(ctx context.Context, input TouchLocalComput
 			return computer, nil, err
 		}
 		row, err := queries.TouchAgentRuntimeLocalComputer(ctx, store.TouchAgentRuntimeLocalComputerParams{
-			Status: input.Status, RuntimeInventory: runtimes, RuntimeDiagnostics: diagnostics,
+			Status: input.Status, RuntimeInventory: runtimes,
+			RuntimeDiagnostics: diagnostics, PluginInventory: input.PluginInventory,
 			DaemonVersion: optionalText(input.DaemonVersion), RecommendedVersion: optionalText(input.RecommendedVersion),
 			ActiveOperations: optionalInt4(input.ActiveOperations), LastSeenAt: timestamptz(input.SeenAt),
 			ComputerID: input.ComputerID,
@@ -206,6 +210,7 @@ func localComputerChanged(previous, current store.RuntimeLocalComputer) (bool, e
 		}
 	}
 	return previous.DisplayName != current.DisplayName || previous.Status != current.Status ||
+		!bytes.Equal(previous.PluginInventory, current.PluginInventory) ||
 		previous.Platform != current.Platform ||
 		previous.DaemonVersion != current.DaemonVersion || previous.RecommendedVersion != current.RecommendedVersion ||
 		previous.ActiveOperations != current.ActiveOperations, nil

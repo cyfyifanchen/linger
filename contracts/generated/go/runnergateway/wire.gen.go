@@ -263,99 +263,6 @@ func (ManagedService) RequiredFields() []string {
 	return []string{"name", "command", "cwd", "log_path", "pid", "state", "observed_at"}
 }
 
-// PluginEnvKeySpec mirrors the PluginEnvKeySpec schema shape.
-type PluginEnvKeySpec struct {
-	Key         string `json:"key"`
-	Label       string `json:"label"`
-	Secret      bool   `json:"secret"`
-	Required    *bool  `json:"required,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a PluginEnvKeySpec.
-func (PluginEnvKeySpec) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a PluginEnvKeySpec must carry.
-func (PluginEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
-
-// PluginSkill mirrors the PluginSkill schema shape.
-type PluginSkill struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	HasScripts  *bool  `json:"has_scripts,omitempty"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a PluginSkill.
-func (PluginSkill) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a PluginSkill must carry.
-func (PluginSkill) RequiredFields() []string { return []string{"name", "description"} }
-
-// PluginConnector mirrors the PluginConnector schema shape.
-type PluginConnector struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Transport   string   `json:"transport"`
-	Status      string   `json:"status"`
-	ToolNames   []string `json:"tool_names"`
-	Message     string   `json:"message,omitempty"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a PluginConnector.
-func (PluginConnector) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a PluginConnector must carry.
-func (PluginConnector) RequiredFields() []string {
-	return []string{"id", "name", "transport", "status", "tool_names"}
-}
-
-// PluginDiagnosticError mirrors the PluginDiagnosticError schema shape.
-type PluginDiagnosticError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a PluginDiagnosticError.
-func (PluginDiagnosticError) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a PluginDiagnosticError must carry.
-func (PluginDiagnosticError) RequiredFields() []string { return []string{"code", "message"} }
-
-// PluginDiagnostic mirrors the PluginDiagnostic schema shape.
-type PluginDiagnostic struct {
-	ID                string                 `json:"id"`
-	Name              string                 `json:"name"`
-	Description       string                 `json:"description,omitempty"`
-	Source            string                 `json:"source"`
-	Enabled           bool                   `json:"enabled"`
-	Installed         bool                   `json:"installed"`
-	Status            string                 `json:"status"`
-	Version           string                 `json:"version,omitempty"`
-	Fingerprint       string                 `json:"fingerprint,omitempty"`
-	PluginVersion     string                 `json:"plugin_version,omitempty"`
-	IconSvg           string                 `json:"icon_svg,omitempty"`
-	Uninstalled       *bool                  `json:"uninstalled,omitempty"`
-	AllowUnverified   *bool                  `json:"allow_unverified,omitempty"`
-	InstallHint       string                 `json:"install_hint,omitempty"`
-	DocsURL           string                 `json:"docs_url,omitempty"`
-	AllowedEnv        []PluginEnvKeySpec     `json:"allowed_env"`
-	ConfiguredEnvKeys []string               `json:"configured_env_keys"`
-	Models            []RuntimeModel         `json:"models"`
-	Capabilities      []string               `json:"capabilities,omitempty"`
-	Skills            []PluginSkill          `json:"skills,omitempty"`
-	Connectors        []PluginConnector      `json:"connectors,omitempty"`
-	Error             *PluginDiagnosticError `json:"error,omitempty"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a PluginDiagnostic.
-func (PluginDiagnostic) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a PluginDiagnostic must carry.
-func (PluginDiagnostic) RequiredFields() []string {
-	return []string{"id", "name", "source", "enabled", "installed", "status", "allowed_env", "configured_env_keys", "models"}
-}
-
 // RuntimeDiagnostic mirrors the RuntimeDiagnostic schema shape.
 type RuntimeDiagnostic struct {
 	Type              string                  `json:"type"`
@@ -369,8 +276,6 @@ type RuntimeDiagnostic struct {
 	Preferred         *bool                   `json:"preferred,omitempty"`
 	Error             *RuntimeDiagnosticError `json:"error,omitempty"`
 	ManagedServices   []ManagedService        `json:"managed_services,omitempty"`
-	Plugins           []PluginDiagnostic      `json:"plugins,omitempty"`
-	AllowUnverified   *bool                   `json:"allow_unverified,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a RuntimeDiagnostic.
@@ -3142,6 +3047,111 @@ func (RunnerHeartbeat) RequiredFields() []string {
 	return []string{"type", "protocol_version", "runner_id", "sent_at", "active_operation_ids"}
 }
 
+// PluginEnvKeySpec mirrors the PluginEnvKeySpec schema shape.
+type PluginEnvKeySpec struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Secret      bool   `json:"secret"`
+	Required    *bool  `json:"required,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginEnvKeySpec.
+func (PluginEnvKeySpec) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginEnvKeySpec must carry.
+func (PluginEnvKeySpec) RequiredFields() []string { return []string{"key", "label", "secret"} }
+
+// PluginSkill mirrors the PluginSkill schema shape.
+type PluginSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginSkill.
+func (PluginSkill) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginSkill must carry.
+func (PluginSkill) RequiredFields() []string { return []string{"name", "description"} }
+
+// PluginConnector mirrors the PluginConnector schema shape.
+type PluginConnector struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Transport   string   `json:"transport"`
+	Status      string   `json:"status"`
+	ToolNames   []string `json:"tool_names"`
+	Message     string   `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginConnector.
+func (PluginConnector) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginConnector must carry.
+func (PluginConnector) RequiredFields() []string {
+	return []string{"id", "name", "transport", "status", "tool_names"}
+}
+
+// PluginDiagnosticError mirrors the PluginDiagnosticError schema shape.
+type PluginDiagnosticError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginDiagnosticError.
+func (PluginDiagnosticError) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginDiagnosticError must carry.
+func (PluginDiagnosticError) RequiredFields() []string { return []string{"code", "message"} }
+
+// PluginDiagnostic mirrors the PluginDiagnostic schema shape.
+type PluginDiagnostic struct {
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	Description       string                 `json:"description,omitempty"`
+	Source            string                 `json:"source"`
+	Enabled           bool                   `json:"enabled"`
+	Installed         bool                   `json:"installed"`
+	Status            string                 `json:"status"`
+	Version           string                 `json:"version,omitempty"`
+	Fingerprint       string                 `json:"fingerprint,omitempty"`
+	PluginVersion     string                 `json:"plugin_version,omitempty"`
+	IconSvg           string                 `json:"icon_svg,omitempty"`
+	Uninstalled       *bool                  `json:"uninstalled,omitempty"`
+	AllowUnverified   *bool                  `json:"allow_unverified,omitempty"`
+	InstallHint       string                 `json:"install_hint,omitempty"`
+	DocsURL           string                 `json:"docs_url,omitempty"`
+	AllowedEnv        []PluginEnvKeySpec     `json:"allowed_env"`
+	ConfiguredEnvKeys []string               `json:"configured_env_keys"`
+	Models            []RuntimeModel         `json:"models"`
+	Capabilities      []string               `json:"capabilities,omitempty"`
+	Skills            []PluginSkill          `json:"skills,omitempty"`
+	Connectors        []PluginConnector      `json:"connectors,omitempty"`
+	Error             *PluginDiagnosticError `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginDiagnostic.
+func (PluginDiagnostic) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginDiagnostic must carry.
+func (PluginDiagnostic) RequiredFields() []string {
+	return []string{"id", "name", "source", "enabled", "installed", "status", "allowed_env", "configured_env_keys", "models"}
+}
+
+// PluginInventory mirrors the PluginInventory schema shape.
+type PluginInventory struct {
+	Plugins         []PluginDiagnostic `json:"plugins"`
+	AllowUnverified bool               `json:"allow_unverified"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a PluginInventory.
+func (PluginInventory) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a PluginInventory must carry.
+func (PluginInventory) RequiredFields() []string { return []string{"plugins", "allow_unverified"} }
+
 // RunnerRuntimeDiagnostics mirrors the RunnerRuntimeDiagnostics schema shape.
 type RunnerRuntimeDiagnostics struct {
 	Type               string              `json:"type"`
@@ -3150,6 +3160,7 @@ type RunnerRuntimeDiagnostics struct {
 	SentAt             string              `json:"sent_at"`
 	Revision           uint64              `json:"revision"`
 	RuntimeDiagnostics []RuntimeDiagnostic `json:"runtime_diagnostics"`
+	PluginInventory    *PluginInventory    `json:"plugin_inventory,omitempty"`
 	WindowsGitBash     *bool               `json:"windows_git_bash,omitempty"`
 }
 

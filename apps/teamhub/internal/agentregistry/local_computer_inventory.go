@@ -22,47 +22,11 @@ var defaultLocalRuntimeModels = map[string]httpapi.AgentModel{
 	"acp":         {Id: "acp-default", Label: "ACP default"},
 }
 
-type storedPluginDiagnostic struct {
-	Fingerprint       *string                    `json:"fingerprint"`
-	ID                string                     `json:"id"`
-	Name              string                     `json:"name"`
-	PluginVersion     string                     `json:"plugin_version"`
-	IconSVG           string                     `json:"icon_svg"`
-	Description       string                     `json:"description"`
-	Source            string                     `json:"source"`
-	Enabled           bool                       `json:"enabled"`
-	Installed         bool                       `json:"installed"`
-	Uninstalled       *bool                      `json:"uninstalled"`
-	AllowUnverified   *bool                      `json:"allow_unverified"`
-	Status            string                     `json:"status"`
-	Version           string                     `json:"version"`
-	AllowedEnv        []httpapi.PluginEnvKeySpec `json:"allowed_env"`
-	ConfiguredEnvKeys []string                   `json:"configured_env_keys"`
-	InstallHint       string                     `json:"install_hint"`
-	DocsURL           string                     `json:"docs_url"`
-	Error             *struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-	Models []struct {
-		ID                     string   `json:"id"`
-		Label                  string   `json:"label"`
-		AllowedReasoningEffort []string `json:"allowed_reasoning_effort"`
-		DefaultReasoningEffort string   `json:"default_reasoning_effort"`
-		IsDefault              bool     `json:"is_default"`
-	} `json:"models"`
-	Capabilities []httpapi.PluginCapability `json:"capabilities"`
-	Skills       []httpapi.PluginSkill      `json:"skills"`
-	Connectors   []httpapi.PluginConnector  `json:"connectors"`
-}
-
 type storedRuntimeDiagnostic struct {
-	Type             string                   `json:"type"`
-	Status           string                   `json:"status"`
-	Version          string                   `json:"version"`
-	AvailableVersion string                   `json:"available_version"`
-	Plugins          []storedPluginDiagnostic `json:"plugins"`
-	AllowUnverified  *bool                    `json:"allow_unverified"`
+	Type             string `json:"type"`
+	Status           string `json:"status"`
+	Version          string `json:"version"`
+	AvailableVersion string `json:"available_version"`
 	Error            *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -152,7 +116,7 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 	// 20s heartbeat keeps a connected Computer inside the freshness window.
 	online := row.Status == "online" && row.LastSeenAt.Valid &&
 		!row.LastSeenAt.Time.After(now) && now.Sub(row.LastSeenAt.Time) <= LocalComputerObservationFreshness
-	runtimes, localPlugins, allowUnverifiedPlugins, err := projectStoredRuntimesAndPlugins(row.RuntimeDiagnostics)
+	runtimes, err := projectStoredRuntimes(row.RuntimeDiagnostics)
 	if err != nil {
 		return httpapi.LocalComputer{}, false, err
 	}
@@ -161,10 +125,18 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 		Status:          httpapi.LocalComputerStatusOffline,
 		UpgradeRequired: row.Status == "upgrade_required",
 		Runtimes:        runtimes, WorkspaceGrants: grants,
-		AllowUnverifiedPlugins: allowUnverifiedPlugins,
 	}
-	if len(localPlugins) > 0 {
-		item.LocalPlugins = &localPlugins
+	if len(row.PluginInventory) != 0 {
+		var inventory struct {
+			Plugins         []httpapi.LocalComputerPlugin `json:"plugins"`
+			AllowUnverified bool                          `json:"allow_unverified"`
+		}
+		if err := json.Unmarshal(row.PluginInventory, &inventory); err != nil {
+			return httpapi.LocalComputer{}, false, err
+		}
+		plugins := projectPlugins(inventory.Plugins)
+		item.LocalPlugins = &plugins
+		item.AllowUnverifiedPlugins = &inventory.AllowUnverified
 	}
 	if online {
 		item.Status, item.ActiveOperations = httpapi.LocalComputerStatusOnline, int(row.ActiveOperations)
@@ -186,39 +158,22 @@ func projectStoredLocalComputerWithGrants(row store.RuntimeLocalComputer, tenant
 }
 
 func projectStoredRuntimes(raw []byte) ([]httpapi.LocalComputerRuntime, error) {
-	runtimes, _, _, err := projectStoredRuntimesAndPlugins(raw)
-	return runtimes, err
-}
-
-func projectStoredRuntimesAndPlugins(raw []byte) ([]httpapi.LocalComputerRuntime, []httpapi.LocalComputerPlugin, *bool, error) {
 	active, err := agentruntimestate.ActiveLocalRuntimeDiagnostics(raw)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	var diagnostics []storedRuntimeDiagnostic
 	if err := json.Unmarshal(active, &diagnostics); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	runtimes := make([]httpapi.LocalComputerRuntime, 0, len(diagnostics))
-	var plugins []httpapi.LocalComputerPlugin
-	var allowUnverifiedPlugins *bool
 	for _, diagnostic := range diagnostics {
 		status := httpapi.LocalRuntimeDiagnosticStatus(diagnostic.Status)
 		if !agentruntimestate.IsSupportedLocalRuntimeType(diagnostic.Type) || !status.Valid() {
 			continue
 		}
-		if diagnostic.AllowUnverified != nil {
-			allowUnverifiedPlugins = diagnostic.AllowUnverified
-		}
-		if len(diagnostic.Plugins) > 0 {
-			plugins = projectPlugins(diagnostic.Plugins)
-		}
-		if diagnostic.Type == "acp" {
-			if (diagnostic.Models == nil || len(*diagnostic.Models) == 0) && !slices.ContainsFunc(diagnostic.Plugins, func(plugin storedPluginDiagnostic) bool {
-				return plugin.Enabled && slices.Contains(plugin.Capabilities, httpapi.PluginCapabilityRuntime)
-			}) {
-				continue
-			}
+		if diagnostic.Type == "acp" && diagnostic.Status == "not_installed" && (diagnostic.Models == nil || len(*diagnostic.Models) == 0) {
+			continue
 		}
 		runtime := httpapi.LocalComputerRuntime{
 			Type: httpapi.LocalRuntimeType(diagnostic.Type), Status: status, Models: storedRuntimeModels(diagnostic),
@@ -243,140 +198,77 @@ func projectStoredRuntimesAndPlugins(raw []byte) ([]httpapi.LocalComputerRuntime
 	slices.SortFunc(runtimes, func(left, right httpapi.LocalComputerRuntime) int {
 		return strings.Compare(string(left.Type), string(right.Type))
 	})
-	return runtimes, plugins, allowUnverifiedPlugins, nil
+	return runtimes, nil
 }
 
-func projectPlugins(stored []storedPluginDiagnostic) []httpapi.LocalComputerPlugin {
+// Reject unknown enums on reload as an older server can read a newer snapshot.
+func projectPlugins(stored []httpapi.LocalComputerPlugin) []httpapi.LocalComputerPlugin {
 	out := make([]httpapi.LocalComputerPlugin, 0, len(stored))
-	for _, item := range stored {
-		status := httpapi.LocalRuntimeDiagnosticStatus(item.Status)
-		source := httpapi.PluginSource(item.Source)
-		if item.ID == "" || item.Name == "" || !status.Valid() || !source.Valid() {
+	for _, p := range stored {
+		if p.Id == "" || p.Name == "" || !p.Status.Valid() || !p.Source.Valid() {
 			continue
 		}
-		allowedEnv := item.AllowedEnv
-		if allowedEnv == nil {
-			allowedEnv = []httpapi.PluginEnvKeySpec{}
+		if p.IconSvg != nil && len(*p.IconSvg) > 16384 {
+			p.IconSvg = nil
 		}
-		configuredKeys := item.ConfiguredEnvKeys
-		if configuredKeys == nil {
-			configuredKeys = []string{}
+		if p.ErrorCode != nil && !p.ErrorCode.Valid() {
+			p.ErrorCode = nil
 		}
-		models := make([]httpapi.AgentModel, 0, len(item.Models))
-		for _, m := range item.Models {
-			model := httpapi.AgentModel{Id: m.ID, Label: m.Label}
-			allowed := make([]httpapi.AgentReasoningEffort, 0, min(len(m.AllowedReasoningEffort), maxRuntimeModelReasoningEfforts))
-			for _, value := range m.AllowedReasoningEffort {
-				if len(allowed) >= maxRuntimeModelReasoningEfforts {
-					break
+		if p.AllowedEnv == nil {
+			p.AllowedEnv = []httpapi.PluginEnvKeySpec{}
+		}
+		if p.ConfiguredEnvKeys == nil {
+			p.ConfiguredEnvKeys = []string{}
+		}
+		if p.Models == nil {
+			p.Models = []httpapi.AgentModel{}
+		}
+		for i := range p.Models {
+			model := &p.Models[i]
+			if model.AllowedReasoningEffort != nil {
+				preferred := ""
+				if model.DefaultReasoningEffort != nil {
+					preferred = *model.DefaultReasoningEffort
 				}
-				if isValidReasoningEffortToken(value) && !slices.Contains(allowed, value) {
-					allowed = append(allowed, value)
-				}
+				setModelEfforts(model, *model.AllowedReasoningEffort, preferred)
+			} else {
+				model.DefaultReasoningEffort = nil
 			}
-			if len(allowed) > 0 {
-				model.AllowedReasoningEffort = &allowed
-				if effort := resolveDefaultReasoningEffort(allowed, m.DefaultReasoningEffort); effort != "" {
-					model.DefaultReasoningEffort = &effort
-				}
-			}
-			if m.IsDefault {
-				isDef := true
-				model.IsDefault = &isDef
-			}
-			models = append(models, model)
 		}
-		projected := httpapi.LocalComputerPlugin{
-			Fingerprint:       item.Fingerprint,
-			Id:                item.ID,
-			Name:              item.Name,
-			Source:            source,
-			Enabled:           item.Enabled,
-			Installed:         item.Installed,
-			Status:            status,
-			AllowedEnv:        allowedEnv,
-			ConfiguredEnvKeys: configuredKeys,
-			Models:            models,
-		}
-		if item.PluginVersion != "" {
-			pv := item.PluginVersion
-			projected.PluginVersion = &pv
-		}
-		if item.IconSVG != "" && len(item.IconSVG) <= 16384 {
-			icon := item.IconSVG
-			projected.IconSvg = &icon
-		}
-		if item.Uninstalled != nil {
-			un := *item.Uninstalled
-			projected.Uninstalled = &un
-		}
-		if item.AllowUnverified != nil {
-			au := *item.AllowUnverified
-			projected.AllowUnverified = &au
-		}
-		if item.Description != "" {
-			desc := item.Description
-			projected.Description = &desc
-		}
-		if item.Version != "" {
-			ver := item.Version
-			projected.Version = &ver
-		}
-		if item.InstallHint != "" {
-			hint := item.InstallHint
-			projected.InstallHint = &hint
-		}
-		if item.DocsURL != "" {
-			docs := item.DocsURL
-			projected.DocsUrl = &docs
-		}
-		if len(item.Capabilities) > 0 {
-			caps := make([]httpapi.PluginCapability, 0, len(item.Capabilities))
-			for _, c := range item.Capabilities {
-				if c.Valid() && !slices.Contains(caps, c) {
-					caps = append(caps, c)
+		if p.Capabilities != nil {
+			var valid []httpapi.PluginCapability
+			for _, capability := range *p.Capabilities {
+				if capability.Valid() && !slices.Contains(valid, capability) {
+					valid = append(valid, capability)
 				}
 			}
-			if len(caps) > 0 {
-				projected.Capabilities = &caps
+			p.Capabilities = nil
+			if len(valid) > 0 {
+				p.Capabilities = &valid
 			}
 		}
-		if len(item.Skills) > 0 {
-			skills := make([]httpapi.PluginSkill, 0, min(len(item.Skills), 32))
-			for _, sk := range item.Skills {
-				if sk.Name != "" && sk.Description != "" {
-					skills = append(skills, sk)
+		if p.Skills != nil {
+			valid := slices.DeleteFunc(*p.Skills, func(skill httpapi.PluginSkill) bool { return skill.Name == "" || skill.Description == "" })
+			p.Skills = nil
+			if len(valid) > 0 {
+				p.Skills = &valid
+			}
+		}
+		if p.Connectors != nil {
+			valid := slices.DeleteFunc(*p.Connectors, func(c httpapi.PluginConnector) bool {
+				return c.Id == "" || c.Name == "" || !c.Status.Valid() || !c.Transport.Valid()
+			})
+			for i := range valid {
+				if valid[i].ToolNames == nil {
+					valid[i].ToolNames = []string{}
 				}
 			}
-			if len(skills) > 0 {
-				projected.Skills = &skills
+			p.Connectors = nil
+			if len(valid) > 0 {
+				p.Connectors = &valid
 			}
 		}
-		if len(item.Connectors) > 0 {
-			connectors := make([]httpapi.PluginConnector, 0, min(len(item.Connectors), 16))
-			for _, cn := range item.Connectors {
-				if cn.Id != "" && cn.Name != "" && cn.Status.Valid() && cn.Transport.Valid() {
-					if cn.ToolNames == nil {
-						cn.ToolNames = []string{}
-					}
-					connectors = append(connectors, cn)
-				}
-			}
-			if len(connectors) > 0 {
-				projected.Connectors = &connectors
-			}
-		}
-		if item.Error != nil {
-			code := httpapi.LocalRuntimeDiagnosticErrorCode(item.Error.Code)
-			if code.Valid() {
-				projected.ErrorCode = &code
-			}
-			if item.Error.Message != "" {
-				msg := item.Error.Message
-				projected.Message = &msg
-			}
-		}
-		out = append(out, projected)
+		out = append(out, p)
 	}
 	return out
 }
@@ -432,27 +324,32 @@ func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentMode
 	models := make([]httpapi.AgentModel, 0, len(*diagnostic.Models))
 	for _, stored := range *diagnostic.Models {
 		model := httpapi.AgentModel{Id: stored.ID, Label: stored.Label}
-		allowed := make([]httpapi.AgentReasoningEffort, 0, min(len(stored.AllowedReasoningEffort), maxRuntimeModelReasoningEfforts))
-		for _, value := range stored.AllowedReasoningEffort {
-			if len(allowed) >= maxRuntimeModelReasoningEfforts {
-				break
-			}
-			if isValidReasoningEffortToken(value) && !slices.Contains(allowed, value) {
-				allowed = append(allowed, value)
-			}
-		}
-		if len(allowed) > 0 {
-			model.AllowedReasoningEffort = &allowed
-			if effort := resolveDefaultReasoningEffort(allowed, stored.DefaultReasoningEffort); effort != "" {
-				model.DefaultReasoningEffort = &effort
-			}
-		}
+		setModelEfforts(&model, stored.AllowedReasoningEffort, stored.DefaultReasoningEffort)
 		if stored.IsDefault {
 			model.IsDefault = &stored.IsDefault
 		}
 		models = append(models, model)
 	}
 	return models
+}
+
+func setModelEfforts(model *httpapi.AgentModel, values []string, preferred string) {
+	model.AllowedReasoningEffort, model.DefaultReasoningEffort = nil, nil
+	allowed := make([]httpapi.AgentReasoningEffort, 0, min(len(values), maxRuntimeModelReasoningEfforts))
+	for _, value := range values {
+		if len(allowed) >= maxRuntimeModelReasoningEfforts {
+			break
+		}
+		if isValidReasoningEffortToken(value) && !slices.Contains(allowed, value) {
+			allowed = append(allowed, value)
+		}
+	}
+	if len(allowed) > 0 {
+		model.AllowedReasoningEffort = &allowed
+		if effort := resolveDefaultReasoningEffort(allowed, preferred); effort != "" {
+			model.DefaultReasoningEffort = &effort
+		}
+	}
 }
 
 // resolveDefaultReasoningEffort picks preferred when allowed, else prefers

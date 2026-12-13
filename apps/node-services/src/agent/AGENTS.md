@@ -69,6 +69,9 @@ request. The Live route must not retry it again, with or without tools.
   completed call.
 - The Gateway advertises `local_plugins` and sends owner configuration only to
   Computers at or above `FIRST_LOCAL_PLUGIN_COMPUTER_VERSION` (0.80.0).
+  Read `plugin_inventory` from the Computer diagnostics frame, independently
+  of the Runtime list. Keep it scoped to that connection and project the
+  same redacted plugin fields for configuration and inventory updates.
   Explicitly disabled or removed ACP plugins on a connected Computer reject
   placement as model_not_offered without waiting for a transient outage.
   Keep the package fingerprint intact. A disconnect after dispatch can leave

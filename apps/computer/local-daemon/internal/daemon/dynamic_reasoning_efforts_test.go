@@ -169,7 +169,7 @@ func TestDaemonFiltersDynamicReasoningEffortsForLegacyServicesAndPublishesAfterW
 			if report := d.WindowsGitBashReport(); report == nil || *report {
 				t.Fatalf("WindowsGitBashReport() = %v, want false", report)
 			}
-			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waitForEvents(t, stream, 3)
@@ -225,7 +225,7 @@ func TestDaemonFiltersDynamicReasoningEffortsForLegacyServicesAndPublishesAfterW
 			if d.WindowsGitBashActive() || d.WindowsGitBashReport() != nil {
 				t.Fatal("WindowsGitBash active/reported against legacy Agent Service without windows_git_bash")
 			}
-			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waitForEvents(t, stream, 2)
@@ -278,7 +278,7 @@ func TestDaemonFiltersDynamicReasoningEffortsForLegacyServicesAndPublishesAfterW
 			if d.WindowsGitBashActive() || d.WindowsGitBashReport() != nil {
 				t.Fatal("non-Windows Computer unexpectedly reported windows_git_bash")
 			}
-			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil); err != nil {
+			if err := d.UpdateRuntimeInventory(context.Background(), []string{"pi"}, piDiagnostics, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waitForEvents(t, stream, 2)
@@ -344,7 +344,7 @@ func TestDaemonFiltersDynamicReasoningEffortsForLegacyServicesAndPublishesAfterW
 		}
 		// Subsequent UpdateRuntimeInventory must also filter non-legacy efforts.
 		updated := json.RawMessage(`[{"type":"codex","status":"ready","protocol":"app-server","checked_at":"2026-11-25T00:01:00Z","models":[{"id":"gpt-5.4","label":"GPT-5.4","allowed_reasoning_effort":["minimal","medium"],"default_reasoning_effort":"minimal"}]}]`)
-		if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, updated, nil); err != nil {
+		if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, updated, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		close(release)
@@ -476,7 +476,7 @@ func TestDaemonSerializesDiagnosticsRevisionsAcrossWelcomeAndInventoryUpdate(t *
 	firstUpdateStarted := make(chan struct{})
 	go func() {
 		close(firstUpdateStarted)
-		updateErrs <- d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, intermediateDiagnostics, nil)
+		updateErrs <- d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, intermediateDiagnostics, nil, nil)
 	}()
 	<-firstUpdateStarted
 	// Give the first update a moment to contend on connectionMu before releasing welcome send.
@@ -486,7 +486,7 @@ func TestDaemonSerializesDiagnosticsRevisionsAcrossWelcomeAndInventoryUpdate(t *
 	if err := <-updateErrs; err != nil {
 		t.Fatalf("intermediate UpdateRuntimeInventory failed: %v", err)
 	}
-	if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, finalDiagnostics, nil); err != nil {
+	if err := d.UpdateRuntimeInventory(context.Background(), []string{"codex"}, finalDiagnostics, nil, nil); err != nil {
 		t.Fatalf("final UpdateRuntimeInventory failed: %v", err)
 	}
 

@@ -131,7 +131,7 @@ func TestEnabledScopeRejectsMonitorInventoryBeforeMutation(t *testing.T) {
 				observations[0].ProviderType = "claude"
 			}
 			before := d.diagnosticsRevision
-			if err := d.UpdateRuntimeInventory(context.Background(), runtimes, diagnostics, observations); err == nil {
+			if err := d.UpdateRuntimeInventory(context.Background(), runtimes, diagnostics, observations, nil); err == nil {
 				t.Fatal("unselected monitor inventory accepted")
 			}
 			if d.diagnosticsRevision != before {

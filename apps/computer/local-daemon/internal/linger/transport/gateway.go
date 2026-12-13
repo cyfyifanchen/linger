@@ -491,7 +491,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 			Type: wire.TypeRunnerRuntimeDiagnostics, ProtocolVersion: protocol.Version,
 			RunnerID: event.RunnerID, SentAt: event.SentAt.Format(time.RFC3339Nano),
 			Revision: event.Revision, RuntimeDiagnostics: diagnostics,
-			WindowsGitBash: windowsGitBash,
+			WindowsGitBash: windowsGitBash, PluginInventory: event.PluginInventory,
 		}
 	case event.Type == protocol.EventRunnerHeartbeat:
 		var payload struct {

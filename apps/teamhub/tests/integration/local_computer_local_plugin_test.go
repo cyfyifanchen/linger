@@ -95,44 +95,6 @@ func TestLocalComputerPluginOwnerConfigurationAndAgentPlacement(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	seedReadyFixtureComputers(t, pool)
-	if _, err := pool.Exec(t.Context(), `
-UPDATE local_computers
-SET runtime_inventory = '["codex","acp"]'::jsonb,
-    runtime_diagnostics = jsonb_build_array(
-        jsonb_build_object('type','codex','status','ready','protocol','app-server','checked_at',to_jsonb(now())),
-        jsonb_build_object(
-            'type','acp',
-            'status','ready',
-            'protocol','acp-1.0',
-            'checked_at',to_jsonb(now()),
-            'models',jsonb_build_array(
-                jsonb_build_object('id','dsh/deepseek-flash','label','DeepSeek Harness - DeepSeek Flash','allowed_reasoning_effort',jsonb_build_array(),'link','api','is_default',true)
-            ),
-            'plugins',jsonb_build_array(
-                jsonb_build_object(
-                    'id','dsh',
-                    'name','DeepSeek Harness',
-                    'source','builtin',
-                    'fingerprint','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                    'enabled',true,
-                    'installed',true,
-                    'status','ready',
-                    'version','0.2.2',
-                    'allowed_env',jsonb_build_array(
-                        jsonb_build_object('key','DEEPSEEK_API_KEY','label','DeepSeek API key','secret',true,'required',true)
-                    ),
-                    'configured_env_keys',jsonb_build_array('DEEPSEEK_API_KEY'),
-                    'models',jsonb_build_array(
-                        jsonb_build_object('id','dsh/deepseek-flash','label','DeepSeek Harness - DeepSeek Flash','allowed_reasoning_effort',jsonb_build_array(),'link','api','is_default',true)
-                    )
-                )
-            )
-        )
-    )
-WHERE computer_id = $1`, fixtureComputerID); err != nil {
-		t.Fatal(err)
-	}
-
 	management := &recordingAgentManagement{}
 	computers := &localPluginComputers{}
 	artifactRoot := integrationArtifactRoot(t)
@@ -156,8 +118,24 @@ WHERE computer_id = $1`, fixtureComputerID); err != nil {
 	alice := env.login("alice", alicePassword)
 	bob := seedPeerHuman(t, env)
 
+	fingerprint := localPluginTestFingerprint
+	plugin, err := (&localPluginComputers{}).ConfigureLocalComputerPlugin(t.Context(), roomagent.ModelSourceTarget{}, "dsh", nodeservicesinternal.PluginConfigureRequest{Fingerprint: &fingerprint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostics := []map[string]any{
+		{"type": "codex", "status": "ready", "protocol": "app-server", "checked_at": time.Now().UTC()},
+		{"type": "acp", "status": "ready", "protocol": "acp", "checked_at": time.Now().UTC(), "models": plugin.Models},
+	}
+	status, body := agentRuntimeStateRequest(t, server.Config.Handler, http.MethodPost, "/v0/agent-runtime/local-computers/touch", teamHubInternalToken, map[string]any{
+		"computer_id": fixtureComputerID, "status": "online", "seen_at": time.Now().UTC(), "runtimes": []string{"codex", "acp"},
+		"runtime_diagnostics": diagnostics, "plugin_inventory": map[string]any{"plugins": []nodeservicesinternal.LocalComputerPlugin{plugin}, "allow_unverified": false},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("record Computer plugin inventory: %d %s", status, body)
+	}
 	// 1. Inventory lists projected local plugins and namespaced ACP models.
-	status, _, body := env.request(alice, http.MethodGet, "/v0/tenants/"+acmeTenant+"/local-computers", nil, "")
+	status, _, body = env.request(alice, http.MethodGet, "/v0/tenants/"+acmeTenant+"/local-computers", nil, "")
 	if status != http.StatusOK {
 		t.Fatalf("GET local-computers: %d %s", status, body)
 	}
@@ -206,11 +184,11 @@ WHERE computer_id = $1`, fixtureComputerID); err != nil {
 		t.Fatalf("owner configure dsh: %d %s", status, body)
 	}
 	var rawDiagnostics string
-	if err := pool.QueryRow(t.Context(), `SELECT runtime_diagnostics::text FROM local_computers WHERE computer_id = $1`, fixtureComputerID).Scan(&rawDiagnostics); err != nil {
+	if err := pool.QueryRow(t.Context(), `SELECT jsonb_build_array(runtime_diagnostics,plugin_inventory)::text FROM local_computers WHERE computer_id = $1`, fixtureComputerID).Scan(&rawDiagnostics); err != nil {
 		t.Fatal(err)
 	}
 	if containsJSONText([]byte(rawDiagnostics), localPluginTestSecret) {
-		t.Fatal("secret API key leaked into PostgreSQL local_computers.runtime_diagnostics")
+		t.Fatal("secret API key leaked into stored Computer inventory")
 	}
 
 	// 5. Invalid credentials return structured 502 LOCAL_PLUGIN_AUTH_FAILED.

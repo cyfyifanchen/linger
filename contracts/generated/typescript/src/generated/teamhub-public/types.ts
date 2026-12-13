@@ -5530,7 +5530,7 @@ export interface components {
       active_operations: number;
       /** @description Runtimes and models as the Computer last reported them, kept while it is offline so an Agent can be placed there. */
       runtimes: components["schemas"]["LocalComputerRuntime"][];
-      /** @description Plugin inventory with runtime, connector and Skill diagnostics. Secret values and executable commands stay on this Computer. */
+      /** @description Redacted Computer plugin inventory. An empty list means no plugins are installed. Omitted until the Computer reports its inventory. */
       local_plugins?: components["schemas"]["LocalComputerPlugin"][];
       /** @description Whether the owner enabled execution of unverified community local plugins on this Computer. */
       allow_unverified_plugins?: boolean;

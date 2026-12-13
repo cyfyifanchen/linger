@@ -269,7 +269,7 @@ type Manager struct {
 	onChanged    func(context.Context)
 
 	writeMu            sync.Mutex
-	mutationSeq        atomic.Uint64
+	mutationSeq        uint64
 	skillIndex         atomic.Pointer[provider.PluginSkills]
 	activeSkillDigests map[string]string
 	cacheMu            sync.Mutex
@@ -726,11 +726,7 @@ func (m *Manager) storePath() string {
 func (m *Manager) loadGrants() (storedState, error) {
 	state, err := m.readStore()
 	if err != nil {
-		m.cacheMu.Lock()
-		clear(m.active)
-		m.cacheMu.Unlock()
-		m.mutationSeq.Add(1)
-		m.syncActiveSkills(nil, false)
+		m.publish(map[string]resolvedPlugin{}, false)
 	}
 	return state, err
 }
@@ -858,7 +854,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		return Execution{}, false
 	}
 	m.cacheMu.Lock()
-	activeSnapshot := maps.Clone(m.active)
+	activeSnapshot := m.active
 	m.cacheMu.Unlock()
 
 	trimmed := strings.TrimSpace(model)
@@ -920,38 +916,20 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 	}, true
 }
 
-// Revoke before deleting package files or returning a stale-approval error.
-// The caller holds writeMu so a racing discovery cannot restore this binding.
-func (m *Manager) revokePlugin(id string, allowUnverified bool) {
-	m.mutationSeq.Add(1)
-	m.cacheMu.Lock()
-	delete(m.active, id)
-	remaining := sortedActiveSlice(m.active)
-	m.cacheMu.Unlock()
-	m.invalidateCacheForPlugin(id)
-	m.syncActiveSkills(remaining, allowUnverified)
-	_ = native.StopParkedExternalACPResidents(id, "plugin_revoked")
-}
-
-func (p resolvedPlugin) sameGrant(other resolvedPlugin) bool {
-	return p.spec.ID == other.spec.ID && p.enabled == other.enabled &&
-		p.spec.fingerprint == other.spec.fingerprint && maps.Equal(p.env, other.env)
-}
-
 // Configure updates the persisted `enabled` flag, local trust policy,
 // uninstall state, and allowlisted `env` keys for one trusted plugin on this
 // Computer, probes its live ACP catalog when enabled and installed, and
 // returns its redacted diagnostic view.
 func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.PluginDiagnostic, error) {
 	m.writeMu.Lock()
-	locked := true
-	unlock := func() {
-		if locked {
-			locked = false
-			m.writeMu.Unlock()
+	start := m.mutationSeq
+	defer func() {
+		changed := start != m.mutationSeq
+		m.writeMu.Unlock()
+		if changed && m.onChanged != nil {
+			m.onChanged(ctx)
 		}
-	}
-	defer unlock()
+	}()
 
 	pluginID := strings.TrimSpace(input.PluginID)
 	if !pluginIDPattern.MatchString(pluginID) {
@@ -972,35 +950,27 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		if err := m.writeStore(state); err != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not save local plugin policy on this Computer."}
 		}
-		m.mutationSeq.Add(1)
 		if wasAllowed != state.AllowUnverified {
-			m.cacheMu.Lock()
-			m.stdioGeneration++
-			for id, item := range m.active {
-				if item.spec.Source == "local" {
-					if !state.AllowUnverified {
-						item.executablePath = ""
-						item.diagnostic.Models = nil
-						for i, conn := range item.connectors {
-							if conn.spec.Transport == "stdio" {
-								item.connectors[i].status = "error"
-							}
-						}
-						_ = native.StopParkedExternalACPResidents(id, "unverified_disabled")
+			next := maps.Clone(m.active)
+			if !state.AllowUnverified {
+				for id, item := range next {
+					if item.spec.Source != "local" {
+						continue
 					}
-					m.active[id] = item
+					item.executablePath = ""
+					item.diagnostic.Models = nil
+					item.connectors = slices.Clone(item.connectors)
+					for i, conn := range item.connectors {
+						if conn.spec.Transport == "stdio" {
+							item.connectors[i].status = "error"
+						}
+					}
+					next[id] = item
 				}
 			}
-			activeSlice := sortedActiveSlice(m.active)
-			m.cacheMu.Unlock()
-			m.syncActiveSkills(activeSlice, state.AllowUnverified)
+			m.publish(next, state.AllowUnverified)
 		}
 		allowVal := state.AllowUnverified
-		onChanged := m.onChanged
-		unlock()
-		if onChanged != nil {
-			onChanged(ctx)
-		}
 		return wire.PluginDiagnostic{
 			ID:                LocalPolicyPluginID,
 			Name:              "Local plugin execution",
@@ -1016,9 +986,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	}
 
 	target := m.lookupSpecForConfigure(pluginID, state)
-	m.cacheMu.Lock()
 	active, present := m.active[pluginID]
-	m.cacheMu.Unlock()
 	if present && (target == nil || active.spec.fingerprint != target.fingerprint) {
 		m.revokePlugin(pluginID, state.AllowUnverified)
 	}
@@ -1050,11 +1018,6 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			removeErr = os.RemoveAll(target.sourcePath)
 		}
 		allowVal := state.AllowUnverified
-		onChanged := m.onChanged
-		unlock()
-		if onChanged != nil {
-			onChanged(ctx)
-		}
 		if removeErr != nil || m.lookupSpecForConfigure(pluginID, state) != nil && target.Source != "builtin" {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin files remain on this Computer. Retry uninstall.", Retryable: true}
 		}
@@ -1173,206 +1136,12 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not save local plugin configuration on this Computer."}
 		}
 	}
-	seq := m.mutationSeq.Add(1)
-	if resolved.sameGrant(active) {
-		resolved.grant = active.grant
-	} else {
-		resolved.grant = seq
-	}
-	m.cacheMu.Lock()
-	m.active[pluginID] = resolved
-	activeSlice := sortedActiveSlice(m.active)
-	m.cacheMu.Unlock()
-	if resolved.grant != active.grant {
-		_ = native.StopParkedExternalACPResidents(pluginID, "config_changed")
-	}
-	mounted := m.syncActiveSkills(activeSlice, state.AllowUnverified)
+	next := maps.Clone(m.active)
+	next[pluginID] = resolved
+	mounted := m.publish(next, state.AllowUnverified)
 	resolved.diagnostic.Skills = wirePluginSkills(mounted[pluginID])
 
-	onChanged := m.onChanged
-	unlock()
-	if onChanged != nil {
-		onChanged(ctx)
-	}
 	return resolved.diagnostic, nil
-}
-
-// Discover evaluates all trusted ACP 1.0 plugins on this Computer and builds
-// the aggregate `type: "acp"` RuntimeDiagnostic.
-func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) provider.RuntimeDiagnostic {
-	return m.discoverWithRetry(ctx, baseEnv, false)
-}
-
-func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]string, serialized bool) provider.RuntimeDiagnostic {
-	checkedAt := time.Now().UTC()
-	if m == nil {
-		return provider.RuntimeDiagnostic{
-			Type:      "acp",
-			Status:    "not_installed",
-			Protocol:  "acp",
-			CheckedAt: checkedAt,
-			Models:    []provider.RuntimeModel{},
-			Error:     &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "No ACP 1.0 CLI plugin is installed"},
-		}
-	}
-	if baseEnv == nil {
-		baseEnv = m.baseEnvironment()
-	}
-	m.writeMu.Lock()
-	startSeq := m.mutationSeq.Load()
-	state, err := m.loadGrants()
-	if err != nil {
-		m.writeMu.Unlock()
-		return provider.RuntimeDiagnostic{Type: "acp", Protocol: "acp", CheckedAt: checkedAt, Status: "error", Models: []provider.RuntimeModel{}, Error: &provider.DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: err.Error()}}
-	}
-	// A racing owner update wins. Retry once under the same lock as Configure.
-	if !serialized {
-		m.writeMu.Unlock()
-	}
-	allowVal := state.AllowUnverified
-	specs := m.activeSpecs(state)
-	if len(specs) > 32 {
-		specs = specs[:32]
-	}
-
-	plugins := make([]wire.PluginDiagnostic, 0, len(specs))
-	aggregatedModels := make([]provider.RuntimeModel, 0)
-	nextActive := make(map[string]resolvedPlugin, len(specs))
-
-	anyReady := false
-	anyAuthRequired := false
-	anyError := false
-	var firstError *provider.DiagnosticError
-	var firstExec, firstEntry, firstVersion string
-	defaultAssigned := false
-
-	resolvedList := make([]resolvedPlugin, 0, len(specs))
-	for _, spec := range specs {
-		entry := state.Plugins[spec.ID]
-		resolved := m.evaluatePlugin(ctx, spec, entry, state.AllowUnverified, baseEnv, false)
-		nextActive[spec.ID] = resolved
-		resolvedList = append(resolvedList, resolved)
-		plugins = append(plugins, resolved.diagnostic)
-		if m.disableACP || spec.Command == "" || !resolved.enabled || !resolved.installed {
-			continue
-		}
-		if firstExec == "" && resolved.executablePath != "" {
-			firstExec = resolved.executablePath
-			firstEntry = resolved.entryPath
-			firstVersion = resolved.diagnostic.Version
-		}
-		switch resolved.diagnostic.Status {
-		case "ready":
-			anyReady = true
-			if resolved.executablePath != "" {
-				firstExec = resolved.executablePath
-				firstEntry = resolved.entryPath
-				firstVersion = resolved.diagnostic.Version
-			}
-			for _, wm := range resolved.diagnostic.Models {
-				rm := provider.RuntimeModel{
-					ID:                     wm.ID,
-					Label:                  wm.Label,
-					AllowedReasoningEffort: slices.Clone(wm.AllowedReasoningEffort),
-					DefaultReasoningEffort: wm.DefaultReasoningEffort,
-					Link:                   "api",
-				}
-				if wm.ContextWindow != nil && *wm.ContextWindow > 0 {
-					rm.ContextWindow = int(*wm.ContextWindow)
-				}
-				if !defaultAssigned && wm.IsDefault != nil && *wm.IsDefault {
-					rm.IsDefault = true
-					defaultAssigned = true
-				}
-				aggregatedModels = append(aggregatedModels, rm)
-			}
-		case "authentication_required":
-			anyAuthRequired = true
-			if firstError == nil && resolved.diagnostic.Error != nil {
-				firstError = &provider.DiagnosticError{Code: resolved.diagnostic.Error.Code, Message: resolved.diagnostic.Error.Message}
-			}
-		case "error", "incompatible":
-			anyError = true
-			if firstError == nil && resolved.diagnostic.Error != nil {
-				firstError = &provider.DiagnosticError{Code: resolved.diagnostic.Error.Code, Message: resolved.diagnostic.Error.Message}
-			}
-		}
-	}
-	if len(aggregatedModels) > 100 {
-		aggregatedModels = aggregatedModels[:100]
-	}
-	if !defaultAssigned && len(aggregatedModels) > 0 {
-		aggregatedModels[0].IsDefault = true
-	}
-
-	if !serialized {
-		m.writeMu.Lock()
-		if m.mutationSeq.Load() != startSeq {
-			m.writeMu.Unlock()
-			return m.discoverWithRetry(ctx, baseEnv, true)
-		}
-	}
-	defer m.writeMu.Unlock()
-	m.cacheMu.Lock()
-	for id, item := range nextActive {
-		// A rediscovery of the same grant preserves prepared connector bindings.
-		prev := m.active[id]
-		if prev.sameGrant(item) {
-			item.grant = prev.grant
-		} else {
-			item.grant = m.mutationSeq.Add(1)
-		}
-		nextActive[id] = item
-	}
-	m.active = nextActive
-	m.cacheMu.Unlock()
-	mounted := m.syncActiveSkills(resolvedList, state.AllowUnverified)
-	for i, item := range resolvedList {
-		plugins[i].Skills = wirePluginSkills(mounted[item.spec.ID])
-	}
-
-	diag := provider.RuntimeDiagnostic{
-		Type:            "acp",
-		Protocol:        "acp",
-		CheckedAt:       checkedAt,
-		Version:         firstVersion,
-		Models:          aggregatedModels,
-		Plugins:         plugins,
-		AllowUnverified: &allowVal,
-		ExecutablePath:  firstExec,
-		EntryPath:       firstEntry,
-	}
-	switch {
-	case anyReady:
-		diag.Status = "ready"
-	case anyAuthRequired:
-		diag.Status = "authentication_required"
-		if firstError != nil {
-			diag.Error = firstError
-		} else {
-			diag.Error = &provider.DiagnosticError{
-				Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
-				Message: "Configure an API key for the installed local plugin in Settings > Plugins",
-			}
-		}
-	case anyError:
-		diag.Status = "error"
-		if firstError != nil {
-			diag.Error = firstError
-		} else {
-			diag.Error = &provider.DiagnosticError{
-				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
-				Message: "local plugin probe failed",
-			}
-		}
-	default:
-		diag.Status = "not_installed"
-		diag.Error = &provider.DiagnosticError{
-			Code:    "RUNTIME_NOT_INSTALLED",
-			Message: "No enabled ACP 1.0 CLI plugin is installed on this Computer",
-		}
-	}
-	return diag
 }
 
 func (m *Manager) invalidateCacheForPlugin(pluginID string) {
@@ -1505,7 +1274,6 @@ func (m *Manager) evaluatePlugin(
 	allowCopy := allowUnverified
 
 	out := resolvedPlugin{
-
 		spec:           spec,
 		enabled:        enabled,
 		installed:      installed,
@@ -1528,10 +1296,9 @@ func (m *Manager) evaluatePlugin(
 			ConfiguredEnvKeys: configuredKeys,
 			Models:            []wire.RuntimeModel{},
 			Capabilities:      specCapabilities(spec),
-
-			Connectors:  wireConns,
-			InstallHint: spec.InstallHint,
-			DocsURL:     spec.DocsURL,
+			Connectors:        wireConns,
+			InstallHint:       spec.InstallHint,
+			DocsURL:           spec.DocsURL,
 		},
 	}
 
@@ -1815,17 +1582,6 @@ func probeExecutableVersion(parent context.Context, execPath string, env map[str
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")
 	return clipString(strings.TrimSpace(redact.Text(line)), 120)
-}
-
-func sortedActiveSlice(active map[string]resolvedPlugin) []resolvedPlugin {
-	out := make([]resolvedPlugin, 0, len(active))
-	for _, item := range active {
-		out = append(out, item)
-	}
-	slices.SortFunc(out, func(a, b resolvedPlugin) int {
-		return strings.Compare(a.spec.ID, b.spec.ID)
-	})
-	return out
 }
 
 func findPluginExecutable(spec Spec, pluginsDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {

@@ -3423,10 +3423,8 @@ processTest(
           { mode: 0o600 },
         );
         const inventory = () =>
-          testRegistryOf(h.gateway)
-            .recorded(computerId)
-            ?.runtimeDiagnostics.find((item) => item.type === "codex")
-            ?.plugins ?? [];
+          testRegistryOf(h.gateway).recorded(computerId)?.pluginInventory
+            ?.plugins;
         const initial = await h.gateway.configurePlugin(target);
         expect(initial.enabled).toBe(false);
         expect(initial.fingerprint).toMatch(/^[0-9a-f]{64}$/);

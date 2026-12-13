@@ -95,7 +95,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		startPrepare(t, d, stream, backends["codex"], "prep-codex-keep", "codex", "ctx-codex-prep")
 
 		// Steady-state refresh (ready -> ready, same version) must not disturb residents or prepares.
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(parkedPID, 0) != nil {
@@ -103,7 +103,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		}
 
 		// Transition ready -> authentication_required invalidates parked residents and Antigravity prepares.
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("authentication_required", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("authentication_required", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -134,7 +134,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		parkedPID := parkAntigravityFor(t, antigravity, "ctx-agy-relogin", "agent-1")
 		startPrepare(t, d, stream, backends["antigravity"], "prep-agy-relogin", "antigravity", "ctx-agy-relogin-prep")
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -152,7 +152,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 	t.Run("version_change_while_ready_invalidates_parked_resident", func(t *testing.T) {
 		d, _, _ := newCredDaemon(t, antigravityDiagJSON("ready", "1.5.16"))
 		parkedPID := parkAntigravityFor(t, antigravity, "ctx-agy-upgrade", "agent-1")
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -172,7 +172,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		startPrepare(t, d, stream, backends["antigravity"], "prep-agy-transient", "antigravity", "ctx-agy-transient-prep")
 
 		// ready (1.5.16) -> error (1.5.16) must not disturb parked residents or in-flight prepares.
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(parkedPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-transient") {
@@ -186,13 +186,13 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		}
 
 		// Transition back to ready (1.5.16) then error ("") then ready (1.5.16) must still preserve residents and prepares.
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.16"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(parkedPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-transient") {
@@ -210,14 +210,14 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		d, _, _ := newCredDaemon(t, antigravityDiagJSON("ready", "1.5.16"))
 		parkedPID := parkAntigravityFor(t, antigravity, "ctx-agy-error-upgrade", "agent-1")
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(parkedPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-error-upgrade") {
 			t.Fatal("ready -> error stopped parked Antigravity resident before upgrade")
 		}
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -239,7 +239,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		parkedPID := parkAntigravityFor(t, antigravity, "ctx-agy-error-newver", "agent-1")
 		startPrepare(t, d, stream, backends["antigravity"], "prep-agy-error-newver", "antigravity", "ctx-agy-error-newver-prep")
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -258,7 +258,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 
 		// A fresh resident parked after invalidation must survive recovery error (1.5.17) -> ready (1.5.17).
 		freshPID := parkAntigravityFor(t, antigravity, "ctx-agy-error-newver-fresh", "agent-1")
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(freshPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-error-newver-fresh") {
@@ -270,14 +270,14 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		d, _, _ := newCredDaemon(t, antigravityDiagJSON("ready", "1.5.16"))
 		parkedPID := parkAntigravityFor(t, antigravity, "ctx-agy-error-empty-newver", "agent-1")
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", ""), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(parkedPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-error-empty-newver") {
 			t.Fatal("ready (1.5.16) -> error (empty) stopped parked Antigravity resident")
 		}
 
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("error", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
@@ -292,7 +292,7 @@ func TestUpdateRuntimeInventoryAntigravityCredentialTransitions(t *testing.T) {
 		}
 
 		freshPID := parkAntigravityFor(t, antigravity, "ctx-agy-error-empty-newver-fresh", "agent-1")
-		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil); err != nil {
+		if err := d.UpdateRuntimeInventory(t.Context(), []string{"antigravity"}, antigravityDiagJSON("ready", "1.5.17"), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if syscall.Kill(freshPID, 0) != nil || !native.ContextHasParkedResident("ctx-agy-error-empty-newver-fresh") {

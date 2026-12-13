@@ -2,6 +2,7 @@ import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   LocalModelsSnapshot,
+  PluginInventory,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -86,8 +87,7 @@ describe("RunnerGateway", () => {
     const ready = vi.fn();
     gateway.subscribeLocalComputerReady(ready);
     const diagnostics = runtimeDiagnostics({ ready: ["pi"] });
-    diagnostics[0].allow_unverified = false;
-    diagnostics[0].plugins = [
+    const plugins: PluginInventory["plugins"] = [
       {
         id: "dsh",
         name: "DeepSeek",
@@ -144,18 +144,25 @@ describe("RunnerGateway", () => {
         "pi-default",
       ),
     ).toThrow(LocalComputerPlacementError);
-    expect(() =>
+    const check = () =>
       gateway.requireLocalPlacement(
         { ...requirement, runtimeType: "acp" },
         'dsh/["deepseek-official","flash"]',
-      ),
-    ).toThrow(LocalComputerModelError);
-    expect(() =>
-      gateway.requireLocalPlacement(
-        { ...requirement, runtimeType: "acp" },
-        'removed/["provider","flash"]',
-      ),
-    ).toThrow(LocalComputerModelError);
+      );
+    // A legacy hello gives no evidence of removal.
+    expect(check).toThrow(LocalRuntimeAdmissionUnavailableError);
+    for (const [index, items] of [plugins, []].entries()) {
+      await connection.receive({
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: "runner-local",
+        sent_at: "2026-07-29T00:00:14.000Z",
+        revision: index + 1,
+        runtime_diagnostics: diagnostics,
+        plugin_inventory: { allow_unverified: false, plugins: items },
+      });
+      expect(check).toThrow(LocalComputerModelError);
+    }
     // A missing new-Run advertisement must not conceal revoked placement
     // from an active steer, which is allowed to defer diagnostic failures.
     expect(() =>
@@ -170,7 +177,7 @@ describe("RunnerGateway", () => {
       protocol_version: "2",
       runner_id: "runner-local",
       sent_at: "2026-07-29T00:00:15.000Z",
-      revision: 1,
+      revision: 3,
       runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }),
     });
     expect(ready).toHaveBeenCalledTimes(2);

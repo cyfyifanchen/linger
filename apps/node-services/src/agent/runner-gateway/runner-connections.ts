@@ -741,6 +741,9 @@ export class RunnerConnections {
         });
       }
       connection.hello.runtime_diagnostics = envelope.runtime_diagnostics;
+      if (envelope.plugin_inventory)
+        connection.pluginInventory = envelope.plugin_inventory;
+      else delete connection.pluginInventory;
       const previousRuntimes = connection.hello.runtimes;
       connection.hello.runtimes = compatibleRuntimeTypes(
         envelope.runtime_diagnostics,
@@ -757,6 +760,9 @@ export class RunnerConnections {
         seenAt: new Date().toISOString(),
         runtimes: connection.hello.runtimes,
         runtimeDiagnostics: envelope.runtime_diagnostics,
+        ...(envelope.plugin_inventory && {
+          pluginInventory: envelope.plugin_inventory,
+        }),
       });
       for (const diagnostic of envelope.runtime_diagnostics) {
         this.owners.queue().refreshEndpoint({
@@ -1275,14 +1281,11 @@ export class RunnerConnections {
     }
     // A transient new-Run diagnostic must never mask a revoked owner/grant.
     if (requirement.runtimeType === "acp" && modelId.includes("/")) {
-      // The plugin inventory may be carried by a different runtime diagnostic.
-      const inventory = connection.hello.runtime_diagnostics.find(
-        (d) => d.plugins !== undefined || d.allow_unverified !== undefined,
-      );
+      const inventory = connection.pluginInventory;
       const id = modelId.slice(0, modelId.indexOf("/"));
       if (
         inventory &&
-        !inventory.plugins?.some((p) => p.id === id && p.enabled)
+        !inventory.plugins.some((p) => p.id === id && p.enabled)
       ) {
         throw new LocalComputerModelError(
           "acp",

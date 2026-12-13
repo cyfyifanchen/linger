@@ -244,18 +244,37 @@ func TestStoredRuntimeModelsCapsEffortsAndResolvesDefaultAlias(t *testing.T) {
 	}
 }
 
-func TestSkillsOnlyPluginDoesNotCreateRuntime(t *testing.T) {
-	raw := []byte(`[{"type":"acp","protocol":"acp","status":"not_installed","models":[],"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"fingerprint":"abcdef"}]}]`)
-	runtimes, plugins, policy, err := projectStoredRuntimesAndPlugins(raw)
-	if err != nil || len(runtimes) != 0 || len(plugins) != 1 || plugins[0].Fingerprint == nil || *plugins[0].Fingerprint != "abcdef" || plugins[0].Skills == nil || len(*plugins[0].Skills) != 1 || policy == nil || *policy {
-		t.Fatalf("runtimes=%v plugins=%+v policy=%v err=%v", runtimes, plugins, policy, err)
+func TestComputerPluginInventoryIsIndependentOfRuntimes(t *testing.T) {
+	now := time.Now()
+	row := storedLocalComputer("online", now)
+	row.RuntimeDiagnostics = []byte(`[{"type":"acp","status":"not_installed","models":[]}]`)
+	read := func() httpapi.LocalComputer {
+		t.Helper()
+		item, listed, err := projectStoredLocalComputer(row, "tenant_1", now)
+		if err != nil || !listed {
+			t.Fatalf("listed=%v err=%v", listed, err)
+		}
+		return item
 	}
-}
-
-func TestPluginInventoryDoesNotRequireAnACPRuntime(t *testing.T) {
-	raw := []byte(`[{"type":"pi","protocol":"rpc","status":"ready","models":[],"allow_unverified":true,"plugins":[{"id":"notes","name":"Notes","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"notes","description":"Read notes"}]}]}]`)
-	runtimes, plugins, policy, err := projectStoredRuntimesAndPlugins(raw)
-	if err != nil || len(runtimes) != 1 || runtimes[0].Type != "pi" || len(plugins) != 1 || plugins[0].Id != "notes" || policy == nil || !*policy {
-		t.Fatalf("runtimes=%v plugins=%+v policy=%v err=%v", runtimes, plugins, policy, err)
+	if legacy := read(); legacy.LocalPlugins != nil || legacy.AllowUnverifiedPlugins != nil {
+		t.Fatal("legacy Computer advertised a plugin inventory")
+	}
+	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"fingerprint":"abcdef"}]}`)
+	item := read()
+	if len(item.Runtimes) != 0 || item.LocalPlugins == nil || len(*item.LocalPlugins) != 1 {
+		t.Fatalf("unexpected Skill-only inventory: %+v", item)
+	}
+	skill := (*item.LocalPlugins)[0]
+	if skill.Id != "docs" || skill.Skills == nil || len(*skill.Skills) != 1 || skill.Fingerprint == nil || *skill.Fingerprint != "abcdef" {
+		t.Fatalf("plugin=%+v", skill)
+	}
+	row.RuntimeDiagnostics = []byte(`[{"type":"pi","status":"ready","models":[]}]`)
+	if pi := read(); len(pi.Runtimes) != 1 || pi.Runtimes[0].Type != "pi" || pi.LocalPlugins == nil || len(*pi.LocalPlugins) != 1 {
+		t.Fatalf("inventory lost without ACP: %+v", pi)
+	}
+	row.PluginInventory = []byte(`{"plugins":[],"allow_unverified":false}`)
+	empty := read()
+	if empty.LocalPlugins == nil || *empty.LocalPlugins == nil || len(*empty.LocalPlugins) != 0 || empty.AllowUnverifiedPlugins == nil || *empty.AllowUnverifiedPlugins {
+		t.Fatalf("missing explicit empty inventory: %+v", empty)
 	}
 }

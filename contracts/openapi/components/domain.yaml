@@ -319,7 +319,7 @@ components:
         local_plugins:
           type: array
           maxItems: 32
-          description: Plugin inventory with runtime, connector and Skill diagnostics. Secret values and executable commands stay on this Computer.
+          description: Redacted Computer plugin inventory. An empty list means no plugins are installed. Omitted until the Computer reports its inventory.
           items:
             $ref: "./local-plugin.yaml#/components/schemas/LocalComputerPlugin"
         allow_unverified_plugins:

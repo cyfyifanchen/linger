@@ -214,11 +214,41 @@ func TestHandlePluginCommandEnforcesOwnerAndReturnsDiagnostic(t *testing.T) {
 	}
 }
 
-func TestPluginInventoryIsHiddenFromLegacyServicesWithoutACP(t *testing.T) {
-	raw := json.RawMessage(`[{"type":"pi","protocol":"rpc","status":"ready","models":[],"allow_unverified":true,"plugins":[{"id":"notes"}]}]`)
-	_, filtered, _ := filterAcpForLegacyHello([]string{"pi"}, raw, nil)
-	var rows []provider.RuntimeDiagnostic
-	if err := json.Unmarshal(filtered, &rows); err != nil || len(rows) != 1 || rows[0].Type != "pi" || rows[0].AllowUnverified != nil || len(rows[0].Plugins) != 0 {
-		t.Fatalf("unexpected legacy inventory: %s", filtered)
+func TestPluginInventoryNegotiatedWithoutACP(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy", true: "supported"}[enabled], func(t *testing.T) {
+			raw := json.RawMessage(`[{"type":"pi","protocol":"rpc","status":"ready","models":[]}]`)
+			inventory := &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{{ID: "notes"}}}
+			d, err := newTestDaemon(t, Options{
+				ComputerID: "computer-1", ControlPlane: &sequenceControlPlane{}, IdentityStore: fakeStore{},
+				OperationResolver: prepareOperationResolver{workingDirectory: t.TempDir()},
+				Runtimes:          []string{"pi"}, RuntimeDiagnostics: raw, PluginInventory: inventory,
+				Owners: []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := &fakeStream{}
+			welcome := protocol.Command{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: 1}
+			if enabled {
+				welcome.ServiceFeatures = []string{serviceFeaturePlugins}
+			}
+			if err := d.acceptRunnerWelcome(t.Context(), t.Context(), stream, welcome, 1); err != nil {
+				t.Fatal(err)
+			}
+			empty := &wire.PluginInventory{Plugins: []wire.PluginDiagnostic{}}
+			if err := d.UpdateRuntimeInventory(t.Context(), []string{"pi"}, raw, nil, empty); err != nil {
+				t.Fatal(err)
+			}
+			var seen []*wire.PluginInventory
+			for _, ev := range stream.snapshotEvents() {
+				if ev.Type == protocol.EventRuntimeDiagnostics && ev.PluginInventory != nil {
+					seen = append(seen, ev.PluginInventory)
+				}
+			}
+			if enabled && (len(seen) != 2 || seen[0] != inventory || seen[1] != empty) || !enabled && len(seen) > 0 {
+				t.Fatalf("unexpected snapshots %+v", seen)
+			}
+		})
 	}
 }

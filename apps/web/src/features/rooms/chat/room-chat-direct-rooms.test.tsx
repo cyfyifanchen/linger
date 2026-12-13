@@ -167,7 +167,7 @@ describe("Room Chat", () => {
           active_operations: 0,
           runtimes: [],
           workspace_grants: [],
-          allow_unverified_plugins: false,
+          local_plugins: [],
         },
       ],
     }));

@@ -66,34 +66,35 @@ type ReleaseFile struct {
 // unacknowledged events and its terminal in memory until the Gateway
 // acknowledges them.
 type Event struct {
-	Type                string          `json:"type"`
-	Stage               string          `json:"stage,omitempty"`
-	CommandID           string          `json:"command_id,omitempty"`
-	ProtocolVersion     string          `json:"protocol_version"`
-	HostAccess          string          `json:"host_access,omitempty"`
-	TenantID            string          `json:"tenant_id,omitempty"`
-	RunnerID            string          `json:"runner_id,omitempty"`
-	ExecutionContextKey string          `json:"execution_context_key,omitempty"`
-	RuntimeInstanceID   string          `json:"runtime_instance_id,omitempty"`
-	ContextViewRef      json.RawMessage `json:"context_view_ref,omitempty"`
-	OwnerActorID        string          `json:"owner_actor_id,omitempty"`
-	RegistrationID      string          `json:"registration_id,omitempty"`
-	AssignmentRevision  uint64          `json:"assignment_revision,omitempty"`
-	AgentID             string          `json:"agent_id,omitempty"`
-	OperationID         string          `json:"operation_id,omitempty"`
-	ConnectionEpoch     uint64          `json:"connection_epoch,omitempty"`
-	RunnerRevision      uint64          `json:"runner_revision,omitempty"`
-	Generation          uint64          `json:"generation,omitempty"`
-	ExecutionLeaseID    string          `json:"execution_lease_id,omitempty"`
-	WorkspaceGrantID    string          `json:"workspace_grant_id,omitempty"`
-	RuntimeType         string          `json:"runtime_type,omitempty"`
-	ViewDigest          string          `json:"view_digest,omitempty"`
-	ThroughSequence     uint64          `json:"through_seq,omitempty"`
-	Sequence            uint64          `json:"seq,omitempty"`
-	Revision            uint64          `json:"revision,omitempty"`
-	WindowsGitBash      *bool           `json:"windows_git_bash,omitempty"`
-	SentAt              time.Time       `json:"sent_at"`
-	Payload             json.RawMessage `json:"payload,omitempty"`
+	Type                string                `json:"type"`
+	Stage               string                `json:"stage,omitempty"`
+	CommandID           string                `json:"command_id,omitempty"`
+	ProtocolVersion     string                `json:"protocol_version"`
+	HostAccess          string                `json:"host_access,omitempty"`
+	TenantID            string                `json:"tenant_id,omitempty"`
+	RunnerID            string                `json:"runner_id,omitempty"`
+	ExecutionContextKey string                `json:"execution_context_key,omitempty"`
+	RuntimeInstanceID   string                `json:"runtime_instance_id,omitempty"`
+	ContextViewRef      json.RawMessage       `json:"context_view_ref,omitempty"`
+	OwnerActorID        string                `json:"owner_actor_id,omitempty"`
+	RegistrationID      string                `json:"registration_id,omitempty"`
+	AssignmentRevision  uint64                `json:"assignment_revision,omitempty"`
+	AgentID             string                `json:"agent_id,omitempty"`
+	OperationID         string                `json:"operation_id,omitempty"`
+	ConnectionEpoch     uint64                `json:"connection_epoch,omitempty"`
+	RunnerRevision      uint64                `json:"runner_revision,omitempty"`
+	Generation          uint64                `json:"generation,omitempty"`
+	ExecutionLeaseID    string                `json:"execution_lease_id,omitempty"`
+	WorkspaceGrantID    string                `json:"workspace_grant_id,omitempty"`
+	RuntimeType         string                `json:"runtime_type,omitempty"`
+	ViewDigest          string                `json:"view_digest,omitempty"`
+	ThroughSequence     uint64                `json:"through_seq,omitempty"`
+	Sequence            uint64                `json:"seq,omitempty"`
+	Revision            uint64                `json:"revision,omitempty"`
+	PluginInventory     *wire.PluginInventory `json:"plugin_inventory,omitempty"`
+	WindowsGitBash      *bool                 `json:"windows_git_bash,omitempty"`
+	SentAt              time.Time             `json:"sent_at"`
+	Payload             json.RawMessage       `json:"payload,omitempty"`
 }
 
 // Version is the only Runner Gateway protocol this Daemon speaks.

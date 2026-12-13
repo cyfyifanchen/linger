@@ -2,6 +2,7 @@ import type {
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
   LocalTtsSnapshot,
+  PluginInventory,
   RuntimeDiagnostics,
 } from "@linger/wire-contracts/runner-gateway/types";
 
@@ -23,6 +24,7 @@ export interface TestRecordedLocalComputer {
   platform?: string;
   runtimes: readonly LocalRuntimeType[];
   runtimeDiagnostics: RuntimeDiagnostics | [];
+  pluginInventory?: PluginInventory;
   workspaceGrants: readonly object[];
   lastSeenAt?: string;
   daemonVersion?: string;
@@ -155,8 +157,12 @@ export function createTestLocalComputerRegistry(
       else if (touch.activeOperations !== undefined)
         computer.activeOperations = touch.activeOperations;
       if (touch.runtimes) computer.runtimes = [...touch.runtimes];
-      if (touch.runtimeDiagnostics)
+      if (touch.runtimeDiagnostics) {
         computer.runtimeDiagnostics = structuredClone(touch.runtimeDiagnostics);
+        if (touch.pluginInventory)
+          computer.pluginInventory = structuredClone(touch.pluginInventory);
+        else delete computer.pluginInventory;
+      }
       if (touch.daemonVersion) computer.daemonVersion = touch.daemonVersion;
       if (touch.recommendedVersion)
         computer.recommendedVersion = touch.recommendedVersion;

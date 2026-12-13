@@ -56,8 +56,7 @@ export function projectDirectPeerState(
   // A missing inventory from a legacy or disconnected Computer is inconclusive.
   const blockedPlugin =
     computer?.status === "online" &&
-    (computer.local_plugins !== undefined ||
-      computer.allow_unverified_plugins !== undefined) &&
+    computer.local_plugins !== undefined &&
     (!plugin?.enabled || plugin.status !== "ready")
       ? `/t/${encodeURIComponent(room.tenant_id)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}`
       : undefined;

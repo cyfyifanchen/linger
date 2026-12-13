@@ -3,6 +3,7 @@ import { computerTargetRelease } from "../../../src/agent/runner-gateway/compute
 import { describe, expect, it, vi } from "vitest";
 import type {
   OperationStart,
+  PluginDiagnostic,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -1027,6 +1028,66 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     expect(await settled(waiting)).toBe(false);
     await acceptReadyConnection(gateway, new RecordingPeer());
     await waiting;
+  });
+
+  it("forwards the redacted Computer plugin snapshot independently of runtime diagnostics", async () => {
+    const touchLocalComputer = vi.fn();
+    const registry = createTeamHubLocalComputerRegistry({
+      getLocalComputer: vi.fn(),
+      connectLocalComputer: vi.fn(),
+      touchLocalComputer,
+      removeLocalComputer: vi.fn(),
+      recordLocalModels: vi.fn(),
+    });
+    const heartbeat = {
+      status: "online" as const,
+      seenAt: "2026-07-29T00:00:00Z",
+    };
+    const update = {
+      ...heartbeat,
+      runtimeDiagnostics: hello().runtime_diagnostics,
+    };
+    const plugin: PluginDiagnostic = {
+      id: "notes",
+      name: "Notes",
+      source: "local",
+      enabled: true,
+      installed: true,
+      status: "error",
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+      error: { code: "RUNTIME_DIAGNOSTIC_FAILED", message: "Unavailable" },
+    };
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [plugin] },
+    });
+    const recorded = touchLocalComputer.mock.calls[0]![0];
+    expect(recorded.plugin_inventory).toMatchObject({
+      allow_unverified: false,
+      plugins: [
+        {
+          id: "notes",
+          error_code: "RUNTIME_DIAGNOSTIC_FAILED",
+          message: "Unavailable",
+        },
+      ],
+    });
+    expect(recorded.plugin_inventory.plugins[0]).not.toHaveProperty("error");
+    expect(recorded.runtime_diagnostics).toEqual(update.runtimeDiagnostics);
+    await registry.touch("computer-local", heartbeat);
+    expect(touchLocalComputer.mock.calls[1]![0]).not.toHaveProperty(
+      "plugin_inventory",
+    );
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [] },
+    });
+    expect(touchLocalComputer.mock.calls[2]![0].plugin_inventory).toEqual({
+      plugins: [],
+      allow_unverified: false,
+    });
   });
 
   it("passes an old Computer's reported limit through to a mixed-version TeamHub", async () => {

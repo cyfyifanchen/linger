@@ -9017,7 +9017,7 @@ type LocalComputer struct {
 	// LastSeenAt UTC timestamp in RFC 3339 format with an explicit offset.
 	LastSeenAt *Timestamp `json:"last_seen_at,omitempty"`
 
-	// LocalPlugins Plugin inventory with runtime, connector and Skill diagnostics. Secret values and executable commands stay on this Computer.
+	// LocalPlugins Redacted Computer plugin inventory. An empty list means no plugins are installed. Omitted until the Computer reports its inventory.
 	LocalPlugins *[]LocalComputerPlugin `json:"local_plugins,omitempty"`
 
 	// Platform Last native host platform reported by this Computer. Omission preserves an existing observation; unknown legacy Computers omit this field.

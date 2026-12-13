@@ -96,13 +96,16 @@ func (a *App) touchAgentRuntimeLocalComputer(c *gin.Context) {
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
 		return
 	}
-	var runtimes, diagnostics json.RawMessage
+	var runtimes, diagnostics, inventory json.RawMessage
 	var err error
 	if request.Runtimes != nil {
 		runtimes, err = json.Marshal(*request.Runtimes)
 	}
 	if err == nil && request.RuntimeDiagnostics != nil {
 		diagnostics, err = json.Marshal(*request.RuntimeDiagnostics)
+	}
+	if err == nil && request.PluginInventory != nil {
+		inventory, err = json.Marshal(request.PluginInventory)
 	}
 	if err != nil {
 		a.writeAgentRuntimeStateError(c, "decode Local Computer heartbeat", agentruntimestate.ErrInvalid)
@@ -115,7 +118,8 @@ func (a *App) touchAgentRuntimeLocalComputer(c *gin.Context) {
 	}
 	value, err := a.agentRuntimeState.TouchLocalComputer(c.Request.Context(), agentruntimestate.TouchLocalComputerInput{
 		ComputerID: request.ComputerId, Status: string(request.Status), SeenAt: request.SeenAt,
-		Runtimes: runtimes, RuntimeDiagnostics: diagnostics, ActiveOperations: activeOperations,
+		Runtimes: runtimes, RuntimeDiagnostics: diagnostics,
+		PluginInventory: inventory, ActiveOperations: activeOperations,
 		DaemonVersion: optionalStringValue(request.DaemonVersion), RecommendedVersion: optionalStringValue(request.RecommendedVersion),
 	})
 	if a.writeAgentRuntimeStateError(c, "touch Local Computer", err) {

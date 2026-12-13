@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -260,7 +261,7 @@ allowed_env:
 	// Unverified local plugins are blocked from spawning child processes until AllowUnverified is enabled.
 	baseEnv["UNRELATED_TEST_TOKEN"] = "must_not_leak"
 	gatedAgg := mgr.Discover(t.Context(), baseEnv)
-	if gatedAgg.AllowUnverified == nil || *gatedAgg.AllowUnverified {
+	if gatedAgg.AllowUnverified {
 		t.Fatalf("expected AllowUnverified=false by default, got %+v", gatedAgg.AllowUnverified)
 	}
 	if _, ok := mgr.ResolveModelExecution("alpha/alpha-fast", baseEnv); ok {
@@ -667,6 +668,16 @@ done
 		t.Fatal("expected HasActiveConnectors() == true")
 	}
 
+	// Refreshing must reproduce configuration without revoking a live grant.
+	snapshot := mgr.Discover(t.Context(), baseEnv)
+	if snapshot.HasRuntime || !snapshot.AllowUnverified || len(snapshot.Plugins) != 1 || snapshot.Plugins[0].AllowUnverified != nil {
+		t.Fatal("connector-only inventory must carry one Computer policy and no runtime")
+	}
+	diag.AllowUnverified = nil
+	if !reflect.DeepEqual(diag, snapshot.Plugins[0]) {
+		t.Fatal("configuration and rediscovery reported different capabilities")
+	}
+
 	// Bind into mcpproxy.Set and invoke tools/call over HTTP against both bridges!
 	mcpSet, err := mcpproxy.Open(t.Context(), nil, mcpproxy.OperationIdentity{OperationID: "op-1", ExecutionLeaseID: "lease-1", RuntimeType: "codex"})
 	if err != nil {
@@ -761,13 +772,32 @@ done
 		t.Fatal(err)
 	}
 	check("crm", "customer:acme")
+	check("kv-store", "val:42")
+	// A policy change observed only through discovery must also fence old stdio bridges.
+	state, err := mgr.readStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, policy := range []bool{false, true} {
+		state.AllowUnverified = policy
+		if err := mgr.writeStore(state); err != nil {
+			t.Fatal(err)
+		}
+		mgr.Discover(t.Context(), baseEnv)
+	}
+	check("kv-store", "not_dispatched")
+	check("crm", "customer:acme")
+	if calls.Load() != count+2 {
+		t.Fatal("expected both authorized HTTP calls to reach the server")
+	}
+	count = calls.Load()
 	// Uninstall removes both manifest and projected active-skills.
 	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite", Fingerprint: consent(t, mgr, "ops-suite"), Uninstall: true}); err != nil {
 		t.Fatalf("Uninstall ops-suite failed: %v", err)
 	}
 	check("crm", "not_dispatched")
 	check("kv-store", "not_dispatched")
-	if calls.Load() != count+1 {
+	if calls.Load() != count {
 		t.Fatal("uninstalled connector dispatched another call")
 	}
 	if _, err := os.Stat(activeSkillPath); !os.IsNotExist(err) {
@@ -1163,7 +1193,7 @@ func TestStoreRefusesUnreadableOrOversizedState(t *testing.T) {
 		if err := os.WriteFile(m.storePath(), []byte(bad), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if diag := m.Discover(t.Context(), nil); diag.Status != "error" || len(diag.Models) != 0 {
+		if diag := m.Discover(t.Context(), nil); diag.Status != "error" || len(diag.Models) != 0 || diag.PluginInventory != nil {
 			t.Fatal("unreadable settings failed open")
 		}
 		if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)}); err == nil {

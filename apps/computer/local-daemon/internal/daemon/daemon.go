@@ -21,6 +21,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // SelfUpdater receives the Gateway signals that drive a Computer self-upgrade.
@@ -59,6 +60,7 @@ type Options struct {
 	Runtimes            []string
 	EnabledRuntimes     []string
 	RuntimeDiagnostics  json.RawMessage
+	PluginInventory     *wire.PluginInventory
 	WorkspaceGrants     json.RawMessage
 	StateDirectory      string
 	RuntimeHomeRoot     string
@@ -379,6 +381,7 @@ type Daemon struct {
 	runtimes                    []string
 	runtimeDiagnostics          json.RawMessage
 	lastReadyAntigravityVersion string
+	pluginInventory             *wire.PluginInventory
 	workspaceGrants             json.RawMessage
 	stateDirectory              string
 	runtimeHomeRoot             string
@@ -495,6 +498,7 @@ func New(options Options) (*Daemon, error) {
 		displayName:              options.DisplayName,
 		runtimes:                 append([]string(nil), options.Runtimes...),
 		runtimeDiagnostics:       append(json.RawMessage(nil), options.RuntimeDiagnostics...),
+		pluginInventory:          options.PluginInventory,
 		workspaceGrants:          append(json.RawMessage(nil), options.WorkspaceGrants...),
 		stateDirectory:           options.StateDirectory,
 		runtimeHomeRoot:          options.RuntimeHomeRoot,

@@ -792,6 +792,53 @@ export class LocalRuntimeSetupError extends Error {
   }
 }
 
+/** Configuration responses and persisted snapshots expose the same redacted fields. */
+export function projectPluginDiagnostic(plugin: PluginDiagnostic) {
+  return {
+    id: plugin.id,
+    name: plugin.name,
+    ...(plugin.plugin_version ? { plugin_version: plugin.plugin_version } : {}),
+    ...(plugin.icon_svg ? { icon_svg: plugin.icon_svg } : {}),
+    ...(plugin.description ? { description: plugin.description } : {}),
+    source: plugin.source,
+    enabled: plugin.enabled,
+    ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
+    installed: plugin.installed,
+    ...(plugin.uninstalled ? { uninstalled: true } : {}),
+    ...(plugin.allow_unverified !== undefined
+      ? { allow_unverified: plugin.allow_unverified }
+      : {}),
+    status: plugin.status,
+    ...(plugin.version ? { version: plugin.version } : {}),
+    ...(plugin.error?.code ? { error_code: plugin.error.code } : {}),
+    ...(plugin.error?.message ? { message: plugin.error.message } : {}),
+    allowed_env: plugin.allowed_env,
+    configured_env_keys: plugin.configured_env_keys,
+    models: plugin.models.map((model) => ({
+      id: model.id,
+      label: model.label,
+      ...(model.allowed_reasoning_effort.length > 0
+        ? { allowed_reasoning_effort: model.allowed_reasoning_effort }
+        : {}),
+      ...(model.default_reasoning_effort
+        ? { default_reasoning_effort: model.default_reasoning_effort }
+        : {}),
+      ...(model.is_default ? { is_default: true } : {}),
+    })),
+    ...(plugin.capabilities && plugin.capabilities.length > 0
+      ? { capabilities: plugin.capabilities }
+      : {}),
+    ...(plugin.skills && plugin.skills.length > 0
+      ? { skills: plugin.skills }
+      : {}),
+    ...(plugin.connectors && plugin.connectors.length > 0
+      ? { connectors: plugin.connectors }
+      : {}),
+    ...(plugin.install_hint ? { install_hint: plugin.install_hint } : {}),
+    ...(plugin.docs_url ? { docs_url: plugin.docs_url } : {}),
+  };
+}
+
 export interface LocalPluginConfigureCommand {
   readonly tenantId: string;
   readonly ownerActorId: string;
