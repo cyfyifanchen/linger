@@ -1274,6 +1274,22 @@ export class RunnerConnections {
       throw new LocalComputerPlacementError();
     }
     // A transient new-Run diagnostic must never mask a revoked owner/grant.
+    if (requirement.runtimeType === "acp" && modelId.includes("/")) {
+      // The plugin inventory may be carried by a different runtime diagnostic.
+      const inventory = connection.hello.runtime_diagnostics.find(
+        (d) => d.plugins !== undefined || d.allow_unverified !== undefined,
+      );
+      const id = modelId.slice(0, modelId.indexOf("/"));
+      if (
+        inventory &&
+        !inventory.plugins?.some((p) => p.id === id && p.enabled)
+      ) {
+        throw new LocalComputerModelError(
+          "acp",
+          "Enable the runtime plugin or select another runtime.",
+        );
+      }
+    }
     if (!connection.hello.runtimes.includes(requirement.runtimeType)) {
       throw new LocalRuntimeAdmissionUnavailableError();
     }

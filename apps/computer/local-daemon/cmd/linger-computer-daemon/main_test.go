@@ -3446,3 +3446,15 @@ func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
 		t.Fatalf("override = (%+v, %v), want reserve=6144 keep=2048", got, ok)
 	}
 }
+
+func TestEmptyPluginInventoryRetainsExplicitPolicy(t *testing.T) {
+	base := provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "codex"}}}
+	allow := false
+	result := withPluginInventory(base, provider.RuntimeDiagnostic{Type: "acp", AllowUnverified: &allow}, true)
+	if len(result.Diagnostics) != 1 || result.Diagnostics[0].Type != "codex" || result.Diagnostics[0].AllowUnverified == nil || *result.Diagnostics[0].AllowUnverified {
+		t.Fatal("uninstall must publish an empty inventory without advertising ACP")
+	}
+	if base.Diagnostics[0].AllowUnverified != nil {
+		t.Fatal("mutated original diagnostics")
+	}
+}

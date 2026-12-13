@@ -69,6 +69,8 @@ request. The Live route must not retry it again, with or without tools.
   completed call.
 - The Gateway advertises `local_plugins` and sends owner configuration only to
   Computers at or above `FIRST_LOCAL_PLUGIN_COMPUTER_VERSION` (0.80.0).
+  Explicitly disabled or removed ACP plugins on a connected Computer reject
+  placement as model_not_offered without waiting for a transient outage.
   Keep the package fingerprint intact. A disconnect after dispatch can leave
   the update unconfirmed. Refresh Computer inventory before retrying.
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,

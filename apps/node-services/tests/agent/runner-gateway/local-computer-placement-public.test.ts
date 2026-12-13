@@ -85,12 +85,27 @@ describe("RunnerGateway", () => {
     const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
     const ready = vi.fn();
     gateway.subscribeLocalComputerReady(ready);
+    const diagnostics = runtimeDiagnostics({ ready: ["pi"] });
+    diagnostics[0].allow_unverified = false;
+    diagnostics[0].plugins = [
+      {
+        id: "dsh",
+        name: "DeepSeek",
+        source: "local",
+        enabled: false,
+        installed: true,
+        status: "not_installed",
+        allowed_env: [],
+        configured_env_keys: [],
+        models: [],
+      },
+    ];
     const connection = await gateway.acceptConnection(
       authenticatedPrincipal(),
       {
         ...hello(),
         runtimes: ["pi"],
-        runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }),
+        runtime_diagnostics: diagnostics,
         workspace_grants: [
           {
             grant_id: "grant-owner",
@@ -129,6 +144,18 @@ describe("RunnerGateway", () => {
         "pi-default",
       ),
     ).toThrow(LocalComputerPlacementError);
+    expect(() =>
+      gateway.requireLocalPlacement(
+        { ...requirement, runtimeType: "acp" },
+        'dsh/["deepseek-official","flash"]',
+      ),
+    ).toThrow(LocalComputerModelError);
+    expect(() =>
+      gateway.requireLocalPlacement(
+        { ...requirement, runtimeType: "acp" },
+        'removed/["provider","flash"]',
+      ),
+    ).toThrow(LocalComputerModelError);
     // A missing new-Run advertisement must not conceal revoked placement
     // from an active steer, which is allowed to defer diagnostic failures.
     expect(() =>
