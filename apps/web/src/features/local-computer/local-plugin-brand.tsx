@@ -72,6 +72,23 @@ export function splitPluginModelId(
   };
 }
 
+export function pluginModelName(id: string): string {
+  const route = splitPluginModelId(id);
+  if (!route) return id;
+  try {
+    const tuple: unknown = JSON.parse(route.rawModel);
+    if (
+      Array.isArray(tuple) &&
+      tuple.length === 2 &&
+      typeof tuple[1] === "string"
+    )
+      return tuple[1];
+  } catch {
+    // ACP also permits plain, provider-defined model IDs.
+  }
+  return route.rawModel;
+}
+
 export function stripPluginPrefixFromModelLabel(
   label: string,
   harnessName: string,

@@ -198,6 +198,7 @@ export interface MessageComposerProps {
   attachmentEnabled?: boolean;
   autoFocus?: boolean;
   disabled?: boolean;
+  sendBlocked?: boolean;
   documentMentionsEnabled?: boolean;
   documentOptions?: MessageDocumentOption[];
   documentOptionsReady?: boolean;
@@ -307,6 +308,7 @@ function useMessageComposer(
     attachmentEnabled = false,
     autoFocus = false,
     disabled = false,
+    sendBlocked = false,
     documentMentionsEnabled = true,
     documentOptions: catalogDocumentOptions = EMPTY_CATALOG_DOCUMENT_OPTIONS,
     documentOptionsReady,
@@ -397,7 +399,7 @@ function useMessageComposer(
   const history = useComposerHistory({ draft, scope: historyScope });
   const sending = useComposerSend({
     attachments,
-    disabled,
+    disabled: disabled || sendBlocked,
     draft,
     history,
     onSend,
@@ -453,6 +455,7 @@ function useMessageComposer(
     body,
     closePicker: picker.closePicker,
     disabled,
+    sendBlocked,
     documentOptions: draft.documentOptions,
     documentReferences: currentReferences.documentReferences,
     fileInputRef: attachments.fileInputRef,
@@ -847,6 +850,7 @@ function ComposerSendControls({
     attachmentEnabled,
     body,
     disabled,
+    sendBlocked,
     documentContexts,
     draftHasMentions,
     fileInputRef,
@@ -915,8 +919,10 @@ function ComposerSendControls({
       modelSwitch={modelSwitch}
       voiceModeEntered={voiceMode.entered}
       keepSendWithVoice={voiceHasMaterials && !voiceMode.entered}
+      sendBlocked={sendBlocked}
       sendDisabled={
         disabled ||
+        sendBlocked ||
         submitting ||
         resolvingDocumentLinks > 0 ||
         body.trim().length > TEAMHUB_MESSAGE_MAX_LENGTH ||
@@ -1452,6 +1458,7 @@ function ComposerToolbar({
   onFilesChange,
   modelSwitch,
   onSend,
+  sendBlocked,
   sendDisabled,
   submitLabel,
   voiceModeControls,
@@ -1465,6 +1472,7 @@ function ComposerToolbar({
   onFilesChange: (event: ChangeEvent<HTMLInputElement>) => void;
   modelSwitch?: ReactNode;
   onSend: () => void;
+  sendBlocked: boolean;
   sendDisabled: boolean;
   submitLabel?: string;
   voiceModeControls?: ReactNode;
@@ -1533,7 +1541,11 @@ function ComposerToolbar({
               <Button
                 data-voice-risk="never"
                 aria-label={t(composerMessages.sendMessage)}
-                className="message-composer-send disabled:!opacity-100"
+                className={
+                  sendBlocked
+                    ? "message-composer-send"
+                    : "message-composer-send disabled:!opacity-100"
+                }
                 disabled={sendDisabled}
                 onClick={onSend}
                 size="compactIcon"

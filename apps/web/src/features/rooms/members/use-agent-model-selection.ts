@@ -5,6 +5,7 @@ import {
 } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
 
+import { pluginModelName } from "@/features/local-computer/local-plugin-brand";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
   engineNameCopy,
@@ -189,7 +190,9 @@ export function useResolvedAgentModelDisplay(
     catalogLabel ??
     localModel?.name ??
     (runtime?.model
-      ? runtimeModelLabel({ id: runtime.model, label: runtime.model }, t)
+      ? placement?.runtime_type === "acp"
+        ? pluginModelName(runtime.model)
+        : runtimeModelLabel({ id: runtime.model, label: runtime.model }, t)
       : undefined);
   const explicitDisplayName = localModel?.display_name?.trim();
   const label = explicitDisplayName

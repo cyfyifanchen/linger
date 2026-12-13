@@ -230,8 +230,12 @@ describe("PluginsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import plugin" }));
 
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
+    expect(screen.queryByText("v0.2.2")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /DeepSeek Harness Runtime/ }),
+    );
     expect(screen.getByText("v0.2.2")).toBeVisible();
-    expect(screen.getByText("Local Plugin")).toBeVisible();
+    expect(screen.getByText("Runtime")).toBeVisible();
     const enable = screen.getByRole("switch", {
       name: "Enable DeepSeek Harness",
     });
@@ -262,15 +266,20 @@ describe("PluginsPage", () => {
     fireEvent.click(policySwitch);
     await waitFor(() => expect(policySwitch).toBeChecked());
     expect(
-      screen.getByText(
-        "Enabled local plugins can run child processes on your Computer.",
-      ),
+      screen.getByText("These plugins can run programs on this Computer."),
     ).toBeVisible();
 
     // Uninstall DeepSeek Harness
     fireEvent.click(
       screen.getByRole("button", { name: "Uninstall DeepSeek Harness" }),
     );
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("DeepSeek Harness")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Uninstall DeepSeek Harness" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Uninstall" }));
     expect(await screen.findByText("No plugins installed yet")).toBeVisible();
     expect(configureCalls.at(-1)).toEqual({
       pluginId: "dsh",
@@ -396,9 +405,9 @@ describe("PluginsPage", () => {
     );
 
     expect(await screen.findByText("Memory Kit")).toBeVisible();
-    expect(screen.getByText("Connector")).toBeVisible();
-    expect(screen.getByText("Skill")).toBeVisible();
-    expect(screen.queryByText("Local Plugin")).not.toBeInTheDocument();
+    expect(screen.getByText("MCP · Skill")).toBeVisible();
+    expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Memory Kit MCP/ }));
     expect(
       screen.getByText("Connectors: Memory Graph (2 tools)"),
     ).toBeVisible();

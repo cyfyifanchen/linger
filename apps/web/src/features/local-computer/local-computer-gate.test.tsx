@@ -102,6 +102,12 @@ describe("Local Computer gate", () => {
     const gate = await screen.findByRole("dialog", {
       name: "Connect your computer",
     });
+    expect(
+      await within(gate).findByRole("link", { name: "Manage plugins" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/plugins?computer=computer-new-mac",
+    );
     fireEvent.click(
       await within(gate).findByRole("link", { name: "Settings › Models" }),
     );

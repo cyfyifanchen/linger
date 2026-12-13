@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   PluginLogo,
   hasAcpRuntimeCapability,
+  pluginModelName,
   resolveAgentPlugin,
   stripPluginPrefixFromModelLabel,
 } from "@/features/local-computer/local-plugin-brand";
@@ -177,7 +178,8 @@ export function EditAgentRuntimeDialog({
       ? localModels.data.models.find((item) =>
           sameLocalPiModel(item.model.pi_model, model),
         )?.model.name
-      : undefined) ?? model;
+      : undefined) ??
+    (selection.runtimeType === "acp" ? pluginModelName(model) : model);
   const loading = computers.isPending;
   const placementLocked = field === "model" || field === "reasoning";
   const reboundGrant =
@@ -410,7 +412,7 @@ export function EditAgentRuntimeDialog({
             {effectiveModelValue && !modelIsAvailable ? (
               <SelectItem disabled value={effectiveModelValue}>
                 {loading
-                  ? effectiveModelValue
+                  ? unavailableModelLabel
                   : t(agentRuntimeMessages.unavailableOption, {
                       name: unavailableModelLabel,
                     })}

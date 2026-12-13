@@ -134,6 +134,61 @@ describe("Room Chat", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("blocks a removed ACP binding on an online Computer without losing the draft", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const agents = await readTenantAgents(fixture);
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/agents", () => ({
+      ...agents,
+      items: agents.items.map((agent) =>
+        agent.actor.id === "actor-codex"
+          ? {
+              ...agent,
+              created_by: { ...agent.created_by, id: "actor-jenny" },
+              runtime: {
+                ...agent.runtime,
+                model: 'dsh/["official","flash"]',
+                placement: {
+                  type: "local",
+                  computer_id: "plugin-mac",
+                  runtime_type: "acp",
+                },
+              },
+            }
+          : agent,
+      ),
+    }));
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "plugin-mac",
+          display_name: "Mac",
+          status: "online",
+          upgrade_required: false,
+          active_operations: 0,
+          runtimes: [],
+          workspace_grants: [],
+          allow_unverified_plugins: false,
+        },
+      ],
+    }));
+    await renderRoomChat(
+      fixture,
+      testQueryClient(),
+      "/t/tenant-northstar/rooms/room-dm-codex/chat",
+    );
+    expect(
+      await screen.findByRole("link", { name: "Manage plugins" }),
+    ).toHaveAttribute(
+      "href",
+      "/t/tenant-northstar/settings/plugins?computer=plugin-mac",
+    );
+    const editor = screen.getByLabelText("Message Room");
+    fireEvent.change(editor, { target: { value: "Stay local" } });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(editor).toHaveValue("Stay local");
+  });
+
   it("shows Runtime status for an offline Local Computer", async () => {
     const fixture = createTestTeamHubRuntime();
     const agents = await readTenantAgents(fixture);

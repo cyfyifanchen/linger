@@ -82,6 +82,18 @@ describe("MessageComposer", () => {
     }
   });
 
+  it("keeps drafts editable while the runtime plugin is unavailable", () => {
+    const onSend = vi.fn();
+    const view = render(<MessageComposer sendBlocked onSend={onSend} />);
+    const editor = screen.getByLabelText<HTMLTextAreaElement>("Message Room");
+    fireEvent.change(editor, { target: { value: "Draft" } });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    view.rerender(<MessageComposer onSend={onSend} />);
+    expect(editor.value).toBe("Draft");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+  });
   it("puts the toolbar under the editor with tools left and Send right", () => {
     render(
       <MessageComposer

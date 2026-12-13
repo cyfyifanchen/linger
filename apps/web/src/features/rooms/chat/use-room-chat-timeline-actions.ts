@@ -57,6 +57,7 @@ export function useRoomChatTimelineActions(
   {
     agentAvailability,
     agentDirectory,
+    localComputers,
     delivery,
     interactionMessages,
     interactions,
@@ -167,6 +168,7 @@ export function useRoomChatTimelineActions(
     room,
     agentDirectory.data?.items,
     agentAvailability.data?.items,
+    localComputers.data?.items,
   );
   const focusComposerOnEntry = useFocusComposerOnEntry(
     directPeerCanCompose(directPeerState) && room.participation !== "left",

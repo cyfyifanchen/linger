@@ -330,13 +330,14 @@ export function RoomChatComposerSection({
           ) : undefined
         }
         onSend={sendMessage}
+        sendBlocked={Boolean(directPeerState.blockedPlugin)}
         isVoiceDraftCurrent={(expected) =>
           readRoomComposerDraft(draftScope).body === expected
         }
         // Every Room's main composer offers Voice Mode and sends turns as
         // ordinary Messages; only an Agent direct Room has a recipient.
         voiceModeTarget={
-          roomOffersVoiceMaterials(room)
+          !directPeerState.blockedPlugin && roomOffersVoiceMaterials(room)
             ? {
                 accountId: draftScope.accountId,
                 roomId,

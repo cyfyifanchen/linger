@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
+import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { anotherMeQueryOptions } from "@/features/rooms/room-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -266,6 +267,12 @@ function AppSetup({
       <p className="text-xs text-muted-foreground">
         {t(computersMessages.aiAppsHint)}
       </p>
+      <Link
+        className="text-xs font-medium underline underline-offset-2"
+        to={`/t/${encodeURIComponent(tenantId)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}`}
+      >
+        {t(pluginsMessages.manage)}
+      </Link>
       <ul className="rounded-lg border border-border">
         {apps.map((app) => (
           <AppRow app={app} key={app} status={appStatus(computer, app)} />

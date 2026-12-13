@@ -461,6 +461,7 @@ export function useRoomChatConversationState({
   return {
     agentAvailability,
     agentDirectory,
+    localComputers,
     agentStreaming,
     backgroundTasks,
     conversation,

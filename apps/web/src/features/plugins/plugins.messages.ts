@@ -2,17 +2,14 @@ import { defineMessages } from "@/i18n/messages";
 
 export const pluginsMessages = defineMessages("plugins", {
   title: "Plugins",
-  sharedAccess:
-    "All Agents on this Computer can use enabled connectors and Skills. Review the plugin before enabling it.",
+  sharedAccess: "Shared by all Agents on this Computer.",
   upgrade: "Update Linger on this Computer before managing plugins.",
   connectorIssue: "{name} ({status})",
   importPlugin: "Import plugin",
   importingPlugin: "Importing…",
   computerLabel: "Computer",
-  installedSection: "Installed",
   emptyTitle: "No plugins installed yet",
-  emptyDescription:
-    "Import a plugin .zip bundle in Linger Desktop to add local plugins, MCP connectors, or Skills on this Computer.",
+  emptyDescription: "Import a ZIP in Linger Desktop.",
   desktopOnlyHint:
     "Open Linger Desktop on {computer} to import a local .zip plugin bundle.",
   offlineHint:
@@ -21,11 +18,9 @@ export const pluginsMessages = defineMessages("plugins", {
   noComputersDescription:
     "Local plugins run on your own Computer. Connect a Computer in Settings › Computers to manage plugins.",
   openComputers: "Open Computers",
-  localPluginBadge: "Local Plugin",
-  connectorBadge: "Connector",
+  localPluginBadge: "Runtime",
+  connectorBadge: "MCP",
   skillBadge: "Skill",
-  statusEnabled: "Enabled",
-  statusDisabled: "Disabled",
   statusApiKeyRequired: "API key required",
   statusNotInstalled: "CLI not installed",
   statusNeedsAttention: "Needs attention",
@@ -38,13 +33,16 @@ export const pluginsMessages = defineMessages("plugins", {
   skillsLine: "Skills: {skills}",
   installCommandLine: "Install CLI: {command}",
   configureButton: "Configure",
+  uninstall: "Uninstall",
+  uninstallNotice:
+    "Removes the plugin, settings and credentials. Data stored inside its installation folder will be lost. Separate plugin data is kept.",
+  unavailable:
+    "This Agent’s runtime plugin is unavailable. Enable it or choose another runtime.",
+  manage: "Manage plugins",
   uninstallAria: "Uninstall {name}",
   enableAria: "Enable {name}",
-  localExecutionSection: "Local plugin execution",
   allowUnverifiedTitle: "Allow unverified local plugins",
   allowUnverifiedDescription:
-    "Allow community plugins to launch local ACP runtimes or stdio MCP servers on your Computer.",
-  allowUnverifiedActiveNote:
-    "Enabled local plugins can run child processes on your Computer.",
+    "These plugins can run programs on this Computer.",
   importFailedFallback: "Could not import plugin bundle.",
 });
