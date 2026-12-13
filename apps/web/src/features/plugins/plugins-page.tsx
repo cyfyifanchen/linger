@@ -25,10 +25,12 @@ import { configureLocalComputerPlugin } from "@/features/local-computer/local-pl
 import {
   PluginLogo,
   hasAcpRuntimeCapability,
+  needsRuntimeSetup,
   resolvePluginCapabilities,
   stripPluginPrefixFromModelLabel,
 } from "@/features/local-computer/local-plugin-brand";
-import { PluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
+import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
+import { computersMessages } from "@/features/local-computer/computers.messages";
 import { appSupported } from "@/features/local-computer/computer-readiness";
 import {
   desktopComputerApi,
@@ -397,26 +399,11 @@ export function PluginsPage() {
       </SettingsCard>
 
       {configureTarget ? (
-        <PluginSetupDialog
+        <ComputerPluginSetupDialog
+          tenantId={tenantId}
           computer={selectedComputer}
           plugin={configureTarget}
           onClose={() => setConfigurePluginId(null)}
-          key={
-            selectedComputer.computer_id +
-            configureTarget.id +
-            configureTarget.fingerprint
-          }
-          onSave={async (body) => {
-            const view = await configureLocalComputerPlugin(
-              client,
-              tenantId,
-              selectedComputer.computer_id,
-              configureTarget.id,
-              body,
-            );
-            await invalidateInventory();
-            return view;
-          }}
         />
       ) : null}
     </SettingsPage>
@@ -476,6 +463,7 @@ function InstalledPluginCard({
     Boolean(plugin.install_hint) ||
     hasAcpRuntimeCapability(plugin);
 
+  const setup = needsRuntimeSetup(plugin);
   const issue = !plugin.enabled
     ? null
     : plugin.status === "authentication_required"
@@ -494,7 +482,7 @@ function InstalledPluginCard({
     <SettingRow
       leading={
         <PluginLogo
-          active={plugin.enabled}
+          active={plugin.enabled && !setup}
           iconSvg={plugin.icon_svg}
           size={23}
         />
@@ -572,7 +560,20 @@ function InstalledPluginCard({
       }
     >
       <div className="flex shrink-0 items-center gap-2">
-        {canConfigure ? (
+        {setup ? (
+          <Button
+            size="compact"
+            tone="subtle"
+            disabled={!online || busy}
+            onClick={onConfigure}
+          >
+            {t(
+              plugin.enabled
+                ? computersMessages.acpConfigure
+                : computersMessages.setUp,
+            )}
+          </Button>
+        ) : canConfigure ? (
           <button
             type="button"
             aria-label={t(pluginsMessages.configureButton)}
@@ -594,15 +595,17 @@ function InstalledPluginCard({
         >
           <Icon icon={Delete02Icon} size={15} />
         </button>
-        <input
-          aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
-          checked={plugin.enabled}
-          className="agent-connector-switch"
-          disabled={!online || busy}
-          onChange={(event) => onToggle(event.target.checked)}
-          role="switch"
-          type="checkbox"
-        />
+        {!setup ? (
+          <input
+            aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
+            checked={plugin.enabled}
+            className="agent-connector-switch"
+            disabled={!online || busy}
+            onChange={(event) => onToggle(event.target.checked)}
+            role="switch"
+            type="checkbox"
+          />
+        ) : null}
       </div>
       {confirming ? (
         <ModalDialog

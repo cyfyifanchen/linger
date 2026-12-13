@@ -131,7 +131,9 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Execution policy is independent of inventory availability.
-  Show each capability's readiness separately.
+  Show each capability's readiness separately. Runtime-only plugins needing
+  credentials open setup before activation. Clearing a required credential
+  disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Owner changes carry the reviewed fingerprint. Credentials pass through
   TeamHub and Agent Service to the Computer. Refresh inventory after changes.
@@ -143,7 +145,10 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/local-computer/computers-page.tsx`: Settings › Computers
   (`settings/computers`) shows only the current Computer: the one this desktop
   runs on (even while offline), else the most recently seen, preferring an
-  online one. It has no Computer list, count, or `?computer=` link; TeamHub
+  online one. Its Harness grid adds runtime plugins from the same inventory
+  and opens the same setup dialog as Settings › Plugins. Do not add plugin
+  IDs to the built-in app list.
+  It has no Computer list, count, or `?computer=` link; TeamHub
   still knows every Computer. When the Connect flow is available (a remote
   workspace), a newer recommended Linger Computer shows a quiet `Update to
 <version>` that opens the same update dialog as a required update.

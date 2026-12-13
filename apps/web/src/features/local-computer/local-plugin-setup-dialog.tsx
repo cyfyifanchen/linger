@@ -3,12 +3,14 @@ import {
   ViewIcon,
   ViewOffIcon,
 } from "@hugeicons/core-free-icons";
-import { type FormEvent, useId, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import type {
   TeamHubPluginConfigureRequest,
@@ -24,6 +26,9 @@ import { cn } from "@/lib/cn";
 
 import { CommandLine } from "./computer-app-setup-dialog";
 import { computersMessages } from "./computers.messages";
+import { localComputersQueryKey } from "./local-computer-queries";
+import { configureLocalComputerPlugin } from "./local-plugin-api";
+import { isStandaloneRuntime, needsRuntimeSetup } from "./local-plugin-brand";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 
@@ -36,7 +41,45 @@ export interface PluginSetupDialogProps {
   ) => Promise<TeamHubPluginConfigureView>;
 }
 
-function localPluginErrorText(error: unknown, t: Translate): string {
+export function ComputerPluginSetupDialog({
+  tenantId,
+  computer,
+  plugin,
+  onClose,
+}: Omit<PluginSetupDialogProps, "onSave"> & { tenantId: string }) {
+  const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
+  return (
+    <PluginSetupDialog
+      key={[computer.computer_id, plugin.id, plugin.fingerprint].join(":")}
+      computer={computer}
+      plugin={plugin}
+      onClose={onClose}
+      onSave={async (body) => {
+        try {
+          return await configureLocalComputerPlugin(
+            client,
+            tenantId,
+            computer.computer_id,
+            plugin.id,
+            body,
+          );
+        } finally {
+          // Refresh even if the reply was lost after the Computer saved the change.
+          await queryClient.invalidateQueries({
+            queryKey: localComputersQueryKey(tenantId),
+          });
+        }
+      }}
+    />
+  );
+}
+
+function localPluginErrorText(
+  error: unknown,
+  t: Translate,
+  authError: string,
+): string {
   if (error instanceof TeamHubError) {
     switch (error.code) {
       case "LOCAL_PLUGIN_FORBIDDEN":
@@ -44,7 +87,7 @@ function localPluginErrorText(error: unknown, t: Translate): string {
       case "LOCAL_COMPUTER_OFFLINE":
         return t(computersMessages.acpErrorOffline);
       case "LOCAL_PLUGIN_AUTH_FAILED":
-        return t(computersMessages.acpErrorAuthFailed);
+        return authError;
       case "LOCAL_PLUGIN_INVALID_CONFIG":
         return t(computersMessages.acpErrorInvalidConfig);
       case "LOCAL_PLUGIN_PROBE_FAILED":
@@ -67,6 +110,7 @@ export function PluginSetupDialog({
   const t = useT();
   const formId = useId();
   const configuredSet = new Set(plugin.configured_env_keys);
+  const setup = needsRuntimeSetup(plugin);
   const [enabled, setEnabled] = useState(plugin.enabled);
   const [values, setValues] = useState<Record<string, string>>({});
   const [replacingKeys, setReplacingKeys] = useState<Record<string, boolean>>(
@@ -86,14 +130,20 @@ export function PluginSetupDialog({
   );
   const firstDocsSpecKey = primarySpecs[0]?.key ?? plugin.allowed_env[0]?.key;
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (saving) return;
+  const clearingRequired =
+    isStandaloneRuntime(plugin) &&
+    plugin.allowed_env.some(
+      (field) => field.required && clearedKeys[field.key],
+    );
+  const offline = computer.status !== "online";
+
+  async function save(disableOnly = false) {
+    if (saving || offline) return;
     setErrorMessage(null);
 
     const env: Record<string, string> = {};
     const clearEnvKeys: string[] = [];
-    for (const spec of plugin.allowed_env) {
+    for (const spec of disableOnly ? [] : plugin.allowed_env) {
       if (clearedKeys[spec.key]) {
         clearEnvKeys.push(spec.key);
         continue;
@@ -105,27 +155,34 @@ export function PluginSetupDialog({
     }
 
     const request: TeamHubPluginConfigureRequest = {
-      enabled,
+      enabled: !disableOnly && !clearingRequired && (setup || enabled),
       ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
       ...(Object.keys(env).length > 0 ? { env } : {}),
       ...(clearEnvKeys.length > 0 ? { clear_env_keys: clearEnvKeys } : {}),
     };
 
+    // A CLI may already be signed in locally. Let its probe decide first.
+    const missing = plugin.allowed_env.find(
+      (spec) => spec.required && !configuredSet.has(spec.key) && !env[spec.key],
+    );
+    const authError = missing
+      ? t(computersMessages.acpFieldRequired, { label: missing.label })
+      : t(computersMessages.acpErrorAuthFailed);
     setSaving(true);
     try {
       const view = await onSave(request);
       if (
-        enabled &&
-        view.plugin.status === "authentication_required" &&
-        Object.keys(env).length > 0
+        request.enabled &&
+        isStandaloneRuntime(plugin) &&
+        view.plugin.status === "authentication_required"
       ) {
-        setErrorMessage(t(computersMessages.acpErrorAuthFailed));
+        setErrorMessage(authError);
         setSaving(false);
         return;
       }
       onClose();
     } catch (error) {
-      setErrorMessage(localPluginErrorText(error, t));
+      setErrorMessage(localPluginErrorText(error, t, authError));
       setSaving(false);
     }
   }
@@ -280,11 +337,19 @@ export function PluginSetupDialog({
     <ModalDialog
       footer={
         <>
+          {setup && plugin.enabled ? (
+            <Button
+              disabled={saving || offline}
+              onClick={() => void save(true)}
+            >
+              {t(computersMessages.acpDisable)}
+            </Button>
+          ) : null}
           <Button data-voice-close disabled={saving} onClick={onClose}>
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            disabled={saving}
+            disabled={saving || offline}
             form={formId}
             loading={saving}
             tone="primary"
@@ -293,7 +358,9 @@ export function PluginSetupDialog({
             {t(
               saving
                 ? computersMessages.acpSaving
-                : computersMessages.acpSaveAndProbe,
+                : setup && !clearingRequired
+                  ? computersMessages.acpSaveAndEnable
+                  : computersMessages.acpSaveAndProbe,
             )}
           </Button>
         </>
@@ -305,38 +372,47 @@ export function PluginSetupDialog({
       <form
         className="space-y-4 px-1 pb-1"
         id={formId}
-        onSubmit={(event) => void handleSubmit(event)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
       >
         {plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
 
-        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium text-foreground">
-              {t(computersMessages.acpEnableLabel, {
+        {setup ? (
+          <p className="text-xs text-muted-foreground">
+            {t(computersMessages.acpEnableHint)}
+          </p>
+        ) : (
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-foreground">
+                {t(computersMessages.acpEnableLabel, {
+                  computer: computer.display_name,
+                })}
+              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                {t(computersMessages.acpEnableHint)}
+              </span>
+            </span>
+            <input
+              aria-label={t(computersMessages.acpEnableLabel, {
                 computer: computer.display_name,
               })}
-            </span>
-            <span className="mt-0.5 block text-xs text-muted-foreground">
-              {t(computersMessages.acpEnableHint)}
-            </span>
-          </span>
-          <input
-            aria-label={t(computersMessages.acpEnableLabel, {
-              computer: computer.display_name,
-            })}
-            checked={enabled}
-            className="agent-connector-switch"
-            disabled={saving}
-            onChange={(event) => {
-              setErrorMessage(null);
-              setEnabled(event.target.checked);
-            }}
-            role="switch"
-            type="checkbox"
-          />
-        </label>
+              checked={enabled && !clearingRequired}
+              className="agent-connector-switch"
+              disabled={saving || clearingRequired}
+              onChange={(event) => {
+                setErrorMessage(null);
+                setEnabled(event.target.checked);
+              }}
+              role="switch"
+              type="checkbox"
+            />
+          </label>
+        )}
 
         {!plugin.installed && plugin.install_hint ? (
           <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">

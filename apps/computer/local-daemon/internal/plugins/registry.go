@@ -1075,7 +1075,6 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	for _, rawKey := range input.ClearEnvKeys {
 		delete(nextEnv, strings.TrimSpace(rawKey))
 	}
-	submittedCredentials := false
 	for _, entry := range input.EnvEntries {
 		key := strings.TrimSpace(entry.Key)
 		spec := allowedByKey[key]
@@ -1088,7 +1087,6 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			continue
 		}
 		nextEnv[key] = cleaned
-		submittedCredentials = true
 	}
 
 	enabled := false
@@ -1107,14 +1105,16 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	baseEnv := m.baseEnvironment()
 	m.invalidateCacheForPlugin(pluginID)
 	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, true)
-	if enabled && resolved.installed && submittedCredentials && len(target.Connectors) == 0 && len(target.Skills) == 0 {
+	// A runtime-only grant is useful only after a successful probe. A
+	// composite package can still supply tools or Skills independently.
+	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 {
 		if resolved.diagnostic.Status == "authentication_required" {
 			return wire.PluginDiagnostic{}, &PluginError{
 				Code:    CodeAuthFailed,
 				Message: fmt.Sprintf("%s rejected the configured credentials or returned no authorized models.", target.Name),
 			}
 		}
-		if resolved.diagnostic.Status == "error" {
+		if resolved.diagnostic.Status != "ready" {
 			msg := fmt.Sprintf("%s could not be verified on this Computer.", target.Name)
 			if resolved.diagnostic.Error != nil && resolved.diagnostic.Error.Message != "" {
 				msg = resolved.diagnostic.Error.Message

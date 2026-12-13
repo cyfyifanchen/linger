@@ -160,6 +160,10 @@ describe("PluginsPage", () => {
           {
             ...readyDshHarness,
             enabled: body.enabled === true,
+            configured_env_keys:
+              body.enabled === undefined
+                ? []
+                : readyDshHarness.configured_env_keys,
             models: body.enabled === true ? readyDshHarness.models : [],
           },
         ];
@@ -236,12 +240,18 @@ describe("PluginsPage", () => {
     );
     expect(screen.getByText("v0.2.2")).toBeVisible();
     expect(screen.getByText("Runtime")).toBeVisible();
-    const enable = screen.getByRole("switch", {
-      name: "Enable DeepSeek Harness",
-    });
-    expect(enable).not.toBeChecked();
+    const enable = () =>
+      screen.queryByRole("switch", { name: "Enable DeepSeek Harness" });
+    expect(enable()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(configureCalls).toHaveLength(1);
-    fireEvent.click(enable);
+    expect(enable()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+    fireEvent.change(screen.getByLabelText("DeepSeek API key"), {
+      target: { value: "demo-token" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
     expect(
       await screen.findByText(
         "Models: DeepSeek Chat (V3.2), DeepSeek Reasoner (R1)",
@@ -249,7 +259,20 @@ describe("PluginsPage", () => {
     ).toBeVisible();
     expect(configureCalls[1]).toEqual({
       pluginId: "dsh",
-      body: { enabled: true, fingerprint: readyDshHarness.fingerprint },
+      body: {
+        enabled: true,
+        env: { DEEPSEEK_API_KEY: "demo-token" },
+        fingerprint: readyDshHarness.fingerprint,
+      },
+    });
+    expect(enable()).toBeChecked();
+    fireEvent.click(enable()!);
+    await waitFor(() => expect(enable()).not.toBeChecked());
+    fireEvent.click(enable()!);
+    await waitFor(() => expect(enable()).toBeChecked());
+    expect(configureCalls.at(-1)?.body).toEqual({
+      enabled: true,
+      fingerprint: readyDshHarness.fingerprint,
     });
     expect(importZip).toHaveBeenCalledTimes(1);
     expect(importZip).toHaveBeenCalledWith("comp_1");

@@ -1244,6 +1244,7 @@
     "acpSourceLocal": "本地",
     "acpDisabled": "已停用",
     "acpApiKeyRequired": "需要 API 密钥",
+    "acpFieldRequired": "请填写{label}。",
     "acpReadyModels": {
       "other": "就绪 · {count} 个模型"
     },
@@ -1265,6 +1266,8 @@
     "acpHideSecret": "隐藏内容",
     "acpAdvancedOptions": "高级选项",
     "acpSaveAndProbe": "保存并检测",
+    "acpSaveAndEnable": "保存并启用",
+    "acpDisable": "禁用",
     "acpSaving": "正在检测…",
     "acpErrorForbidden": "只有这台电脑的所有者才能配置外部 ACP 引擎。",
     "acpErrorOffline": "这台电脑当前离线，请开启后再试。",

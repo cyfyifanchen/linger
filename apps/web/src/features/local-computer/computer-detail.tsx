@@ -47,6 +47,7 @@ import {
   appSupported,
   computerReadiness,
   appOrder,
+  runtimeStatusLabels,
   preferredComputerRuntime,
   type ComputerReadiness,
 } from "./computer-readiness";
@@ -54,6 +55,12 @@ import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
+import {
+  hasAcpRuntimeCapability,
+  needsRuntimeSetup,
+  PluginLogo,
+} from "./local-plugin-brand";
+import { ComputerPluginSetupDialog } from "./local-plugin-setup-dialog";
 import { localRuntimeMessage } from "./local-runtime-message";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
@@ -122,6 +129,10 @@ export function ComputerDetail({
     displayStatus,
     preferredRuntime,
   );
+  const [pluginId, setPluginId] = useState<string | null>(null);
+  const harnesses =
+    computer.local_plugins?.filter(hasAcpRuntimeCapability) ?? [];
+  const selectedPlugin = harnesses.find((plugin) => plugin.id === pluginId);
   const [setup, setSetup] = useState<AppSetup | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const online = displayStatus === "online";
@@ -150,13 +161,7 @@ export function ComputerDetail({
       />
 
       <SettingsSection title={t(computersMessages.aiApps)}>
-        {/* The Harness set is fixed, so its tiles always share the row evenly. */}
-        <div
-          className="grid gap-2.5"
-          style={{
-            gridTemplateColumns: `repeat(${appOrder.length}, minmax(0, 1fr))`,
-          }}
-        >
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-2.5">
           <HarnessRailItems
             activeReadyApp={activeReadyApp}
             cliInstallAvailable={cliInstallAvailable}
@@ -165,8 +170,62 @@ export function ComputerDetail({
             onSetUp={(app) => openSetup(app)}
             online={online}
           />
+          {harnesses.map((plugin) => {
+            const ready = plugin.enabled && plugin.status === "ready";
+            const status = !online
+              ? computersMessages.offline
+              : needsRuntimeSetup(plugin)
+                ? plugin.enabled
+                  ? computersMessages.acpConfigure
+                  : computersMessages.setUp
+                : !plugin.enabled
+                  ? computersMessages.acpDisabled
+                  : runtimeStatusLabels[plugin.status];
+            return (
+              <button
+                className={cn(
+                  harnessTileClass,
+                  "min-w-0 text-left disabled:cursor-default",
+                  ready
+                    ? "bg-card shadow-outline enabled:hover:shadow-sm"
+                    : "bg-muted/45 enabled:hover:bg-muted/75",
+                )}
+                disabled={!online || !appSupported(computer, "acp")}
+                key={plugin.id}
+                onClick={() => setPluginId(plugin.id)}
+                title={plugin.name}
+                type="button"
+              >
+                <span className="flex w-full items-center justify-between gap-2">
+                  <span className="flex size-7 shrink-0 items-center justify-center">
+                    <PluginLogo
+                      active={ready && online}
+                      iconSvg={plugin.icon_svg}
+                      size={20}
+                    />
+                  </span>
+                  {!ready || !online ? (
+                    <span className="truncate text-xs text-muted-foreground">
+                      {t(status)}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="block w-full truncate text-sm font-medium leading-tight">
+                  {plugin.name}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </SettingsSection>
+      {selectedPlugin ? (
+        <ComputerPluginSetupDialog
+          computer={computer}
+          plugin={selectedPlugin}
+          tenantId={tenantId}
+          onClose={() => setPluginId(null)}
+        />
+      ) : null}
 
       {/* Offline, only the models link stays: Chrome and app grants need the Computer. */}
       {localModelsHref || !offline ? (
@@ -499,6 +558,9 @@ function OfflineSteps({
   );
 }
 
+const harnessTileClass =
+  "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none";
+
 function HarnessRailItems({
   activeReadyApp,
   cliInstallAvailable,
@@ -693,7 +755,7 @@ function HarnessTile({
   return (
     <div
       className={cn(
-        "flex w-full flex-col justify-between gap-2.5 rounded-2xl px-3.5 py-3 transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none",
+        harnessTileClass,
         !supported
           ? "bg-muted/30 opacity-65"
           : !installed

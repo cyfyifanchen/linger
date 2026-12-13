@@ -119,7 +119,7 @@ describe("PluginSetupDialog", () => {
       target: { value: "https://proxy.example.com/v1" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
 
     await waitFor(() => {
       expect(onConfigurePlugin).toHaveBeenCalledWith({
@@ -130,6 +130,37 @@ describe("PluginSetupDialog", () => {
         },
       });
     });
+  });
+
+  it("names a missing field and lets an owner revoke an expired grant", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new TeamHubError({
+          code: "LOCAL_PLUGIN_AUTH_FAILED",
+          message: "auth failed",
+          status: 502,
+        }),
+      )
+      .mockResolvedValueOnce({ plugin: { ...dshHarness, enabled: false } });
+    const close = vi.fn();
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer()}
+        plugin={dshHarness}
+        onSave={save}
+        onClose={close}
+      />,
+    );
+    expect(screen.queryByRole("switch")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "DeepSeek API key is required.",
+    );
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Disable" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(save).toHaveBeenLastCalledWith({ enabled: false });
   });
 
   it("masks saved keys, supports clearing them, and reports rejected credentials", async () => {
@@ -164,11 +195,12 @@ describe("PluginSetupDialog", () => {
     );
     expect(screen.getByText("Saved")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("switch")).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
 
     await waitFor(() => {
       expect(onConfigurePlugin).toHaveBeenCalledWith({
-        enabled: true,
+        enabled: false,
         clear_env_keys: ["DEEPSEEK_API_KEY"],
       });
     });

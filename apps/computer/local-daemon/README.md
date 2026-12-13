@@ -64,7 +64,10 @@ Only required system variables and the configured allowlisted values reach
 child processes. The Computer-wide unverified plugin switch controls community
 ACP and stdio processes and Skills containing scripts. It does not disable
 HTTP connectors or plain Markdown Skills. Enabling a plugin shares its active
-capabilities across Agents on this Computer.
+capabilities across Agents on this Computer. A runtime-only plugin must pass
+a live probe before an enable or configuration change is committed. Failed
+probes preserve the prior grant. Discovery still reports expired credentials
+so the owner can repair the configuration or disable the plugin.
 
 Each Operation gets loopback MCP endpoints. New tool requests check the
 connection, current grant and connector before dispatch. A refused request

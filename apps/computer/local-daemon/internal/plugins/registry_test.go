@@ -285,6 +285,17 @@ allowed_env:
 		t.Fatalf("enable AllowUnverified failed: diag=%+v err=%v", policyDiag, err)
 	}
 
+	// A direct toggle must pass the same probe as a credential submission.
+	_, err = mgr.Configure(t.Context(), ConfigureInput{
+		PluginID: "alpha", Fingerprint: consent(t, mgr, "alpha"), Enabled: boolPtrForTest(true),
+	})
+	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeAuthFailed {
+		t.Fatalf("enable without a required credential returned %v", err)
+	}
+	if snapshot := mgr.Discover(t.Context(), baseEnv); snapshot.Plugins[0].Enabled || snapshot.HasRuntime {
+		t.Fatal("failed activation persisted a grant")
+	}
+
 	// Unallowed key must be refused before touching disk.
 	_, err = mgr.Configure(t.Context(), ConfigureInput{
 		PluginID: "alpha", Fingerprint: consent(t, mgr, "alpha"),

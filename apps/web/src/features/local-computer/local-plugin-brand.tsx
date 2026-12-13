@@ -118,6 +118,26 @@ export function hasAcpRuntimeCapability(
   return resolvePluginCapabilities(plugin).includes("runtime");
 }
 
+export function isStandaloneRuntime(
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  const capabilities = resolvePluginCapabilities(plugin);
+  return capabilities.length === 1 && capabilities[0] === "runtime";
+}
+
+export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
+  if (!isStandaloneRuntime(plugin)) return false;
+  // A running CLI can authenticate through its own login without a saved key.
+  return (
+    plugin.status === "authentication_required" ||
+    (!plugin.enabled &&
+      plugin.allowed_env.some(
+        (field) =>
+          field.required && !plugin.configured_env_keys.includes(field.key),
+      ))
+  );
+}
+
 export function resolveAgentPlugin(
   computer: Pick<TeamHubLocalComputer, "local_plugins"> | undefined,
   runtimeType: string | undefined,

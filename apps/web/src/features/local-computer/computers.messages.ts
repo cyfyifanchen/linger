@@ -282,6 +282,7 @@ export const computersMessages = defineMessages("computers", {
   acpSourceLocal: "Local",
   acpDisabled: "Disabled",
   acpApiKeyRequired: "API key required",
+  acpFieldRequired: "{label} is required.",
   acpReadyModels: {
     one: "Ready · {count} model",
     other: "Ready · {count} models",
@@ -305,6 +306,8 @@ export const computersMessages = defineMessages("computers", {
   acpHideSecret: "Mask value",
   acpAdvancedOptions: "Advanced options",
   acpSaveAndProbe: "Save & check",
+  acpSaveAndEnable: "Save & enable",
+  acpDisable: "Disable",
   acpSaving: "Checking…",
   acpErrorForbidden:
     "Only this computer's owner can configure its local plugins.",
