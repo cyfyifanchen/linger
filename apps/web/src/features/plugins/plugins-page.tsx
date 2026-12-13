@@ -27,7 +27,6 @@ import {
   hasAcpRuntimeCapability,
   needsRuntimeSetup,
   resolvePluginCapabilities,
-  stripPluginPrefixFromModelLabel,
 } from "@/features/local-computer/local-plugin-brand";
 import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
 import { computersMessages } from "@/features/local-computer/computers.messages";
@@ -429,34 +428,7 @@ function InstalledPluginCard({
   const [expanded, setExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const capabilities = resolvePluginCapabilities(plugin);
-  const modelLabels = plugin.models
-    .map((model) => stripPluginPrefixFromModelLabel(model.label, plugin.name))
-    .join(", ");
-  const connectorLabels = (plugin.connectors ?? [])
-    .map((connector) =>
-      !plugin.enabled
-        ? connector.name
-        : connector.status !== "ready"
-          ? t(pluginsMessages.connectorIssue, {
-              name: connector.name,
-              status:
-                connector.status === "authentication_required"
-                  ? t(pluginsMessages.statusApiKeyRequired)
-                  : connector.status === "not_installed"
-                    ? t(pluginsMessages.statusNotInstalled)
-                    : t(pluginsMessages.statusNeedsAttention),
-            })
-          : connector.tool_names.length > 0
-            ? t(pluginsMessages.connectorWithTools, {
-                count: connector.tool_names.length,
-                name: connector.name,
-              })
-            : connector.name,
-    )
-    .join(", ");
-  const skillLabels = (plugin.skills ?? [])
-    .map((skill) => `/${skill.name}`)
-    .join(", ");
+  const description = plugin.description?.trim();
   const canConfigure =
     plugin.allowed_env.length > 0 ||
     Boolean(plugin.docs_url) ||
@@ -474,9 +446,24 @@ function InstalledPluginCard({
             plugin.connectors?.some((c) => c.status !== "ready")
           ? pluginsMessages.statusNeedsAttention
           : null;
-  const versionText = plugin.plugin_version
-    ? `v${plugin.plugin_version.replace(/^v/iu, "")}`
-    : undefined;
+  const label = (
+    <>
+      <span className="break-all">{plugin.name}</span>{" "}
+      <span className="text-xs font-normal text-muted-foreground">
+        {capabilities
+          .map((c) =>
+            t(
+              c === "runtime"
+                ? pluginsMessages.localPluginBadge
+                : c === "connector"
+                  ? pluginsMessages.connectorBadge
+                  : pluginsMessages.skillBadge,
+            ),
+          )
+          .join(" · ")}
+      </span>
+    </>
+  );
 
   return (
     <SettingRow
@@ -488,74 +475,32 @@ function InstalledPluginCard({
         />
       }
       label={
-        <button
-          className="inline-flex max-w-full flex-wrap items-center gap-2 text-left hover:text-muted-foreground"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-          type="button"
-        >
-          <span className="break-all">{plugin.name}</span>{" "}
-          <span className="text-xs font-normal text-muted-foreground">
-            {capabilities
-              .map((c) =>
-                t(
-                  c === "runtime"
-                    ? pluginsMessages.localPluginBadge
-                    : c === "connector"
-                      ? pluginsMessages.connectorBadge
-                      : pluginsMessages.skillBadge,
-                ),
-              )
-              .join(" · ")}
-          </span>
-          <Icon
-            icon={ArrowDown01Icon}
-            className={expanded ? "rotate-180" : undefined}
-            size={13}
-          />
-        </button>
+        description ? (
+          <button
+            className="inline-flex max-w-full flex-wrap items-center gap-2 text-left hover:text-muted-foreground"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+            type="button"
+          >
+            {label}
+            <Icon
+              icon={ArrowDown01Icon}
+              className={expanded ? "rotate-180" : undefined}
+              size={13}
+            />
+          </button>
+        ) : (
+          label
+        )
       }
       description={
         issue ? <span className="text-app-danger">{t(issue)}</span> : undefined
       }
       footer={
-        expanded ? (
-          <div className="space-y-1 break-words pl-11 text-xs text-muted-foreground">
-            {versionText ? <p>{versionText}</p> : null}
-            {plugin.description ? (
-              <p className="text-xs text-muted-foreground">
-                {plugin.description}
-              </p>
-            ) : null}
-            {modelLabels ? (
-              <p className="text-xs text-muted-foreground">
-                {t(pluginsMessages.modelsLine, { models: modelLabels })}
-              </p>
-            ) : null}
-            {connectorLabels ? (
-              <p className="text-xs text-muted-foreground">
-                {t(pluginsMessages.connectorsLine, {
-                  connectors: connectorLabels,
-                })}
-              </p>
-            ) : null}
-            {skillLabels ? (
-              <p className="text-xs text-muted-foreground">
-                {t(pluginsMessages.skillsLine, { skills: skillLabels })}
-              </p>
-            ) : null}
-            {plugin.enabled && !plugin.installed && plugin.install_hint ? (
-              <p className="font-mono text-[11px] text-muted-foreground">
-                {t(pluginsMessages.installCommandLine, {
-                  command: plugin.install_hint,
-                })}
-              </p>
-            ) : null}
-            {plugin.enabled && plugin.status === "error" && plugin.message ? (
-              <p className="text-xs text-app-danger">{plugin.message}</p>
-            ) : null}
-            <p>{t(pluginsMessages.sharedAccess)}</p>
-          </div>
+        expanded && description ? (
+          <p className="break-words pl-11 text-xs text-muted-foreground">
+            {description}
+          </p>
         ) : null
       }
     >

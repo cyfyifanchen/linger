@@ -2,9 +2,7 @@ import { defineMessages } from "@/i18n/messages";
 
 export const pluginsMessages = defineMessages("plugins", {
   title: "Plugins",
-  sharedAccess: "Shared by all Agents on this Computer.",
   upgrade: "Update Linger on this Computer before managing plugins.",
-  connectorIssue: "{name} ({status})",
   importPlugin: "Import plugin",
   importingPlugin: "Importing…",
   computerLabel: "Computer",
@@ -24,14 +22,6 @@ export const pluginsMessages = defineMessages("plugins", {
   statusApiKeyRequired: "API key required",
   statusNotInstalled: "CLI not installed",
   statusNeedsAttention: "Needs attention",
-  modelsLine: "Models: {models}",
-  connectorsLine: "Connectors: {connectors}",
-  connectorWithTools: {
-    one: "{name} ({count} tool)",
-    other: "{name} ({count} tools)",
-  },
-  skillsLine: "Skills: {skills}",
-  installCommandLine: "Install CLI: {command}",
   configureButton: "Configure",
   uninstall: "Uninstall",
   uninstallNotice:

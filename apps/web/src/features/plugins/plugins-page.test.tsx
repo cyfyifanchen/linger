@@ -234,12 +234,16 @@ describe("PluginsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import plugin" }));
 
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
+    const header = screen.getByRole("button", {
+      name: /DeepSeek Harness Runtime/,
+    });
+    expect(
+      screen.queryByText(readyDshHarness.description!),
+    ).not.toBeInTheDocument();
+    fireEvent.click(header);
+    expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
     expect(screen.queryByText("v0.2.2")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: /DeepSeek Harness Runtime/ }),
-    );
-    expect(screen.getByText("v0.2.2")).toBeVisible();
-    expect(screen.getByText("Runtime")).toBeVisible();
+    expect(screen.queryByText(/Shared by all Agents/)).not.toBeInTheDocument();
     const enable = () =>
       screen.queryByRole("switch", { name: "Enable DeepSeek Harness" });
     expect(enable()).toBeNull();
@@ -252,11 +256,13 @@ describe("PluginsPage", () => {
       target: { value: "demo-token" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
+    await waitFor(() => expect(enable()).toBeChecked());
+    expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
+    expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
+    fireEvent.click(header);
     expect(
-      await screen.findByText(
-        "Models: DeepSeek Chat (V3.2), DeepSeek Reasoner (R1)",
-      ),
-    ).toBeVisible();
+      screen.queryByText(readyDshHarness.description!),
+    ).not.toBeInTheDocument();
     expect(configureCalls[1]).toEqual({
       pluginId: "dsh",
       body: {
@@ -265,7 +271,6 @@ describe("PluginsPage", () => {
         fingerprint: readyDshHarness.fingerprint,
       },
     });
-    expect(enable()).toBeChecked();
     fireEvent.click(enable()!);
     await waitFor(() => expect(enable()).not.toBeChecked());
     fireEvent.click(enable()!);
@@ -388,7 +393,18 @@ describe("PluginsPage", () => {
             active_operations: 0,
             upgrade_required: false,
             allow_unverified_plugins: true,
-            local_plugins: [compositePlugin],
+            local_plugins: [
+              compositePlugin,
+              {
+                ...compositePlugin,
+                id: "notes",
+                name: "Notes",
+                description: "  ",
+                capabilities: ["skill"],
+                connectors: [],
+                skills: [{ name: "notes", description: "Take notes." }],
+              },
+            ],
             runtimes: [
               {
                 type: "codex",
@@ -431,10 +447,14 @@ describe("PluginsPage", () => {
     expect(screen.getByText("MCP · Skill")).toBeVisible();
     expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Memory Kit MCP/ }));
+    expect(screen.getByText(compositePlugin.description!)).toBeVisible();
     expect(
-      screen.getByText("Connectors: Memory Graph (2 tools)"),
-    ).toBeVisible();
-    expect(screen.getByText("Skills: /memory-curator")).toBeVisible();
+      screen.queryByText(/Memory Graph|memory-curator/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Notes")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^Notes/ }),
+    ).not.toBeInTheDocument();
     unmount();
 
     // Verify projection into Connected Apps page

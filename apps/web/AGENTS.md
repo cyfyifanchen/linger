@@ -131,15 +131,16 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Execution policy is independent of inventory availability.
-  Show each capability's readiness separately. Runtime-only plugins needing
+  Keep setup and health visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Owner changes carry the reviewed fingerprint. Credentials pass through
   TeamHub and Agent Service to the Computer. Refresh inventory after changes.
-  Expand the plugin row for inventory details. Confirm removal before deleting
-  installation files. Direct chats keep drafts editable and link to Plugins
-  when an online Computer reports a disabled or removed ACP binding.
+  Only plugins with a description expand. Show just that description.
+  Confirm removal before deleting installation files. Direct chats keep drafts
+  editable and link to Plugins when an online Computer reports a disabled or
+  removed ACP binding.
   Local Skill suggestions insert a slash shortcut in chat. Exclude local-only
   references from TeamHub's hosted Skill attachments.
 - `src/features/local-computer/computers-page.tsx`: Settings › Computers

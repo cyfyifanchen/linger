@@ -4686,9 +4686,7 @@
   },
   "plugins": {
     "title": "插件",
-    "sharedAccess": "这台电脑上的所有 Agent 共享此插件。",
     "upgrade": "请先更新这台电脑上的 Linger，再管理插件。",
-    "connectorIssue": "{name}（{status}）",
     "importPlugin": "导入插件",
     "importingPlugin": "正在导入…",
     "computerLabel": "电脑",
@@ -4705,13 +4703,6 @@
     "statusApiKeyRequired": "需要 API 密钥",
     "statusNotInstalled": "未安装 CLI",
     "statusNeedsAttention": "需要处理",
-    "modelsLine": "模型：{models}",
-    "connectorsLine": "连接器：{connectors}",
-    "connectorWithTools": {
-      "other": "{name}（{count} 个工具）"
-    },
-    "skillsLine": "技能：{skills}",
-    "installCommandLine": "安装命令：{command}",
     "configureButton": "配置",
     "uninstall": "卸载",
     "uninstallNotice": "将移除插件、设置和凭据。安装目录内的文件将被删除，独立存储的插件数据会保留。",
