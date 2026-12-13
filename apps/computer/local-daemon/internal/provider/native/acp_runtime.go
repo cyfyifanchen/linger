@@ -2004,6 +2004,15 @@ func acpToolOutput(raw json.RawMessage) string {
 	return text.String()
 }
 
+func acpServerNames(servers map[string]any) []string {
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // acpMCPServers turns the Operation's {"mcpServers":{...}} document into
 // ACP's server list: stdio servers with name/value environment pairs, and
 // HTTP servers with name/value headers.
@@ -2012,11 +2021,7 @@ func acpMCPServers(config json.RawMessage) ([]any, error) {
 	if !ok {
 		return nil, errors.New("MCP configuration must be an object with an mcpServers object")
 	}
-	names := make([]string, 0, len(servers))
-	for name := range servers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := acpServerNames(servers)
 	out := make([]any, 0, len(names))
 	for _, name := range names {
 		server, ok := servers[name].(map[string]any)

@@ -46,7 +46,19 @@ and credentials on rediscovery. Programs resolved through the system PATH
 remain managed by the host. Uninstall removes the registered source and local
 settings, leaving host installations alone.
 
-The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB limit.
+The reference npm Memory server gets a private `MEMORY_FILE_PATH` under
+`~/.linger/plugin-data/<plugin>/<connector>/memory.jsonl`. Before first use
+or uninstall, copy an existing bundled graph if no separate graph exists.
+Uninstall keeps this directory. Reinstalling under the same IDs reuses it.
+
+The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB
+plaintext limit. With configured environment values it is encrypted with
+AES-GCM under a per-Computer key in Keychain, Credential Manager or Secret
+Service. The first read migrates plaintext settings atomically. A locked
+or missing vault prevents credential use or saving. Set it up or unlock it
+before retrying. Clearing the last credential also retires the wrapping key.
+Older daemons cannot read sealed settings. Clear the credentials before
+downgrading and enter them again on the prior version.
 Read errors suspend grants. Restore a valid private file before editing.
 Only required system variables and the configured allowlisted values reach
 child processes. The Computer-wide unverified plugin switch controls community
@@ -61,8 +73,10 @@ external result `unknown`. Check that result before retrying. Revocation
 cannot undo an already dispatched operation.
 
 Discovery publishes usable Skills under `~/.linger/active-skills/<name>/`.
-ACP and Pi use a cached index when preparing turns. Updating this index adds
-no network request or package scan to their message path. Local slash entries
+ACP and Pi use a cached index when preparing turns. Resumed external ACP
+sessions receive the current Skill index and configured MCP server names,
+including empty lists after revocation. This adds no network request or
+package scan to their message path. Local slash entries
 insert a hint for the model. They do not pin or force a particular execution.
 
 Deploy the TeamHub migration and updated Agent Service before Computer 0.80.0.

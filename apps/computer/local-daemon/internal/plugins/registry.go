@@ -219,6 +219,7 @@ type ConfigureInput struct {
 }
 
 type storedState struct {
+	sealed          bool
 	Schema          string                       `json:"schema"`
 	AllowUnverified bool                         `json:"allow_unverified,omitempty"`
 	Plugins         map[string]storedPluginEntry `json:"plugins"`
@@ -735,15 +736,16 @@ func (m *Manager) loadGrants() (storedState, error) {
 }
 
 func (m *Manager) readStore() (storedState, error) {
-	data, err := privatefs.ReadFile(m.storePath(), maxStoreBytes)
+	data, err := privatefs.ReadFile(m.storePath(), 2*maxStoreBytes)
 	if errors.Is(err, os.ErrNotExist) || m.storePath() == "" {
 		return storedState{Schema: storeSchema, Plugins: map[string]storedPluginEntry{}}, nil
 	}
-	var state storedState
-	if err != nil || json.Unmarshal(data, &state) != nil || state.Schema != storeSchema || state.Plugins == nil {
-		return storedState{}, &PluginError{Code: CodeProbeFailed, Message: "Cannot read the local plugin store. Repair it before changing settings."}
+	if err == nil {
+		if state, decodeErr := m.decodeStore(data); decodeErr == nil {
+			return state, nil
+		}
 	}
-	return state, nil
+	return storedState{}, &PluginError{Code: CodeProbeFailed, Message: "Cannot read local plugin settings. Check the system credential store and the settings file."}
 }
 
 func (m *Manager) writeStore(state storedState) error {
@@ -763,7 +765,24 @@ func (m *Manager) writeStore(state storedState) error {
 	if len(encoded) > maxStoreBytes {
 		return &PluginError{Code: CodeInvalidConfig, Message: "Local plugin settings exceed the size limit."}
 	}
-	return privatefs.WriteFile(path, encoded, false)
+	protect := state.hasCredentials()
+	if protect {
+		aead, keyErr := m.storeCipher(true)
+		if keyErr != nil {
+			return &PluginError{Code: CodeProbeFailed, Message: "Set up or unlock the system credential store before saving plugin settings."}
+		}
+		encoded, err = json.Marshal(sealedStore{Schema: sealedSchema, Ciphertext: aead.Seal(nil, nil, encoded, []byte(sealedSchema))})
+		if err != nil {
+			return err
+		}
+	}
+	if err := privatefs.WriteFile(path, encoded, false); err != nil {
+		return err
+	}
+	if state.sealed && !protect {
+		m.forgetWrappingKey()
+	}
+	return nil
 }
 
 func (m *Manager) activeSpecs(state storedState) []Spec {
@@ -1018,6 +1037,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		if input.Enabled != nil || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Uninstall cannot be combined with credential or enable updates."}
 		}
+		if err := m.preserveConnectorData(*target); err != nil {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not preserve connector data. The plugin is still installed.", Retryable: true}
+		}
 		delete(state.Plugins, pluginID)
 		if err := m.writeStore(state); err != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
@@ -1144,6 +1166,10 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	if !refreshOnly {
 		state.Plugins[pluginID] = candidate
 		if err := m.writeStore(state); err != nil {
+			var diagnostic *PluginError
+			if errors.As(err, &diagnostic) {
+				return wire.PluginDiagnostic{}, diagnostic
+			}
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not save local plugin configuration on this Computer."}
 		}
 	}

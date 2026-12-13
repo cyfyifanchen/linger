@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os/exec"
@@ -58,7 +59,21 @@ func newExternalACPRuntime(profile Profile) Runtime {
 		CallIDPrefix: "acp-call-",
 		Residents:    acpExternalResidents,
 		ResidentKey:  acpExternalResidentKey,
-		FormatPrompt: acpBuildSystemInstructionsPrompt,
+		FormatPrompt: func(prompt string, spec RunSpec, resumed bool) string {
+			if !resumed {
+				return acpBuildSystemInstructionsPrompt(prompt, spec, false)
+			}
+			// A resumed session can remember revoked Skills and stale tool failures.
+			// Include only current names, never server URLs, commands or credentials.
+			index := profile.PluginSkillPrompt
+			if index == "" {
+				index = "<plugin_skills>No local plugin Skills are active.</plugin_skills>"
+			}
+			_, servers, _ := decodeMCPDocument(mcpNamespace(spec.MCPServers))
+			names, _ := json.Marshal(acpServerNames(servers))
+			index += "\nConfigured MCP servers for this turn: " + string(names) + ". Check the current tools before relying on earlier availability or failures."
+			return acpBuildSystemInstructionsPrompt(prompt, RunSpec{SystemPrompt: index}, false)
+		},
 		ResolveProgram: func(p Profile) (string, error) {
 			prog := strings.TrimSpace(p.Program)
 			if prog == "" {

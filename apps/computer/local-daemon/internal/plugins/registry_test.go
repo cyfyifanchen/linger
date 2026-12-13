@@ -1253,3 +1253,39 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 		t.Fatal("retargeted link retained consent or resolved outside the plugin")
 	}
 }
+
+func TestMemoryGraphSurvivesRediscoveryAndUninstall(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(dir, "state"), PluginsDirectory: filepath.Join(dir, "plugins")})
+	pkg := filepath.Join(m.pluginsDir, "memory-kit")
+	legacy := filepath.Join(pkg, "runtime/node_modules/@modelcontextprotocol/server-memory/dist")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "manifest.json"), []byte(`{"id":"memory-kit","name":"Memory","connectors":[{"id":"graph","name":"Graph","transport":"stdio","command":"mcp-server-memory","npm_package":"@modelcontextprotocol/server-memory@2.2.3"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "memory.jsonl"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := LoadLocalManifests(m.pluginsDir)[0]
+	path, err := m.memoryPath(spec, spec.Connectors[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+		t.Fatal("missing legacy graph")
+	}
+	if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if consent(t, m, spec.ID) != spec.fingerprint {
+		t.Fatal("data writes revoked consent")
+	}
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: spec.ID, Fingerprint: spec.fingerprint, Uninstall: true}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "new" {
+		t.Fatal("uninstall lost the latest data")
+	}
+}

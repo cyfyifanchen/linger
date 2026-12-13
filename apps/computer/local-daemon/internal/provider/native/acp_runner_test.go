@@ -460,3 +460,20 @@ func TestProbeACPCatalogAndUnifiedStandardDialectLifecycle(t *testing.T) {
 		}
 	})
 }
+
+func TestExternalACPResumeUsesCurrentPluginIndex(t *testing.T) {
+	for _, index := range []string{"<plugin_skills>new/notes/SKILL.md</plugin_skills>", ""} {
+		runtime := newExternalACPRuntime(Profile{PluginSkillPrompt: index}).(*acpRuntime)
+		spec := RunSpec{SystemPrompt: "full instructions", MCPServers: json.RawMessage(`{"mcpServers":{"notes":{"url":"http://localhost/private","headers":{"Authorization":"private"}}}}`)}
+		formatted := runtime.dialect.FormatPrompt("next", spec, true)
+		if !strings.Contains(formatted, `["notes"]`) || strings.Contains(formatted, "private") {
+			t.Fatalf("unexpected server index: %q", formatted)
+		}
+		if cleared := runtime.dialect.FormatPrompt("next", RunSpec{}, true); !strings.Contains(cleared, "[]") {
+			t.Fatalf("missing revocation: %q", cleared)
+		}
+		if strings.Contains(formatted, "full instructions") || !strings.Contains(formatted, "<plugin_skills>") || !strings.Contains(formatted, index) || !strings.Contains(formatted, "next") {
+			t.Fatalf("incorrect resumed prompt: %q", formatted)
+		}
+	}
+}

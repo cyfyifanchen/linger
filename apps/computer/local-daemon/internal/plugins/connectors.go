@@ -237,6 +237,17 @@ func (m *Manager) evaluateConnectors(
 				out = append(out, rc)
 				continue
 			}
+			if isMemoryServer(conn) {
+				path, err := m.memoryPath(pluginSpec, conn)
+				if err != nil {
+					rc.status = "error"
+					rc.diagnostic.Status = "error"
+					rc.diagnostic.Message = "Cannot prepare the local memory graph."
+					out = append(out, rc)
+					continue
+				}
+				rc.env["MEMORY_FILE_PATH"] = path
+			}
 			rc.executablePath = execPath
 			targetKey = execPath
 		}
@@ -270,7 +281,7 @@ func (m *Manager) evaluateConnectors(
 			m.cacheMu.Unlock()
 		}
 		if !cachedOK {
-			probed = probeMCPConnector(ctx, conn, execPath, connectorEnv)
+			probed = probeMCPConnector(ctx, conn, execPath, rc.env)
 			if probed.status == "ready" || probed.status == "authentication_required" {
 				m.cacheMu.Lock()
 				m.connectorCache[cacheKey] = probed
