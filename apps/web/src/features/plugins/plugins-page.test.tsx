@@ -234,16 +234,10 @@ describe("PluginsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import plugin" }));
 
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
-    const header = screen.getByRole("button", {
-      name: /DeepSeek Harness Runtime/,
-    });
-    expect(
-      screen.queryByText(readyDshHarness.description!),
-    ).not.toBeInTheDocument();
-    fireEvent.click(header);
+    const openDetails = () =>
+      fireEvent.click(screen.getByRole("link", { name: "DeepSeek Harness" }));
     expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
-    expect(screen.queryByText("v0.2.2")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Shared by all Agents/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Uninstall/ })).toBeNull();
     const enable = () =>
       screen.queryByRole("switch", { name: "Enable DeepSeek Harness" });
     expect(enable()).toBeNull();
@@ -259,10 +253,9 @@ describe("PluginsPage", () => {
     await waitFor(() => expect(enable()).toBeChecked());
     expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
     expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
-    fireEvent.click(header);
     expect(
-      screen.queryByText(readyDshHarness.description!),
-    ).not.toBeInTheDocument();
+      screen.queryByRole("heading", { name: "DeepSeek Harness" }),
+    ).toBeNull();
     expect(configureCalls[1]).toEqual({
       pluginId: "dsh",
       body: {
@@ -297,13 +290,25 @@ describe("PluginsPage", () => {
       screen.getByText("These plugins can run programs on this Computer."),
     ).toBeVisible();
 
+    openDetails();
+    expect(
+      await screen.findByRole("heading", { name: "DeepSeek Harness" }),
+    ).toBeVisible();
+    expect(screen.getByText("Version")).toBeVisible();
+    expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     // Uninstall DeepSeek Harness
     fireEvent.click(
       screen.getByRole("button", { name: "Uninstall DeepSeek Harness" }),
     );
     expect(screen.getByRole("dialog")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByText("DeepSeek Harness")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "DeepSeek Harness" }),
+    ).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Uninstall DeepSeek Harness" }),
     );
@@ -444,17 +449,35 @@ describe("PluginsPage", () => {
     );
 
     expect(await screen.findByText("Memory Kit")).toBeVisible();
-    expect(screen.getByText("MCP · Skill")).toBeVisible();
+    const tab = (name: RegExp) => screen.getByRole("tab", { name });
+    expect(tab(/All.*2/)).toHaveAttribute("aria-selected", "true");
+    expect(tab(/Skill.*2/)).toBeVisible();
     expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Memory Kit MCP/ }));
+    fireEvent.click(tab(/MCP.*1/));
+    expect(screen.queryByText("Notes")).toBeNull();
+    const search = () =>
+      screen.getByRole("searchbox", { name: "Search plugins" });
+    fireEvent.change(search(), { target: { value: "missing" } });
+    expect(screen.getByRole("status")).toHaveTextContent("No matching plugins");
+    fireEvent.change(search(), { target: { value: " MEMORY-CURATOR " } });
+    fireEvent.click(screen.getByRole("link", { name: "Memory Kit" }));
+    expect(
+      await screen.findByRole("heading", { name: "Memory Kit" }),
+    ).toBeVisible();
     expect(screen.getByText(compositePlugin.description!)).toBeVisible();
-    expect(
-      screen.queryByText(/Memory Graph|memory-curator/),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("Notes")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: /^Notes/ }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("MCP · Skill")).toBeVisible();
+    expect(screen.getByText("Memory Graph")).toBeVisible();
+    expect(screen.getByText("/memory-curator")).toBeVisible();
+    expect(screen.getByText("1.0.0")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Plugins" }));
+    await screen.findByRole("searchbox");
+    expect(search()).toHaveValue(" MEMORY-CURATOR ");
+    expect(tab(/MCP.*1/)).toHaveAttribute("aria-selected", "true");
+    fireEvent.change(search(), { target: { value: "" } });
+    fireEvent.click(tab(/Skill.*2/));
+    fireEvent.click(screen.getByRole("link", { name: "Notes" }));
+    expect(await screen.findByText("/notes")).toBeVisible();
     unmount();
 
     // Verify projection into Connected Apps page

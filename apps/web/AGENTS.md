@@ -139,11 +139,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
   shares the full built-in setup steps, including after sign-in and while
-  editing credentials. Group `docs_url` and `subscription_url` in the footer. Keep
-  Subscription disabled without a plan URL. Editing a saved value starts
-  with an empty field. An explicit clear can be undone until submission.
-  Checking unchanged settings never resends stored values.
-  Saving enables the plugin unless clearing a required runtime credential.
+  editing credentials. Group `docs_url` and `subscription_url` beside the first
+  primary field or in the footer when there is none. Keep Subscription
+  disabled without a plan URL. Saved secrets use a masked placeholder. Type
+  directly to replace them. Empty fields and checks preserve stored values
+  without sending them. Saving enables the plugin. Removing one saved value
+  requires separate confirmation and must never activate a disabled plugin.
   Keep the enable switch on the plugin row only.
   Following a link never changes authorization. For a CLI with no input
   fields, show its login instruction when it requests authentication.
@@ -152,7 +153,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   Create and edit Agent use `local-computer/local-plugin.ts` for harness
   selection and model routes. Use the plugin's own installation hint or
   direct the owner to Plugins when the hint is absent.
-  Only plugins with a description expand. Show just that description.
+  Search and capability filters use the selected Computer's inventory. A
+  composite package counts once in each of its categories. Open a row to
+  view details scoped by `computer` and `plugin`. Keep search and filters
+  when returning to the list. Show only reported metadata, connectors and
+  skills. Configuration and uninstall live in details. Keep first-time
+  setup directly accessible on the list.
   Confirm removal before deleting installation files. Direct chats keep drafts
   editable and link to Plugins when an online Computer reports a disabled or
   removed ACP binding.

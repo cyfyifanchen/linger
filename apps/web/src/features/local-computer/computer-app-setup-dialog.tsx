@@ -368,7 +368,7 @@ export function RuntimeSetupSteps({
   const loginWindow = (
     <MiniWindow>
       {icon}
-      <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+      <span className="max-w-full truncate rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground max-sm:px-1.5">
         {t(computersMessages.signIn)}
       </span>
     </MiniWindow>
@@ -423,9 +423,9 @@ export function RuntimeSetupSteps({
         number={3}
         state={ready ? "done" : "todo"}
       >
-        <span className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
+        <span className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline max-sm:px-1.5">
           {icon}
-          <span className="truncate">{name}</span>
+          <span className="truncate max-[480px]:hidden">{name}</span>
           {ready ? <StepTick /> : null}
         </span>
       </VisualStep>
@@ -450,13 +450,13 @@ function VisualStep({
     <li className="min-w-0">
       <div
         className={cn(
-          "grid h-32 place-items-center overflow-hidden rounded-xl bg-muted px-3",
+          "grid h-32 grid-cols-1 place-items-center overflow-hidden rounded-xl bg-muted px-3 max-sm:px-1.5",
           state === "current" && "shadow-[inset_0_0_0_1.5px_var(--app-ink)]",
         )}
       >
         <div
           className={cn(
-            "grid w-full justify-items-center",
+            "grid w-full grid-cols-1 justify-items-center",
             state === "done" && "opacity-45",
           )}
         >
@@ -508,7 +508,7 @@ function MiniTerminal({ command }: { command: string }) {
 
 function MiniWindow({ children }: { children: ReactNode }) {
   return (
-    <div className="w-3/4 overflow-hidden rounded-lg bg-card shadow-sm">
+    <div className="w-3/4 overflow-hidden rounded-lg bg-card shadow-sm max-sm:w-full">
       <WindowDots />
       <div className="flex flex-col items-center gap-1.5 px-2 pt-0.5 pb-2.5">
         {children}

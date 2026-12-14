@@ -44,6 +44,7 @@ export function PluginLogo({
       aria-hidden
       className={cn(
         "shrink-0 object-contain transition-[filter,opacity] duration-150",
+        src === acpFallbackLogo && "[[data-theme=dark]_&]:invert",
         !active && "opacity-45 grayscale",
         className,
       )}

@@ -1,8 +1,7 @@
 import {
   Add01Icon,
-  ArrowDown01Icon,
-  Delete02Icon,
-  Settings01Icon,
+  ArrowRight01Icon,
+  Search01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   useMutation,
@@ -13,19 +12,18 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
-import { ModalDialog } from "@/components/ui/modal-dialog";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import {
   SettingsCard,
   SettingsPage,
+  SettingsPageHeader,
+  SettingsPageBody,
   SettingRow,
 } from "@/features/settings/settings-ui";
-import { commonMessages } from "@/i18n/common.messages";
 import { Icon } from "@/components/ui/icon";
 import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
-import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
+import { Hint } from "@/features/local-computer/computer-hint";
 import {
-  hasAcpRuntimeCapability,
-  needsRuntimeSetup,
   resolvePluginCapabilities,
   runtimeBlockedByPolicy,
 } from "@/features/local-computer/local-plugin";
@@ -42,9 +40,13 @@ import {
 } from "@/features/local-computer/local-computer-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalComputerPlugin,
+  TeamHubPluginCapability,
+} from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
+import { PluginDetails, PluginRow } from "./installed-plugin";
 import { pluginsMessages } from "./plugins.messages";
 
 interface DesktopPluginImportResult {
@@ -67,12 +69,17 @@ function desktopPluginsApi(): DesktopPluginsApi | undefined {
 
 const LOCAL_POLICY_PLUGIN_ID = "local-policy";
 
+const filters = ["all", "runtime", "connector", "skill"] as const;
+type PluginFilter = "all" | TeamHubPluginCapability;
+
 export function PluginsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
   const [searchParams, setSearchParams] = useSearchParams();
+  const [filter, setFilter] = useState<PluginFilter>("all");
+  const [search, setSearch] = useState("");
   const desktopComputer = useDesktopComputer();
   const thisComputerId = desktopComputer?.status?.computerId;
 
@@ -143,6 +150,8 @@ export function PluginsPage() {
         );
       }
       await invalidateInventory();
+      setSearch("");
+      setFilter("all");
       return imported;
     },
     onMutate: () => {
@@ -273,52 +282,19 @@ export function PluginsPage() {
     ? (plugins.find((item) => item.id === configurePluginId) ?? null)
     : null;
 
-  return (
-    <SettingsPage
-      title={t(pluginsMessages.title)}
-      actions={
-        <>
-          {computers.length > 1 ? (
-            <select
-              aria-label={t(pluginsMessages.computerLabel)}
-              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onChange={(event) => {
-                setConfigurePluginId(null);
-                const nextId = event.target.value;
-                setSearchParams(
-                  (prev) => {
-                    const next = new URLSearchParams(prev);
-                    next.set("computer", nextId);
-                    return next;
-                  },
-                  { replace: true },
-                );
-              }}
-              value={selectedComputer.computer_id}
-            >
-              {computers.map((computer) => (
-                <option key={computer.computer_id} value={computer.computer_id}>
-                  {computer.display_name}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <Button
-            disabled={!online || !local}
-            loading={importMutation.isPending}
-            onClick={() => importMutation.mutate()}
-            tone="primary"
-          >
-            <Icon icon={Add01Icon} size={14} />
-            {t(
-              importMutation.isPending
-                ? pluginsMessages.importingPlugin
-                : pluginsMessages.importPlugin,
-            )}
-          </Button>
-        </>
-      }
-    >
+  const selectedId = searchParams.get("plugin");
+  const detail =
+    requestedComputerId === selectedComputer.computer_id
+      ? plugins.find((item) => item.id === selectedId)
+      : undefined;
+  const busy =
+    toggleMutation.isPending ||
+    uninstallMutation.isPending ||
+    policyMutation.isPending;
+  const listParams = new URLSearchParams(searchParams);
+  listParams.delete("plugin");
+  const notices = (
+    <>
       {!supported ? (
         <p role="status">{t(pluginsMessages.upgrade)}</p>
       ) : !online ? (
@@ -330,12 +306,6 @@ export function PluginsPage() {
             computer: selectedComputer.display_name,
           })}
         </div>
-      ) : !local ? (
-        <p role="status">
-          {t(pluginsMessages.desktopOnlyHint, {
-            computer: selectedComputer.display_name,
-          })}
-        </p>
       ) : null}
 
       {bannerError ? (
@@ -346,249 +316,249 @@ export function PluginsPage() {
           {bannerError}
         </div>
       ) : null}
+    </>
+  );
+  const setupDialog = configureTarget ? (
+    <ComputerPluginSetupDialog
+      tenantId={tenantId}
+      computer={selectedComputer}
+      plugin={configureTarget}
+      onClose={() => setConfigurePluginId(null)}
+    />
+  ) : null;
 
-      <SettingsCard>
+  if (detail) {
+    return (
+      <SettingsPage>
+        <nav className="flex items-center gap-3 text-sm">
+          <Link
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            replace
+            to={{ search: listParams.toString() }}
+          >
+            {t(pluginsMessages.title)}
+          </Link>
+          <Icon
+            icon={ArrowRight01Icon}
+            size={14}
+            className="shrink-0 text-muted-foreground"
+          />
+          <span aria-current="page" className="truncate">
+            {detail.name}
+          </span>
+        </nav>
+        <SettingsPageBody>
+          {notices}
+          <PluginDetails
+            key={[
+              selectedComputer.computer_id,
+              detail.id,
+              detail.fingerprint,
+            ].join(":")}
+            plugin={detail}
+            disabled={!online || busy}
+            onConfigure={() => setConfigurePluginId(detail.id)}
+            onUninstall={() =>
+              uninstallMutation.mutate(detail, {
+                onSuccess: () => setSearchParams(listParams, { replace: true }),
+              })
+            }
+          />
+        </SettingsPageBody>
+        {setupDialog}
+      </SettingsPage>
+    );
+  }
+
+  const query = search.trim().toLowerCase();
+  const matches = plugins.filter(
+    (plugin) =>
+      (filter === "all" ||
+        resolvePluginCapabilities(plugin).includes(filter)) &&
+      (!query ||
+        [
+          plugin.name,
+          plugin.id,
+          plugin.description,
+          ...(plugin.connectors?.map((c) => c.name) ?? []),
+          ...(plugin.skills?.map((skill) => skill.name) ?? []),
+        ].some((text) => text?.toLowerCase().includes(query))),
+  );
+
+  return (
+    <SettingsPage>
+      <SettingsPageHeader
+        title={t(pluginsMessages.title)}
+        actions={
+          <>
+            {computers.length > 1 ? (
+              <select
+                aria-label={t(pluginsMessages.computerLabel)}
+                className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onChange={(event) => {
+                  setConfigurePluginId(null);
+                  const nextId = event.target.value;
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.set("computer", nextId);
+                      next.delete("plugin");
+                      return next;
+                    },
+                    { replace: true },
+                  );
+                }}
+                value={selectedComputer.computer_id}
+              >
+                {computers.map((computer) => (
+                  <option
+                    key={computer.computer_id}
+                    value={computer.computer_id}
+                  >
+                    {computer.display_name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <Hint
+              align="end"
+              placement="bottom"
+              focusable
+              text={
+                online && !local
+                  ? t(pluginsMessages.desktopOnlyHint, {
+                      computer: selectedComputer.display_name,
+                    })
+                  : undefined
+              }
+            >
+              <Button
+                disabled={!online || !local}
+                loading={importMutation.isPending}
+                onClick={() => importMutation.mutate()}
+                tone="primary"
+              >
+                <Icon icon={Add01Icon} size={14} />
+                {t(
+                  importMutation.isPending
+                    ? pluginsMessages.importingPlugin
+                    : pluginsMessages.importPlugin,
+                )}
+              </Button>
+            </Hint>
+          </>
+        }
+      />
+      <p className="mt-1 text-sm text-muted-foreground">
+        {t(pluginsMessages.subtitle)}
+      </p>
+      <SettingsPageBody
+        tabs={
+          plugins.length ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SegmentedTabs<PluginFilter>
+                className="flex-wrap"
+                items={filters.map((id) => ({
+                  id,
+                  label: (
+                    <>
+                      {t(pluginsMessages[id])}
+                      <span className="text-muted-foreground tabular-nums">
+                        {id === "all"
+                          ? plugins.length
+                          : plugins.filter((item) =>
+                              resolvePluginCapabilities(item).includes(id),
+                            ).length}
+                      </span>
+                    </>
+                  ),
+                }))}
+                label={t(pluginsMessages.category)}
+                onChange={setFilter}
+                value={filter}
+              />
+              <label className="relative w-full sm:w-52">
+                <Icon
+                  icon={Search01Icon}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+                  size={14}
+                />
+                <input
+                  className="h-8 w-full rounded-lg border border-border bg-background pr-3 pl-9 text-sm placeholder:text-app-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  type="search"
+                  aria-label={t(pluginsMessages.search)}
+                  placeholder={t(pluginsMessages.search)}
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </label>
+            </div>
+          ) : null
+        }
+      >
+        {notices}
         {plugins.length === 0 ? (
-          <div className="px-4 py-5 space-y-1">
+          <SettingsCard className="space-y-1 px-4 py-5">
             <div className="text-sm font-medium text-foreground">
               {t(pluginsMessages.emptyTitle)}
             </div>
             <p className="text-xs text-muted-foreground">
               {t(pluginsMessages.emptyDescription)}
             </p>
-          </div>
-        ) : (
-          <>
-            {plugins.map((plugin) => (
-              <InstalledPluginCard
-                busy={toggleMutation.isPending || uninstallMutation.isPending}
-                plugin={plugin}
-                key={
-                  selectedComputer.computer_id +
-                  ":" +
-                  plugin.id +
-                  ":" +
-                  plugin.fingerprint
-                }
-                onConfigure={() => setConfigurePluginId(plugin.id)}
-                onToggle={(enabled) => {
-                  if (
-                    enabled &&
-                    runtimeBlockedByPolicy(selectedComputer, plugin)
-                  ) {
-                    setBannerError(t(computersMessages.acpExecutionBlocked));
-                    return;
-                  }
-                  toggleMutation.mutate({ enabled, pluginId: plugin.id });
-                }}
-                onUninstall={() => uninstallMutation.mutate(plugin)}
-                online={online}
-              />
-            ))}
-          </>
-        )}
-      </SettingsCard>
-      <SettingsCard>
-        <SettingRow
-          label={t(pluginsMessages.allowUnverifiedTitle)}
-          description={t(pluginsMessages.allowUnverifiedDescription)}
-        >
-          <input
-            aria-label={t(pluginsMessages.allowUnverifiedTitle)}
-            checked={allowUnverified}
-            className="agent-connector-switch mt-0.5 shrink-0"
-            disabled={!online || policyMutation.isPending}
-            onChange={(event) => policyMutation.mutate(event.target.checked)}
-            role="switch"
-            type="checkbox"
-          />
-        </SettingRow>
-      </SettingsCard>
-
-      {configureTarget ? (
-        <ComputerPluginSetupDialog
-          tenantId={tenantId}
-          computer={selectedComputer}
-          plugin={configureTarget}
-          onClose={() => setConfigurePluginId(null)}
-        />
-      ) : null}
-    </SettingsPage>
-  );
-}
-
-function InstalledPluginCard({
-  busy,
-  plugin,
-  onConfigure,
-  onToggle,
-  onUninstall,
-  online,
-}: {
-  busy: boolean;
-  plugin: TeamHubLocalComputerPlugin;
-  onConfigure: () => void;
-  onToggle: (enabled: boolean) => void;
-  onUninstall: () => void;
-  online: boolean;
-}) {
-  const t = useT();
-  const [expanded, setExpanded] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const capabilities = resolvePluginCapabilities(plugin);
-  const description = plugin.description?.trim();
-  const canConfigure =
-    plugin.allowed_env.length > 0 ||
-    Boolean(plugin.docs_url) ||
-    Boolean(plugin.install_hint) ||
-    hasAcpRuntimeCapability(plugin);
-
-  const setup = needsRuntimeSetup(plugin);
-  const issue = !plugin.enabled
-    ? null
-    : plugin.status === "authentication_required"
-      ? plugin.allowed_env.some((field) => field.required && field.secret)
-        ? pluginsMessages.statusApiKeyRequired
-        : pluginsMessages.statusSignInRequired
-      : !plugin.installed
-        ? pluginsMessages.statusNotInstalled
-        : plugin.status !== "ready" ||
-            plugin.connectors?.some((c) => c.status !== "ready")
-          ? pluginsMessages.statusNeedsAttention
-          : null;
-  const label = (
-    <>
-      <span className="break-all">{plugin.name}</span>{" "}
-      <span className="text-xs font-normal text-muted-foreground">
-        {capabilities
-          .map((c) =>
-            t(
-              c === "runtime"
-                ? pluginsMessages.localPluginBadge
-                : c === "connector"
-                  ? pluginsMessages.connectorBadge
-                  : pluginsMessages.skillBadge,
-            ),
-          )
-          .join(" · ")}
-      </span>
-    </>
-  );
-
-  return (
-    <SettingRow
-      leading={
-        <PluginLogo
-          active={plugin.enabled && !setup}
-          iconSvg={plugin.icon_svg}
-          size={23}
-        />
-      }
-      label={
-        description ? (
-          <button
-            className="inline-flex max-w-full flex-wrap items-center gap-2 text-left hover:text-muted-foreground"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
-            type="button"
+          </SettingsCard>
+        ) : !matches.length ? (
+          <p
+            role="status"
+            className="py-8 text-center text-sm text-muted-foreground"
           >
-            {label}
-            <Icon
-              icon={ArrowDown01Icon}
-              className={expanded ? "rotate-180" : undefined}
-              size={13}
-            />
-          </button>
-        ) : (
-          label
-        )
-      }
-      description={
-        issue ? <span className="text-app-danger">{t(issue)}</span> : undefined
-      }
-      footer={
-        expanded && description ? (
-          <p className="break-words pl-11 text-xs text-muted-foreground">
-            {description}
+            {t(pluginsMessages.noResults)}
           </p>
-        ) : null
-      }
-    >
-      <div className="flex shrink-0 items-center gap-2">
-        {setup ? (
-          <Button
-            size="compact"
-            tone="subtle"
-            disabled={!online || busy}
-            onClick={onConfigure}
+        ) : (
+          <ul className="divide-y divide-border">
+            {matches.map((plugin) => {
+              const params = new URLSearchParams(listParams);
+              params.set("computer", selectedComputer.computer_id);
+              params.set("plugin", plugin.id);
+              return (
+                <PluginRow
+                  key={plugin.id}
+                  plugin={plugin}
+                  search={params.toString()}
+                  disabled={!online || busy}
+                  onConfigure={() => setConfigurePluginId(plugin.id)}
+                  onToggle={(enabled) => {
+                    if (
+                      enabled &&
+                      runtimeBlockedByPolicy(selectedComputer, plugin)
+                    ) {
+                      setBannerError(t(computersMessages.acpExecutionBlocked));
+                      return;
+                    }
+                    toggleMutation.mutate({ enabled, pluginId: plugin.id });
+                  }}
+                />
+              );
+            })}
+          </ul>
+        )}
+        <SettingsCard>
+          <SettingRow
+            label={t(pluginsMessages.allowUnverifiedTitle)}
+            description={t(pluginsMessages.allowUnverifiedDescription)}
           >
-            {t(
-              plugin.enabled
-                ? computersMessages.acpConfigure
-                : computersMessages.setUp,
-            )}
-          </Button>
-        ) : canConfigure ? (
-          <button
-            type="button"
-            aria-label={t(pluginsMessages.configureButton)}
-            title={t(pluginsMessages.configureButton)}
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-            disabled={!online || busy}
-            onClick={onConfigure}
-          >
-            <Icon icon={Settings01Icon} size={16} />
-          </button>
-        ) : null}
-        <button
-          aria-label={t(pluginsMessages.uninstallAria, { name: plugin.name })}
-          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
-          data-voice-risk="confirm"
-          disabled={!online || busy}
-          onClick={() => setConfirming(true)}
-          type="button"
-        >
-          <Icon icon={Delete02Icon} size={15} />
-        </button>
-        {!setup ? (
-          <input
-            aria-label={t(pluginsMessages.enableAria, { name: plugin.name })}
-            checked={plugin.enabled}
-            className="agent-connector-switch"
-            disabled={!online || busy}
-            onChange={(event) => onToggle(event.target.checked)}
-            role="switch"
-            type="checkbox"
-          />
-        ) : null}
-      </div>
-      {confirming ? (
-        <ModalDialog
-          size="sm"
-          title={t(pluginsMessages.uninstallAria, { name: plugin.name })}
-          onClose={() => setConfirming(false)}
-          footer={
-            <>
-              <Button onClick={() => setConfirming(false)}>
-                {t(commonMessages.cancel)}
-              </Button>
-              <Button
-                tone="danger"
-                data-voice-risk="confirm"
-                disabled={!online || busy}
-                onClick={() => {
-                  setConfirming(false);
-                  onUninstall();
-                }}
-              >
-                {t(pluginsMessages.uninstall)}
-              </Button>
-            </>
-          }
-        >
-          {t(pluginsMessages.uninstallNotice)}
-        </ModalDialog>
-      ) : null}
-    </SettingRow>
+            <input
+              aria-label={t(pluginsMessages.allowUnverifiedTitle)}
+              checked={allowUnverified}
+              className="agent-connector-switch mt-0.5 shrink-0"
+              disabled={!online || busy}
+              onChange={(event) => policyMutation.mutate(event.target.checked)}
+              role="switch"
+              type="checkbox"
+            />
+          </SettingRow>
+        </SettingsCard>
+      </SettingsPageBody>
+      {setupDialog}
+    </SettingsPage>
   );
 }

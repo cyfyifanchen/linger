@@ -1,5 +1,6 @@
 import {
   ArrowDown01Icon,
+  Delete02Icon,
   InformationCircleIcon,
   ViewIcon,
   ViewOffIcon,
@@ -119,9 +120,9 @@ export function PluginSetupDialog({
   const formId = useId();
   const configuredSet = new Set(plugin.configured_env_keys);
   const setup = needsRuntimeSetup(plugin);
-  // Missing keeps the saved value, a string edits it, and null stages removal.
-  const [drafts, setDrafts] = useState<Partial<Record<string, string | null>>>(
-    {},
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [removing, setRemoving] = useState<TeamHubPluginEnvKeySpec | null>(
+    null,
   );
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -137,156 +138,147 @@ export function PluginSetupDialog({
   );
   const isRuntime = hasAcpRuntimeCapability(plugin);
   const ready = plugin.enabled && plugin.status === "ready";
-  const checkOnly =
-    ready &&
-    !plugin.allowed_env.some((field) => drafts[field.key] !== undefined);
+  // Saved values never enter the form. Empty input always preserves them.
+  const env = Object.fromEntries<string>(
+    plugin.allowed_env.flatMap(({ key }) => {
+      const value = drafts[key]?.trim();
+      return value ? [[key, value]] : [];
+    }),
+  );
+  const changed = Object.keys(env).length > 0;
+  const checkOnly = ready && !changed;
   const clearingRequired =
-    isStandaloneRuntime(plugin) &&
-    plugin.allowed_env.some(
-      (field) => field.required && drafts[field.key] === null,
-    );
-  const blocked = !clearingRequired && runtimeBlockedByPolicy(computer, plugin);
+    plugin.enabled && removing?.required && isStandaloneRuntime(plugin);
+  const blocked = runtimeBlockedByPolicy(computer, plugin);
   const offline = computer.status !== "online";
 
-  async function save(disableOnly = false) {
-    if (saving || offline || (blocked && !disableOnly)) return;
+  async function save(request: TeamHubPluginConfigureRequest) {
+    if (saving || offline || (blocked && request.enabled)) return;
     setErrorMessage(null);
-
-    const env: Record<string, string> = {};
-    const clearEnvKeys: string[] = [];
-    for (const spec of disableOnly ? [] : plugin.allowed_env) {
-      const value = drafts[spec.key];
-      if (value === null) {
-        clearEnvKeys.push(spec.key);
-        continue;
-      }
-      const draft = value?.trim();
-      if (draft) env[spec.key] = draft;
-    }
-
-    const request: TeamHubPluginConfigureRequest = {
-      enabled: !disableOnly && !clearingRequired,
-      ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
-      ...(Object.keys(env).length > 0 ? { env } : {}),
-      ...(clearEnvKeys.length > 0 ? { clear_env_keys: clearEnvKeys } : {}),
-    };
-
     // A CLI may already be signed in locally. Let its probe decide first.
     const missing = plugin.allowed_env.find(
-      (spec) => spec.required && !configuredSet.has(spec.key) && !env[spec.key],
+      (spec) =>
+        spec.required &&
+        !configuredSet.has(spec.key) &&
+        !request.env?.[spec.key],
     );
     const authError = missing
       ? t(computersMessages.acpFieldRequired, { label: missing.label })
       : t(computersMessages.acpErrorAuthFailed);
+    setRemoving(null);
     setSaving(true);
     try {
-      const view = await onSave(request);
+      const view = await onSave({
+        ...request,
+        ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
+      });
       if (
         request.enabled &&
         isStandaloneRuntime(plugin) &&
         view.plugin.status === "authentication_required"
       ) {
         setErrorMessage(authError);
-        setSaving(false);
         return;
       }
       onClose();
     } catch (error) {
       setErrorMessage(localPluginErrorText(error, t, authError));
+    } finally {
       setSaving(false);
     }
   }
 
-  function edit(key: string, value: string | null | undefined) {
-    setErrorMessage(null);
-    setDrafts((current) => ({ ...current, [key]: value }));
-    if (value == null)
-      setVisibleKeys((current) => ({ ...current, [key]: false }));
-  }
-
+  const linkField = primarySpecs.find((spec) => spec.secret) ?? primarySpecs[0];
+  const links =
+    plugin.docs_url || isRuntime ? (
+      <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+        {plugin.docs_url ? (
+          <a
+            className="hover:text-foreground"
+            href={plugin.docs_url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t(computersMessages.acpGetKeyLink)}
+          </a>
+        ) : null}
+        {plugin.subscription_url ? (
+          <a
+            className="hover:text-foreground"
+            href={plugin.subscription_url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t(computersMessages.acpSubscriptionLink)}
+          </a>
+        ) : isRuntime ? (
+          <button className="opacity-50" disabled type="button">
+            {t(computersMessages.acpSubscriptionLink)}
+          </button>
+        ) : null}
+      </div>
+    ) : null;
   function renderEnvSpec(spec: TeamHubPluginEnvKeySpec) {
     const saved = configuredSet.has(spec.key);
-    const draft = drafts[spec.key];
+    const draft = drafts[spec.key] ?? "";
     const isVisible = Boolean(visibleKeys[spec.key]);
-    const removing = draft === null;
-    if (removing || (saved && draft === undefined)) {
-      return (
-        <button
-          key={spec.key}
-          type="button"
-          disabled={saving}
-          className="flex min-h-12 w-full items-center gap-3 rounded-xl bg-muted/50 px-3.5 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-          onClick={() => edit(spec.key, removing ? undefined : "")}
-        >
-          <span className="min-w-0 flex-1 break-words font-medium">
-            {spec.label}
-          </span>
-          {removing ? (
-            <span className="text-xs text-app-danger">
-              {t(computersMessages.acpPendingRemoval)}
-            </span>
-          ) : (
-            <>
-              <span
-                aria-hidden
-                className="text-xs tracking-widest text-muted-foreground"
-              >
-                ••••••••
-              </span>
-              <span className="sr-only">
-                {t(computersMessages.acpSavedBadge)}
-              </span>
-            </>
-          )}
-          <span className="shrink-0 text-xs font-medium">
-            {t(removing ? computersMessages.acpUndo : commonMessages.edit)}
-          </span>
-        </button>
-      );
-    }
-
+    const removeLabel = t(computersMessages.acpRemoveValue, {
+      label: spec.label,
+    });
     return (
       <Field
-        autoComplete={spec.secret ? "new-password" : "off"}
-        // eslint-disable-next-line jsx-a11y/no-autofocus -- Edit replaces the focused saved-value button with this input.
-        autoFocus={saved}
-        disabled={saving}
-        inputClassName={spec.secret ? undefined : "font-mono text-[13px]"}
         key={spec.key}
+        autoComplete={spec.secret ? "new-password" : "off"}
+        disabled={saving}
+        className="[overflow-wrap:anywhere]"
         label={spec.label}
-        labelAction={
-          saved ? (
-            <button
-              className="text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-              disabled={saving}
-              onClick={() => edit(spec.key, draft ? undefined : null)}
-              type="button"
-            >
-              {t(
-                draft
-                  ? computersMessages.acpUndo
-                  : computersMessages.acpClearKey,
-              )}
-            </button>
-          ) : undefined
+        labelAction={spec === linkField ? links : undefined}
+        aria-description={
+          saved ? t(computersMessages.acpReplaceValue) : undefined
         }
-        onChange={(event) => edit(spec.key, event.target.value)}
+        onChange={(event) => {
+          const value = event.target.value;
+          setErrorMessage(null);
+          setDrafts((current) => ({ ...current, [spec.key]: value }));
+          if (!value && isVisible)
+            setVisibleKeys((current) => ({ ...current, [spec.key]: false }));
+        }}
         placeholder={
-          saved && spec.secret
-            ? t(computersMessages.acpNewKey)
+          saved
+            ? spec.secret
+              ? "••••••••••••"
+              : t(computersMessages.acpSavedBadge)
             : (spec.placeholder ?? spec.key)
         }
         spellCheck={false}
         suffix={
-          spec.secret ? (
-            <button
+          saved && !changed ? (
+            <Button
+              aria-label={removeLabel}
+              title={removeLabel}
+              size="icon"
+              tone="ghost"
+              disabled={
+                saving ||
+                offline ||
+                (blocked && plugin.enabled && !spec.required)
+              }
+              data-voice-risk="never"
+              onClick={() => setRemoving(spec)}
+              type="button"
+            >
+              <Icon icon={Delete02Icon} size={16} />
+            </Button>
+          ) : spec.secret && (draft || !saved) ? (
+            <Button
               aria-label={t(
                 isVisible
                   ? computersMessages.acpHideSecret
                   : computersMessages.acpShowSecret,
               )}
               aria-pressed={isVisible}
-              className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              size="icon"
+              tone="ghost"
               disabled={saving}
               onClick={() =>
                 setVisibleKeys((current) => ({
@@ -297,207 +289,227 @@ export function PluginSetupDialog({
               type="button"
             >
               <Icon icon={isVisible ? ViewOffIcon : ViewIcon} size={16} />
-            </button>
+            </Button>
           ) : undefined
         }
         type={spec.secret && !isVisible ? "password" : "text"}
-        value={draft ?? ""}
+        value={draft}
       />
     );
   }
 
   return (
-    <ModalDialog
-      footer={
-        <div className="flex w-full flex-wrap items-center justify-end gap-2">
-          {plugin.docs_url || isRuntime ? (
-            <div className="mr-auto flex items-center gap-4 text-xs font-medium text-muted-foreground">
-              {plugin.docs_url ? (
-                <a
-                  className="py-2 hover:text-foreground"
-                  href={plugin.docs_url}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {t(computersMessages.acpGetKeyLink)}
-                </a>
-              ) : null}
-              {plugin.subscription_url ? (
-                <a
-                  className="py-2 hover:text-foreground"
-                  href={plugin.subscription_url}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {t(computersMessages.acpSubscriptionLink)}
-                </a>
-              ) : isRuntime ? (
-                <button className="py-2 opacity-50" disabled type="button">
-                  {t(computersMessages.acpSubscriptionLink)}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {setup && plugin.enabled ? (
+    <>
+      <ModalDialog
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
+            {!linkField && links ? (
+              <div className="mr-auto">{links}</div>
+            ) : null}
+            {advancedSpecs.length > 0 ? (
+              <button
+                aria-expanded={advancedOpen}
+                className="mr-auto flex items-center gap-1 rounded-sm py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => setAdvancedOpen((open) => !open)}
+                type="button"
+              >
+                <span>{t(computersMessages.acpAdvancedOptions)}</span>
+                <Icon
+                  className={cn(
+                    "transition-transform duration-150",
+                    advancedOpen && "rotate-180",
+                  )}
+                  icon={ArrowDown01Icon}
+                  size={14}
+                />
+              </button>
+            ) : null}
+            {setup && plugin.enabled ? (
+              <Button
+                disabled={saving || offline}
+                onClick={() => void save({ enabled: false })}
+              >
+                {t(computersMessages.acpDisable)}
+              </Button>
+            ) : null}
+            {!checkOnly ? (
+              <Button data-voice-close disabled={saving} onClick={onClose}>
+                {t(commonMessages.cancel)}
+              </Button>
+            ) : null}
             <Button
-              disabled={saving || offline}
-              onClick={() => void save(true)}
+              disabled={saving || offline || blocked}
+              form={formId}
+              loading={saving}
+              tone={checkOnly ? "secondary" : "primary"}
+              type="submit"
             >
-              {t(computersMessages.acpDisable)}
-            </Button>
-          ) : null}
-          {!checkOnly ? (
-            <Button data-voice-close disabled={saving} onClick={onClose}>
-              {t(commonMessages.cancel)}
-            </Button>
-          ) : null}
-          <Button
-            disabled={saving || offline || blocked}
-            form={formId}
-            loading={saving}
-            tone={
-              checkOnly ? "secondary" : clearingRequired ? "danger" : "primary"
-            }
-            data-voice-risk={clearingRequired ? "confirm" : undefined}
-            type="submit"
-          >
-            {t(
-              saving
-                ? computersMessages.acpSaving
-                : clearingRequired
-                  ? computersMessages.acpClearAndDisable
+              {t(
+                saving
+                  ? computersMessages.acpSaving
                   : checkOnly
                     ? computersMessages.checkAgain
                     : setup || !plugin.enabled
                       ? computersMessages.acpSaveAndEnable
                       : computersMessages.acpSaveAndProbe,
-            )}
-          </Button>
-        </div>
-      }
-      onClose={onClose}
-      size={isRuntime ? "lg" : "md"}
-      headerActions={
-        hasSecrets ? (
-          <Hint
-            focusable
-            align="end"
-            placement="bottom"
-            className="text-muted-foreground/70"
-            text={t(computersMessages.acpEnableHint)}
-          >
-            <Icon icon={InformationCircleIcon} size={15} />
-          </Hint>
-        ) : null
-      }
-      title={
-        <span className="flex min-w-0 items-center gap-2">
-          {isRuntime ? (
-            <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={16} />
-          ) : null}
-          <span className="truncate">
-            {setup
-              ? t(
-                  plugin.installed
-                    ? computersMessages.signInToApp
-                    : computersMessages.setUpApp,
-                  { app: plugin.name },
-                )
-              : t(computersMessages.acpDialogTitle, { plugin: plugin.name })}
-          </span>
-        </span>
-      }
-    >
-      <form
-        className="space-y-4 px-5 py-4"
-        id={formId}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
-        {isRuntime ? (
-          <RuntimeSetupSteps
-            icon={
-              <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={14} />
-            }
-            name={plugin.name}
-            installed={plugin.installed}
-            ready={ready}
-            installCommand={plugin.installed ? undefined : plugin.install_hint}
-          />
-        ) : plugin.description ? (
-          <p className="text-sm text-muted-foreground">{plugin.description}</p>
-        ) : null}
-        {plugin.installed &&
-        plugin.status === "authentication_required" &&
-        plugin.allowed_env.length === 0 &&
-        plugin.install_hint ? (
-          <CommandLine command={plugin.install_hint} />
-        ) : null}
-
-        {!plugin.installed && plugin.install_hint ? (
-          <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">
-            <p className="text-sm font-medium text-foreground">
-              {t(computersMessages.acpInstallTitle, {
-                computer: computer.display_name,
-              })}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {t(computersMessages.acpInstallHint, {
-                computer: computer.display_name,
-              })}
-            </p>
-            <CommandLine command={plugin.install_hint} />
+              )}
+            </Button>
           </div>
-        ) : null}
-
-        {primarySpecs.length > 0 ? (
-          <div className="space-y-3.5">{primarySpecs.map(renderEnvSpec)}</div>
-        ) : null}
-
-        {advancedSpecs.length > 0 ? (
-          <div>
-            <button
-              aria-expanded={advancedOpen}
-              className="flex items-center gap-1 rounded-sm py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => setAdvancedOpen((open) => !open)}
-              type="button"
+        }
+        onClose={onClose}
+        size={isRuntime ? "lg" : "md"}
+        headerActions={
+          hasSecrets ? (
+            <Hint
+              focusable
+              align="end"
+              placement="bottom"
+              className="text-muted-foreground/70"
+              text={t(computersMessages.acpEnableHint)}
             >
-              <span>{t(computersMessages.acpAdvancedOptions)}</span>
-              <Icon
-                className={cn(
-                  "transition-transform duration-150",
-                  advancedOpen && "rotate-180",
-                )}
-                icon={ArrowDown01Icon}
-                size={14}
-              />
-            </button>
-            {advancedOpen ? (
-              <div className="mt-3 space-y-3.5">
-                {advancedSpecs.map(renderEnvSpec)}
-              </div>
+              <Icon icon={InformationCircleIcon} size={15} />
+            </Hint>
+          ) : null
+        }
+        title={
+          <span className="flex min-w-0 items-center gap-2">
+            {isRuntime ? (
+              <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={16} />
             ) : null}
-          </div>
-        ) : null}
+            <span className="truncate">
+              {setup
+                ? t(
+                    plugin.installed
+                      ? computersMessages.signInToApp
+                      : computersMessages.setUpApp,
+                    { app: plugin.name },
+                  )
+                : t(computersMessages.acpDialogTitle, { plugin: plugin.name })}
+            </span>
+          </span>
+        }
+      >
+        <form
+          className="space-y-4 px-5 py-4"
+          id={formId}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save({ enabled: true, ...(changed ? { env } : {}) });
+          }}
+        >
+          {isRuntime ? (
+            <RuntimeSetupSteps
+              icon={
+                <PluginLogo
+                  active={ready}
+                  iconSvg={plugin.icon_svg}
+                  size={14}
+                />
+              }
+              name={plugin.name}
+              installed={plugin.installed}
+              ready={ready}
+              installCommand={
+                plugin.installed ? undefined : plugin.install_hint
+              }
+            />
+          ) : plugin.description ? (
+            <p className="text-sm text-muted-foreground">
+              {plugin.description}
+            </p>
+          ) : null}
+          {plugin.installed &&
+          plugin.status === "authentication_required" &&
+          plugin.allowed_env.length === 0 &&
+          plugin.install_hint ? (
+            <CommandLine command={plugin.install_hint} />
+          ) : null}
 
-        {blocked || errorMessage ? (
-          <p
-            className="rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2.5 text-xs text-app-danger"
-            role="alert"
-          >
-            {blocked ? t(computersMessages.acpExecutionBlocked) : errorMessage}
+          {!plugin.installed && plugin.install_hint ? (
+            <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">
+              <p className="text-sm font-medium text-foreground">
+                {t(computersMessages.acpInstallTitle, {
+                  computer: computer.display_name,
+                })}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t(computersMessages.acpInstallHint, {
+                  computer: computer.display_name,
+                })}
+              </p>
+              <CommandLine command={plugin.install_hint} />
+            </div>
+          ) : null}
+
+          {primarySpecs.length > 0 ? (
+            <div className="space-y-3.5">{primarySpecs.map(renderEnvSpec)}</div>
+          ) : null}
+
+          {advancedOpen && advancedSpecs.length > 0 ? (
+            <div className="space-y-3.5">
+              {advancedSpecs.map(renderEnvSpec)}
+            </div>
+          ) : null}
+
+          {blocked || errorMessage ? (
+            <p
+              className="rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2.5 text-xs text-app-danger"
+              role="alert"
+            >
+              {errorMessage ?? t(computersMessages.acpExecutionBlocked)}
+            </p>
+          ) : plugin.status === "error" && plugin.message ? (
+            <p
+              className="rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-3.5 py-2.5 font-mono text-xs text-muted-foreground"
+              role="status"
+            >
+              {plugin.message}
+            </p>
+          ) : null}
+        </form>
+      </ModalDialog>
+      {removing ? (
+        <ModalDialog
+          size="sm"
+          title={t(computersMessages.acpConfirmRemoval, {
+            label: removing.label,
+          })}
+          onClose={() => setRemoving(null)}
+          footer={
+            <>
+              <Button data-autofocus onClick={() => setRemoving(null)}>
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                tone="danger"
+                data-voice-risk="never"
+                disabled={saving || offline}
+                onClick={() =>
+                  void save({
+                    enabled: plugin.enabled && !clearingRequired,
+                    clear_env_keys: [removing.key],
+                  })
+                }
+              >
+                {t(
+                  clearingRequired
+                    ? computersMessages.acpClearAndDisable
+                    : commonMessages.remove,
+                )}
+              </Button>
+            </>
+          }
+        >
+          <p className="px-5 py-3 text-sm text-muted-foreground">
+            {t(
+              clearingRequired
+                ? computersMessages.acpDisableOnRemoval
+                : computersMessages.acpRemovalNotice,
+              { plugin: plugin.name },
+            )}
           </p>
-        ) : plugin.status === "error" && plugin.message ? (
-          <p
-            className="rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-3.5 py-2.5 font-mono text-xs text-muted-foreground"
-            role="status"
-          >
-            {plugin.message}
-          </p>
-        ) : null}
-      </form>
-    </ModalDialog>
+        </ModalDialog>
+      ) : null}
+    </>
   );
 }
