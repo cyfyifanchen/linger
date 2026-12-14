@@ -99,7 +99,7 @@ describe("PluginSetupDialog", () => {
     expect(screen.queryByText("example login")).toBeNull();
   });
 
-  it("links a plan next to key acquisition or on its own for a CLI login", () => {
+  it("puts a runtime plan in the sign-in step and keeps key acquisition separate", () => {
     const props = {
       computer: sampleComputer(),
       onSave: vi.fn(),
@@ -110,6 +110,18 @@ describe("PluginSetupDialog", () => {
       subscription_url: "https://runtime.test/plan",
     };
     const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    const steps = screen.getAllByRole("listitem");
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toHaveTextContent("Install");
+    expect(steps[1]).toHaveTextContent("Sign in");
+    expect(steps[1]).toContainElement(
+      screen.getByRole("link", { name: "Subscription ↗" }),
+    );
+    expect(steps[1]).not.toContainElement(
+      screen.getByRole("link", { name: "Get a key ↗" }),
+    );
+    expect(steps[2]).toHaveTextContent("Ready");
+    expect(screen.queryByText(plugin.description!)).toBeNull();
     expect(
       screen.getByRole("link", { name: "Subscription ↗" }),
     ).toHaveAttribute("href", plugin.subscription_url);
@@ -155,7 +167,7 @@ describe("PluginSetupDialog", () => {
       />,
     );
     expect(
-      screen.getByRole("heading", { name: "Configure DeepSeek Harness" }),
+      screen.getByRole("heading", { name: "Sign in to DeepSeek Harness" }),
     ).toBeVisible();
     expect(screen.getByRole("link", { name: "Get a key ↗" })).toHaveAttribute(
       "href",

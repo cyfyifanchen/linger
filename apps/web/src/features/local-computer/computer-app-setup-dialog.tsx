@@ -291,72 +291,17 @@ export function AppSetupDialog({
               ))}
           </div>
         ) : null}
-        <ol className="grid grid-cols-3 gap-3">
-          <VisualStep
-            label={t(
-              outdated
-                ? computersMessages.update
-                : computersMessages.stepInstall,
-            )}
-            number={1}
-            state={installed ? "done" : "current"}
-          >
-            {useManagedSetup ? (
-              <MiniWindow>
-                {installed ? (
-                  <StepTick />
-                ) : (
-                  <Icon
-                    className="animate-spin text-muted-foreground motion-reduce:animate-none"
-                    icon={Loading03Icon}
-                    size={16}
-                  />
-                )}
-                <span className="text-[11px] font-medium text-foreground">
-                  {name}
-                </span>
-              </MiniWindow>
-            ) : (
-              <MiniTerminal command={setup} />
-            )}
-          </VisualStep>
-          <VisualStep
-            hint={t(computersMessages.signInPageHint)}
-            label={t(computersMessages.signIn)}
-            number={2}
-            state={ready ? "done" : installed ? "current" : "todo"}
-          >
-            {useManagedSetup ? (
-              <MiniWindow>
-                <AppBrandIcon active={ready} app={app} size={14} />
-                <span className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
-                  {t(computersMessages.signIn)}
-                </span>
-              </MiniWindow>
-            ) : (
-              <div className="grid w-full justify-items-center gap-2">
-                <MiniTerminal command={login} />
-                <MiniWindow>
-                  <AppBrandIcon active={ready} app={app} size={14} />
-                  <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
-                    {t(computersMessages.signIn)}
-                  </span>
-                </MiniWindow>
-              </div>
-            )}
-          </VisualStep>
-          <VisualStep
-            label={t(computersMessages.ready)}
-            number={3}
-            state={ready ? "done" : "todo"}
-          >
-            <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
-              <AppBrandIcon active={ready} app={app} size={14} />
-              {name}
-              {ready ? <StepTick /> : null}
-            </span>
-          </VisualStep>
-        </ol>
+        <RuntimeSetupSteps
+          name={name}
+          icon={<AppBrandIcon active={ready} app={app} size={14} />}
+          installed={installed}
+          ready={ready}
+          outdated={outdated}
+          installing={useManagedSetup && !installed}
+          installCommand={useManagedSetup ? undefined : setup}
+          signInCommand={useManagedSetup ? undefined : login}
+          signInHint={t(computersMessages.signInPageHint)}
+        />
         {useManagedSetup && tenantId ? (
           <ManagedSetupSection
             app={app}
@@ -395,6 +340,100 @@ export function AppSetupDialog({
         ) : null}
       </div>
     </ModalDialog>
+  );
+}
+
+export function RuntimeSetupSteps({
+  icon,
+  name,
+  installed,
+  ready,
+  outdated,
+  installing,
+  installCommand,
+  signInCommand,
+  signInHint,
+  signInAction,
+}: {
+  icon: ReactNode;
+  name: string;
+  installed: boolean;
+  ready: boolean;
+  outdated?: boolean;
+  installing?: boolean;
+  installCommand?: string;
+  signInCommand?: string;
+  signInHint?: string;
+  signInAction?: ReactNode;
+}) {
+  const t = useT();
+  const loginWindow = (
+    <MiniWindow>
+      {icon}
+      {signInAction ?? (
+        <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+          {t(computersMessages.signIn)}
+        </span>
+      )}
+    </MiniWindow>
+  );
+  return (
+    <ol className="grid grid-cols-3 gap-3">
+      <VisualStep
+        label={t(
+          outdated ? computersMessages.update : computersMessages.stepInstall,
+        )}
+        number={1}
+        state={installed ? "done" : "current"}
+      >
+        {!installCommand ? (
+          <MiniWindow>
+            {installed ? (
+              <StepTick />
+            ) : installing ? (
+              <Icon
+                className="animate-spin text-muted-foreground motion-reduce:animate-none"
+                icon={Loading03Icon}
+                size={16}
+              />
+            ) : (
+              icon
+            )}
+            <span className="max-w-full truncate text-[11px] font-medium text-foreground">
+              {name}
+            </span>
+          </MiniWindow>
+        ) : (
+          <MiniTerminal command={installCommand} />
+        )}
+      </VisualStep>
+      <VisualStep
+        hint={signInHint}
+        label={t(computersMessages.signIn)}
+        number={2}
+        state={ready ? "done" : installed ? "current" : "todo"}
+      >
+        {signInCommand ? (
+          <div className="grid w-full justify-items-center gap-2">
+            <MiniTerminal command={signInCommand} />
+            {loginWindow}
+          </div>
+        ) : (
+          loginWindow
+        )}
+      </VisualStep>
+      <VisualStep
+        label={t(computersMessages.ready)}
+        number={3}
+        state={ready ? "done" : "todo"}
+      >
+        <span className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-full bg-card pr-2.5 pl-2 text-xs shadow-outline">
+          {icon}
+          <span className="truncate">{name}</span>
+          {ready ? <StepTick /> : null}
+        </span>
+      </VisualStep>
+    </ol>
   );
 }
 

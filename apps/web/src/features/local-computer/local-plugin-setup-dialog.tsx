@@ -1,5 +1,6 @@
 import {
   ArrowDown01Icon,
+  InformationCircleIcon,
   ViewIcon,
   ViewOffIcon,
 } from "@hugeicons/core-free-icons";
@@ -24,7 +25,9 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { CommandLine } from "./computer-app-setup-dialog";
+import { CommandLine, RuntimeSetupSteps } from "./computer-app-setup-dialog";
+import { Hint } from "./computer-hint";
+import { PluginLogo } from "./local-plugin-brand";
 import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
@@ -194,31 +197,18 @@ export function PluginSetupDialog({
     }
   }
 
-  const links =
-    plugin.subscription_url || plugin.docs_url ? (
-      <span className="inline-flex items-center gap-3 text-xs font-medium text-muted-foreground">
-        {plugin.subscription_url ? (
-          <a
-            className="underline-offset-2 hover:text-foreground hover:underline"
-            href={plugin.subscription_url}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            {t(computersMessages.acpSubscriptionLink)}
-          </a>
-        ) : null}
-        {plugin.docs_url ? (
-          <a
-            className="underline-offset-2 hover:text-foreground hover:underline"
-            href={plugin.docs_url}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            {t(computersMessages.acpGetKeyLink)}
-          </a>
-        ) : null}
-      </span>
-    ) : null;
+  const showSteps = setup || Boolean(plugin.subscription_url);
+  const ready = plugin.enabled && plugin.status === "ready";
+  const keyLink = plugin.docs_url ? (
+    <a
+      className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+      href={plugin.docs_url}
+      rel="noopener noreferrer"
+      target="_blank"
+    >
+      {t(computersMessages.acpGetKeyLink)}
+    </a>
+  ) : null;
 
   function renderEnvSpec(spec: TeamHubPluginEnvKeySpec) {
     const isAlreadySaved = configuredSet.has(spec.key);
@@ -226,7 +216,7 @@ export function PluginSetupDialog({
     const isReplacing = Boolean(replacingKeys[spec.key]);
     const showSavedMask = isAlreadySaved && !isCleared && !isReplacing;
     const isVisible = Boolean(visibleKeys[spec.key]);
-    const docsLink = spec.key === firstDocsSpecKey ? links : null;
+    const docsLink = spec.key === firstDocsSpecKey ? keyLink : null;
 
     if (showSavedMask) {
       return (
@@ -389,29 +379,73 @@ export function PluginSetupDialog({
         </>
       }
       onClose={onClose}
-      size="md"
-      title={t(computersMessages.acpDialogTitle, { plugin: plugin.name })}
+      size={showSteps ? "lg" : "md"}
+      headerActions={
+        showSteps && hasSecrets ? (
+          <Hint
+            focusable
+            align="end"
+            placement="bottom"
+            className="text-muted-foreground/70"
+            text={t(computersMessages.acpEnableHint)}
+          >
+            <Icon icon={InformationCircleIcon} size={15} />
+          </Hint>
+        ) : null
+      }
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          {showSteps ? (
+            <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={16} />
+          ) : null}
+          <span className="truncate">
+            {setup
+              ? t(
+                  plugin.installed
+                    ? computersMessages.signInToApp
+                    : computersMessages.setUpApp,
+                  { app: plugin.name },
+                )
+              : t(computersMessages.acpDialogTitle, { plugin: plugin.name })}
+          </span>
+        </span>
+      }
     >
       <form
-        className="space-y-4 px-1 pb-1"
+        className="space-y-4 px-5 py-4"
         id={formId}
         onSubmit={(event) => {
           event.preventDefault();
           void save();
         }}
       >
-        {!firstDocsSpecKey ? links : null}
-        {plugin.description ? (
+        {showSteps ? (
+          <RuntimeSetupSteps
+            icon={
+              <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={14} />
+            }
+            name={plugin.name}
+            installed={plugin.installed}
+            ready={ready}
+            installCommand={plugin.installed ? undefined : plugin.install_hint}
+            signInAction={
+              plugin.subscription_url ? (
+                <a
+                  className="rounded-md bg-primary px-2.5 py-0.5 text-xs font-medium text-primary-foreground hover:bg-primary/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  href={plugin.subscription_url}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {t(computersMessages.acpSubscriptionLink)}
+                </a>
+              ) : undefined
+            }
+          />
+        ) : plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
-
-        {setup ? (
-          hasSecrets && (
-            <p className="text-xs text-muted-foreground">
-              {t(computersMessages.acpEnableHint)}
-            </p>
-          )
-        ) : (
+        {!firstDocsSpecKey ? keyLink : null}
+        {!setup && (
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-medium text-foreground">
@@ -419,7 +453,7 @@ export function PluginSetupDialog({
                   computer: computer.display_name,
                 })}
               </span>
-              {hasSecrets && (
+              {hasSecrets && !showSteps && (
                 <span className="mt-0.5 block text-xs text-muted-foreground">
                   {t(computersMessages.acpEnableHint)}
                 </span>
