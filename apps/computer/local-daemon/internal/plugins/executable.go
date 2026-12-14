@@ -3,7 +3,6 @@ package plugins
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,11 +12,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
-func findPluginExecutable(spec Spec, pluginsDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
-	return findCommandExecutable(spec.Command, spec.ID, pluginsDir, env, spec.Source != "builtin")
-}
-
-func findCommandExecutable(rawCommand, pluginID, pluginsDir string, env map[string]string, allowBundledBin bool) (entryPath, resolvedPath string, modUnixNs int64) {
+func findCommandExecutable(rawCommand, pluginID, pluginsDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
 	if entry, resolved, mod := provider.ResolvePluginExecutable(rawCommand, env); resolved != "" {
 		return entry, resolved, mod
 	}
@@ -26,47 +21,35 @@ func findCommandExecutable(rawCommand, pluginID, pluginsDir string, env map[stri
 		return "", "", 0
 	}
 	pluginDir := filepath.Join(pluginsDir, pluginID)
-	var candidates []string
-	if runtime.GOOS == "windows" {
-		if allowBundledBin {
-			candidates = append(candidates,
-				filepath.Join(pluginDir, "bin", command+".exe"),
-				filepath.Join(pluginDir, "bin", command+".cmd"),
-				filepath.Join(pluginDir, "bin", command),
-			)
-		}
-		candidates = append(candidates,
-			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".cmd"),
-			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command+".exe"),
-			filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command),
-		)
-	} else {
-		if allowBundledBin {
-			candidates = append(candidates, filepath.Join(pluginDir, "bin", command))
-		}
-		candidates = append(candidates, filepath.Join(pluginDir, "runtime", "node_modules", ".bin", command))
-	}
 	root, err := filepath.EvalSymlinks(pluginDir)
 	if err != nil {
 		return "", "", 0
 	}
-	for _, candidate := range candidates {
-		resolved, err := filepath.EvalSymlinks(candidate)
-		if err != nil {
-			continue
+	directories := []string{filepath.Join(pluginDir, "bin"), filepath.Join(pluginDir, "runtime", "node_modules", ".bin")}
+	suffixes := []string{""}
+	if runtime.GOOS == "windows" {
+		suffixes = []string{".exe", ".cmd", ""}
+	}
+	for _, dir := range directories {
+		for _, suffix := range suffixes {
+			candidate := filepath.Join(dir, command+suffix)
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(root, resolved)
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			info, statErr := os.Stat(resolved)
+			if statErr != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+				continue
+			}
+			return candidate, resolved, info.ModTime().UnixNano()
 		}
-		rel, err := filepath.Rel(root, resolved)
-		if err != nil || !filepath.IsLocal(rel) {
-			continue
-		}
-		info, statErr := os.Stat(resolved)
-		if statErr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
-			continue
-		}
-		return candidate, resolved, info.ModTime().UnixNano()
 	}
 	return "", "", 0
 }
@@ -102,9 +85,6 @@ func digestEnvForPlugin(spec Spec, env map[string]string) string {
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(env[item.Key]))
 		_, _ = h.Write([]byte{0})
-	}
-	if info := spec.localCredential(env); info != nil {
-		_, _ = fmt.Fprintf(h, "credential:%d:%d\x00", info.Size(), info.ModTime().UnixNano())
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

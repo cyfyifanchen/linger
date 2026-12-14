@@ -33,7 +33,6 @@ const COMPUTER_GO_PATHS = [
   "apps/desktop/distribution/",
   "apps/computer/package.json",
   "apps/computer/local-daemon/",
-  "packages/plugin-catalog/",
   "apps/computer/run-test.sh",
   "contracts/generated/go/runnergateway/",
   "contracts/runner-gateway/fixtures/",
@@ -100,11 +99,7 @@ export const TARGETS = [
     lane: "fast",
     ci: "desktop",
     packages: ["apps/desktop"],
-    paths: [
-      "apps/computer/local-daemon/",
-      "apps/computer/package.json",
-      "packages/plugin-catalog/",
-    ],
+    paths: ["apps/computer/local-daemon/", "apps/computer/package.json"],
   },
   {
     target: "check-teamhub",
@@ -175,7 +170,6 @@ export const TARGETS = [
     packages: ["apps/node-services"],
     paths: [
       "apps/computer/local-daemon/",
-      "packages/plugin-catalog/",
       "apps/computer/tools/pi-mcp.mjs",
       "apps/teamhub/internal/permissionreview/",
       "apps/teamhub/internal/typedcard/",

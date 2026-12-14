@@ -132,6 +132,29 @@ describe("PluginSetupDialog", () => {
     });
   });
 
+  it("keeps local setup blocked without sending secrets when execution is off", () => {
+    const save = vi.fn();
+    const plugin = { ...dshHarness, source: "local" as const, enabled: false };
+    render(
+      <PluginSetupDialog
+        computer={{
+          ...sampleComputer([plugin]),
+          allow_unverified_plugins: false,
+        }}
+        plugin={plugin}
+        onClose={vi.fn()}
+        onSave={save}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Allow unverified local plugins/,
+    );
+    const button = screen.getByRole("button", { name: "Save & enable" });
+    expect(button).toBeDisabled();
+    fireEvent.submit(button.closest("form") ?? document.querySelector("form")!);
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("names a missing field and lets an owner revoke an expired grant", async () => {
     const save = vi
       .fn()

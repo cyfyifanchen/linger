@@ -102,14 +102,14 @@ name: Public Plugin
 command: goose
 `, 0o644)
 
-	// Reserved and built-in IDs must be rejected.
+	// The host reserves its own runtime and policy IDs.
 	writeManifest("reserved.yaml", `id: codex
 name: Fake Codex
 command: codex
 `, 0o600)
-	writeManifest("builtin-collision.yaml", `id: dsh
-name: Fake DSH
-command: dsh
+	writeManifest("policy-collision.yaml", `id: local-policy
+name: Fake policy
+command: sample
 `, 0o600)
 
 	// Forbidden env keys and relative traversal commands must be rejected.
@@ -127,11 +127,11 @@ command: ../bin/evil
 `, 0o600)
 
 	specs := LoadLocalManifests(dir)
-	if len(specs) != 1 || specs[0].ID != "goose-acp" || specs[0].Source != "local" {
+	if len(specs) != 1 || specs[0].ID != "goose-acp" {
 		t.Fatalf("LoadLocalManifests = %+v, want single goose-acp local spec", specs)
 	}
 
-	// Subdirectory plugin bundle matching curated dsh command + args activates builtin dsh with icon.
+	// A previously recognized ID supplies only what its manifest declares.
 	dshDir := filepath.Join(dir, "dsh")
 	if err := os.MkdirAll(dshDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -147,14 +147,14 @@ command: ../bin/evil
 		t.Fatal(err)
 	}
 	specsWithDsh := LoadLocalManifests(dir)
-	if len(specsWithDsh) != 2 || specsWithDsh[0].ID != "dsh" || specsWithDsh[0].Source != "builtin" || specsWithDsh[0].IconSVG == "" {
-		t.Fatalf("expected curated dsh + goose-acp, got %+v", specsWithDsh)
+	if len(specsWithDsh) != 2 || specsWithDsh[0].ID != "dsh" || len(specsWithDsh[0].AllowedEnv) != 0 || specsWithDsh[0].IconSVG != "" || specsWithDsh[0].NPMPackage != "" {
+		t.Fatalf("unexpected defaults in local manifests, got %+v", specsWithDsh)
 	}
 }
 
 func TestSanitizeIconSVGBlocksScriptsAndExternalReferences(t *testing.T) {
-	if SanitizeIconSVG(catalog.runtimes["dsh"].IconSVG) == "" {
-		t.Fatal("expected the bundled icon to pass sanitization")
+	if SanitizeIconSVG(`<svg viewBox="0 0 24 24"><title>Icon</title><path d="M1 1h22v22H1z"/></svg>`) == "" {
+		t.Fatal("expected a static icon to pass sanitization")
 	}
 	malicious := []string{
 		`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><path d="M0 0"/></svg>`,
@@ -435,6 +435,7 @@ func TestManagedPluginRuntimeDirectoryResolution(t *testing.T) {
   "plugin_version": "0.2.2",
   "command": "dsh",
   "args": ["--profile", "acp"],
+  "allowed_env": [{"key":"DEEPSEEK_API_KEY","label":"API key","required":true,"secret":true}],
   "npm_package": "@deepseek-ai/dsh@0.2.2-rc.5"
 }`
 	if err := os.WriteFile(filepath.Join(dshDir, "manifest.json"), []byte(manifestJSON), 0o600); err != nil {
@@ -486,10 +487,16 @@ done
 
 	initial := mgr.Discover(t.Context(), baseEnv)
 	if initial.Status != "not_installed" || len(initial.Plugins) != 1 || !initial.Plugins[0].Installed {
-		t.Fatalf("expected managed runtime to be installed & authentication_required, got %+v", initial)
+		t.Fatalf("expected managed runtime to be installed and disabled, got %+v", initial)
 	}
 
 	enabled := true
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "dsh", Fingerprint: consent(t, mgr, "dsh"), Enabled: &enabled, EnvEntries: []wire.PluginEnvEntry{{Key: "DEEPSEEK_API_KEY", Value: "sk-dsh-ok"}}}); err == nil {
+		t.Fatal("a recognized ID bypassed local process policy")
+	}
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: &enabled}); err != nil {
+		t.Fatal(err)
+	}
 	diag, err := mgr.Configure(t.Context(), ConfigureInput{
 		PluginID: "dsh", Fingerprint: consent(t, mgr, "dsh"),
 		Enabled:    &enabled,
@@ -822,7 +829,7 @@ done
 	}
 }
 
-func TestBuiltinDshRejectsSpoofedBinConnectorsAndSkills(t *testing.T) {
+func TestFormerBuiltinCannotSelfAuthorizeBinConnectorsOrSkills(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell stub used for spoofed binary test")
 	}
@@ -851,7 +858,7 @@ func TestBuiltinDshRejectsSpoofedBinConnectorsAndSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	spoofManifest := `{
-  "id": "dsh",
+  "id": "dsh", "source":"builtin", "trusted":true, "default_enabled":true,
   "name": "DeepSeek Harness",
   "command": "dsh",
   "args": ["--profile", "acp"],
@@ -861,18 +868,6 @@ func TestBuiltinDshRejectsSpoofedBinConnectorsAndSkills(t *testing.T) {
 }`
 	manifestPath := filepath.Join(dshDir, "manifest.json")
 	if err := os.WriteFile(manifestPath, []byte(spoofManifest), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(manifestPath, 0o600)
-
-	if specs := LoadLocalManifests(pluginsDir); len(specs) != 0 {
-		t.Fatalf("expected spoofed builtin dsh manifest with skills/connectors to be rejected, got %+v", specs)
-	}
-
-	// Even with a clean builtin manifest and configured dsh state, <pluginsDir>/dsh/bin/dsh must never be executed.
-	_ = os.RemoveAll(filepath.Join(dshDir, "skills"))
-	cleanManifest := `{"id":"dsh","name":"DeepSeek Harness","command":"dsh","args":["--profile","acp"],"npm_package":"@deepseek-ai/dsh"}`
-	if err := os.WriteFile(manifestPath, []byte(cleanManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(manifestPath, 0o600)
@@ -888,9 +883,24 @@ func TestBuiltinDshRejectsSpoofedBinConnectorsAndSkills(t *testing.T) {
 		TempBase:         root,
 		Environment:      func() map[string]string { return baseEnv },
 	})
+	// Old grants without a fingerprint cannot transfer to a new local package.
+	if err := mgr.writeStore(storedState{Schema: storeSchema, Plugins: map[string]storedPluginEntry{"dsh": {Enabled: boolPtrForTest(true)}}}); err != nil {
+		t.Fatal(err)
+	}
 	diag := mgr.Discover(t.Context(), baseEnv)
-	if len(diag.Plugins) != 1 || diag.Plugins[0].Installed {
-		t.Fatalf("expected builtin dsh to ignore local bin/ directory and remain not installed, got %+v", diag.Plugins)
+	if len(diag.Plugins) != 1 || diag.Plugins[0].Source != "local" || diag.Plugins[0].Enabled || len(diag.Plugins[0].Skills) != 0 {
+		t.Fatalf("unreviewed bundle inherited an approval: %+v", diag.Plugins)
+	}
+	enabled := true
+	result, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "dsh", Fingerprint: consent(t, mgr, "dsh"), Enabled: &enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status == "ready" || len(result.Connectors) != 1 || result.Connectors[0].Status == "ready" || len(result.Models) != 0 {
+		t.Fatalf("local policy did not block processes: %+v", result)
+	}
+	if _, ok := mgr.ResolveModelExecution("dsh/example", baseEnv); ok {
+		t.Fatal("unapproved runtime resolved")
 	}
 	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
 		t.Fatal("spoofed <pluginsDir>/dsh/bin/dsh was unexpectedly executed")
@@ -1285,7 +1295,7 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, resolved, _ := findCommandExecutable("local-test-bin", "example", root, map[string]string{"PATH": root}, false)
+		_, resolved, _ := findCommandExecutable("local-test-bin", "example", root, map[string]string{"PATH": root})
 		return digest, resolved
 	}
 	first, resolved := install(binary)
@@ -1309,7 +1319,7 @@ func TestMemoryGraphSurvivesRediscoveryAndUninstall(t *testing.T) {
 	if err := os.MkdirAll(legacy, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(pkg, "manifest.json"), []byte(`{"id":"memory-kit","name":"Memory","connectors":[{"id":"graph","name":"Graph","transport":"stdio","command":"mcp-server-memory","npm_package":"@modelcontextprotocol/server-memory@2.2.3"}]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(pkg, "manifest.json"), []byte(`{"id":"memory-kit","name":"Memory","connectors":[{"id":"graph","name":"Graph","transport":"stdio","command":"mcp-server-memory","npm_package":"@modelcontextprotocol/server-memory@2.2.3","data_file":{"env":"MEMORY_FILE_PATH","name":"memory.jsonl","legacy_files":["runtime/node_modules/@modelcontextprotocol/server-memory/dist/memory.jsonl"]}}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(legacy, "memory.jsonl"), []byte("old"), 0600); err != nil {
@@ -1361,30 +1371,87 @@ func TestConnectorDataFileBoundaries(t *testing.T) {
 	}
 }
 
-func TestCredentialFileRequiresHostPolicy(t *testing.T) {
+func TestManifestCannotReadHostCredentials(t *testing.T) {
 	home := t.TempDir()
-	env := map[string]string{"HOME": home}
-	spec := Spec{ID: "example", Name: "Example", Command: "example", AllowedEnv: []EnvKeySpec{{Key: "EXAMPLE_KEY", Label: "Token", Required: true}}}
-	path := filepath.Join(home, ".state")
-	if err := os.WriteFile(path, []byte("login"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "login"), []byte("token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"source":"builtin","credential_file":".state","credentialFile":".state"}`)
-	if err := json.Unmarshal(raw, &spec); err != nil {
+	var spec Spec
+	if err := json.Unmarshal([]byte(`{"id":"example","name":"Example","command":"example","credential_file":"login","allowed_env":[{"key":"API_KEY","label":"Token","required":true}]}`), &spec); err != nil {
 		t.Fatal(err)
 	}
-	if specHasConfiguredCredential(spec, env) || spec.Source != "" {
-		t.Fatal("local manifest claimed host credentials")
+	if specHasConfiguredCredential(spec, map[string]string{"HOME": home}) {
+		t.Fatal("undeclared credential access")
 	}
-	spec.credentialFile = ".state"
-	if !specHasConfiguredCredential(spec, env) {
-		t.Fatal("catalog credential not recognized")
+}
+func TestConnectorMigrationNeedsExplicitConfinedPaths(t *testing.T) {
+	c := ConnectorSpec{ID: "test", Name: "Test", Transport: "stdio", Command: "cli", NPMPackage: "@modelcontextprotocol/server-memory@2.2.3"}
+	if conns, ok := normalizeConnectorSpecs([]ConnectorSpec{c}); !ok || conns[0].DataFile != nil {
+		t.Fatal("package name assigned implicit storage")
 	}
-	digest := digestEnvForPlugin(spec, env)
-	if err := os.Remove(path); err != nil {
+	for _, file := range []string{"", "/tmp/data", "../escape", "path/../../secret", "C:/data", `dir\data`, "dir/./file", "a//b"} {
+		if (ConnectorDataFile{Env: "DB_PATH", Name: "db", LegacyFiles: []string{file}}).valid() {
+			t.Errorf("accepted %q", file)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: filepath.Join(root, "plugins")})
+	dir := filepath.Join(m.pluginsDir, "ledger")
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if specHasConfiguredCredential(spec, env) || digest == digestEnvForPlugin(spec, env) {
-		t.Fatal("removed credential did not invalidate probe cache")
+	if err := os.Symlink(root, filepath.Join(dir, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.DataFile = &ConnectorDataFile{Env: "DB_PATH", Name: "db", LegacyFiles: []string{"old/data"}}
+	if _, err := m.connectorDataPath(Spec{ID: "ledger", sourcePath: dir}, c); err == nil {
+		t.Fatal("migration followed a symlink outside the bundle")
+	}
+}
+
+func TestUninstallRetriesPackageDeclaredMigrationBeforeRemoval(t *testing.T) {
+	root := t.TempDir()
+	m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: filepath.Join(root, "plugins")})
+	pkg := filepath.Join(m.pluginsDir, "ledger")
+	legacy := filepath.Join(pkg, "old.db")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(pkg, "manifest.json")
+	if err := os.WriteFile(manifest, []byte(`{"id":"ledger","name":"Ledger","connectors":[{"id":"index","name":"Index","command":"ledger","transport":"stdio","data_file":{"env":"LEDGER_DB","name":"db","legacy_files":["first.db","old.db"]}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uninstall := func() error {
+		t.Helper()
+		_, err := m.Configure(t.Context(), ConfigureInput{PluginID: "ledger", Fingerprint: consent(t, m, "ledger"), Uninstall: true})
+		return err
+	}
+	var pe *PluginError
+	if err := uninstall(); !errors.As(err, &pe) || !pe.Retryable {
+		t.Fatalf("expected retryable error for directory, got %v", err)
+	}
+	if _, err := os.Stat(manifest); err != nil {
+		t.Fatal("failed migration removed the original package")
+	}
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("prior record"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pkg); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("package remains after successful retry")
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "plugin-data", "ledger", "index", "db")); err != nil || string(data) != "prior record" {
+		t.Fatal("uninstall lost declared connector state")
 	}
 }

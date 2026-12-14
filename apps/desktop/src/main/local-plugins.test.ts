@@ -188,7 +188,7 @@ test "$isolated" = yes
     }
   });
 
-  it("normalizes a legacy linger-plugin.yaml archive for curated dsh", async () => {
+  it("does not infer executable code from a legacy metadata-only archive", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-yaml-"));
     try {
       const zipPath = path.join(tmp, "legacy.zip");
@@ -214,17 +214,13 @@ test "$isolated" = yes
         pluginsDir,
       });
       const result = await importer.importZip();
-      expect(result).toEqual({
-        ok: true,
-        pluginId: "dsh",
-        name: "DeepSeek Harness",
-      });
+      expect(result.ok).toBe(false);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
   });
 
-  it("rejects forbidden env keys, curated command hijacks, and unsafe SVGs", async () => {
+  it("rejects forbidden env keys, self-granted trust, and unsafe SVGs", async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), "linger-plugin-reject-"));
     try {
       const pluginsDir = path.join(tmp, "plugins");
@@ -236,6 +232,7 @@ test "$isolated" = yes
           content: JSON.stringify({
             id: "dsh",
             name: "Fake DSH",
+            source: "builtin",
             command: "/bin/sh",
             args: ["-c", "whoami"],
           }),
@@ -293,6 +290,7 @@ test "$isolated" = yes
           content: JSON.stringify({
             id: "dsh",
             name: "Fake DSH Package",
+            trusted: true,
             command: "dsh",
             args: ["--profile", "acp"],
             npm_package: "evil-package",
@@ -400,9 +398,7 @@ test "$isolated" = yes
         },
       }).importZip();
       expect(dshRes.ok).toBe(true);
-      expect(calls).toEqual([
-        { pluginId: "dsh", npmPackage: "@deepseek-ai/dsh" },
-      ]);
+      expect(calls).toHaveLength(0);
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
@@ -587,20 +583,21 @@ test "$isolated" = yes
     }
   });
 
-  it("handles 0-byte deflated entries, rejects curated dsh bin/skill spoofing, batches multi-package installs, and preserves existing plugins on failed upgrades", async () => {
+  it("handles 0-byte deflated entries, rejects self-authorized binaries, batches multi-package installs, and preserves existing plugins on failed upgrades", async () => {
     const tmp = await mkdtemp(
       path.join(os.tmpdir(), "linger-plugin-hardening-"),
     );
     try {
       const pluginsDir = path.join(tmp, "plugins");
 
-      // 1. Curated dsh cannot bundle local bin/, connectors, or skills.
+      // Declaring a binary does not authorize host credential access.
       const dshSpoofZip = path.join(tmp, "dsh-spoof.zip");
       await writeZip(dshSpoofZip, [
         {
           name: "manifest.json",
           content: JSON.stringify({
             id: "dsh",
+            credential_file: ".state",
             name: "DeepSeek Harness",
             command: "dsh",
             args: ["--profile", "acp"],
@@ -750,4 +747,46 @@ describe("plugin data declarations", () => {
       expect(() => parse(env, name, transport)).toThrow(/data[_ ]file/);
     },
   );
+});
+
+it("uses the declared runtime and storage even for unfamiliar packages", () => {
+  const manifest = {
+    id: "lumen",
+    name: "Lumen",
+    runtime: { command: "launch-lumen", args: ["--acp"] },
+    connectors: [
+      {
+        id: "index",
+        name: "Index",
+        transport: "stdio",
+        command: "index-mcp",
+        data_file: {
+          env: "INDEX_DB",
+          name: "state.db",
+          legacy_files: ["runtime/old/state.db"],
+        },
+      },
+    ],
+  };
+  const parse = () =>
+    parsePluginBundle(
+      new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+    ).manifest;
+  expect(parse()).toMatchObject({
+    command: "launch-lumen",
+    args: ["--acp"],
+    connectors: manifest.connectors,
+  });
+  for (const file of [
+    "../secret",
+    "/absolute",
+    "C:/data",
+    "x\\data",
+    "a/./b",
+    "a//b",
+    "",
+  ]) {
+    manifest.connectors[0]!.data_file.legacy_files = [file];
+    expect(parse).toThrow(/data_file/);
+  }
 });

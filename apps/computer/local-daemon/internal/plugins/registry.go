@@ -1,5 +1,5 @@
 // Package plugins manages local runtimes, MCP connectors and Skills
-// (curated runtimes and owner-only local manifests in
+// (owner-only manifests in
 // `~/.linger/plugins/`) and persists owner-configured business credentials
 // in `<state_directory>/local-plugins.json` via `privatefs`. Executable
 // commands and arguments never arrive over the network.
@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,40 +223,11 @@ func (m *Manager) writeStore(state storedState) error {
 	return nil
 }
 
-func (m *Manager) activeSpecs(state storedState) []Spec {
-	localSpecs := LoadLocalManifests(m.pluginsDir)
-	present := make(map[string]bool, len(localSpecs))
-	for _, s := range localSpecs {
-		present[s.ID] = true
-	}
-	var specs []Spec
-	for _, b := range catalog.runtimes {
-		if present[b.ID] {
-			continue
-		}
-		if stored, configured := state.Plugins[b.ID]; configured && stored.Fingerprint == "" {
-			specs = append(specs, b)
-		}
-	}
-	specs = append(specs, localSpecs...)
-	sort.Slice(specs, func(i, j int) bool {
-		if specs[i].Source != specs[j].Source {
-			return specs[i].Source == "builtin"
-		}
-		return specs[i].ID < specs[j].ID
-	})
-	return specs
-}
-
-func (m *Manager) lookupSpecForConfigure(pluginID string, state storedState) *Spec {
-	for _, spec := range m.activeSpecs(state) {
+func (m *Manager) lookupSpecForConfigure(pluginID string) *Spec {
+	for _, spec := range LoadLocalManifests(m.pluginsDir) {
 		if spec.ID == pluginID {
-			s := spec
-			return &s
+			return &spec
 		}
-	}
-	if spec, ok := catalog.runtimes[pluginID]; ok {
-		return &spec
 	}
 	return nil
 }
@@ -315,9 +285,6 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			next := maps.Clone(m.active)
 			if !state.AllowUnverified {
 				for id, item := range next {
-					if item.spec.Source != "local" {
-						continue
-					}
 					item.executablePath = ""
 					item.diagnostic.Models = nil
 					item.connectors = slices.Clone(item.connectors)
@@ -346,7 +313,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		}, nil
 	}
 
-	target := m.lookupSpecForConfigure(pluginID, state)
+	target := m.lookupSpecForConfigure(pluginID)
 	active, present := m.active[pluginID]
 	if present && (target == nil || active.spec.fingerprint != target.fingerprint) {
 		m.revokePlugin(pluginID, state.AllowUnverified)
@@ -379,7 +346,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			removeErr = os.RemoveAll(target.sourcePath)
 		}
 		allowVal := state.AllowUnverified
-		if removeErr != nil || m.lookupSpecForConfigure(pluginID, state) != nil && target.Source != "builtin" {
+		if removeErr != nil || m.lookupSpecForConfigure(pluginID) != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Plugin files remain on this Computer. Retry uninstall.", Retryable: true}
 		}
 		uninstalled := true
@@ -390,7 +357,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 			PluginVersion:     target.PluginVersion,
 			IconSvg:           target.IconSVG,
 			Description:       target.Description,
-			Source:            target.Source,
+			Source:            "local",
 			Enabled:           false,
 			Installed:         false,
 			Uninstalled:       &uninstalled,

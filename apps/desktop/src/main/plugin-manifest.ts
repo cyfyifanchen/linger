@@ -1,8 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@linger/service-kit";
 
-import catalog from "../../../../packages/plugin-catalog/catalog.json" with { type: "json" };
-
 const MAX_ICON_SVG_BYTES = 16 * 1024;
 const HARNESS_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -84,7 +82,11 @@ interface PluginConnectorManifest {
   readonly npm_package?: string;
   readonly url?: string;
   readonly auth_env?: string;
-  readonly data_file?: { readonly env: string; readonly name: string };
+  readonly data_file?: {
+    readonly env: string;
+    readonly name: string;
+    readonly legacy_files?: readonly string[];
+  };
 }
 
 interface NormalizedPluginManifest {
@@ -154,69 +156,6 @@ function unquoteYamlScalar(value: string): string {
     return trimmed.slice(1, -1);
   }
   return trimmed;
-}
-
-function parseLegacyLingerPluginYaml(
-  yamlText: string,
-  iconFileSvg: string | undefined,
-): Record<string, unknown> {
-  const lines = yamlText.split(/\r?\n/u);
-  const topScalars = new Map<string, string>();
-  let inlineIconLines: string[] | undefined;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (inlineIconLines) {
-      if (line.startsWith("    ") || line.trim().length === 0) {
-        inlineIconLines.push(line.replace(/^ {4}/u, ""));
-        continue;
-      }
-      inlineIconLines = undefined;
-    }
-    const topMatch = /^([a-z_]+):\s*(.*)$/u.exec(line);
-    if (topMatch) {
-      topScalars.set(topMatch[1]!, unquoteYamlScalar(topMatch[2]!));
-      continue;
-    }
-    if (/^\s{2}icon_svg:\s*[|>]-?\s*$/u.test(line)) {
-      inlineIconLines = [];
-      topScalars.set("__collect_icon__", "1");
-    }
-  }
-
-  // Extract inline block icon_svg if present under metadata:
-  let extractedIcon = iconFileSvg;
-  const iconBlockMatch =
-    /icon_svg:\s*[|>]-?\s*\r?\n((?:[ \t]+[^\r\n]*\r?\n?)+)/u.exec(yamlText);
-  if (iconBlockMatch?.[1]) {
-    extractedIcon = iconBlockMatch[1]
-      .split(/\r?\n/u)
-      .map((row) => row.trim())
-      .join("");
-  }
-
-  const rawId = topScalars.get("id") ?? "";
-  const provider = /runtime_providers:[\s\S]*?\bid:\s*["']?([a-z0-9_-]+)/u.exec(
-    yamlText,
-  )?.[1];
-  const runtime = catalog.runtimes.find(
-    ({ manifest, legacy_ids }) =>
-      manifest.id === rawId ||
-      legacy_ids.includes(rawId) ||
-      manifest.id === provider,
-  )?.manifest;
-  if (runtime) {
-    return {
-      ...runtime,
-      name: topScalars.get("name") || runtime.name,
-      plugin_version: topScalars.get("version") || runtime.plugin_version,
-      description: topScalars.get("description") || runtime.description,
-      docs_url: topScalars.get("homepage") || runtime.docs_url,
-      ...(extractedIcon ? { icon_svg: extractedIcon } : {}),
-    };
-  }
-  throw new Error(
-    "Plugin bundle must include manifest.json (thin local plugin manifest).",
-  );
 }
 
 function parseSkillMarkdownFrontmatter(
@@ -474,7 +413,31 @@ function normalizeConnectorManifests(
           `Connector "${id}" requires a safe stdio data file name and environment key.`,
         );
       }
-      dataFile = { env: file.env, name: file.name };
+      const legacy = file.legacy_files;
+      if (
+        legacy !== undefined &&
+        (!Array.isArray(legacy) ||
+          legacy.length > 8 ||
+          legacy.some(
+            (item) =>
+              typeof item !== "string" ||
+              item.length > 512 ||
+              !item
+                .split("/")
+                .every((part) =>
+                  /^[a-zA-Z0-9@_-][a-zA-Z0-9@_.~-]*$/u.test(part),
+                ),
+          ))
+      ) {
+        throw new Error(
+          `Connector "${id}" requires package-relative data_file legacy paths.`,
+        );
+      }
+      dataFile = {
+        env: file.env,
+        name: file.name,
+        ...(legacy ? { legacy_files: legacy } : {}),
+      };
     }
 
     if (transport === "stdio") {
@@ -557,16 +520,16 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
       throw new Error("manifest.json is not valid JSON.");
     }
   } else {
-    const legacyYaml =
-      entries.get("linger-plugin.yaml") ??
-      entries.get("manifest.yaml") ??
-      entries.get("manifest.yml");
-    if (legacyYaml) {
-      rawManifest = parseLegacyLingerPluginYaml(
-        legacyYaml.toString("utf8"),
-        iconFileSvg,
+    if (
+      ["linger-plugin.yaml", "manifest.yaml", "manifest.yml"].some((file) =>
+        entries.has(file),
+      )
+    ) {
+      throw new Error(
+        "Repackage this ZIP with a manifest.json declaring its runtime, connectors or skills.",
       );
-    } else if (bundledSkills.size > 0) {
+    }
+    if (bundledSkills.size > 0) {
       const firstSkillName = [...bundledSkills.keys()][0]!;
       const firstSkillBuf = bundledSkills.get(firstSkillName)?.get("SKILL.md");
       const meta = firstSkillBuf
@@ -587,6 +550,14 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
 
   if (!isRecord(rawManifest)) {
     throw new Error("Plugin manifest must be a JSON object.");
+  }
+
+  if (
+    ["source", "builtin", "trusted", "credential_file"].some((key) =>
+      Object.hasOwn(rawManifest, key),
+    )
+  ) {
+    throw new Error("Plugins cannot declare trust or host credential files.");
   }
 
   const runtimeBlock = isRecord(rawManifest.runtime)
@@ -652,28 +623,6 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
     args = rawArgs.map((arg) => String(arg));
   }
 
-  const curated = catalog.runtimes.find(
-    (entry) => entry.manifest.id === id,
-  )?.manifest;
-  if (curated) {
-    if (
-      hasOtherAspects ||
-      [...entries.keys()].some((key) => key.startsWith("bin/"))
-    ) {
-      throw new Error(
-        `Curated plugin id "${id}" cannot bundle local binaries, connectors, or skills.`,
-      );
-    }
-    if (
-      command !== curated.command ||
-      JSON.stringify(args ?? []) !== JSON.stringify(curated.args)
-    ) {
-      throw new Error(
-        `Curated plugin id "${id}" must use its registered command and arguments.`,
-      );
-    }
-  }
-
   const rawNpmPkg =
     typeof rawManifest.npm_package === "string" &&
     rawManifest.npm_package.trim()
@@ -692,18 +641,6 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
     }
     npmPackage = candidate;
   }
-  if (curated) {
-    npmPackage ??= curated.npm_package;
-    if (
-      npmPackage !== curated.npm_package &&
-      !npmPackage.startsWith(curated.npm_package + "@")
-    ) {
-      throw new Error(
-        `Curated plugin id "${id}" must use npm_package "${curated.npm_package}".`,
-      );
-    }
-  }
-
   let docsUrl: string | undefined;
   if (typeof rawManifest.docs_url === "string" && rawManifest.docs_url.trim()) {
     const candidate = rawManifest.docs_url.trim();

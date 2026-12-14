@@ -164,15 +164,6 @@ describe("CI outputs", () => {
 });
 
 describe("local plan", () => {
-  it("checks both consumers of the bundled plugin catalog", () => {
-    expect(local(["packages/plugin-catalog/catalog.json"])).toEqual(
-      expect.arrayContaining([
-        "check-desktop",
-        "check-computer",
-        "check-node-services",
-      ]),
-    );
-  });
   it("runs only TeamHub for a TeamHub change", () => {
     expect(local(["apps/teamhub/internal/app/app.go"])).toEqual([
       "check-repository",

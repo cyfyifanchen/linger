@@ -314,6 +314,8 @@ export const computersMessages = defineMessages("computers", {
   acpErrorOffline: "This computer is offline. Turn it on and try again.",
   acpErrorAuthFailed:
     "The plugin rejected these credentials. Check your API key and try again.",
+  acpExecutionBlocked:
+    'Turn on "Allow unverified local plugins" in Settings › Plugins first.',
   acpErrorInvalidConfig:
     "The computer rejected this configuration. Check your values and try again.",
   acpErrorProbeFailed:

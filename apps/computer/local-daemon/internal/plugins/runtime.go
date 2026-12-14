@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -47,30 +45,10 @@ type cachedProbe struct {
 	errMsg  string
 }
 
-// Only the bundled catalog may name a host credential file. A local manifest
-// cannot grant itself access to a different program's sign-in state.
-func (spec Spec) localCredential(env map[string]string) os.FileInfo {
-	if spec.credentialFile == "" {
-		return nil
-	}
-	home := strings.TrimSpace(env["HOME"])
-	if home == "" {
-		home = strings.TrimSpace(env["USERPROFILE"])
-	}
-	if !filepath.IsAbs(home) {
-		return nil
-	}
-	info, err := os.Stat(filepath.Join(home, spec.credentialFile))
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return nil
-	}
-	return info
-}
-
 func specHasConfiguredCredential(spec Spec, env map[string]string) bool {
 	for _, item := range spec.AllowedEnv {
 		if item.Required && strings.TrimSpace(env[item.Key]) == "" {
-			return spec.localCredential(env) != nil
+			return false
 		}
 	}
 	return true
@@ -239,7 +217,7 @@ func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env 
 			version: version,
 			status:  "authentication_required",
 			errCode: "RUNTIME_AUTHENTICATION_REQUIRED",
-			errMsg:  fmt.Sprintf("%s returned no authorized models; check your API key", spec.Name),
+			errMsg:  fmt.Sprintf("%s returned no authorized models. Check your sign-in or configuration.", spec.Name),
 		}
 	}
 	models := make([]provider.RuntimeModel, 0, len(probe.Models.Models))

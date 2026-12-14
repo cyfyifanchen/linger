@@ -10,7 +10,15 @@ Composite `.zip` plugin bundle demonstrating a **Connector (MCP)** + **Skill** p
 
 The connector declares `data_file`. Linger supplies `MEMORY_FILE_PATH` as
 `~/.linger/plugin-data/memory-kit/memory-graph/memory.jsonl`. The graph
-survives uninstall and reinstall. Older bundles retain the same path.
+survives uninstall and reinstall. An existing graph takes precedence
+over either legacy file named in the manifest.
+
+For an older installation without `data_file`, disable it and close Desktop
+before replacing the installed connector's `data_file` field with this
+manifest's declaration. Back up the installation first. Reopen Desktop,
+review and enable the updated package, and verify its graph before uninstall.
+The changed fingerprint requires fresh approval. The host cannot infer a
+missing file declaration from a package name.
 
 ## Packaging & Importing
 

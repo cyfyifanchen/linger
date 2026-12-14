@@ -1272,6 +1272,7 @@
     "acpErrorForbidden": "只有这台电脑的所有者才能配置外部 ACP 引擎。",
     "acpErrorOffline": "这台电脑当前离线，请开启后再试。",
     "acpErrorAuthFailed": "引擎拒绝了该凭据，请检查 API 密钥后重试。",
+    "acpExecutionBlocked": "请先在「设置 › 插件」打开「允许运行未认证的本地插件」。",
     "acpErrorInvalidConfig": "这台电脑拒绝了该配置，请检查填写内容后重试。",
     "acpErrorProbeFailed": "无法在这台电脑上检测该引擎，请确认已正确安装后重试。",
     "acpErrorUnavailable": "请先更新这台电脑上的 Linger 以配置外部 ACP 引擎。",

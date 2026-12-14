@@ -88,7 +88,7 @@ func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]stri
 	if !serialized {
 		m.writeMu.Unlock()
 	}
-	specs := m.activeSpecs(state)
+	specs := LoadLocalManifests(m.pluginsDir)
 	if len(specs) > 32 {
 		specs = specs[:32]
 	}

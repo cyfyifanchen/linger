@@ -9,7 +9,6 @@ require (
 	github.com/klauspost/compress v1.18.0
 	github.com/pelletier/go-toml/v2 v2.3.0
 	github.com/simplexai-labs/linger/contracts-go/runnergateway v0.0.0-00010101000000-000000000000
-	github.com/simplexai-labs/linger/packages/plugin-catalog v0.0.0
 	github.com/zalando/go-keyring v0.2.6
 	golang.org/x/net v0.56.0
 	golang.org/x/sys v0.48.0
@@ -34,5 +33,3 @@ require (
 )
 
 replace github.com/simplexai-labs/linger/contracts-go/runnergateway => ../../../contracts/generated/go/runnergateway
-
-replace github.com/simplexai-labs/linger/packages/plugin-catalog => ../../../packages/plugin-catalog

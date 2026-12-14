@@ -70,6 +70,18 @@ export function isStandaloneRuntime(
   return capabilities.length === 1 && capabilities[0] === "runtime";
 }
 
+// A composite package may still provide Markdown skills or HTTP connectors.
+export function runtimeBlockedByPolicy(
+  computer: Pick<TeamHubLocalComputer, "allow_unverified_plugins">,
+  plugin: TeamHubLocalComputerPlugin,
+): boolean {
+  return (
+    plugin.source === "local" &&
+    computer.allow_unverified_plugins === false &&
+    isStandaloneRuntime(plugin)
+  );
+}
+
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
   if (!isStandaloneRuntime(plugin)) return false;
   // A running CLI can authenticate through its own login without a saved key.

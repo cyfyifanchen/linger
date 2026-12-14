@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 
@@ -126,7 +125,6 @@ type Spec struct {
 	PluginVersion string               `json:"plugin_version,omitempty" yaml:"plugin_version,omitempty"`
 	IconSVG       string               `json:"icon_svg,omitempty" yaml:"icon_svg,omitempty"`
 	Description   string               `json:"description,omitempty" yaml:"description,omitempty"`
-	Source        string               `json:"-" yaml:"-"`
 	Command       string               `json:"command,omitempty" yaml:"command,omitempty"`
 	Args          []string             `json:"args,omitempty" yaml:"args,omitempty"`
 	NPMPackage    string               `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
@@ -136,8 +134,7 @@ type Spec struct {
 	Skills        []SkillSpec          `json:"-" yaml:"-"`
 	DocsURL       string               `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 
-	AllowedEnv     []EnvKeySpec `json:"allowed_env,omitempty" yaml:"allowed_env,omitempty"`
-	credentialFile string
+	AllowedEnv []EnvKeySpec `json:"allowed_env,omitempty" yaml:"allowed_env,omitempty"`
 }
 
 // IsForbiddenEnvKey reports whether key is malformed or reserved by the OS,
@@ -264,7 +261,6 @@ func LoadLocalManifests(dir string) []Spec {
 			return
 		}
 		// A manifest cannot opt itself into execution or inherit a prior grant.
-
 		normalized.sourcePath = manifestPath
 		normalized.fingerprint = fmt.Sprintf("%x", sha256.Sum256(data))
 		if pluginSubDir != "" {
@@ -340,45 +336,6 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
 	}
 	spec.Connectors = cleanedConnectors
 
-	if builtin, isBuiltin := catalog.runtimes[spec.ID]; isBuiltin {
-		if len(spec.Skills) > 0 || len(spec.Connectors) > 0 {
-			return Spec{}, false
-		}
-		if spec.Command != builtin.Command || !slices.Equal(spec.Args, builtin.Args) {
-			return Spec{}, false
-		}
-		if spec.NPMPackage != "" &&
-			spec.NPMPackage != builtin.NPMPackage &&
-			!strings.HasPrefix(spec.NPMPackage, builtin.NPMPackage+"@") {
-			return Spec{}, false
-		}
-		merged := builtin
-		if spec.Name != "" && len(spec.Name) <= 120 {
-			merged.Name = spec.Name
-		}
-		if spec.PluginVersion != "" {
-			merged.PluginVersion = spec.PluginVersion
-		}
-		if sanitized := SanitizeIconSVG(spec.IconSVG); sanitized != "" {
-			merged.IconSVG = sanitized
-		}
-		if spec.Description != "" {
-			merged.Description = spec.Description
-		}
-		if spec.NPMPackage != "" {
-			merged.NPMPackage = spec.NPMPackage
-		}
-		if spec.InstallHint != "" {
-			merged.InstallHint = spec.InstallHint
-		}
-		if spec.DocsURL != "" {
-			if cleanedURL, err := validateHTTPURL(spec.DocsURL); err == nil {
-				merged.DocsURL = cleanedURL
-			}
-		}
-		merged.Source = "builtin"
-		return merged, true
-	}
 	if spec.Name == "" || len(spec.Name) > 120 {
 		return Spec{}, false
 	}
@@ -432,7 +389,6 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
 	}
 	spec.IconSVG = SanitizeIconSVG(spec.IconSVG)
 	spec.AllowedEnv = cleanedEnv
-	spec.Source = "local"
 	return spec, true
 }
 

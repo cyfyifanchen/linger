@@ -28,7 +28,11 @@ import { CommandLine } from "./computer-app-setup-dialog";
 import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
-import { isStandaloneRuntime, needsRuntimeSetup } from "./local-plugin";
+import {
+  isStandaloneRuntime,
+  needsRuntimeSetup,
+  runtimeBlockedByPolicy,
+} from "./local-plugin";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 
@@ -135,10 +139,12 @@ export function PluginSetupDialog({
     plugin.allowed_env.some(
       (field) => field.required && clearedKeys[field.key],
     );
+  const activate = !clearingRequired && (setup || enabled);
+  const blocked = activate && runtimeBlockedByPolicy(computer, plugin);
   const offline = computer.status !== "online";
 
   async function save(disableOnly = false) {
-    if (saving || offline) return;
+    if (saving || offline || (blocked && !disableOnly)) return;
     setErrorMessage(null);
 
     const env: Record<string, string> = {};
@@ -155,7 +161,7 @@ export function PluginSetupDialog({
     }
 
     const request: TeamHubPluginConfigureRequest = {
-      enabled: !disableOnly && !clearingRequired && (setup || enabled),
+      enabled: !disableOnly && activate,
       ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
       ...(Object.keys(env).length > 0 ? { env } : {}),
       ...(clearEnvKeys.length > 0 ? { clear_env_keys: clearEnvKeys } : {}),
@@ -349,7 +355,7 @@ export function PluginSetupDialog({
             {t(commonMessages.cancel)}
           </Button>
           <Button
-            disabled={saving || offline}
+            disabled={saving || offline || blocked}
             form={formId}
             loading={saving}
             tone="primary"
@@ -460,12 +466,12 @@ export function PluginSetupDialog({
           </div>
         ) : null}
 
-        {errorMessage ? (
+        {blocked || errorMessage ? (
           <p
             className="rounded-xl border border-[var(--app-status-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2.5 text-xs text-app-danger"
             role="alert"
           >
-            {errorMessage}
+            {blocked ? t(computersMessages.acpExecutionBlocked) : errorMessage}
           </p>
         ) : plugin.status === "error" && plugin.message ? (
           <p

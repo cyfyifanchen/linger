@@ -53,12 +53,19 @@ name without directory segments and a non-reserved environment key outside
 `allowed_env`. The data survives uninstall and is available on reinstall under
 the same IDs. HTTP connectors cannot request a local file.
 
-The Computer and Desktop consume the same bundled [catalog](../../../packages/plugin-catalog/catalog.json).
-It reserves curated runtime launch identities and carries compatibility rules
-for existing installations. Only this catalog can authorize a host sign-in
-file check or a legacy package data migration. Preserve the approved package
-and any newer data when migrating before first use or uninstall. Ordinary
-plugins need only their own manifest and assets.
+A plugin may declare up to eight `data_file.legacy_files` relative to its
+installed package directory. Use forward slashes and ordinary path segments.
+On first use or uninstall, copy the first existing regular file only if the
+private destination is absent. An invalid migration stops that operation.
+Flat manifests have no bundle to migrate. Update packages that stored files
+inside their installation before uninstalling them.
+
+Runtime programs, arguments, dependency names and configuration fields
+come from the installed manifest. Required fields must be configured. A CLI
+that handles login itself can omit required fields and report authentication
+through ACP. Runtime models come from ACP discovery. No ID grants a package
+permission to execute. A historical grant without a matching manifest and
+fingerprint cannot launch code or supply credentials to a newly imported ZIP.
 
 The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB
 plaintext limit. With configured environment values it is encrypted with

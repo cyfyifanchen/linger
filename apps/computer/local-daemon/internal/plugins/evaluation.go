@@ -90,11 +90,7 @@ func (m *Manager) evaluatePlugin(
 	for k, v := range filteredEnv {
 		mergedEnv[k] = v
 	}
-	credEnv := mergedEnv
-	if spec.Source == "local" {
-		credEnv = filteredEnv
-	}
-	envDigest := spec.fingerprint + digestEnvForPlugin(spec, credEnv)
+	envDigest := spec.fingerprint + digestEnvForPlugin(spec, filteredEnv)
 	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, envDigest, forceLive)
 	var wireConns []wire.PluginConnector
 	if len(resolvedConns) > 0 {
@@ -109,12 +105,12 @@ func (m *Manager) evaluatePlugin(
 	var modUnixNs int64
 	installed := true
 	if hasRuntime {
-		entryPath, execPath, modUnixNs = findPluginExecutable(spec, m.pluginsDir, baseEnv)
+		entryPath, execPath, modUnixNs = findCommandExecutable(spec.Command, spec.ID, m.pluginsDir, baseEnv)
 		installed = execPath != ""
 	} else if len(spec.Connectors) > 0 {
 		for _, conn := range spec.Connectors {
 			if conn.Transport == "stdio" {
-				if _, p, _ := findCommandExecutable(conn.Command, spec.ID, m.pluginsDir, mergedEnv, spec.Source != "builtin"); p == "" {
+				if _, p, _ := findCommandExecutable(conn.Command, spec.ID, m.pluginsDir, mergedEnv); p == "" {
 					installed = false
 					break
 				}
@@ -138,7 +134,7 @@ func (m *Manager) evaluatePlugin(
 			PluginVersion:     spec.PluginVersion,
 			IconSvg:           spec.IconSVG,
 			Description:       spec.Description,
-			Source:            spec.Source,
+			Source:            "local",
 			Enabled:           enabled,
 			Installed:         installed,
 			AllowUnverified:   &allowCopy,
@@ -161,7 +157,7 @@ func (m *Manager) evaluatePlugin(
 		return out.evaluateToolsAndSkills(allowUnverified)
 	}
 
-	if m.disableACP || spec.Source == "local" && !allowUnverified {
+	if m.disableACP || !allowUnverified {
 		out.executablePath = ""
 		out.entryPath = ""
 		out.diagnostic.Status = "error"
@@ -180,11 +176,11 @@ func (m *Manager) evaluatePlugin(
 		return out
 	}
 
-	if !specHasConfiguredCredential(spec, credEnv) {
+	if !specHasConfiguredCredential(spec, filteredEnv) {
 		out.diagnostic.Status = "authentication_required"
 		out.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_AUTHENTICATION_REQUIRED",
-			Message: fmt.Sprintf("Configure an API key for %s in Settings > Plugins", spec.Name),
+			Message: fmt.Sprintf("Complete the required settings for %s in Settings > Plugins", spec.Name),
 		}
 		return out
 	}
@@ -206,7 +202,7 @@ func (m *Manager) evaluatePlugin(
 	}
 
 	probed := m.runProbe(ctx, spec, execPath, mergedEnv)
-	if probed.status == "ready" || probed.status == "authentication_required" {
+	if probed.status == "ready" {
 		m.cacheMu.Lock()
 		m.cache[key] = probed
 		m.cacheMu.Unlock()
@@ -223,7 +219,7 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 			break
 		}
 	}
-	if p.spec.Source == "local" && anyScriptSkill && !allowUnverified {
+	if anyScriptSkill && !allowUnverified {
 		p.diagnostic.Status = "error"
 		p.diagnostic.Error = &wire.PluginDiagnosticError{
 			Code:    "RUNTIME_DIAGNOSTIC_FAILED",

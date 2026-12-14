@@ -27,6 +27,7 @@ import {
   hasAcpRuntimeCapability,
   needsRuntimeSetup,
   resolvePluginCapabilities,
+  runtimeBlockedByPolicy,
 } from "@/features/local-computer/local-plugin";
 import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
 import { computersMessages } from "@/features/local-computer/computers.messages";
@@ -370,9 +371,16 @@ export function PluginsPage() {
                   plugin.fingerprint
                 }
                 onConfigure={() => setConfigurePluginId(plugin.id)}
-                onToggle={(enabled) =>
-                  toggleMutation.mutate({ enabled, pluginId: plugin.id })
-                }
+                onToggle={(enabled) => {
+                  if (
+                    enabled &&
+                    runtimeBlockedByPolicy(selectedComputer, plugin)
+                  ) {
+                    setBannerError(t(computersMessages.acpExecutionBlocked));
+                    return;
+                  }
+                  toggleMutation.mutate({ enabled, pluginId: plugin.id });
+                }}
                 onUninstall={() => uninstallMutation.mutate(plugin)}
                 online={online}
               />

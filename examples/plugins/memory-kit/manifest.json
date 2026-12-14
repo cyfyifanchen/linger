@@ -13,7 +13,11 @@
       "npm_package": "@modelcontextprotocol/server-memory@2.2.3",
       "data_file": {
         "env": "MEMORY_FILE_PATH",
-        "name": "memory.jsonl"
+        "name": "memory.jsonl",
+        "legacy_files": [
+          "runtime/node_modules/@modelcontextprotocol/server-memory/dist/memory.jsonl",
+          "runtime/node_modules/@modelcontextprotocol/server-memory/dist/memory.json"
+        ]
       }
     }
   ]

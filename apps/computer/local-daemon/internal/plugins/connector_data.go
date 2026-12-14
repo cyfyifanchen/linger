@@ -7,25 +7,42 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 // ConnectorDataFile gives a stdio server a private file outside the immutable bundle.
 type ConnectorDataFile struct {
-	Env  string `json:"env" yaml:"env"`
-	Name string `json:"name" yaml:"name"`
+	Env         string   `json:"env" yaml:"env"`
+	Name        string   `json:"name" yaml:"name"`
+	LegacyFiles []string `json:"legacy_files,omitempty" yaml:"legacy_files,omitempty"`
 }
 
 var dataFileName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,62}[a-zA-Z0-9_-])?$`)
 
+var legacyPathPart = regexp.MustCompile(`^[a-zA-Z0-9@_-][a-zA-Z0-9@_.~-]*$`)
+
 func (f ConnectorDataFile) valid() bool {
-	return !IsForbiddenEnvKey(f.Env) && dataFileName.MatchString(f.Name) && filepath.IsLocal(f.Name)
+	if IsForbiddenEnvKey(f.Env) || !dataFileName.MatchString(f.Name) || !filepath.IsLocal(f.Name) || len(f.LegacyFiles) > 8 {
+		return false
+	}
+	for _, file := range f.LegacyFiles {
+		if len(file) > 512 || !filepath.IsLocal(file) {
+			return false
+		}
+		for part := range strings.SplitSeq(file, "/") {
+			if !legacyPathPart.MatchString(part) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (m *Manager) preserveConnectorData(spec Spec) error {
 	for _, c := range spec.Connectors {
-		if c.DataFile != nil && catalog.migration(c.NPMPackage) != nil {
+		if c.DataFile != nil && len(c.DataFile.LegacyFiles) > 0 {
 			if _, err := m.connectorDataPath(spec, c); err != nil {
 				return err
 			}
@@ -52,13 +69,8 @@ func (m *Manager) connectorDataPath(spec Spec, c ConnectorSpec) (string, error) 
 		return "", err
 	}
 
-	// Only the host catalog may select legacy files. Do not change the
-	// package fingerprint or replace a newer file on reinstall.
-	rule := catalog.migration(c.NPMPackage)
-	if rule == nil || *c.DataFile != rule.DataFile {
-		return dest, nil
-	}
-	if spec.sourcePath != filepath.Join(m.pluginsDir, spec.ID) {
+	// Keep the reviewed tree intact and never replace data from a newer install.
+	if len(c.DataFile.LegacyFiles) == 0 || spec.sourcePath != filepath.Join(m.pluginsDir, spec.ID) {
 		return dest, nil
 	}
 	root, err := os.OpenRoot(spec.sourcePath)
@@ -66,8 +78,8 @@ func (m *Manager) connectorDataPath(spec Spec, c ConnectorSpec) (string, error) 
 		return "", err
 	}
 	defer root.Close()
-	for _, file := range rule.LegacyFiles {
-		name := filepath.Join("runtime", "node_modules", rule.Package, file)
+	for _, file := range c.DataFile.LegacyFiles {
+		name := filepath.FromSlash(file)
 		info, err := root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

@@ -139,8 +139,9 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
   a native `.zip` file picker in the main process. `plugin-archive.ts` validates
   and extracts ZIP entries. `plugin-manifest.ts` validates the capabilities
-  and stdio data declarations against the same bundled runtime policy as the
-  Computer in `packages/plugin-catalog/catalog.json`. Desktop accepts composite
+  and stdio data declarations. A package cannot claim trust or specify a host
+  credential file. Repackage metadata-only legacy YAML archives with an explicit
+  command and configuration fields in JSON. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
   standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter),
   validates archive limits, forbidden environment keys, `npm_package`

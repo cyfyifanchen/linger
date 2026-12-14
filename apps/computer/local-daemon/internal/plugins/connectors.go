@@ -104,12 +104,6 @@ func normalizeConnectorSpecs(raw []ConnectorSpec) ([]ConnectorSpec, bool) {
 		}
 		switch item.Transport {
 		case "stdio":
-			if item.DataFile == nil {
-				if rule := catalog.migration(item.NPMPackage); rule != nil {
-					file := rule.DataFile
-					item.DataFile = &file
-				}
-			}
 			if item.Command == "" || strings.ContainsRune(item.Command, '\x00') || item.URL != "" {
 				return nil, false
 			}
@@ -187,10 +181,6 @@ func (m *Manager) evaluateConnectors(
 	if len(pluginSpec.Connectors) == 0 {
 		return nil
 	}
-	credEnv := mergedEnv
-	if pluginSpec.Source == "local" {
-		credEnv = filteredEnv
-	}
 	out := make([]resolvedConnector, 0, len(pluginSpec.Connectors))
 	for _, conn := range pluginSpec.Connectors {
 		connectorEnv := mergedEnv
@@ -216,7 +206,7 @@ func (m *Manager) evaluateConnectors(
 			out = append(out, rc)
 			continue
 		}
-		if conn.Transport == "stdio" && pluginSpec.Source == "local" && !allowUnverified {
+		if conn.Transport == "stdio" && !allowUnverified {
 			rc.status = "error"
 			rc.diagnostic.Status = "error"
 			rc.diagnostic.Message = "Enable 'Allow unverified local plugins' in Settings > Plugins to run this connector."
@@ -227,7 +217,7 @@ func (m *Manager) evaluateConnectors(
 		var modUnixNs int64
 		targetKey := conn.URL
 		if conn.Transport == "stdio" {
-			_, execPath, modUnixNs = findCommandExecutable(conn.Command, pluginSpec.ID, m.pluginsDir, mergedEnv, pluginSpec.Source != "builtin")
+			_, execPath, modUnixNs = findCommandExecutable(conn.Command, pluginSpec.ID, m.pluginsDir, mergedEnv)
 			if execPath == "" {
 				rc.status = "not_installed"
 				rc.diagnostic.Status = "not_installed"
@@ -249,14 +239,14 @@ func (m *Manager) evaluateConnectors(
 			rc.executablePath = execPath
 			targetKey = execPath
 		}
-		if conn.AuthEnv != "" && strings.TrimSpace(credEnv[conn.AuthEnv]) == "" {
+		if conn.AuthEnv != "" && strings.TrimSpace(filteredEnv[conn.AuthEnv]) == "" {
 			rc.status = "authentication_required"
 			rc.diagnostic.Status = "authentication_required"
 			rc.diagnostic.Message = fmt.Sprintf("Configure %s in Settings > Plugins", conn.AuthEnv)
 			out = append(out, rc)
 			continue
 		}
-		if !specHasConfiguredCredential(pluginSpec, credEnv) {
+		if !specHasConfiguredCredential(pluginSpec, filteredEnv) {
 			rc.status = "authentication_required"
 			rc.diagnostic.Status = "authentication_required"
 			rc.diagnostic.Message = fmt.Sprintf("Configure credentials for %s in Settings > Plugins", pluginSpec.Name)
