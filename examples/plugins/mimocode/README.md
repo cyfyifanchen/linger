@@ -13,7 +13,10 @@ installed CLI over ACP. No models, credentials or binaries ship in the ZIP.
 3. Choose **Set up** and enter a [MiMo API key](https://mimo.mi.com/platform/console/api-keys).
    The Computer supplies the key to the CLI as `XIAOMI_API_KEY`.
    This example deliberately requires a key because the CLI can advertise models
-   before a usable login exists. Use a model covered by the account's plan.
+   before a usable login exists. For a subscription, follow **Subscription**,
+   copy the plan key into the same field and select the matching regional
+   Token Plan model. A pay-as-you-go key uses the standard Xiaomi models.
+   Opening the optional HTTPS `subscription_url` does not authorize the CLI.
 4. Choose **MiMoCode** when creating a local Agent. The model menu comes from
    the ACP session. Confirm account access by sending a short request.
 

@@ -4,6 +4,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import {
+  ListToolsRequestSchema,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -11,7 +16,8 @@ import { z } from "zod";
 const local = join(homedir(), ".local", "bin", "lark-cli");
 const executable = existsSync(local) ? local : "lark-cli";
 const run = promisify(execFile);
-const server = new McpServer({ name: "feishu-cli", version: "1.0.0" });
+const identity = { name: "feishu-cli", version: "1.1.0" };
+const server = new McpServer(identity);
 const query = z
   .string()
   .trim()
@@ -67,26 +73,60 @@ function tool(name, description, shape, handle) {
   );
 }
 
-function read(name, description, shape, command) {
-  tool(name, description, shape, (args, signal) =>
-    cli([...command(args), "--as=user"], signal),
-  );
+const reads = [];
+function read(name, scopes, description, shape, command) {
+  reads.push({ name, scopes, description, shape, command });
+}
+
+async function userScopes(signal) {
+  try {
+    const status = JSON.parse(await cli(["auth", "status", "--json"], signal));
+    const user = status.identities.user;
+    return user.available === true
+      ? new Set((user.scope ?? "").split(/\s+/))
+      : null;
+  } catch (error) {
+    if (error.code === 3) return null;
+    throw error;
+  }
 }
 
 async function start() {
+  if (process.argv[2] === "--scopes") {
+    const scopes = new Set(reads.flatMap((read) => read.scopes));
+    process.stdout.write([...scopes].join(" "));
+    return;
+  }
   const version = await cli(["--version"]);
+  const granted = await userScopes();
+  const available = reads.filter(({ scopes }) =>
+    scopes.every((scope) => granted?.has(scope)),
+  );
+  if (!available.length) {
+    // Do not register tools on the unauthenticated server, even for direct calls.
+    const locked = new Server(identity, { capabilities: { tools: {} } });
+    locked.setRequestHandler(ListToolsRequestSchema, () => {
+      throw new McpError(-32000, "Sign in to Feishu CLI on this Computer.", {
+        code: "authentication_required",
+      });
+    });
+    await locked.connect(new StdioServerTransport());
+    return;
+  }
+  for (const { name, description, shape, command } of available) {
+    tool(name, description, shape, (args, signal) =>
+      cli([...command(args), "--as=user"], signal),
+    );
+  }
   tool(
     "status",
     "Check the local Feishu CLI version and user login without contacting Feishu.",
     {},
     async (_, signal) => {
       try {
-        const status = JSON.parse(
-          await cli(["auth", "status", "--json"], signal),
-        );
         return JSON.stringify({
           version,
-          userAvailable: status.identities.user.available === true,
+          userAvailable: Boolean(await userScopes(signal)),
         });
       } catch (error) {
         return JSON.stringify({ version, diagnostic: failureMessage(error) });
@@ -98,6 +138,7 @@ async function start() {
 
 read(
   "search_files",
+  ["search:docs:read"],
   "Find Feishu files and documents by keyword.",
   { query: query.max(30), limit: page },
   ({ query, limit }) => [
@@ -110,6 +151,7 @@ read(
 
 read(
   "read_document",
+  ["docx:document:readonly"],
   "Read a Feishu document by URL or token. Request an outline for large documents.",
   {
     doc: z
@@ -130,6 +172,7 @@ read(
 
 read(
   "search_messages",
+  ["search:message", "im:message.reactions:read"],
   "Search visible messages by keyword.",
   { query, limit: page },
   ({ query, limit }) => [
@@ -142,6 +185,11 @@ read(
 
 read(
   "list_messages",
+  [
+    "im:message.group_msg:get_as_user",
+    "im:message.p2p_msg:get_as_user",
+    "im:message.reactions:read",
+  ],
   "List messages in a Feishu chat.",
   { chat_id: z.string().regex(/^oc_[a-zA-Z0-9_-]+$/), limit: page },
   ({ chat_id, limit }) => [
@@ -154,6 +202,7 @@ read(
 
 read(
   "search_people",
+  ["contact:user:search"],
   "Search the Feishu directory by name.",
   { query: query.max(50), limit: page },
   ({ query, limit }) => [
@@ -167,6 +216,7 @@ read(
 const time = z.iso.datetime({ offset: true }).optional();
 read(
   "agenda",
+  ["calendar:calendar.event:read"],
   "Read calendar events for an ISO 8601 time range. Defaults to today.",
   { start: time, end: time },
   ({ start, end }) => [

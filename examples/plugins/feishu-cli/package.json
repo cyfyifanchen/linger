@@ -1,6 +1,6 @@
 {
   "name": "feishu-cli-connector",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "scripts": {
     "build": "esbuild server.mjs --bundle --platform=node --format=cjs --target=node20 --legal-comments=inline --outfile=bin/linger-feishu-mcp.cjs",

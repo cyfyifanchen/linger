@@ -10,16 +10,23 @@ access token or arbitrary shell command from the Agent.
 1. Install Node.js 20 or newer and `npm install -g @larksuite/cli@1.0.101`
    on the Computer. Check `node --version` and `lark-cli --version`. The bridge
    looks in `~/.local/bin` for the CLI before searching PATH.
-2. In the same OS account and home directory used by the Computer, run
-   `lark-cli config init` if needed. Use an approved Feishu app and
-   `lark-cli auth login --scope "<approved scopes>"` with the actual scopes
-   for the operations you need. Check `lark-cli auth status --verify`.
-   The CLI owns its session. A connected MCP transport alone does not prove
-   access to a particular Feishu resource.
-3. In **Settings → Plugins**, import the ZIP, review it, allow unverified
-   local plugins and enable **Feishu CLI**. Under **Connectors**, check the
-   seven tools. Ask an Agent to check `status` first, then search for a known
-   file. Uninstalling the plugin leaves the external CLI and login intact.
+2. Drop the ZIP on **Settings → Plugins** or use the picker. Review the
+   package, allow unverified local plugins and enable **Feishu CLI**.
+   Without a user session or any usable read
+   permission, the plugin reports **Sign-in required** and
+   withholds its tools. A configured app alone does not sign in a user.
+3. In a local terminal on that Computer run
+   `~/.linger/plugins/feishu-cli/bin/login.command`. For an isolated home,
+   use the absolute path to the installed script in that home. Do not run
+   login in an Agent sandbox. Use an existing approved app. Enter its ID
+   and secret only at the prompts, then follow the browser authorization
+   link. Pass `--repair` to replace an incorrect app configuration. The
+   CLI owns its session and keeps it after plugin removal.
+4. In the plugin settings choose **Save & check**. Under **Connectors**,
+   check the tools. Full authorization exposes seven. Partial authorization
+   exposes only reads with all required scopes and the status tool. Ask an
+   Agent to check `status` and search for a known file. Each operation still depends on its own granted scopes and
+   resource access. A local login alone does not verify those permissions.
 
 | MCP tool          | CLI command                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------ |
@@ -37,14 +44,14 @@ for large documents. The bridge limits each command to 30 seconds and 1 MiB.
 ## Build the macOS or Linux ZIP
 
 Copy this example directory outside the workspace to build it independently.
-Run the following commands in the copy. Only the manifest and the executable
-belong in the ZIP. The executable includes the MCP SDK and input validation.
+Run the following commands in the copy. The ZIP contains the manifest,
+the bundled MCP server with input validation, and the terminal login helper.
 
 ```sh
 npm install --ignore-scripts
 npm run build
 npm test
-zip -X feishu-cli.zip manifest.json bin/linger-feishu-mcp.cjs
+zip -X feishu-cli.zip manifest.json bin/linger-feishu-mcp.cjs bin/login.command
 ```
 
 For an existing MCP server, declare a connector with its own ID, name,
