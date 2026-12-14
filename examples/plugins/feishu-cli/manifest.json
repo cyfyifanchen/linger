@@ -1,0 +1,14 @@
+{
+  "id": "feishu-cli",
+  "name": "Feishu CLI",
+  "plugin_version": "1.0.0",
+  "description": "Read Feishu files, documents, messages, contacts and calendar events.",
+  "connectors": [
+    {
+      "id": "feishu",
+      "name": "Feishu CLI",
+      "transport": "stdio",
+      "command": "linger-feishu-mcp.cjs"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "mimocode",
+  "name": "MiMoCode",
+  "plugin_version": "1.0.0",
+  "description": "Use Xiaomi MiMo Code as a coding agent.",
+  "runtime": {
+    "command": "mimo",
+    "args": ["acp"],
+    "install_hint": "npm install -g @mimo-ai/cli@0.1.18"
+  },
+  "docs_url": "https://mimo.mi.com/platform/console/api-keys",
+  "allowed_env": [
+    {
+      "key": "XIAOMI_API_KEY",
+      "label": "MiMo API key",
+      "secret": true,
+      "required": true
+    }
+  ]
+}
