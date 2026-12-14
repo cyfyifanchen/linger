@@ -137,9 +137,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   explicitly off. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
-  Desktop opens the native file picker. Runtime sign-in shares the built-in
-  setup steps. The optional `subscription_url` opens the public HTTPS plan
-  page from the sign-in step. `docs_url` stays with the key field.
+  Desktop opens the native file picker. Every plugin with the runtime capability
+  shares the built-in setup steps, including after sign-in. The footer's
+  Subscription action opens the public HTTPS plan page and stays disabled
+  without `subscription_url`. `docs_url` stays with the key field.
+  Saving enables the plugin unless clearing a required runtime credential.
+  Keep the enable switch on the plugin row only.
   Following a link never changes authorization. For a CLI with no input
   fields, show its login instruction when it requests authentication.
   Owner changes carry the reviewed fingerprint. Credentials pass through
@@ -156,8 +159,9 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/local-computer/computers-page.tsx`: Settings › Computers
   (`settings/computers`) shows only the current Computer: the one this desktop
   runs on (even while offline), else the most recently seen, preferring an
-  online one. Its Harness grid adds runtime plugins from the same inventory
-  and opens the same setup dialog as Settings › Plugins. Do not add plugin
+  online one. Its Harness row orders installed built-ins and runtime plugins
+  before uninstalled ones, shows four cards at desktop width, and scrolls
+  horizontally. It opens the same setup dialog as Settings › Plugins. Do not add plugin
   IDs to the built-in app list.
   It has no Computer list, count, or `?computer=` link; TeamHub
   still knows every Computer. When the Connect flow is available (a remote

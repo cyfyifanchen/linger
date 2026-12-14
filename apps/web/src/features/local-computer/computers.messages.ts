@@ -23,6 +23,8 @@ export const computersMessages = defineMessages("computers", {
   // One Computer's detail.
   detailsLabel: "{computer} details",
   aiApps: "Harness",
+  previousHarnesses: "Previous harnesses",
+  nextHarnesses: "Next harnesses",
   aiAppsHint: "One ready harness is enough.",
   systemSection: "System",
   manageLocalModels: "Manage local models",
@@ -291,7 +293,6 @@ export const computersMessages = defineMessages("computers", {
   acpSetApiKey: "Set API key",
   acpOwnerOnly: "Owner only",
   acpDialogTitle: "Configure {plugin}",
-  acpEnableLabel: "Enable on {computer}",
   acpEnableHint:
     "TeamHub and Agent Service relay credentials. Only the selected Computer saves them.",
   acpInstallTitle: "Install on {computer}",

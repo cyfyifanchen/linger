@@ -7,7 +7,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
@@ -32,6 +32,7 @@ import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
 import {
+  hasAcpRuntimeCapability,
   isStandaloneRuntime,
   needsRuntimeSetup,
   runtimeBlockedByPolicy,
@@ -118,7 +119,6 @@ export function PluginSetupDialog({
   const formId = useId();
   const configuredSet = new Set(plugin.configured_env_keys);
   const setup = needsRuntimeSetup(plugin);
-  const [enabled, setEnabled] = useState(plugin.enabled);
   const [values, setValues] = useState<Record<string, string>>({});
   const [replacingKeys, setReplacingKeys] = useState<Record<string, boolean>>(
     {},
@@ -143,8 +143,7 @@ export function PluginSetupDialog({
     plugin.allowed_env.some(
       (field) => field.required && clearedKeys[field.key],
     );
-  const activate = !clearingRequired && (setup || enabled);
-  const blocked = activate && runtimeBlockedByPolicy(computer, plugin);
+  const blocked = !clearingRequired && runtimeBlockedByPolicy(computer, plugin);
   const offline = computer.status !== "online";
 
   async function save(disableOnly = false) {
@@ -165,7 +164,7 @@ export function PluginSetupDialog({
     }
 
     const request: TeamHubPluginConfigureRequest = {
-      enabled: !disableOnly && activate,
+      enabled: !disableOnly && !clearingRequired,
       ...(plugin.fingerprint ? { fingerprint: plugin.fingerprint } : {}),
       ...(Object.keys(env).length > 0 ? { env } : {}),
       ...(clearEnvKeys.length > 0 ? { clear_env_keys: clearEnvKeys } : {}),
@@ -197,7 +196,7 @@ export function PluginSetupDialog({
     }
   }
 
-  const showSteps = setup || Boolean(plugin.subscription_url);
+  const isRuntime = hasAcpRuntimeCapability(plugin);
   const ready = plugin.enabled && plugin.status === "ready";
   const keyLink = plugin.docs_url ? (
     <a
@@ -349,7 +348,21 @@ export function PluginSetupDialog({
   return (
     <ModalDialog
       footer={
-        <>
+        <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          {plugin.subscription_url ? (
+            <a
+              className={buttonClassName({ className: "mr-auto" })}
+              href={plugin.subscription_url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t(computersMessages.acpSubscriptionLink)}
+            </a>
+          ) : isRuntime ? (
+            <Button className="mr-auto" disabled>
+              {t(computersMessages.acpSubscriptionLink)}
+            </Button>
+          ) : null}
           {setup && plugin.enabled ? (
             <Button
               disabled={saving || offline}
@@ -371,17 +384,17 @@ export function PluginSetupDialog({
             {t(
               saving
                 ? computersMessages.acpSaving
-                : setup && !clearingRequired
+                : (setup || !plugin.enabled) && !clearingRequired
                   ? computersMessages.acpSaveAndEnable
                   : computersMessages.acpSaveAndProbe,
             )}
           </Button>
-        </>
+        </div>
       }
       onClose={onClose}
-      size={showSteps ? "lg" : "md"}
+      size={isRuntime ? "lg" : "md"}
       headerActions={
-        showSteps && hasSecrets ? (
+        hasSecrets ? (
           <Hint
             focusable
             align="end"
@@ -395,7 +408,7 @@ export function PluginSetupDialog({
       }
       title={
         <span className="flex min-w-0 items-center gap-2">
-          {showSteps ? (
+          {isRuntime ? (
             <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={16} />
           ) : null}
           <span className="truncate">
@@ -419,7 +432,7 @@ export function PluginSetupDialog({
           void save();
         }}
       >
-        {showSteps ? (
+        {isRuntime ? (
           <RuntimeSetupSteps
             icon={
               <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={14} />
@@ -428,54 +441,11 @@ export function PluginSetupDialog({
             installed={plugin.installed}
             ready={ready}
             installCommand={plugin.installed ? undefined : plugin.install_hint}
-            signInAction={
-              plugin.subscription_url ? (
-                <a
-                  className="rounded-md bg-primary px-2.5 py-0.5 text-xs font-medium text-primary-foreground hover:bg-primary/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  href={plugin.subscription_url}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {t(computersMessages.acpSubscriptionLink)}
-                </a>
-              ) : undefined
-            }
           />
         ) : plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
         {!firstDocsSpecKey ? keyLink : null}
-        {!setup && (
-          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
-            <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium text-foreground">
-                {t(computersMessages.acpEnableLabel, {
-                  computer: computer.display_name,
-                })}
-              </span>
-              {hasSecrets && !showSteps && (
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {t(computersMessages.acpEnableHint)}
-                </span>
-              )}
-            </span>
-            <input
-              aria-label={t(computersMessages.acpEnableLabel, {
-                computer: computer.display_name,
-              })}
-              checked={enabled && !clearingRequired}
-              className="agent-connector-switch"
-              disabled={saving || clearingRequired}
-              onChange={(event) => {
-                setErrorMessage(null);
-                setEnabled(event.target.checked);
-              }}
-              role="switch"
-              type="checkbox"
-            />
-          </label>
-        )}
-
         {plugin.installed &&
         plugin.status === "authentication_required" &&
         plugin.allowed_env.length === 0 &&

@@ -353,7 +353,6 @@ export function RuntimeSetupSteps({
   installCommand,
   signInCommand,
   signInHint,
-  signInAction,
 }: {
   icon: ReactNode;
   name: string;
@@ -364,17 +363,14 @@ export function RuntimeSetupSteps({
   installCommand?: string;
   signInCommand?: string;
   signInHint?: string;
-  signInAction?: ReactNode;
 }) {
   const t = useT();
   const loginWindow = (
     <MiniWindow>
       {icon}
-      {signInAction ?? (
-        <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
-          {t(computersMessages.signIn)}
-        </span>
-      )}
+      <span className="rounded-md bg-primary px-2.5 py-0.5 text-[12px] font-medium text-primary-foreground">
+        {t(computersMessages.signIn)}
+      </span>
     </MiniWindow>
   );
   return (

@@ -92,6 +92,8 @@ describe("PluginSetupDialog", () => {
     };
     const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
     expect(screen.getByText("example login")).toBeInTheDocument();
+    expect(screen.queryByText("Subscription ↗")).toBeNull();
+    expect(screen.queryByRole("list")).toBeNull();
     expect(screen.queryByText(/relay credentials/)).toBeNull();
     view.rerender(
       <PluginSetupDialog {...props} plugin={{ ...plugin, status: "ready" }} />,
@@ -99,7 +101,7 @@ describe("PluginSetupDialog", () => {
     expect(screen.queryByText("example login")).toBeNull();
   });
 
-  it("puts a runtime plan in the sign-in step and keeps key acquisition separate", () => {
+  it("keeps the plan action outside the progress steps and separate from key acquisition", () => {
     const props = {
       computer: sampleComputer(),
       onSave: vi.fn(),
@@ -114,9 +116,10 @@ describe("PluginSetupDialog", () => {
     expect(steps).toHaveLength(3);
     expect(steps[0]).toHaveTextContent("Install");
     expect(steps[1]).toHaveTextContent("Sign in");
-    expect(steps[1]).toContainElement(
-      screen.getByRole("link", { name: "Subscription ↗" }),
-    );
+    const subscription = screen.getByRole("link", { name: "Subscription ↗" });
+    expect(subscription.closest("footer")).toBeVisible();
+    expect(subscription).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("list").querySelector("a,button")).toBeNull();
     expect(steps[1]).not.toContainElement(
       screen.getByRole("link", { name: "Get a key ↗" }),
     );
@@ -136,6 +139,75 @@ describe("PluginSetupDialog", () => {
       screen.getByRole("link", { name: "Subscription ↗" }),
     ).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.queryByRole("link", { name: "Get a key ↗" })).toBeNull();
+  });
+
+  it("uses the same runtime steps after sign-in with or without a subscription URL", () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      id: "sample-runtime",
+      name: "Sample",
+      source: "local",
+      capabilities: ["runtime"],
+      enabled: true,
+      installed: true,
+      status: "ready",
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+    };
+    const props = {
+      computer: sampleComputer([plugin]),
+      onSave: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    const steps = screen.getByRole("list");
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    const plan = screen.getByRole("button", { name: "Subscription ↗" });
+    expect(plan).toBeDisabled();
+    expect(plan.closest("footer")).toBeVisible();
+    expect(screen.queryByRole("link")).toBeNull();
+    view.rerender(
+      <PluginSetupDialog
+        {...props}
+        plugin={{ ...plugin, subscription_url: "https://sample.test/plans" }}
+      />,
+    );
+    expect(screen.getByRole("list")).toBe(steps);
+    expect(
+      screen.getByRole("link", { name: "Subscription ↗" }),
+    ).toHaveAttribute("href", "https://sample.test/plans");
+    expect(props.onSave).not.toHaveBeenCalled();
+  });
+
+  it("enables an installed runtime with a saved key only on explicit save", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      enabled: false,
+      status: "not_installed",
+      configured_env_keys: ["DEEPSEEK_API_KEY"],
+      fingerprint: "reviewed",
+    };
+    const onSave = vi.fn().mockResolvedValue({
+      plugin: { ...plugin, status: "ready", enabled: true },
+    });
+    const onClose = vi.fn();
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer([plugin])}
+        plugin={plugin}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText("Saved")).toBeVisible();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenCalledWith({
+      enabled: true,
+      fingerprint: "reviewed",
+    });
   });
 
   it("sends data-only env keys and advanced options for the Computer owner", async () => {
@@ -284,8 +356,12 @@ describe("PluginSetupDialog", () => {
       />,
     );
     expect(screen.getByText("Saved")).toBeVisible();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "Subscription ↗" }),
+    ).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(screen.getByRole("switch")).not.toBeChecked();
+    expect(screen.queryByRole("switch")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
 
     await waitFor(() => {

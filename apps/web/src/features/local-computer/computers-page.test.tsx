@@ -89,6 +89,7 @@ describe("ComputersPage", () => {
       (item) => item.display_name === "Jenny's Mac",
     )!;
     computer.daemon_version = "0.80.0";
+    computer.runtimes = [{ type: "codex", status: "ready", models: [] }];
     const plugin: TeamHubLocalComputerPlugin = {
       id: "orchid",
       name: "Orchid",
@@ -102,7 +103,21 @@ describe("ComputersPage", () => {
       capabilities: ["runtime"],
     };
     computer.local_plugins = [
+      {
+        ...plugin,
+        id: "empty",
+        name: "Empty",
+        installed: false,
+        status: "not_installed",
+      },
       { ...plugin },
+      {
+        ...plugin,
+        id: "paused",
+        name: "Paused",
+        enabled: false,
+        status: "not_installed",
+      },
       {
         ...plugin,
         id: "iris",
@@ -123,6 +138,16 @@ describe("ComputersPage", () => {
       await screen.findByRole("region", { name: "Harness" }),
     );
     expect(harness.queryByText("Notes")).toBeNull();
+    for (const name of ["Codex", "Iris", "Orchid", "Paused"]) {
+      for (const missing of ["Claude Code", "Empty"]) {
+        expect(
+          harness
+            .getByText(name)
+            .compareDocumentPosition(harness.getByText(missing)) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+    }
     expect(harness.getByRole("button", { name: /Iris/ })).toHaveTextContent(
       "Configure",
     );
