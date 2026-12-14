@@ -217,7 +217,7 @@ func (m *Manager) evaluateConnectors(
 		var modUnixNs int64
 		targetKey := conn.URL
 		if conn.Transport == "stdio" {
-			_, execPath, modUnixNs = findCommandExecutable(conn.Command, pluginSpec.ID, m.pluginsDir, mergedEnv)
+			_, execPath, modUnixNs = pluginSpec.findCommandExecutable(conn.Command, mergedEnv)
 			if execPath == "" {
 				rc.status = "not_installed"
 				rc.diagnostic.Status = "not_installed"

@@ -224,10 +224,8 @@ func (m *Manager) writeStore(state storedState) error {
 }
 
 func (m *Manager) lookupSpecForConfigure(pluginID string) *Spec {
-	for _, spec := range LoadLocalManifests(m.pluginsDir) {
-		if spec.ID == pluginID {
-			return &spec
-		}
+	if specs := loadLocalManifests(m.pluginsDir, pluginID); len(specs) > 0 {
+		return &specs[0]
 	}
 	return nil
 }
@@ -317,6 +315,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	active, present := m.active[pluginID]
 	if present && (target == nil || active.spec.fingerprint != target.fingerprint) {
 		m.revokePlugin(pluginID, state.AllowUnverified)
+	}
+	if err := ctx.Err(); err != nil {
+		return wire.PluginDiagnostic{}, err
 	}
 	if target == nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeNotFound, Message: fmt.Sprintf("local plugin %q is not registered on this Computer.", pluginID)}

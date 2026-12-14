@@ -105,12 +105,12 @@ func (m *Manager) evaluatePlugin(
 	var modUnixNs int64
 	installed := true
 	if hasRuntime {
-		entryPath, execPath, modUnixNs = findCommandExecutable(spec.Command, spec.ID, m.pluginsDir, baseEnv)
+		entryPath, execPath, modUnixNs = spec.findCommandExecutable(spec.Command, baseEnv)
 		installed = execPath != ""
 	} else if len(spec.Connectors) > 0 {
 		for _, conn := range spec.Connectors {
 			if conn.Transport == "stdio" {
-				if _, p, _ := findCommandExecutable(conn.Command, spec.ID, m.pluginsDir, mergedEnv); p == "" {
+				if _, p, _ := spec.findCommandExecutable(conn.Command, mergedEnv); p == "" {
 					installed = false
 					break
 				}

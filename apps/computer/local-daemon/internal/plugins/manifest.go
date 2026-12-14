@@ -227,6 +227,12 @@ func SanitizeIconSVG(raw string) string {
 // (either flat `*.{yaml,yml,json}` files or `<id>/manifest.{json,yaml,yml}`
 // plugin directories). Invalid, non-private, or colliding files are logged and skipped.
 func LoadLocalManifests(dir string) []Spec {
+	return loadLocalManifests(dir, "")
+}
+
+// A targeted change must hash the reviewed package, but never walk unrelated
+// dependency trees. Flat manifests have arbitrary names, so still check their IDs.
+func loadLocalManifests(dir, targetID string) []Spec {
 	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
@@ -245,6 +251,9 @@ func LoadLocalManifests(dir string) []Spec {
 		var spec Spec
 		if err := yaml.Unmarshal(data, &spec); err != nil {
 			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "reason", "invalid_syntax")
+			return
+		}
+		if targetID != "" && strings.TrimSpace(spec.ID) != targetID {
 			return
 		}
 		if strings.TrimSpace(spec.IconSVG) == "" && iconFallbackPath != "" {
@@ -278,7 +287,7 @@ func LoadLocalManifests(dir string) []Spec {
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			if !pluginIDPattern.MatchString(entry.Name()) {
+			if (targetID != "" && entry.Name() != targetID) || !pluginIDPattern.MatchString(entry.Name()) {
 				continue
 			}
 			subDir := filepath.Join(dir, entry.Name())

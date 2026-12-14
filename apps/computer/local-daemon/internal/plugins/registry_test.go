@@ -1295,7 +1295,7 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, resolved, _ := findCommandExecutable("local-test-bin", "example", root, map[string]string{"PATH": root})
+		_, resolved, _ := (Spec{ID: "example", sourcePath: dir}).findCommandExecutable("local-test-bin", map[string]string{"PATH": root})
 		return digest, resolved
 	}
 	first, resolved := install(binary)
@@ -1453,5 +1453,44 @@ func TestUninstallRetriesPackageDeclaredMigrationBeforeRemoval(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "plugin-data", "ledger", "index", "db")); err != nil || string(data) != "prior record" {
 		t.Fatal("uninstall lost declared connector state")
+	}
+}
+
+func TestTargetedLookupRespectsFlatManifestAndPackageBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kit", "peer"} {
+		if err := os.MkdirAll(filepath.Join(dir, id, "bin"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id, "manifest.json"), []byte(`{"id":"`+id+`","name":"Kit","command":"kit-bin"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(dir, "kit", "bin", "kit-bin")
+	if err := os.WriteFile(bin, []byte("first"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	before := loadLocalManifests(dir, "kit")
+	if len(before) != 1 || before[0].ID != "kit" {
+		t.Fatalf("unexpected targets: %v", before)
+	}
+	if err := os.WriteFile(bin, []byte("other"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if next := loadLocalManifests(dir, "kit"); len(next) != 1 || next[0].fingerprint == before[0].fingerprint {
+		t.Fatal("targeted lookup missed changed binary")
+	}
+	if err := os.Rename(filepath.Join(dir, "kit", "manifest.json"), filepath.Join(dir, "arbitrary.json")); err != nil {
+		t.Fatal(err)
+	}
+	flat := loadLocalManifests(dir, "kit")
+	if len(flat) != 1 || flat[0].ID != "kit" {
+		t.Fatal("flat manifest not found by ID")
+	}
+	if _, path, _ := flat[0].findCommandExecutable("kit-bin", map[string]string{"PATH": dir}); path != "" {
+		t.Fatal("flat grant included an unreviewed executable")
 	}
 }

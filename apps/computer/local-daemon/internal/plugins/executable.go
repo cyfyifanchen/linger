@@ -12,15 +12,16 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
-func findCommandExecutable(rawCommand, pluginID, pluginsDir string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
+func (spec Spec) findCommandExecutable(rawCommand string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
 	if entry, resolved, mod := provider.ResolvePluginExecutable(rawCommand, env); resolved != "" {
 		return entry, resolved, mod
 	}
+	// Only a directory manifest covers its adjacent binaries in the fingerprint.
+	pluginDir := spec.sourcePath
 	command := strings.TrimSpace(rawCommand)
-	if command == "" || filepath.IsAbs(command) || strings.TrimSpace(pluginsDir) == "" || !filepath.IsAbs(pluginsDir) {
+	if command == "" || filepath.IsAbs(command) || !filepath.IsAbs(pluginDir) || filepath.Base(pluginDir) != spec.ID {
 		return "", "", 0
 	}
-	pluginDir := filepath.Join(pluginsDir, pluginID)
 	root, err := filepath.EvalSymlinks(pluginDir)
 	if err != nil {
 		return "", "", 0
