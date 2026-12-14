@@ -57,10 +57,6 @@ interface DesktopPluginImportResult {
 
 interface DesktopPluginsApi {
   importZip(computerId: string): Promise<DesktopPluginImportResult>;
-  importDroppedZip?(
-    computerId: string,
-    file: File,
-  ): Promise<DesktopPluginImportResult>;
 }
 
 function desktopPluginsApi(): DesktopPluginsApi | undefined {
@@ -106,9 +102,8 @@ export function PluginsPage() {
     });
   };
 
-  const [dragging, setDragging] = useState(false);
   const importMutation = useMutation({
-    mutationFn: async (file: File | undefined) => {
+    mutationFn: async () => {
       if (!selectedComputer) {
         throw new Error(t(pluginsMessages.noComputersDescription));
       }
@@ -124,11 +119,7 @@ export function PluginsPage() {
           }),
         );
       }
-      const id = selectedComputer.computer_id;
-      const imported = await (file
-        ? api.importDroppedZip?.(id, file)
-        : api.importZip(id));
-      if (!imported) throw new Error(t(pluginsMessages.importFailedFallback));
+      const imported = await api.importZip(selectedComputer.computer_id);
       if (!imported.ok) {
         if (imported.canceled) return null;
         throw new Error(
@@ -276,12 +267,6 @@ export function PluginsPage() {
     !!desktopPluginsApi() &&
     !!thisComputerId &&
     selectedComputer.computer_id === thisComputerId;
-  const canDrop =
-    online &&
-    local &&
-    !!desktopPluginsApi()?.importDroppedZip &&
-    !importMutation.isPending &&
-    !configurePluginId;
   const plugins = selectedComputer.local_plugins ?? [];
   const allowUnverified = Boolean(selectedComputer.allow_unverified_plugins);
   const configureTarget: TeamHubLocalComputerPlugin | null = configurePluginId
@@ -291,37 +276,6 @@ export function PluginsPage() {
   return (
     <SettingsPage
       title={t(pluginsMessages.title)}
-      className="relative min-h-full"
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = canDrop ? "copy" : "none";
-        setDragging(canDrop);
-      }}
-      onDragLeave={(event) => {
-        if (
-          !(
-            event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget)
-          )
-        ) {
-          setDragging(false);
-        }
-      }}
-      onDrop={(event) => {
-        event.preventDefault();
-        setDragging(false);
-        if (!canDrop) return;
-        const files = event.dataTransfer.files;
-        if (
-          files.length !== 1 ||
-          !files[0]?.name.toLowerCase().endsWith(".zip")
-        ) {
-          setBannerError(t(pluginsMessages.invalidDrop));
-          return;
-        }
-        importMutation.mutate(files[0]);
-      }}
       actions={
         <>
           {computers.length > 1 ? (
@@ -352,7 +306,7 @@ export function PluginsPage() {
           <Button
             disabled={!online || !local}
             loading={importMutation.isPending}
-            onClick={() => importMutation.mutate(undefined)}
+            onClick={() => importMutation.mutate()}
             tone="primary"
           >
             <Icon icon={Add01Icon} size={14} />
@@ -365,14 +319,6 @@ export function PluginsPage() {
         </>
       }
     >
-      {canDrop && dragging ? (
-        <div
-          role="status"
-          className="pointer-events-none absolute inset-0 z-10 grid place-content-center rounded-xl border-2 border-dashed border-foreground/40 bg-background/90 text-sm font-medium"
-        >
-          {t(pluginsMessages.dropPlugin)}
-        </div>
-      ) : null}
       {!supported ? (
         <p role="status">{t(pluginsMessages.upgrade)}</p>
       ) : !online ? (

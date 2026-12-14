@@ -10,8 +10,8 @@ access token or arbitrary shell command from the Agent.
 1. Install Node.js 20 or newer and `npm install -g @larksuite/cli@1.0.101`
    on the Computer. Check `node --version` and `lark-cli --version`. The bridge
    looks in `~/.local/bin` for the CLI before searching PATH.
-2. Drop the ZIP on **Settings → Plugins** or use the picker. Review the
-   package, allow unverified local plugins and enable **Feishu CLI**.
+2. In **Settings → Plugins**, select **Import plugin** and choose the ZIP.
+   Review the package, allow unverified local plugins and enable **Feishu CLI**.
    Without a user session or any usable read
    permission, the plugin reports **Sign-in required** and
    withholds its tools. A configured app alone does not sign in a user.

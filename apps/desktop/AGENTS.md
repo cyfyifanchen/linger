@@ -137,10 +137,7 @@ Gateway and runs Agents. The daemon exits with the app.
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
 - `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
-  a native `.zip` file picker in the main process. For drops,
-  `importDroppedZip(computerId, file)` resolves the local File in preload
-  with Electron webUtils. Both paths use the same Computer identity checks
-  and importer. Never expose a renderer-supplied path. `plugin-archive.ts` validates
+  a native `.zip` file picker in the main process. `plugin-archive.ts` validates
   and extracts ZIP entries. `plugin-manifest.ts` validates the capabilities
   and stdio data declarations. A package cannot claim trust or specify a host
   credential file. Repackage metadata-only legacy YAML archives with an explicit

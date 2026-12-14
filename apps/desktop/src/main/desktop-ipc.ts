@@ -640,7 +640,7 @@ export class DesktopIpcModule implements Module {
     }
     const localPluginImporter = this.#localPluginImporter;
     if (localPluginImporter) {
-      handleMainFrame(IPC.pluginImportZip, (expectedId, droppedPath) =>
+      handleMainFrame(IPC.pluginImportZip, (expectedId) =>
         localPluginImporter.importZip(() => {
           if (
             typeof expectedId !== "string" ||
@@ -651,7 +651,7 @@ export class DesktopIpcModule implements Module {
               "The selected Computer changed. Select this Computer and try again.",
             );
           }
-        }, z.string().optional().parse(droppedPath)),
+        }),
       );
     }
 

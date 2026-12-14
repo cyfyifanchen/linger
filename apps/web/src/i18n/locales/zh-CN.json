@@ -4690,8 +4690,6 @@
     "title": "插件",
     "upgrade": "请先更新这台电脑上的 Linger，再管理插件。",
     "importPlugin": "导入插件",
-    "dropPlugin": "松开以导入 ZIP",
-    "invalidDrop": "请一次拖入一个 ZIP 文件。",
     "importingPlugin": "正在导入…",
     "computerLabel": "电脑",
     "emptyTitle": "尚未安装任何插件",

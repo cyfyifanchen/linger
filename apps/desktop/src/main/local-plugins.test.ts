@@ -39,8 +39,8 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
-  it("imports a dropped ZIP through the same guards without reopening the picker", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-drop-"));
+  it("checks the selected Computer and preserves the picked runtime plan", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-pick-"));
     try {
       const zip = path.join(dir, "aurora.ZIP");
       await writeZip(zip, [
@@ -57,23 +57,15 @@ describe("LocalPluginImporter", () => {
       const pluginsDir = path.join(dir, "plugins");
       const importer = new LocalPluginImporter({
         pluginsDir,
-        pickZipFile: async () => {
-          throw new Error("unexpected picker");
-        },
+        pickZipFile: async () => zip,
       });
-      for (const bad of ["", "relative.zip", path.join(dir, "text.txt")]) {
-        expect(await importer.importZip(undefined, bad)).toMatchObject({
-          ok: false,
-          message: "Drop a local ZIP file.",
-        });
-      }
       let checks = 0;
       expect(
         await importer.importZip(() => {
           if (++checks === 3) throw new Error("Computer changed");
-        }, zip),
+        }),
       ).toMatchObject({ ok: false, message: "Computer changed" });
-      expect(await importer.importZip(undefined, zip)).toMatchObject({
+      expect(await importer.importZip()).toMatchObject({
         ok: true,
         pluginId: "aurora",
       });
@@ -85,7 +77,7 @@ describe("LocalPluginImporter", () => {
           ),
         ),
       ).toMatchObject({ subscription_url: "https://example.org/plans" });
-      expect((await importer.importZip(undefined, zip)).ok).toBe(false);
+      expect((await importer.importZip()).ok).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

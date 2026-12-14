@@ -4,8 +4,6 @@ export const pluginsMessages = defineMessages("plugins", {
   title: "Plugins",
   upgrade: "Update Linger on this Computer before managing plugins.",
   importPlugin: "Import plugin",
-  dropPlugin: "Drop a ZIP to import",
-  invalidDrop: "Drop one ZIP file at a time.",
   importingPlugin: "Importing…",
   computerLabel: "Computer",
   emptyTitle: "No plugins installed yet",
