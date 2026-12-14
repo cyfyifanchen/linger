@@ -144,7 +144,7 @@ describe("PluginSetupDialog", () => {
     expect(screen.queryByRole("link", { name: "Get a key ↗" })).toBeNull();
   });
 
-  it("shows the same compact status after sign-in with or without a subscription URL", () => {
+  it("keeps all three runtime steps after sign-in with or without a subscription URL", () => {
     const plugin: TeamHubLocalComputerPlugin = {
       id: "sample-runtime",
       name: "Sample",
@@ -163,8 +163,10 @@ describe("PluginSetupDialog", () => {
       onClose: vi.fn(),
     };
     const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
-    const status = screen.getByText("Ready");
-    expect(screen.queryByRole("list")).toBeNull();
+    const steps = screen.getByRole("list");
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(steps).toHaveTextContent("Ready");
+    expect(screen.getByRole("dialog")).toHaveAttribute("data-size", "lg");
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
     const plan = screen.getByRole("button", { name: "Subscription ↗" });
     expect(plan).toBeDisabled();
@@ -176,8 +178,7 @@ describe("PluginSetupDialog", () => {
         plugin={{ ...plugin, subscription_url: "https://sample.test/plans" }}
       />,
     );
-    expect(screen.getByText("Ready")).toBe(status);
-    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByRole("list")).toBe(steps);
     expect(
       screen.getByRole("link", { name: "Subscription ↗" }),
     ).toHaveAttribute("href", "https://sample.test/plans");
@@ -418,7 +419,8 @@ describe("PluginSetupDialog", () => {
     expect(
       screen.getByRole("button", { name: /DeepSeek API key.*Edit/ }),
     ).toBeVisible();
-    expect(screen.queryByRole("list")).toBeNull();
+    const steps = screen.getByRole("list");
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save & check" })).toBeNull();
     expect(
@@ -434,6 +436,7 @@ describe("PluginSetupDialog", () => {
       screen.getByRole("button", { name: "Clear & disable" }),
     ).toBeVisible();
     expect(onConfigurePlugin).not.toHaveBeenCalled();
+    expect(screen.getByRole("list")).toBe(steps);
     fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
     expect(
       screen.queryByRole("button", { name: "Clear & disable" }),

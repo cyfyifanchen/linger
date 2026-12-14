@@ -1,7 +1,6 @@
 import {
   ArrowDown01Icon,
   InformationCircleIcon,
-  Tick02Icon,
   ViewIcon,
   ViewOffIcon,
 } from "@hugeicons/core-free-icons";
@@ -138,7 +137,6 @@ export function PluginSetupDialog({
   );
   const isRuntime = hasAcpRuntimeCapability(plugin);
   const ready = plugin.enabled && plugin.status === "ready";
-  const showSteps = isRuntime && !ready;
   const checkOnly =
     ready &&
     !plugin.allowed_env.some((field) => drafts[field.key] !== undefined);
@@ -378,31 +376,19 @@ export function PluginSetupDialog({
         </div>
       }
       onClose={onClose}
-      size={showSteps ? "lg" : "md"}
+      size={isRuntime ? "lg" : "md"}
       headerActions={
-        <>
-          {isRuntime && ready ? (
-            <span className="mr-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
-              <Icon icon={Tick02Icon} size={14} />
-              {t(
-                offline
-                  ? computersMessages.lastSeenReady
-                  : computersMessages.ready,
-              )}
-            </span>
-          ) : null}
-          {hasSecrets ? (
-            <Hint
-              focusable
-              align="end"
-              placement="bottom"
-              className="text-muted-foreground/70"
-              text={t(computersMessages.acpEnableHint)}
-            >
-              <Icon icon={InformationCircleIcon} size={15} />
-            </Hint>
-          ) : null}
-        </>
+        hasSecrets ? (
+          <Hint
+            focusable
+            align="end"
+            placement="bottom"
+            className="text-muted-foreground/70"
+            text={t(computersMessages.acpEnableHint)}
+          >
+            <Icon icon={InformationCircleIcon} size={15} />
+          </Hint>
+        ) : null
       }
       title={
         <span className="flex min-w-0 items-center gap-2">
@@ -430,7 +416,7 @@ export function PluginSetupDialog({
           void save();
         }}
       >
-        {showSteps ? (
+        {isRuntime ? (
           <RuntimeSetupSteps
             icon={
               <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={14} />
@@ -440,7 +426,7 @@ export function PluginSetupDialog({
             ready={ready}
             installCommand={plugin.installed ? undefined : plugin.install_hint}
           />
-        ) : !isRuntime && plugin.description ? (
+        ) : plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
         {plugin.installed &&

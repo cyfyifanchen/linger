@@ -138,8 +138,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
-  shares the built-in setup steps until ready, then shows status in the
-  header. Group `docs_url` and `subscription_url` in the footer. Keep
+  shares the full built-in setup steps, including after sign-in and while
+  editing credentials. Group `docs_url` and `subscription_url` in the footer. Keep
   Subscription disabled without a plan URL. Editing a saved value starts
   with an empty field. An explicit clear can be undone until submission.
   Checking unchanged settings never resends stored values.
