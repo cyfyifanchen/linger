@@ -2986,6 +2986,8 @@ export interface components {
       uninstalled?: boolean;
       allow_unverified?: boolean;
       install_hint?: string;
+      /** @description Optional public HTTPS page for subscribing to or managing a runtime plan. */
+      subscription_url?: string;
       docs_url?: string;
       allowed_env: components["schemas"]["PluginEnvKeySpec"][];
       configured_env_keys: string[];

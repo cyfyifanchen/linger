@@ -29,6 +29,8 @@ type stdioMCPSession struct {
 	once    sync.Once
 }
 
+var errConnectorSignIn = errors.New("connector sign-in required")
+
 type stdioRPCResult struct {
 	result json.RawMessage
 	err    error
@@ -98,8 +100,9 @@ func (s *stdioMCPSession) readLoop(stdout io.Reader) {
 			ID     *int64          `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
+				Code    int             `json:"code"`
+				Message string          `json:"message"`
+				Data    json.RawMessage `json:"data"`
 			} `json:"error"`
 		}
 		if json.Unmarshal(line, &frame) != nil || frame.ID == nil {
@@ -115,7 +118,15 @@ func (s *stdioMCPSession) readLoop(stdout io.Reader) {
 			continue
 		}
 		if frame.Error != nil {
-			ch <- stdioRPCResult{err: rpcRefusal(frame.Error.Message)}
+			// Stdio has no HTTP 401. Do not infer login state from error prose.
+			var detail struct {
+				Code string `json:"code"`
+			}
+			var err error = rpcRefusal(frame.Error.Message)
+			if json.Unmarshal(frame.Error.Data, &detail) == nil && detail.Code == "authentication_required" {
+				err = errors.Join(errConnectorSignIn, err)
+			}
+			ch <- stdioRPCResult{err: err}
 		} else {
 			ch <- stdioRPCResult{result: append(json.RawMessage(nil), frame.Result...)}
 		}

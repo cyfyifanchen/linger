@@ -118,21 +118,22 @@ type RuntimeManifestSpec struct {
 // Spec is a locally trusted plugin definition providing an ACP 1.0 runtime,
 // MCP connectors, and/or Agent Skills.
 type Spec struct {
-	fingerprint   string
-	sourcePath    string
-	ID            string               `json:"id" yaml:"id"`
-	Name          string               `json:"name" yaml:"name"`
-	PluginVersion string               `json:"plugin_version,omitempty" yaml:"plugin_version,omitempty"`
-	IconSVG       string               `json:"icon_svg,omitempty" yaml:"icon_svg,omitempty"`
-	Description   string               `json:"description,omitempty" yaml:"description,omitempty"`
-	Command       string               `json:"command,omitempty" yaml:"command,omitempty"`
-	Args          []string             `json:"args,omitempty" yaml:"args,omitempty"`
-	NPMPackage    string               `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
-	InstallHint   string               `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
-	Runtime       *RuntimeManifestSpec `json:"runtime,omitempty" yaml:"runtime,omitempty"`
-	Connectors    []ConnectorSpec      `json:"connectors,omitempty" yaml:"connectors,omitempty"`
-	Skills        []SkillSpec          `json:"-" yaml:"-"`
-	DocsURL       string               `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
+	fingerprint     string
+	sourcePath      string
+	ID              string               `json:"id" yaml:"id"`
+	Name            string               `json:"name" yaml:"name"`
+	PluginVersion   string               `json:"plugin_version,omitempty" yaml:"plugin_version,omitempty"`
+	IconSVG         string               `json:"icon_svg,omitempty" yaml:"icon_svg,omitempty"`
+	Description     string               `json:"description,omitempty" yaml:"description,omitempty"`
+	Command         string               `json:"command,omitempty" yaml:"command,omitempty"`
+	Args            []string             `json:"args,omitempty" yaml:"args,omitempty"`
+	NPMPackage      string               `json:"npm_package,omitempty" yaml:"npm_package,omitempty"`
+	InstallHint     string               `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
+	Runtime         *RuntimeManifestSpec `json:"runtime,omitempty" yaml:"runtime,omitempty"`
+	Connectors      []ConnectorSpec      `json:"connectors,omitempty" yaml:"connectors,omitempty"`
+	Skills          []SkillSpec          `json:"-" yaml:"-"`
+	SubscriptionURL string               `json:"subscription_url,omitempty" yaml:"subscription_url,omitempty"`
+	DocsURL         string               `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 
 	AllowedEnv []EnvKeySpec `json:"allowed_env,omitempty" yaml:"allowed_env,omitempty"`
 }
@@ -373,6 +374,12 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
 	}
 	if len(spec.AllowedEnv) > 16 {
 		return Spec{}, false
+	}
+	spec.SubscriptionURL = strings.TrimSpace(spec.SubscriptionURL)
+	if link := spec.SubscriptionURL; link != "" {
+		if _, err := validateHTTPURL(link); err != nil || spec.Command == "" || len(link) > 512 || !strings.HasPrefix(strings.ToLower(link), "https://") || strings.ContainsAny(link, "?\\") {
+			return Spec{}, false
+		}
 	}
 	if spec.DocsURL != "" {
 		if _, err := validateHTTPURL(spec.DocsURL); err != nil {

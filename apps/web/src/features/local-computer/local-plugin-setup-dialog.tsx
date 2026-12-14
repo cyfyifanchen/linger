@@ -126,6 +126,7 @@ export function PluginSetupDialog({
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const hasSecrets = plugin.allowed_env.some((field) => field.secret);
   const primarySpecs = plugin.allowed_env.filter(
     (spec) => spec.required || spec.secret,
   );
@@ -193,23 +194,39 @@ export function PluginSetupDialog({
     }
   }
 
+  const links =
+    plugin.subscription_url || plugin.docs_url ? (
+      <span className="inline-flex items-center gap-3 text-xs font-medium text-muted-foreground">
+        {plugin.subscription_url ? (
+          <a
+            className="underline-offset-2 hover:text-foreground hover:underline"
+            href={plugin.subscription_url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t(computersMessages.acpSubscriptionLink)}
+          </a>
+        ) : null}
+        {plugin.docs_url ? (
+          <a
+            className="underline-offset-2 hover:text-foreground hover:underline"
+            href={plugin.docs_url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t(computersMessages.acpGetKeyLink)}
+          </a>
+        ) : null}
+      </span>
+    ) : null;
+
   function renderEnvSpec(spec: TeamHubPluginEnvKeySpec) {
     const isAlreadySaved = configuredSet.has(spec.key);
     const isCleared = Boolean(clearedKeys[spec.key]);
     const isReplacing = Boolean(replacingKeys[spec.key]);
     const showSavedMask = isAlreadySaved && !isCleared && !isReplacing;
     const isVisible = Boolean(visibleKeys[spec.key]);
-    const docsLink =
-      plugin.docs_url && spec.key === firstDocsSpecKey ? (
-        <a
-          className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-          href={plugin.docs_url}
-          rel="noopener noreferrer"
-          target="_blank"
-        >
-          {t(computersMessages.acpGetKeyLink)}
-        </a>
-      ) : null;
+    const docsLink = spec.key === firstDocsSpecKey ? links : null;
 
     if (showSavedMask) {
       return (
@@ -383,14 +400,17 @@ export function PluginSetupDialog({
           void save();
         }}
       >
+        {!firstDocsSpecKey ? links : null}
         {plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
 
         {setup ? (
-          <p className="text-xs text-muted-foreground">
-            {t(computersMessages.acpEnableHint)}
-          </p>
+          hasSecrets && (
+            <p className="text-xs text-muted-foreground">
+              {t(computersMessages.acpEnableHint)}
+            </p>
+          )
         ) : (
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
             <span className="min-w-0 flex-1">
@@ -399,9 +419,11 @@ export function PluginSetupDialog({
                   computer: computer.display_name,
                 })}
               </span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                {t(computersMessages.acpEnableHint)}
-              </span>
+              {hasSecrets && (
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {t(computersMessages.acpEnableHint)}
+                </span>
+              )}
             </span>
             <input
               aria-label={t(computersMessages.acpEnableLabel, {
@@ -419,6 +441,13 @@ export function PluginSetupDialog({
             />
           </label>
         )}
+
+        {plugin.installed &&
+        plugin.status === "authentication_required" &&
+        plugin.allowed_env.length === 0 &&
+        plugin.install_hint ? (
+          <CommandLine command={plugin.install_hint} />
+        ) : null}
 
         {!plugin.installed && plugin.install_hint ? (
           <div className="space-y-1.5 rounded-xl border border-border/70 bg-muted/25 p-3.5">

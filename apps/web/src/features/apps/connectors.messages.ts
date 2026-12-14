@@ -228,7 +228,7 @@ export const connectorMessages = defineMessages("connectors", {
     one: "Connected · {count} tool · {computer}",
     other: "Connected · {count} tools · {computer}",
   },
-  pluginConnectorAuthRequired: "API key required · {computer}",
+  pluginConnectorAuthRequired: "Authorization required · {computer}",
   pluginConnectorNeedsAttention: "Needs attention · {computer}",
   agentPluginConnectors: "Plugin connectors on {computer}",
   managePlugins: "Manage plugins",

@@ -101,6 +101,7 @@ interface NormalizedPluginManifest {
   readonly install_hint?: string;
   readonly connectors?: readonly PluginConnectorManifest[];
   readonly docs_url?: string;
+  readonly subscription_url?: string;
   readonly allowed_env?: readonly PluginEnvKeyManifest[];
 }
 
@@ -506,6 +507,27 @@ function normalizeConnectorManifests(
   });
 }
 
+function pluginLink(key: "docs_url" | "subscription_url", raw: unknown) {
+  if (raw === undefined || raw === "") return;
+  const url = typeof raw === "string" ? raw.trim() : "";
+  const parsed = URL.parse(url);
+  if (
+    !parsed ||
+    url.length > 512 ||
+    (parsed.protocol !== "https:" &&
+      !(key === "docs_url" && parsed.protocol === "http:")) ||
+    parsed.username ||
+    parsed.password ||
+    /[?#\\]/u.test(url) ||
+    !/^https?:\/\//iu.test(url)
+  ) {
+    throw new Error(
+      `${key} must be a valid ${key === "docs_url" ? "HTTP or " : ""}HTTPS URL without credentials, query or fragment.`,
+    );
+  }
+  return url;
+}
+
 export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
   const iconFileBuf = entries.get("icon.svg");
   const iconFileSvg = iconFileBuf ? iconFileBuf.toString("utf8") : undefined;
@@ -641,27 +663,13 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
     }
     npmPackage = candidate;
   }
-  let docsUrl: string | undefined;
-  if (typeof rawManifest.docs_url === "string" && rawManifest.docs_url.trim()) {
-    const candidate = rawManifest.docs_url.trim();
-    let parsed: URL;
-    try {
-      parsed = new URL(candidate);
-    } catch {
-      throw new Error("docs_url must be a valid http or https URL.");
-    }
-    if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      throw new Error(
-        "docs_url must use http or https without credentials or query parameters.",
-      );
-    }
-    docsUrl = candidate.replace(/\/+$/u, "");
+  const docsUrl = pluginLink("docs_url", rawManifest.docs_url);
+  const subscriptionUrl = pluginLink(
+    "subscription_url",
+    rawManifest.subscription_url,
+  );
+  if (subscriptionUrl && !command) {
+    throw new Error("subscription_url requires a runtime command.");
   }
 
   let allowedEnv: PluginEnvKeyManifest[] | undefined;
@@ -759,6 +767,7 @@ export function parsePluginBundle(entries: ReadonlyMap<string, Buffer>) {
     ...(npmPackage ? { npm_package: npmPackage } : {}),
     ...(installHint ? { install_hint: installHint } : {}),
     ...(connectors && connectors.length > 0 ? { connectors } : {}),
+    ...(subscriptionUrl ? { subscription_url: subscriptionUrl } : {}),
     ...(docsUrl ? { docs_url: docsUrl } : {}),
     ...(allowedEnv && allowedEnv.length > 0 ? { allowed_env: allowedEnv } : {}),
   };

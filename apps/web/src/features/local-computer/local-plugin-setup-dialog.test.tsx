@@ -71,6 +71,61 @@ afterEach(() => {
 });
 
 describe("PluginSetupDialog", () => {
+  it("shows a CLI's local sign-in command only when needed", () => {
+    const props = {
+      computer: sampleComputer(),
+      onSave: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const plugin: TeamHubLocalComputerPlugin = {
+      id: "example",
+      name: "Example",
+      source: "local",
+      enabled: true,
+      installed: true,
+      status: "authentication_required",
+      install_hint: "example login",
+      capabilities: ["connector"],
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    expect(screen.getByText("example login")).toBeInTheDocument();
+    expect(screen.queryByText(/relay credentials/)).toBeNull();
+    view.rerender(
+      <PluginSetupDialog {...props} plugin={{ ...plugin, status: "ready" }} />,
+    );
+    expect(screen.queryByText("example login")).toBeNull();
+  });
+
+  it("links a plan next to key acquisition or on its own for a CLI login", () => {
+    const props = {
+      computer: sampleComputer(),
+      onSave: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const plugin = {
+      ...dshHarness,
+      subscription_url: "https://runtime.test/plan",
+    };
+    const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
+    expect(
+      screen.getByRole("link", { name: "Subscription ↗" }),
+    ).toHaveAttribute("href", plugin.subscription_url);
+    expect(screen.getByRole("link", { name: "Get a key ↗" })).toBeVisible();
+    view.rerender(
+      <PluginSetupDialog
+        {...props}
+        plugin={{ ...plugin, docs_url: undefined, allowed_env: [] }}
+      />,
+    );
+    expect(
+      screen.getByRole("link", { name: "Subscription ↗" }),
+    ).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.queryByRole("link", { name: "Get a key ↗" })).toBeNull();
+  });
+
   it("sends data-only env keys and advanced options for the Computer owner", async () => {
     const secret = "sk-deepseek-secret-token";
     const onConfigurePlugin = vi.fn(async () => ({

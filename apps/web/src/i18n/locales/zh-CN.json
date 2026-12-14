@@ -1256,6 +1256,7 @@
     "acpEnableHint": "密钥经 TeamHub 和 Agent Service 转发，仅在所选电脑上保存。",
     "acpInstallTitle": "在 {computer} 上安装",
     "acpInstallHint": "在 {computer} 的终端中运行以下命令，然后点击保存重新检测。",
+    "acpSubscriptionLink": "订阅 ↗",
     "acpGetKeyLink": "获取密钥 ↗",
     "acpSavedBadge": "已保存",
     "acpReplaceKey": "替换",
@@ -2729,7 +2730,7 @@
     "pluginConnectorReadyWithTools": {
       "other": "已连接 · {count} 个工具 · {computer}"
     },
-    "pluginConnectorAuthRequired": "需要 API 密钥 · {computer}",
+    "pluginConnectorAuthRequired": "需要授权 · {computer}",
     "pluginConnectorNeedsAttention": "需要处理 · {computer}",
     "agentPluginConnectors": "{computer} 上的插件连接器",
     "managePlugins": "管理插件"
@@ -4689,6 +4690,8 @@
     "title": "插件",
     "upgrade": "请先更新这台电脑上的 Linger，再管理插件。",
     "importPlugin": "导入插件",
+    "dropPlugin": "松开以导入 ZIP",
+    "invalidDrop": "请一次拖入一个 ZIP 文件。",
     "importingPlugin": "正在导入…",
     "computerLabel": "电脑",
     "emptyTitle": "尚未安装任何插件",
@@ -4701,6 +4704,7 @@
     "localPluginBadge": "运行时",
     "connectorBadge": "MCP",
     "skillBadge": "技能",
+    "statusSignInRequired": "需要登录",
     "statusApiKeyRequired": "需要 API 密钥",
     "statusNotInstalled": "未安装 CLI",
     "statusNeedsAttention": "需要处理",

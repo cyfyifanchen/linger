@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -268,13 +269,17 @@ func (m *Manager) evaluateConnectors(
 			probed, cachedOK = m.connectorCache[cacheKey]
 			m.cacheMu.Unlock()
 		}
-		if !cachedOK {
+		// A local CLI may sign in or out without changing its executable or grant.
+		if !cachedOK || (conn.Transport == "stdio" && time.Since(probed.checkedAt) >= time.Minute) {
 			probed = probeMCPConnector(ctx, conn, execPath, rc.env)
+			probed.checkedAt = time.Now()
+			m.cacheMu.Lock()
 			if probed.status == "ready" || probed.status == "authentication_required" {
-				m.cacheMu.Lock()
 				m.connectorCache[cacheKey] = probed
-				m.cacheMu.Unlock()
+			} else {
+				delete(m.connectorCache, cacheKey)
 			}
+			m.cacheMu.Unlock()
 		}
 		rc.status = probed.status
 		rc.tools = slices.Clone(probed.tools)
@@ -291,9 +296,10 @@ func (m *Manager) evaluateConnectors(
 }
 
 type cachedConnectorProbe struct {
-	status  string
-	tools   []mcpToolDef
-	message string
+	checkedAt time.Time
+	status    string
+	tools     []mcpToolDef
+	message   string
 }
 
 func probeMCPConnector(parent context.Context, conn ConnectorSpec, execPath string, env map[string]string) cachedConnectorProbe {
@@ -310,6 +316,9 @@ func probeMCPConnector(parent context.Context, conn ConnectorSpec, execPath stri
 
 func probeStdioMCP(ctx context.Context, conn ConnectorSpec, execPath string, env map[string]string) ([]mcpToolDef, string, string) {
 	session, err := startStdioMCPSession(ctx, execPath, conn.Args, env)
+	if errors.Is(err, errConnectorSignIn) {
+		return nil, "authentication_required", fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)
+	}
 	if err != nil {
 		slog.Warn("local_plugin.connector_probe_failed", "connector_id", conn.ID, "error", redact.Text(err.Error()))
 		return nil, "error", fmt.Sprintf("%s failed to start: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
@@ -317,6 +326,9 @@ func probeStdioMCP(ctx context.Context, conn ConnectorSpec, execPath string, env
 	defer func() { _ = session.close() }()
 
 	rawTools, err := session.call(ctx, "tools/list", map[string]any{})
+	if errors.Is(err, errConnectorSignIn) {
+		return nil, "authentication_required", fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)
+	}
 	if err != nil {
 		return nil, "error", fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
 	}

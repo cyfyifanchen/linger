@@ -85,6 +85,14 @@ a live probe before an enable or configuration change is committed. Failed
 probes preserve the prior grant. Discovery still reports expired credentials
 so the owner can repair the configuration or disable the plugin.
 
+A stdio server that needs an external login can reject `initialize` or
+`tools/list` with JSON-RPC `error.data.code = "authentication_required"`.
+This projects the same status as HTTP 401 and advertises no tools. Other
+failures stay errors. A settings check probes immediately. Discovery rechecks
+stdio results aged one minute or more to notice external login and logout.
+An optional runtime `subscription_url` is a public HTTPS link without
+credentials, query or fragment. It has no effect on readiness or grants.
+
 Each Operation gets loopback MCP endpoints. New tool requests check the
 connection, current grant and connector before dispatch. A refused request
 reports `not_dispatched`. A transport failure after dispatch may leave the

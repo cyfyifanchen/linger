@@ -176,6 +176,9 @@ describe("PluginsPage", () => {
       },
     );
 
+    const importDroppedZip = vi
+      .fn()
+      .mockResolvedValue({ ok: false, canceled: true });
     const importZip = vi.fn().mockResolvedValue({
       ok: true,
       pluginId: "dsh",
@@ -193,7 +196,7 @@ describe("PluginsPage", () => {
         onStatus: () => () => {},
         enroll: async () => ({ computerId: "comp_1" }),
       },
-      plugins: { importZip },
+      plugins: { importZip, importDroppedZip },
     };
 
     render(
@@ -226,6 +229,28 @@ describe("PluginsPage", () => {
 
     expect(await screen.findByText("No plugins installed yet")).toBeVisible();
 
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Import plugin" }),
+      ).toBeEnabled(),
+    );
+    const page = screen.getByRole("main");
+    const file = new File(["zip"], "new.ZIP");
+    const dataTransfer = { types: ["Files"], files: [file] };
+    fireEvent.dragOver(page, { dataTransfer });
+    expect(screen.getByText("Drop a ZIP to import")).toBeVisible();
+    for (const files of [[new File(["not zip"], "bad.txt")], [file, file]]) {
+      fireEvent.drop(page, { dataTransfer: { ...dataTransfer, files } });
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Drop one ZIP file at a time.",
+      );
+    }
+    expect(importDroppedZip).not.toHaveBeenCalled();
+    fireEvent.drop(page, { dataTransfer });
+    await waitFor(() =>
+      expect(importDroppedZip).toHaveBeenCalledWith("comp_1", file),
+    );
+    expect(importZip).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Import plugin" }),

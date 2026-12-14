@@ -539,11 +539,15 @@ export interface LingerDesktopApi {
     set(patch: IMessagePatch): Promise<IMessageSetResult>;
     act(action: IMessageAction): Promise<IMessageStatus>;
   };
-  // Native local plugin `.zip` importer: opens a file picker in the main
-  // process, validates the manifest, and writes owner-only (`0600`) metadata
+  // Native local plugin `.zip` importer: accepts a picked or dropped archive,
+  // validates the manifest, and writes owner-only (`0600`) metadata
   // under `~/.linger/plugins/<id>/manifest.json`.
   readonly plugins?: {
     importZip(computerId: string): Promise<DesktopPluginImportResult>;
+    importDroppedZip(
+      computerId: string,
+      file: File,
+    ): Promise<DesktopPluginImportResult>;
   };
 }
 

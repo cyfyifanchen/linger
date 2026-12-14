@@ -168,6 +168,10 @@ components:
         install_hint:
           type: string
           maxLength: 240
+        subscription_url:
+          description: Optional public HTTPS page for subscribing to or managing a runtime plan.
+          type: string
+          maxLength: 512
         docs_url:
           type: string
           maxLength: 512

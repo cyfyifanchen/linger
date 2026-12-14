@@ -4644,10 +4644,13 @@ type LocalComputerPlugin struct {
 	Skills        *[]PluginSkill `json:"skills,omitempty"`
 
 	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
-	Source      PluginSource                 `json:"source"`
-	Status      LocalRuntimeDiagnosticStatus `json:"status"`
-	Uninstalled *bool                        `json:"uninstalled,omitempty"`
-	Version     *string                      `json:"version,omitempty"`
+	Source PluginSource                 `json:"source"`
+	Status LocalRuntimeDiagnosticStatus `json:"status"`
+
+	// SubscriptionUrl Optional public HTTPS page for subscribing to or managing a runtime plan.
+	SubscriptionUrl *string `json:"subscription_url,omitempty"`
+	Uninstalled     *bool   `json:"uninstalled,omitempty"`
+	Version         *string `json:"version,omitempty"`
 }
 
 // LocalModel One validated chat model of the catalog on this platform and its state on this Computer. Sizes are bytes; readers format them.

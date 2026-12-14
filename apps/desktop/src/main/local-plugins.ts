@@ -39,7 +39,10 @@ export type PluginNpmPackageInstaller = (
 ) => Promise<void>;
 
 export interface LocalPluginImporterHost {
-  importZip(checkComputer: () => void): Promise<DesktopPluginImportResult>;
+  importZip(
+    checkComputer: () => void,
+    droppedPath?: string,
+  ): Promise<DesktopPluginImportResult>;
 }
 
 export interface LocalPluginImporterOptions {
@@ -526,10 +529,18 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
 
   async importZip(
     checkComputer?: () => void,
+    droppedPath?: string,
   ): Promise<DesktopPluginImportResult> {
     try {
       checkComputer?.();
-      const selected = await this.#pickZipFile();
+      if (
+        droppedPath !== undefined &&
+        (!path.isAbsolute(droppedPath) ||
+          path.extname(droppedPath).toLowerCase() !== ".zip")
+      ) {
+        throw new Error("Drop a local ZIP file.");
+      }
+      const selected = droppedPath ?? (await this.#pickZipFile());
       if (!selected) {
         return { ok: false, canceled: true };
       }

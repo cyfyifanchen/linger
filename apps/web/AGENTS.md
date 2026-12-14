@@ -137,6 +137,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   explicitly off. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
+  Accept one dropped ZIP or use the picker. A runtime's optional
+  `subscription_url` opens its public HTTPS plan page alongside `docs_url`.
+  Following a link never changes authorization. For a CLI with no input
+  fields, show its login instruction when it requests authentication.
   Owner changes carry the reviewed fingerprint. Credentials pass through
   TeamHub and Agent Service to the Computer. Refresh inventory after changes.
   Create and edit Agent use `local-computer/local-plugin.ts` for harness

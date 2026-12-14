@@ -144,6 +144,7 @@ func (m *Manager) evaluatePlugin(
 			Capabilities:      specCapabilities(spec),
 			Connectors:        wireConns,
 			InstallHint:       spec.InstallHint,
+			SubscriptionURL:   spec.SubscriptionURL,
 			DocsURL:           spec.DocsURL,
 		},
 	}

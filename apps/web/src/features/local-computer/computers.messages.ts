@@ -296,6 +296,7 @@ export const computersMessages = defineMessages("computers", {
     "TeamHub and Agent Service relay credentials. Only the selected Computer saves them.",
   acpInstallTitle: "Install on {computer}",
   acpInstallHint: "Run in Terminal on {computer}, then save to check again.",
+  acpSubscriptionLink: "Subscription ↗",
   acpGetKeyLink: "Get a key ↗",
   acpSavedBadge: "Saved",
   acpReplaceKey: "Replace",

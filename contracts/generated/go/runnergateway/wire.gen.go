@@ -3122,6 +3122,7 @@ type PluginDiagnostic struct {
 	Uninstalled       *bool                  `json:"uninstalled,omitempty"`
 	AllowUnverified   *bool                  `json:"allow_unverified,omitempty"`
 	InstallHint       string                 `json:"install_hint,omitempty"`
+	SubscriptionURL   string                 `json:"subscription_url,omitempty"`
 	DocsURL           string                 `json:"docs_url,omitempty"`
 	AllowedEnv        []PluginEnvKeySpec     `json:"allowed_env"`
 	ConfiguredEnvKeys []string               `json:"configured_env_keys"`

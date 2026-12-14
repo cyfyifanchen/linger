@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -1493,4 +1494,79 @@ func TestTargetedLookupRespectsFlatManifestAndPackageBoundaries(t *testing.T) {
 	if _, path, _ := flat[0].findCommandExecutable("kit-bin", map[string]string{"PATH": dir}); path != "" {
 		t.Fatal("flat grant included an unreviewed executable")
 	}
+}
+
+func TestRuntimeSubscriptionLink(t *testing.T) {
+	for _, tc := range []struct {
+		url string
+		ok  bool
+	}{
+		{"https://plans.example/monthly", true},
+		{"http://plans.example", false},
+		{"https://secret@plans.example", false},
+		{"https://plans.example/?token=x", false},
+		{"https://plans.example/#private", false},
+		{"javascript:alert(1)", false},
+	} {
+		spec, ok := normalizeLocalSpec(Spec{ID: "demo", Name: "Demo", Command: "demo", SubscriptionURL: tc.url}, map[string]bool{})
+		if ok != tc.ok || (ok && spec.SubscriptionURL != tc.url) {
+			t.Errorf("unexpected subscription validation for %q: %v", tc.url, ok)
+		}
+	}
+}
+
+func TestStdioConnectorSignInLifecycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "demo")
+	const stub = `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}' ;;
+    *'"tools/list"'*)
+      if test -f "$HOME/session"; then
+        echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup"}]}}'
+      elif test -f "$HOME/error"; then
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"authentication_required"}}'
+      else
+        echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"blocked","data":{"code":"authentication_required"}}}'
+      fi ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": root, "PATH": root}
+	mgr := NewManager(Options{StateDirectory: root, PluginsDirectory: root, TempBase: root})
+	spec := Spec{ID: "example", Connectors: []ConnectorSpec{{ID: "demo", Name: "Demo", Transport: "stdio", Command: "demo"}}}
+	check := func(force bool, status string, count int) {
+		t.Helper()
+		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, "", force)[0]
+		if result.status != status || len(result.tools) != count {
+			t.Fatalf("want %s with %d tools: %+v", status, count, result.diagnostic)
+		}
+	}
+	check(false, "authentication_required", 0)
+	session := filepath.Join(root, "session")
+	if err := os.WriteFile(session, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for key, probe := range mgr.connectorCache {
+		probe.checkedAt = time.Now().Add(-2 * time.Minute)
+		mgr.connectorCache[key] = probe
+	}
+	check(false, "ready", 1)
+	if err := os.Remove(session); err != nil {
+		t.Fatal(err)
+	}
+	check(true, "authentication_required", 0)
+	if err := os.WriteFile(filepath.Join(root, "error"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true, "error", 0)
+	check(false, "error", 0)
 }

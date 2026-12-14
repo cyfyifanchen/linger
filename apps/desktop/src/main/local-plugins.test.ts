@@ -39,6 +39,85 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
+  it("imports a dropped ZIP through the same guards without reopening the picker", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-drop-"));
+    try {
+      const zip = path.join(dir, "aurora.ZIP");
+      await writeZip(zip, [
+        {
+          name: "manifest.json",
+          content: JSON.stringify({
+            id: "aurora",
+            name: "Aurora",
+            command: "aurora",
+            subscription_url: "https://example.org/plans",
+          }),
+        },
+      ]);
+      const pluginsDir = path.join(dir, "plugins");
+      const importer = new LocalPluginImporter({
+        pluginsDir,
+        pickZipFile: async () => {
+          throw new Error("unexpected picker");
+        },
+      });
+      for (const bad of ["", "relative.zip", path.join(dir, "text.txt")]) {
+        expect(await importer.importZip(undefined, bad)).toMatchObject({
+          ok: false,
+          message: "Drop a local ZIP file.",
+        });
+      }
+      let checks = 0;
+      expect(
+        await importer.importZip(() => {
+          if (++checks === 3) throw new Error("Computer changed");
+        }, zip),
+      ).toMatchObject({ ok: false, message: "Computer changed" });
+      expect(await importer.importZip(undefined, zip)).toMatchObject({
+        ok: true,
+        pluginId: "aurora",
+      });
+      expect(
+        JSON.parse(
+          await readFile(
+            path.join(pluginsDir, "aurora", "manifest.json"),
+            "utf8",
+          ),
+        ),
+      ).toMatchObject({ subscription_url: "https://example.org/plans" });
+      expect((await importer.importZip(undefined, zip)).ok).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "http://example.org",
+    "https://pass@example.org",
+    "https://example.org?a=1",
+    "https://example.org/#id",
+    "https://example.org/" + "z".repeat(500),
+  ])("rejects unsafe subscription links %s", (subscription_url) => {
+    expect(() =>
+      parsePluginBundle(
+        new Map([
+          [
+            "manifest.json",
+            Buffer.from(
+              JSON.stringify({
+                id: "other",
+                name: "Other",
+                command: "other",
+                subscription_url,
+              }),
+            ),
+          ],
+        ]),
+      ),
+    ).toThrow(/subscription_url/);
+  });
+
   it.skipIf(process.platform === "win32")(
     "keeps pnpm dependencies out of ancestor workspaces",
     async () => {

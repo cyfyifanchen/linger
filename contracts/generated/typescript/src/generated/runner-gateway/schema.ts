@@ -9555,6 +9555,10 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 240,
         },
+        subscription_url: {
+          type: "string",
+          maxLength: 512,
+        },
         docs_url: {
           type: "string",
           maxLength: 512,
