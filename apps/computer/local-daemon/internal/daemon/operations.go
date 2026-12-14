@@ -376,7 +376,7 @@ func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, inc
 	}
 	var session map[string]any
 	switch spec.Provider {
-	case "codex", "antigravity":
+	case "codex", "antigravity", "acp":
 		session = map[string]any{"threadId": sessionID}
 	case "claude", "pi":
 		session = map[string]any{"provider": spec.Provider, "sessionId": sessionID, "lingerMaterialized": true}

@@ -1004,7 +1004,49 @@ describe("RemoteCodexProvider", () => {
     await provider.close();
   });
 
-  it.each([{}, { threadId: 123 }])(
+  it("resumes an ACP checkpoint from an older Computer and canonicalizes subsequent results", async () => {
+    const dispatcher = new ScriptedDispatcher();
+    const original = dispatcher.startOperation.bind(dispatcher);
+    dispatcher.startOperation = async (target) => {
+      expect(target.request).toMatchObject({
+        kind: "run.start",
+        session: { threadId: "thread-resumed" },
+      });
+      const operation = await original(target);
+      return {
+        ...operation,
+        result: operation.result.then((result) => ({
+          ...result,
+          session: { thread_id: "thread-resumed", last_turn_id: "turn-1" },
+        })),
+      };
+    };
+    const provider = createProvider(dispatcher, "acp");
+    const session = await provider.resumeSession(
+      { provider: "acp", thread_id: "thread-resumed" },
+      sessionOptions(),
+    );
+    expect(session).toEqual({ provider: "acp", threadId: "thread-resumed" });
+    expect(dispatcher.requests).toHaveLength(0);
+    const run = await provider.startRun(
+      session,
+      { type: "text", text: "Continue" },
+      runSpec,
+    );
+    await Promise.all([collect(run.events), run.wait()]);
+    expect(session).toEqual({
+      threadId: "thread-resumed",
+      last_turn_id: "turn-1",
+    });
+    await provider.close();
+  });
+
+  it.each([
+    {},
+    { threadId: 123 },
+    { thread_id: "" },
+    { thread_id: "one", threadId: "two" },
+  ])(
     "rejects invalid retained identity without creating a thread: %j",
     async (session) => {
       const dispatcher = new ScriptedDispatcher();
@@ -2066,7 +2108,7 @@ describe("RemoteCodexProvider session compaction", () => {
 
 const createProvider = (
   dispatcher: RunnerOperationDispatcher,
-  runtimeType: "codex" | "claude" | "pi" | "antigravity" = "codex",
+  runtimeType: "codex" | "claude" | "pi" | "antigravity" | "acp" = "codex",
 ) =>
   new RemoteCodexProvider({
     dispatcher,

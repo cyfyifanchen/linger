@@ -1121,9 +1121,11 @@ func TestTerminalPayloadUsesProviderCompatibleSessionShapes(t *testing.T) {
 			t.Fatalf("Claude materialized session=%+v", claudeReady)
 		}
 	}
-	codex := decode(provider.OperationSpec{OperationKind: "run.start", Provider: "codex"}, provider.Result{Status: "completed", SessionID: "thread", TurnID: "turn"})
-	if len(codex) != 1 || codex["threadId"] != "thread" {
-		t.Fatalf("Codex session=%+v", codex)
+	for _, runtimeType := range []string{"codex", "antigravity", "acp"} {
+		session := decode(provider.OperationSpec{OperationKind: "run.start", Provider: runtimeType}, provider.Result{Status: "completed", SessionID: "thread", TurnID: "turn"})
+		if len(session) != 1 || session["threadId"] != "thread" {
+			t.Fatalf("%s session=%+v", runtimeType, session)
+		}
 	}
 }
 

@@ -458,7 +458,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
       return retained;
     }
     if (identityMode === "server_assigned") {
-      const retained = requireOpaqueObject(session, "session");
+      const retained = normalizeThreadSession(
+        requireOpaqueObject(session, "session"),
+      );
       if (typeof retained.threadId !== "string") {
         throw new TypeError("Retained native session identity is invalid");
       }
@@ -1516,14 +1518,31 @@ const requireOpaqueObject = (value: unknown, label: string): OpaqueObject => {
   return value as OpaqueObject;
 };
 
+// Older Computers returned thread_id at completion even though run.start
+// announced threadId. Handle both live results and persisted checkpoints.
+function normalizeThreadSession(session: OpaqueObject): OpaqueObject {
+  if (session.thread_id === undefined || session.sessionId !== undefined)
+    return session;
+  const { thread_id, ...rest } = session;
+  if (
+    typeof thread_id !== "string" ||
+    !thread_id.trim() ||
+    (rest.threadId !== undefined && rest.threadId !== thread_id)
+  ) {
+    throw new TypeError("Retained native session identity is invalid");
+  }
+  return { ...rest, threadId: thread_id };
+}
+
 const replaceOpaqueObject = (
   target: OpaqueObject,
   source: OpaqueObject,
 ): void => {
+  const next = normalizeThreadSession(source);
   for (const key of Object.keys(target)) {
     delete target[key];
   }
-  Object.assign(target, source);
+  Object.assign(target, next);
 };
 
 const toJsonValue = (
