@@ -118,6 +118,9 @@ describe("PluginSetupDialog", () => {
     expect(steps[1]).toHaveTextContent("Sign in");
     const subscription = screen.getByRole("link", { name: "Subscription ↗" });
     expect(subscription.closest("footer")).toBeVisible();
+    expect(subscription.parentElement).toContainElement(
+      screen.getByRole("link", { name: "Get a key ↗" }),
+    );
     expect(subscription).toHaveAttribute("target", "_blank");
     expect(screen.getByRole("list").querySelector("a,button")).toBeNull();
     expect(steps[1]).not.toContainElement(
@@ -141,7 +144,7 @@ describe("PluginSetupDialog", () => {
     expect(screen.queryByRole("link", { name: "Get a key ↗" })).toBeNull();
   });
 
-  it("uses the same runtime steps after sign-in with or without a subscription URL", () => {
+  it("shows the same compact status after sign-in with or without a subscription URL", () => {
     const plugin: TeamHubLocalComputerPlugin = {
       id: "sample-runtime",
       name: "Sample",
@@ -160,8 +163,9 @@ describe("PluginSetupDialog", () => {
       onClose: vi.fn(),
     };
     const view = render(<PluginSetupDialog {...props} plugin={plugin} />);
-    const steps = screen.getByRole("list");
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    const status = screen.getByText("Ready");
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
     const plan = screen.getByRole("button", { name: "Subscription ↗" });
     expect(plan).toBeDisabled();
     expect(plan.closest("footer")).toBeVisible();
@@ -172,7 +176,8 @@ describe("PluginSetupDialog", () => {
         plugin={{ ...plugin, subscription_url: "https://sample.test/plans" }}
       />,
     );
-    expect(screen.getByRole("list")).toBe(steps);
+    expect(screen.getByText("Ready")).toBe(status);
+    expect(screen.queryByRole("list")).toBeNull();
     expect(
       screen.getByRole("link", { name: "Subscription ↗" }),
     ).toHaveAttribute("href", "https://sample.test/plans");
@@ -200,7 +205,9 @@ describe("PluginSetupDialog", () => {
       />,
     );
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByText("Saved")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /DeepSeek API key.*Edit/ }),
+    ).toBeVisible();
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -325,6 +332,59 @@ describe("PluginSetupDialog", () => {
     expect(save).toHaveBeenLastCalledWith({ enabled: false });
   });
 
+  it("checks existing access without resending saved keys", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      status: "ready",
+      configured_env_keys: ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"],
+    };
+    const onSave = vi.fn().mockResolvedValue({ plugin });
+    const onClose = vi.fn();
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer([plugin])}
+        plugin={plugin}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenCalledWith({ enabled: true });
+  });
+
+  it("edits one saved field without exposing or resending other values", async () => {
+    const plugin: TeamHubLocalComputerPlugin = {
+      ...dshHarness,
+      status: "ready",
+      configured_env_keys: ["DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"],
+    };
+    const onSave = vi.fn().mockResolvedValue({ plugin });
+    const onClose = vi.fn();
+    render(
+      <PluginSetupDialog
+        computer={sampleComputer([plugin])}
+        plugin={plugin}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /DeepSeek API key.*Edit/ }),
+    );
+    const field = screen.getByLabelText("DeepSeek API key");
+    expect(field).toHaveValue("");
+    expect(field).toHaveAttribute("type", "password");
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "  replacement  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(onSave).toHaveBeenCalledWith({
+      enabled: true,
+      env: { DEEPSEEK_API_KEY: "replacement" },
+    });
+  });
+
   it("masks saved keys, supports clearing them, and reports rejected credentials", async () => {
     const configuredHarness: TeamHubLocalComputerPlugin = {
       ...dshHarness,
@@ -355,14 +415,34 @@ describe("PluginSetupDialog", () => {
         onClose={vi.fn()}
       />,
     );
-    expect(screen.getByText("Saved")).toBeVisible();
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: /DeepSeek API key.*Edit/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save & check" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Subscription ↗" }),
     ).toBeDisabled();
+    const edit = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: /DeepSeek API key.*Edit/ }),
+      );
+    edit();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(
+      screen.getByRole("button", { name: "Clear & disable" }),
+    ).toBeVisible();
+    expect(onConfigurePlugin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+    expect(
+      screen.queryByRole("button", { name: "Clear & disable" }),
+    ).toBeNull();
+    expect(onConfigurePlugin).not.toHaveBeenCalled();
+    edit();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(screen.queryByRole("switch")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Save & check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear & disable" }));
 
     await waitFor(() => {
       expect(onConfigurePlugin).toHaveBeenCalledWith({

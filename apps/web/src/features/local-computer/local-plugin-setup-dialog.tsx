@@ -1,13 +1,14 @@
 import {
   ArrowDown01Icon,
   InformationCircleIcon,
+  Tick02Icon,
   ViewIcon,
   ViewOffIcon,
 } from "@hugeicons/core-free-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { Button, buttonClassName } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
@@ -119,11 +120,10 @@ export function PluginSetupDialog({
   const formId = useId();
   const configuredSet = new Set(plugin.configured_env_keys);
   const setup = needsRuntimeSetup(plugin);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [replacingKeys, setReplacingKeys] = useState<Record<string, boolean>>(
+  // Missing keeps the saved value, a string edits it, and null stages removal.
+  const [drafts, setDrafts] = useState<Partial<Record<string, string | null>>>(
     {},
   );
-  const [clearedKeys, setClearedKeys] = useState<Record<string, boolean>>({});
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -136,12 +136,16 @@ export function PluginSetupDialog({
   const advancedSpecs = plugin.allowed_env.filter(
     (spec) => !spec.required && !spec.secret,
   );
-  const firstDocsSpecKey = primarySpecs[0]?.key ?? plugin.allowed_env[0]?.key;
-
+  const isRuntime = hasAcpRuntimeCapability(plugin);
+  const ready = plugin.enabled && plugin.status === "ready";
+  const showSteps = isRuntime && !ready;
+  const checkOnly =
+    ready &&
+    !plugin.allowed_env.some((field) => drafts[field.key] !== undefined);
   const clearingRequired =
     isStandaloneRuntime(plugin) &&
     plugin.allowed_env.some(
-      (field) => field.required && clearedKeys[field.key],
+      (field) => field.required && drafts[field.key] === null,
     );
   const blocked = !clearingRequired && runtimeBlockedByPolicy(computer, plugin);
   const offline = computer.status !== "online";
@@ -153,14 +157,13 @@ export function PluginSetupDialog({
     const env: Record<string, string> = {};
     const clearEnvKeys: string[] = [];
     for (const spec of disableOnly ? [] : plugin.allowed_env) {
-      if (clearedKeys[spec.key]) {
+      const value = drafts[spec.key];
+      if (value === null) {
         clearEnvKeys.push(spec.key);
         continue;
       }
-      const draft = values[spec.key]?.trim() ?? "";
-      if (draft.length > 0) {
-        env[spec.key] = draft;
-      }
+      const draft = value?.trim();
+      if (draft) env[spec.key] = draft;
     }
 
     const request: TeamHubPluginConfigureRequest = {
@@ -196,125 +199,85 @@ export function PluginSetupDialog({
     }
   }
 
-  const isRuntime = hasAcpRuntimeCapability(plugin);
-  const ready = plugin.enabled && plugin.status === "ready";
-  const keyLink = plugin.docs_url ? (
-    <a
-      className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-      href={plugin.docs_url}
-      rel="noopener noreferrer"
-      target="_blank"
-    >
-      {t(computersMessages.acpGetKeyLink)}
-    </a>
-  ) : null;
+  function edit(key: string, value: string | null | undefined) {
+    setErrorMessage(null);
+    setDrafts((current) => ({ ...current, [key]: value }));
+    if (value == null)
+      setVisibleKeys((current) => ({ ...current, [key]: false }));
+  }
 
   function renderEnvSpec(spec: TeamHubPluginEnvKeySpec) {
-    const isAlreadySaved = configuredSet.has(spec.key);
-    const isCleared = Boolean(clearedKeys[spec.key]);
-    const isReplacing = Boolean(replacingKeys[spec.key]);
-    const showSavedMask = isAlreadySaved && !isCleared && !isReplacing;
+    const saved = configuredSet.has(spec.key);
+    const draft = drafts[spec.key];
     const isVisible = Boolean(visibleKeys[spec.key]);
-    const docsLink = spec.key === firstDocsSpecKey ? keyLink : null;
-
-    if (showSavedMask) {
+    const removing = draft === null;
+    if (removing || (saved && draft === undefined)) {
       return (
-        <div className="space-y-1.5" key={spec.key}>
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-sm font-medium text-foreground">
-              {spec.label}
+        <button
+          key={spec.key}
+          type="button"
+          disabled={saving}
+          className="flex min-h-12 w-full items-center gap-3 rounded-xl bg-muted/50 px-3.5 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          onClick={() => edit(spec.key, removing ? undefined : "")}
+        >
+          <span className="min-w-0 flex-1 break-words font-medium">
+            {spec.label}
+          </span>
+          {removing ? (
+            <span className="text-xs text-app-danger">
+              {t(computersMessages.acpPendingRemoval)}
             </span>
-            {docsLink}
-          </div>
-          <div className="flex h-10 items-center justify-between gap-3 rounded-xl bg-muted/50 px-3.5">
-            <span className="flex items-center gap-2">
+          ) : (
+            <>
               <span
                 aria-hidden
-                className="font-mono text-xs tracking-widest text-foreground/65"
+                className="text-xs tracking-widest text-muted-foreground"
               >
-                ••••••••••••
+                ••••••••
               </span>
-              <span className="inline-flex h-5 items-center rounded-full bg-[var(--app-status-success-surface)] px-2 text-[11px] font-medium text-app-success">
+              <span className="sr-only">
                 {t(computersMessages.acpSavedBadge)}
               </span>
-            </span>
-            <span className="flex items-center gap-3">
-              <button
-                className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                disabled={saving}
-                onClick={() => {
-                  setErrorMessage(null);
-                  setReplacingKeys((current) => ({
-                    ...current,
-                    [spec.key]: true,
-                  }));
-                }}
-                type="button"
-              >
-                {t(computersMessages.acpReplaceKey)}
-              </button>
-              <button
-                className="text-xs font-medium text-app-danger transition-colors hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                disabled={saving}
-                onClick={() => {
-                  setErrorMessage(null);
-                  setValues((current) => ({ ...current, [spec.key]: "" }));
-                  setClearedKeys((current) => ({
-                    ...current,
-                    [spec.key]: true,
-                  }));
-                }}
-                type="button"
-              >
-                {t(computersMessages.acpClearKey)}
-              </button>
-            </span>
-          </div>
-        </div>
+            </>
+          )}
+          <span className="shrink-0 text-xs font-medium">
+            {t(removing ? computersMessages.acpUndo : commonMessages.edit)}
+          </span>
+        </button>
       );
     }
-
-    const labelRight =
-      isAlreadySaved && (isReplacing || isCleared) ? (
-        <button
-          className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-          disabled={saving}
-          onClick={() => {
-            setErrorMessage(null);
-            setReplacingKeys((current) => ({ ...current, [spec.key]: false }));
-            setClearedKeys((current) => ({ ...current, [spec.key]: false }));
-            setValues((current) => ({ ...current, [spec.key]: "" }));
-          }}
-          type="button"
-        >
-          {t(computersMessages.acpKeepSavedKey)}
-        </button>
-      ) : (
-        docsLink
-      );
 
     return (
       <Field
         autoComplete={spec.secret ? "new-password" : "off"}
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- Edit replaces the focused saved-value button with this input.
+        autoFocus={saved}
         disabled={saving}
-        hint={
-          isCleared
-            ? t(computersMessages.acpWillClearHint, {
-                computer: computer.display_name,
-              })
-            : undefined
-        }
         inputClassName={spec.secret ? undefined : "font-mono text-[13px]"}
         key={spec.key}
         label={spec.label}
-        labelAction={labelRight}
-        onChange={(event) => {
-          const next = event.target.value;
-          setErrorMessage(null);
-          setClearedKeys((current) => ({ ...current, [spec.key]: false }));
-          setValues((current) => ({ ...current, [spec.key]: next }));
-        }}
-        placeholder={spec.placeholder ?? spec.key}
+        labelAction={
+          saved ? (
+            <button
+              className="text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              disabled={saving}
+              onClick={() => edit(spec.key, draft ? undefined : null)}
+              type="button"
+            >
+              {t(
+                draft
+                  ? computersMessages.acpUndo
+                  : computersMessages.acpClearKey,
+              )}
+            </button>
+          ) : undefined
+        }
+        onChange={(event) => edit(spec.key, event.target.value)}
+        placeholder={
+          saved && spec.secret
+            ? t(computersMessages.acpNewKey)
+            : (spec.placeholder ?? spec.key)
+        }
         spellCheck={false}
         suffix={
           spec.secret ? (
@@ -340,7 +303,7 @@ export function PluginSetupDialog({
           ) : undefined
         }
         type={spec.secret && !isVisible ? "password" : "text"}
-        value={values[spec.key] ?? ""}
+        value={draft ?? ""}
       />
     );
   }
@@ -349,19 +312,33 @@ export function PluginSetupDialog({
     <ModalDialog
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
-          {plugin.subscription_url ? (
-            <a
-              className={buttonClassName({ className: "mr-auto" })}
-              href={plugin.subscription_url}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              {t(computersMessages.acpSubscriptionLink)}
-            </a>
-          ) : isRuntime ? (
-            <Button className="mr-auto" disabled>
-              {t(computersMessages.acpSubscriptionLink)}
-            </Button>
+          {plugin.docs_url || isRuntime ? (
+            <div className="mr-auto flex items-center gap-4 text-xs font-medium text-muted-foreground">
+              {plugin.docs_url ? (
+                <a
+                  className="py-2 hover:text-foreground"
+                  href={plugin.docs_url}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {t(computersMessages.acpGetKeyLink)}
+                </a>
+              ) : null}
+              {plugin.subscription_url ? (
+                <a
+                  className="py-2 hover:text-foreground"
+                  href={plugin.subscription_url}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {t(computersMessages.acpSubscriptionLink)}
+                </a>
+              ) : isRuntime ? (
+                <button className="py-2 opacity-50" disabled type="button">
+                  {t(computersMessages.acpSubscriptionLink)}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           {setup && plugin.enabled ? (
             <Button
@@ -371,40 +348,61 @@ export function PluginSetupDialog({
               {t(computersMessages.acpDisable)}
             </Button>
           ) : null}
-          <Button data-voice-close disabled={saving} onClick={onClose}>
-            {t(commonMessages.cancel)}
-          </Button>
+          {!checkOnly ? (
+            <Button data-voice-close disabled={saving} onClick={onClose}>
+              {t(commonMessages.cancel)}
+            </Button>
+          ) : null}
           <Button
             disabled={saving || offline || blocked}
             form={formId}
             loading={saving}
-            tone="primary"
+            tone={
+              checkOnly ? "secondary" : clearingRequired ? "danger" : "primary"
+            }
+            data-voice-risk={clearingRequired ? "confirm" : undefined}
             type="submit"
           >
             {t(
               saving
                 ? computersMessages.acpSaving
-                : (setup || !plugin.enabled) && !clearingRequired
-                  ? computersMessages.acpSaveAndEnable
-                  : computersMessages.acpSaveAndProbe,
+                : clearingRequired
+                  ? computersMessages.acpClearAndDisable
+                  : checkOnly
+                    ? computersMessages.checkAgain
+                    : setup || !plugin.enabled
+                      ? computersMessages.acpSaveAndEnable
+                      : computersMessages.acpSaveAndProbe,
             )}
           </Button>
         </div>
       }
       onClose={onClose}
-      size={isRuntime ? "lg" : "md"}
+      size={showSteps ? "lg" : "md"}
       headerActions={
-        hasSecrets ? (
-          <Hint
-            focusable
-            align="end"
-            placement="bottom"
-            className="text-muted-foreground/70"
-            text={t(computersMessages.acpEnableHint)}
-          >
-            <Icon icon={InformationCircleIcon} size={15} />
-          </Hint>
-        ) : null
+        <>
+          {isRuntime && ready ? (
+            <span className="mr-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
+              <Icon icon={Tick02Icon} size={14} />
+              {t(
+                offline
+                  ? computersMessages.lastSeenReady
+                  : computersMessages.ready,
+              )}
+            </span>
+          ) : null}
+          {hasSecrets ? (
+            <Hint
+              focusable
+              align="end"
+              placement="bottom"
+              className="text-muted-foreground/70"
+              text={t(computersMessages.acpEnableHint)}
+            >
+              <Icon icon={InformationCircleIcon} size={15} />
+            </Hint>
+          ) : null}
+        </>
       }
       title={
         <span className="flex min-w-0 items-center gap-2">
@@ -432,7 +430,7 @@ export function PluginSetupDialog({
           void save();
         }}
       >
-        {isRuntime ? (
+        {showSteps ? (
           <RuntimeSetupSteps
             icon={
               <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={14} />
@@ -442,10 +440,9 @@ export function PluginSetupDialog({
             ready={ready}
             installCommand={plugin.installed ? undefined : plugin.install_hint}
           />
-        ) : plugin.description ? (
+        ) : !isRuntime && plugin.description ? (
           <p className="text-sm text-muted-foreground">{plugin.description}</p>
         ) : null}
-        {!firstDocsSpecKey ? keyLink : null}
         {plugin.installed &&
         plugin.status === "authentication_required" &&
         plugin.allowed_env.length === 0 &&
@@ -474,10 +471,10 @@ export function PluginSetupDialog({
         ) : null}
 
         {advancedSpecs.length > 0 ? (
-          <div className="rounded-xl border border-border/60">
+          <div>
             <button
               aria-expanded={advancedOpen}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex items-center gap-1 rounded-sm py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setAdvancedOpen((open) => !open)}
               type="button"
             >
@@ -492,7 +489,7 @@ export function PluginSetupDialog({
               />
             </button>
             {advancedOpen ? (
-              <div className="space-y-3.5 border-t border-border/60 p-3.5">
+              <div className="mt-3 space-y-3.5">
                 {advancedSpecs.map(renderEnvSpec)}
               </div>
             ) : null}

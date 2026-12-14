@@ -138,9 +138,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   disables the runtime. An expired grant remains revocable in setup.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
-  shares the built-in setup steps, including after sign-in. The footer's
-  Subscription action opens the public HTTPS plan page and stays disabled
-  without `subscription_url`. `docs_url` stays with the key field.
+  shares the built-in setup steps until ready, then shows status in the
+  header. Group `docs_url` and `subscription_url` in the footer. Keep
+  Subscription disabled without a plan URL. Editing a saved value starts
+  with an empty field. An explicit clear can be undone until submission.
+  Checking unchanged settings never resends stored values.
   Saving enables the plugin unless clearing a required runtime credential.
   Keep the enable switch on the plugin row only.
   Following a link never changes authorization. For a CLI with no input

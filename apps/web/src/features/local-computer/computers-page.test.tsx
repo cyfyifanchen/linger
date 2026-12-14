@@ -155,7 +155,7 @@ describe("ComputersPage", () => {
     expect(
       await screen.findByRole("dialog", { name: "Configure Orchid" }),
     ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     act(() => {
       client.setQueryData(key, {
         ...inventory,
