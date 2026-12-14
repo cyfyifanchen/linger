@@ -15,11 +15,6 @@
     "RUSTXNG_IMAGE": "docker compose image override for the RustXNG metasearch sidecar in the root docker-compose.yml"
   },
   "unlisted": {
-    "plugin-memory": {
-      "owner": "out-of-env",
-      "description": "Computer supplies the private per-connector graph path to the npm Memory MCP child process. The host environment cannot select it.",
-      "names": ["MEMORY_FILE_PATH"]
-    },
     "agent": {
       "owner": "docs",
       "description": "The agent role uses default logging settings and enables Agent Memory maintenance unless LINGER_DISABLE_AGENT_MEMORY_MAINTENANCE is set to 1 or true.",

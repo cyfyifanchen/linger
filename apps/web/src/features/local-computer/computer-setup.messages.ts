@@ -44,7 +44,7 @@ export const computerSetupMessages = defineMessages("computerSetup", {
   acpApiKeyRequired: "{app} API key required",
   acpConfigureInPlugins:
     "Configure an API key for {app} on {computer} in <link>Settings › Plugins</link>.",
-  acpSignIn: "Configure an API key in Settings › Plugins.",
+  manageRuntimePlugin: "Manage this runtime in Settings › Plugins.",
   installRuntime:
     "Install a Runtime on {computer} as the OS user that runs Local Computer. It appears here within a minute.",
   installRuntimePowerShell:

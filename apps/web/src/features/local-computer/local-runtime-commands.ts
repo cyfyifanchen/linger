@@ -4,6 +4,8 @@ import { type ComputerPlatform, computerCommand } from "./computer-platform";
 import { compareComputerVersion } from "./computer-version";
 import type { DesktopComputer } from "./desktop-computer";
 
+export type BuiltinRuntime = Exclude<TeamHubLocalRuntimeType, "acp">;
+
 /**
  * The command that signs in to each AI app; Pi signs in with /login inside it,
  * and Antigravity opens its Google sign-in on its first start.
@@ -13,8 +15,7 @@ export const loginCommands = {
   claude: "claude auth login",
   pi: "pi",
   antigravity: "agy",
-  acp: "dsh --profile acp",
-} satisfies Record<TeamHubLocalRuntimeType, string>;
+} satisfies Record<BuiltinRuntime, string>;
 
 // The first Computer CLI with `runtime login`, which opens a Runtime with the
 // bundled Node and launcher the Daemon uses instead of whatever is on PATH.
@@ -32,7 +33,7 @@ export interface SignInComputer {
 // until Desktop reports which Computer is its own, any Computer may be it.
 // `desktop` is `useDesktopComputer()`: undefined in a browser.
 export function signInCommand(
-  runtimeType: TeamHubLocalRuntimeType,
+  runtimeType: BuiltinRuntime,
   computer: SignInComputer | undefined,
   desktop?: Pick<DesktopComputer, "status">,
 ): string {
@@ -56,7 +57,7 @@ export function signInCommand(
 // Local Computer finds these installs in its default search folders
 // (%APPDATA%\npm and ~/.local/bin) without a restart.
 export function installCommand(
-  runtimeType: TeamHubLocalRuntimeType,
+  runtimeType: BuiltinRuntime,
   platform: ComputerPlatform | undefined,
 ): string {
   if (runtimeType === "claude")
@@ -67,7 +68,6 @@ export function installCommand(
     return platform === "win32"
       ? "irm https://antigravity.google/cli/install.ps1 | iex"
       : "curl -fsSL https://antigravity.google/cli/install.sh | bash";
-  if (runtimeType === "acp") return "npm install -g @deepseek-ai/dsh";
   return runtimeType === "codex"
     ? "npm install -g @openai/codex"
     : "npm install -g @earendil-works/pi-coding-agent";
@@ -76,7 +76,7 @@ export function installCommand(
 // Antigravity's install scripts exit without upgrading when `agy` is already
 // installed, so an outdated installation updates through `agy update`.
 export function updateCommand(
-  runtimeType: TeamHubLocalRuntimeType,
+  runtimeType: BuiltinRuntime,
   platform: ComputerPlatform | undefined,
 ): string {
   if (runtimeType === "antigravity") return "agy update";

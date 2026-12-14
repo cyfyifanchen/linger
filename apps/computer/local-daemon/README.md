@@ -46,10 +46,19 @@ and credentials on rediscovery. Programs resolved through the system PATH
 remain managed by the host. Uninstall removes the registered source and local
 settings, leaving host installations alone.
 
-The reference npm Memory server gets a private `MEMORY_FILE_PATH` under
-`~/.linger/plugin-data/<plugin>/<connector>/memory.jsonl`. Before first use
-or uninstall, copy an existing bundled graph if no separate graph exists.
-Uninstall keeps this directory. Reinstalling under the same IDs reuses it.
+A stdio connector may declare `"data_file": {"env": "LEDGER_PATH", "name": "entries.db"}`.
+The Computer supplies a private path under
+`~/.linger/plugin-data/<plugin>/<connector>/` in that variable. Use one file
+name without directory segments and a non-reserved environment key outside
+`allowed_env`. The data survives uninstall and is available on reinstall under
+the same IDs. HTTP connectors cannot request a local file.
+
+The Computer and Desktop consume the same bundled [catalog](../../../packages/plugin-catalog/catalog.json).
+It reserves curated runtime launch identities and carries compatibility rules
+for existing installations. Only this catalog can authorize a host sign-in
+file check or a legacy package data migration. Preserve the approved package
+and any newer data when migrating before first use or uninstall. Ordinary
+plugins need only their own manifest and assets.
 
 The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB
 plaintext limit. With configured environment values it is encrypted with

@@ -14,10 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
-import type {
-  TeamHubLocalComputerPage,
-  TeamHubLocalRuntimeType,
-} from "@/features/teamhub/teamhub-types";
+import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
@@ -39,6 +36,7 @@ import { CopyValueButton } from "./computer-setup-instructions";
 import { computersMessages } from "./computers.messages";
 import { useDesktopComputer } from "./desktop-computer";
 import {
+  type BuiltinRuntime,
   installCommand,
   signInCommand,
   updateCommand,
@@ -62,7 +60,7 @@ export function AppSetupDialog({
   onClose,
   tenantId,
 }: {
-  app: TeamHubLocalRuntimeType;
+  app: BuiltinRuntime;
   /** Lets the user pick which app to set up when none is installed yet. */
   choosable?: boolean;
   computer: LocalComputer;

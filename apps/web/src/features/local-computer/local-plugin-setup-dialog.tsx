@@ -28,7 +28,7 @@ import { CommandLine } from "./computer-app-setup-dialog";
 import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
-import { isStandaloneRuntime, needsRuntimeSetup } from "./local-plugin-brand";
+import { isStandaloneRuntime, needsRuntimeSetup } from "./local-plugin";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 

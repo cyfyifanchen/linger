@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import yazl from "yazl";
 
+import { parsePluginBundle } from "./plugin-manifest.js";
 import {
   createDefaultNpmPackageProvisioner,
   LocalPluginImporter,
@@ -704,4 +705,49 @@ test "$isolated" = yes
       await rm(tmp, { recursive: true, force: true });
     }
   });
+});
+
+describe("plugin data declarations", () => {
+  function parse(env: string, name: string, transport = "stdio") {
+    const endpoint =
+      transport === "stdio"
+        ? { command: "ledger" }
+        : { url: "https://example.org/mcp" };
+    const manifest = {
+      id: "ledger",
+      name: "Ledger",
+      allowed_env: [{ key: "LEDGER_TOKEN", label: "Token", secret: true }],
+      connectors: [
+        {
+          id: "ledger",
+          name: "Ledger",
+          transport,
+          ...endpoint,
+          data_file: { env, name },
+        },
+      ],
+    };
+    return parsePluginBundle(
+      new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+    ).manifest;
+  }
+  it("passes a connector file descriptor through without a package dependency", () => {
+    expect(parse("LEDGER_DB", "entries.db").connectors?.[0]?.data_file).toEqual(
+      { env: "LEDGER_DB", name: "entries.db" },
+    );
+  });
+  it.each([
+    ["HOME", "db"],
+    ["LEDGER_TOKEN", "db"],
+    ["DB_PATH", "../db"],
+    ["DB_PATH", "/tmp/db"],
+    ["DB_PATH", "a\\b"],
+    ["DB_PATH", "CON"],
+    ["DB_PATH", "db", "http"],
+  ])(
+    "rejects an invalid connector file %s %s",
+    (env, name, transport = "stdio") => {
+      expect(() => parse(env, name, transport)).toThrow(/data[_ ]file/);
+    },
+  );
 });

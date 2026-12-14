@@ -8,6 +8,10 @@ Composite `.zip` plugin bundle demonstrating a **Connector (MCP)** + **Skill** p
 - `skills/memory-curator/SKILL.md`: registers the `/memory-curator` skill available to supported Local Computer runtimes (`Codex`, `Claude Code`, `Pi`, `Antigravity`, and external local plugins).
 - `icon.svg`: static brand icon rendered via isolated `data:image/svg+xml` URLs.
 
+The connector declares `data_file`. Linger supplies `MEMORY_FILE_PATH` as
+`~/.linger/plugin-data/memory-kit/memory-graph/memory.jsonl`. The graph
+survives uninstall and reinstall. Older bundles retain the same path.
+
 ## Packaging & Importing
 
 1. Build the `.zip` archive:

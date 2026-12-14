@@ -24,6 +24,16 @@ export function LocalRuntimeInstallGuidance({
   const t = useT();
   if (runtimeTypes.length === 0) return null;
   const command = action === "update" ? updateCommand : installCommand;
+  const commands = runtimeTypes.flatMap((runtimeType) => {
+    const cmd =
+      runtimeType === "acp"
+        ? acpInstallCommand
+        : command(runtimeType, platform);
+    if (!cmd) return [];
+    const app =
+      runtimeType === "acp" && acpAppName ? acpAppName : appNames[runtimeType];
+    return [{ runtimeType, app, command: cmd }];
+  });
   const prompt =
     action === "update"
       ? platform === "win32"
@@ -34,9 +44,12 @@ export function LocalRuntimeInstallGuidance({
         : computerSetupMessages.installRuntime;
   return (
     <div className="text-xs text-muted-foreground">
-      <p>{t(prompt, { computer: computerName })}</p>
+      {commands.length < runtimeTypes.length ? (
+        <p>{t(computerSetupMessages.manageRuntimePlugin)}</p>
+      ) : null}
+      {commands.length ? <p>{t(prompt, { computer: computerName })}</p> : null}
       <ul className="mt-2 flex flex-col gap-1">
-        {runtimeTypes.map((runtimeType) => (
+        {commands.map(({ runtimeType, ...values }) => (
           <li key={runtimeType}>
             <RichMessage
               message={computerSetupMessages.runtimeCommand}
@@ -47,16 +60,7 @@ export function LocalRuntimeInstallGuidance({
                   </code>
                 ),
               }}
-              values={{
-                app:
-                  runtimeType === "acp" && acpAppName
-                    ? acpAppName
-                    : appNames[runtimeType],
-                command:
-                  runtimeType === "acp" && acpInstallCommand
-                    ? acpInstallCommand
-                    : command(runtimeType, platform),
-              }}
+              values={values}
             />
           </li>
         ))}

@@ -243,7 +243,7 @@
     "antigravitySignIn": "也可以设置 GEMINI_API_KEY。",
     "acpApiKeyRequired": "需要配置 {app} API 密钥",
     "acpConfigureInPlugins": "请前往<link>设置 › 插件</link>为 {computer} 上的 {app} 配置 API 密钥。",
-    "acpSignIn": "请在「设置 › 插件」中配置对应的 API 密钥。",
+    "manageRuntimePlugin": "请在「设置 › 插件」中管理此运行时。",
     "installRuntime": "请以运行 Local Computer 的系统用户身份，在 {computer} 上安装一个 Runtime。安装后一分钟内会显示在这里。",
     "installRuntimePowerShell": "请以运行 Local Computer 的系统用户身份，在 {computer} 上用 PowerShell 安装一个 Runtime。安装后一分钟内会显示在这里。",
     "updateRuntime": "请以运行 Local Computer 的系统用户身份，在 {computer} 上更新 Runtime。更新后一分钟内会显示在这里。",

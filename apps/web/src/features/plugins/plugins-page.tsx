@@ -22,12 +22,12 @@ import {
 import { commonMessages } from "@/i18n/common.messages";
 import { Icon } from "@/components/ui/icon";
 import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
-  PluginLogo,
   hasAcpRuntimeCapability,
   needsRuntimeSetup,
   resolvePluginCapabilities,
-} from "@/features/local-computer/local-plugin-brand";
+} from "@/features/local-computer/local-plugin";
 import { ComputerPluginSetupDialog } from "@/features/local-computer/local-plugin-setup-dialog";
 import { computersMessages } from "@/features/local-computer/computers.messages";
 import { appSupported } from "@/features/local-computer/computer-readiness";

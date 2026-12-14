@@ -5,7 +5,7 @@ import {
 } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
 
-import { pluginModelName } from "@/features/local-computer/local-plugin-brand";
+import { pluginModelName } from "@/features/local-computer/local-plugin";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
   engineNameCopy,

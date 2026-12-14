@@ -137,6 +137,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Owner changes carry the reviewed fingerprint. Credentials pass through
   TeamHub and Agent Service to the Computer. Refresh inventory after changes.
+  Create and edit Agent use `local-computer/local-plugin.ts` for harness
+  selection and model routes. Use the plugin's own installation hint or
+  direct the owner to Plugins when the hint is absent.
   Only plugins with a description expand. Show just that description.
   Confirm removal before deleting installation files. Direct chats keep drafts
   editable and link to Plugins when an online Computer reports a disabled or

@@ -9,12 +9,12 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
-  PluginLogo,
-  hasAcpRuntimeCapability,
-  resolveAgentPlugin,
+  pluginChoice,
+  pluginRuntimeSelection,
   stripPluginPrefixFromModelLabel,
-} from "@/features/local-computer/local-plugin-brand";
+} from "@/features/local-computer/local-plugin";
 import {
   appNames,
   runtimeStatusLabels,
@@ -147,15 +147,14 @@ export function QuickCreateLocalAgentDialog({
   );
   const selectedComputer = placement.computer;
   const selectedRuntime = placement.runtime;
-  const enabledPlugins = (selectedComputer?.local_plugins ?? []).filter(
-    (item) => item.enabled && hasAcpRuntimeCapability(item),
-  );
-  const activePlugin =
-    selectedRuntime?.type === "acp"
-      ? (enabledPlugins.find((item) => item.id === localPluginId) ??
-        resolveAgentPlugin(selectedComputer, "acp", placement.model?.id) ??
-        enabledPlugins[0])
-      : undefined;
+  const { enabledPlugins, activePlugin, modelOptions, pluginForChoice } =
+    pluginRuntimeSelection({
+      computer: selectedComputer,
+      runtimeType: selectedRuntime?.type,
+      pluginId: localPluginId,
+      modelId: placement.model?.id,
+      models: placement.models,
+    });
   const effectiveSelectedRuntime =
     selectedRuntime?.type === "acp" && activePlugin
       ? {
@@ -164,12 +163,6 @@ export function QuickCreateLocalAgentDialog({
           message: activePlugin.message ?? selectedRuntime.message,
         }
       : selectedRuntime;
-  const modelOptions =
-    selectedRuntime?.type === "acp" && activePlugin
-      ? placement.models.filter((item) =>
-          item.id.startsWith(`${activePlugin.id}/`),
-        )
-      : placement.models;
   const selectedModel =
     selectedRuntime?.type === "acp" && activePlugin
       ? (modelOptions.find((item) => item.id === placement.model?.id) ??
@@ -445,14 +438,11 @@ export function QuickCreateLocalAgentDialog({
                   disabled={!selectedComputer.runtimes.length}
                   label={t(createAgentMessages.runtime)}
                   onValueChange={(value) => {
-                    if (value.startsWith("acp:")) {
-                      const nextPluginId = value.slice(4);
-                      const nextHarness = enabledPlugins.find(
-                        (item) => item.id === nextPluginId,
-                      );
+                    const nextHarness = pluginForChoice(value);
+                    if (nextHarness) {
                       setRuntimeType("acp");
-                      setPluginId(nextPluginId);
-                      setModelId(nextHarness?.models[0]?.id ?? "");
+                      setPluginId(nextHarness.id);
+                      setModelId(nextHarness.models[0]?.id ?? "");
                       setEffort(undefined);
                       return;
                     }
@@ -464,7 +454,7 @@ export function QuickCreateLocalAgentDialog({
                   placeholder={t(createAgentMessages.noRuntimes)}
                   value={
                     selectedRuntime?.type === "acp" && activePlugin
-                      ? `acp:${activePlugin.id}`
+                      ? pluginChoice(activePlugin)
                       : (selectedRuntime?.type ?? "")
                   }
                 >
@@ -473,7 +463,7 @@ export function QuickCreateLocalAgentDialog({
                       if (enabledPlugins.length > 0) {
                         return enabledPlugins.map((plugin) => (
                           <SelectItem
-                            key={`acp:${plugin.id}`}
+                            key={pluginChoice(plugin)}
                             triggerLabel={
                               <ChoiceLabel
                                 leading={
@@ -482,7 +472,7 @@ export function QuickCreateLocalAgentDialog({
                                 name={plugin.name}
                               />
                             }
-                            value={`acp:${plugin.id}`}
+                            value={pluginChoice(plugin)}
                           >
                             <ChoiceLabel
                               leading={<PluginLogo iconSvg={plugin.icon_svg} />}

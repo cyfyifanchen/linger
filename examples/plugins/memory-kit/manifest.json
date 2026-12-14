@@ -10,7 +10,11 @@
       "description": "Persistent local entity and relation graph over Model Context Protocol.",
       "transport": "stdio",
       "command": "mcp-server-memory",
-      "npm_package": "@modelcontextprotocol/server-memory@2.2.3"
+      "npm_package": "@modelcontextprotocol/server-memory@2.2.3",
+      "data_file": {
+        "env": "MEMORY_FILE_PATH",
+        "name": "memory.jsonl"
+      }
     }
   ]
 }

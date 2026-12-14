@@ -6,22 +6,27 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
+	"regexp"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
-// The reference Memory server otherwise writes inside its own npm package.
-// Never exclude files from the package digest to accommodate mutable data.
-func isMemoryServer(c ConnectorSpec) bool {
-	const pkg = "@modelcontextprotocol/server-memory"
-	return c.Transport == "stdio" && (c.NPMPackage == pkg || strings.HasPrefix(c.NPMPackage, pkg+"@"))
+// ConnectorDataFile gives a stdio server a private file outside the immutable bundle.
+type ConnectorDataFile struct {
+	Env  string `json:"env" yaml:"env"`
+	Name string `json:"name" yaml:"name"`
+}
+
+var dataFileName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,62}[a-zA-Z0-9_-])?$`)
+
+func (f ConnectorDataFile) valid() bool {
+	return !IsForbiddenEnvKey(f.Env) && dataFileName.MatchString(f.Name) && filepath.IsLocal(f.Name)
 }
 
 func (m *Manager) preserveConnectorData(spec Spec) error {
 	for _, c := range spec.Connectors {
-		if isMemoryServer(c) {
-			if _, err := m.memoryPath(spec, c); err != nil {
+		if c.DataFile != nil && catalog.migration(c.NPMPackage) != nil {
+			if _, err := m.connectorDataPath(spec, c); err != nil {
 				return err
 			}
 		}
@@ -29,7 +34,7 @@ func (m *Manager) preserveConnectorData(spec Spec) error {
 	return nil
 }
 
-func (m *Manager) memoryPath(spec Spec, c ConnectorSpec) (string, error) {
+func (m *Manager) connectorDataPath(spec Spec, c ConnectorSpec) (string, error) {
 	dir := filepath.Join(filepath.Dir(m.pluginsDir), "plugin-data")
 	for _, part := range []string{"", spec.ID, c.ID} {
 		dir = filepath.Join(dir, part)
@@ -37,18 +42,22 @@ func (m *Manager) memoryPath(spec Spec, c ConnectorSpec) (string, error) {
 			return "", err
 		}
 	}
-	dest := filepath.Join(dir, "memory.jsonl")
+	dest := filepath.Join(dir, c.DataFile.Name)
 	if info, err := os.Lstat(dest); err == nil {
 		if !info.Mode().IsRegular() {
-			return "", errors.New("invalid graph file")
+			return "", errors.New("invalid connector data file")
 		}
 		return dest, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
 
-	// Copy existing graph data before first use or uninstall. Keep the original
-	// package intact so migration cannot silently change an approved fingerprint.
+	// Only the host catalog may select legacy files. Do not change the
+	// package fingerprint or replace a newer file on reinstall.
+	rule := catalog.migration(c.NPMPackage)
+	if rule == nil || *c.DataFile != rule.DataFile {
+		return dest, nil
+	}
 	if spec.sourcePath != filepath.Join(m.pluginsDir, spec.ID) {
 		return dest, nil
 	}
@@ -57,14 +66,14 @@ func (m *Manager) memoryPath(spec Spec, c ConnectorSpec) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	for _, file := range []string{"memory.jsonl", "memory.json"} {
-		name := filepath.Join("runtime", "node_modules", "@modelcontextprotocol", "server-memory", "dist", file)
+	for _, file := range rule.LegacyFiles {
+		name := filepath.Join("runtime", "node_modules", rule.Package, file)
 		info, err := root.Lstat(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("invalid legacy graph %s", file)
+			return "", fmt.Errorf("invalid legacy data file %s", file)
 		}
 		src, err := root.Open(name)
 		if err != nil {

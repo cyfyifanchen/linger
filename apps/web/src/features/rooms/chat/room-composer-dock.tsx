@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { splitPluginModelId } from "@/features/local-computer/local-plugin-brand";
+import { splitPluginModelId } from "@/features/local-computer/local-plugin";
 import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { formatLocale } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";

@@ -7,13 +7,13 @@ import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
-  PluginLogo,
-  hasAcpRuntimeCapability,
+  pluginChoice,
   pluginModelName,
-  resolveAgentPlugin,
+  pluginRuntimeSelection,
   stripPluginPrefixFromModelLabel,
-} from "@/features/local-computer/local-plugin-brand";
+} from "@/features/local-computer/local-plugin";
 import {
   appNames,
   runtimeStatusLabels,
@@ -113,18 +113,19 @@ export function EditAgentRuntimeDialog({
   const selection = useAgentMoveTarget(registration, computers.data?.items);
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
-  const enabledPlugins = (computer?.local_plugins ?? []).filter(
-    (item) => item.enabled && hasAcpRuntimeCapability(item),
-  );
-  const explicitPlugin = selectedPluginId
-    ? enabledPlugins.find((item) => item.id === selectedPluginId)
-    : undefined;
-  const activePlugin =
-    selection.runtimeType === "acp"
-      ? (explicitPlugin ??
-        resolveAgentPlugin(computer, "acp", model) ??
-        enabledPlugins[0])
-      : undefined;
+  const {
+    enabledPlugins,
+    activePlugin,
+    modelOptions: filteredModelOptions,
+    matchesModel,
+    pluginForChoice,
+  } = pluginRuntimeSelection({
+    computer,
+    runtimeType: selection.runtimeType,
+    pluginId: selectedPluginId,
+    modelId: model,
+    models: selection.modelOptions,
+  });
   const effectiveRuntime =
     runtime?.type === "acp" && activePlugin
       ? {
@@ -137,18 +138,9 @@ export function EditAgentRuntimeDialog({
     selection.runtimeType === "acp" && activePlugin
       ? localReady && activePlugin.status === "ready"
       : localReady;
-  const filteredModelOptions =
-    selection.runtimeType === "acp" && activePlugin
-      ? selection.modelOptions.filter((item) =>
-          item.id.startsWith(`${activePlugin.id}/`),
-        )
-      : selection.modelOptions;
-  const effectiveModelValue =
-    activePlugin && !model.startsWith(`${activePlugin.id}/`) ? "" : model;
+  const effectiveModelValue = matchesModel(model) ? model : "";
   const modelIsAvailable = Boolean(
-    selection.selectedModel &&
-    (!activePlugin ||
-      selection.selectedModel.id.startsWith(`${activePlugin.id}/`)),
+    selection.selectedModel && matchesModel(selection.selectedModel.id),
   );
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
@@ -305,14 +297,10 @@ export function EditAgentRuntimeDialog({
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
             onValueChange={(value) => {
-              if (value.startsWith("acp:")) {
-                const nextPluginId = value.slice(4);
-                setSelectedPluginId(nextPluginId);
-                const nextHarness = enabledPlugins.find(
-                  (item) => item.id === nextPluginId,
-                );
+              const nextHarness = pluginForChoice(value);
+              if (nextHarness) {
                 selection.selectRuntime("acp");
-                if (nextHarness?.models[0]?.id) {
+                if (nextHarness.models[0]?.id) {
                   selection.selectModel(nextHarness.models[0].id);
                 }
                 return;
@@ -323,7 +311,7 @@ export function EditAgentRuntimeDialog({
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
             value={
               selection.runtimeType === "acp" && activePlugin
-                ? `acp:${activePlugin.id}`
+                ? pluginChoice(activePlugin)
                 : selection.runtimeType
             }
           >
@@ -332,14 +320,14 @@ export function EditAgentRuntimeDialog({
                 if (enabledPlugins.length > 0) {
                   return enabledPlugins.map((plugin) => (
                     <SelectItem
-                      key={`acp:${plugin.id}`}
+                      key={pluginChoice(plugin)}
                       triggerLabel={
                         <ChoiceLabel
                           leading={<PluginLogo iconSvg={plugin.icon_svg} />}
                           name={plugin.name}
                         />
                       }
-                      value={`acp:${plugin.id}`}
+                      value={pluginChoice(plugin)}
                     >
                       <ChoiceLabel
                         leading={<PluginLogo iconSvg={plugin.icon_svg} />}
@@ -399,7 +387,7 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.modelLabel)}
             disabled={
               field === "reasoning" ||
-              (selection.modelOptions.length === 0 && !model)
+              (filteredModelOptions.length === 0 && !model)
             }
             label={t(agentRuntimeMessages.model)}
             onValueChange={selection.selectModel}
@@ -456,7 +444,7 @@ export function EditAgentRuntimeDialog({
           !loading &&
           !unavailable &&
           localReady &&
-          selection.modelOptions.length > 0 ? (
+          filteredModelOptions.length > 0 ? (
             <p className="pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs text-muted-foreground">
               <RichMessage
                 message={createAgentMessages.manageModels}

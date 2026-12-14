@@ -28,7 +28,7 @@ export function LocalRuntimeUpdateGuidance({
 }: LocalRuntimeUpdateGuidanceProps) {
   const t = useT();
   const app = appNames[runtimeType];
-  if (runtimeType === "pi") {
+  if (runtimeType === "pi" || runtimeType === "acp") {
     return (
       <div
         className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-sm text-app-body"
@@ -43,7 +43,9 @@ export function LocalRuntimeUpdateGuidance({
           </p>
         ) : null}
         <p className="mt-2.5 text-xs text-muted-foreground">
-          {t(m.piManagedUpdateBody, { computer: computerName })}
+          {runtimeType === "acp"
+            ? t(m.manageRuntimePlugin)
+            : t(m.piManagedUpdateBody, { computer: computerName })}
         </p>
       </div>
     );

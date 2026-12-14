@@ -55,17 +55,15 @@ import { StatusDot } from "./computer-row";
 import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
-import {
-  hasAcpRuntimeCapability,
-  needsRuntimeSetup,
-  PluginLogo,
-} from "./local-plugin-brand";
+import { PluginLogo } from "./local-plugin-brand";
+import { hasAcpRuntimeCapability, needsRuntimeSetup } from "./local-plugin";
 import { ComputerPluginSetupDialog } from "./local-plugin-setup-dialog";
+import type { BuiltinRuntime } from "./local-runtime-commands";
 import { localRuntimeMessage } from "./local-runtime-message";
 
 type LocalComputer = TeamHubLocalComputerPage["items"][number];
 interface AppSetup {
-  app: TeamHubLocalRuntimeType;
+  app: BuiltinRuntime;
   choosable: boolean;
 }
 
@@ -137,8 +135,9 @@ export function ComputerDetail({
   const [updateOpen, setUpdateOpen] = useState(false);
   const online = displayStatus === "online";
   const offline = displayStatus === "offline";
-  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) =>
-    setSetup({ app, choosable });
+  const openSetup = (app: TeamHubLocalRuntimeType, choosable = false) => {
+    if (app !== "acp") setSetup({ app, choosable });
+  };
 
   const activeReadyApp = readiness.kind === "ready" ? readiness.app : undefined;
 

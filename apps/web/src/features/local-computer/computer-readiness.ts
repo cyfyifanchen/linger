@@ -27,11 +27,7 @@ export const appOrder: readonly TeamHubLocalRuntimeType[] = [
  * Pi is Linger-managed for Local Models and BYOK only and is configured under
  * Settings › Models rather than as an external subscription app.
  */
-export const subscriptionAppOrder: readonly TeamHubLocalRuntimeType[] = [
-  "claude",
-  "codex",
-  "antigravity",
-];
+export const subscriptionAppOrder = ["claude", "codex", "antigravity"] as const;
 
 export const appNames = {
   claude: "Claude Code",

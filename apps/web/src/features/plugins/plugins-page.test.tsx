@@ -15,7 +15,7 @@ import { ConnectedAppsPage } from "@/features/apps/connected-apps-page";
 import {
   hasAcpRuntimeCapability,
   resolveAgentPlugin,
-} from "@/features/local-computer/local-plugin-brand";
+} from "@/features/local-computer/local-plugin";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {

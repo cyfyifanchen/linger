@@ -153,8 +153,8 @@ command: ../bin/evil
 }
 
 func TestSanitizeIconSVGBlocksScriptsAndExternalReferences(t *testing.T) {
-	if SanitizeIconSVG(DeepSeekIconSVG) == "" {
-		t.Fatal("expected DeepSeekIconSVG to pass sanitization")
+	if SanitizeIconSVG(catalog.runtimes["dsh"].IconSVG) == "" {
+		t.Fatal("expected the bundled icon to pass sanitization")
 	}
 	malicious := []string{
 		`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><path d="M0 0"/></svg>`,
@@ -588,6 +588,8 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 	}
 
 	stdioScript := `#!/bin/sh
+test -n "$KV_DATA" || exit 1
+printf 'stored' > "$KV_DATA" || exit 1
 while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*)
@@ -620,7 +622,7 @@ done
     {"key": "CRM_API_KEY", "label": "CRM API key", "secret": true, "required": true}
   ],
   "connectors": [
-    {"id": "kv-store", "name": "Local KV MCP", "transport": "stdio", "command": "kv-mcp"},
+    {"id": "kv-store", "name": "Local KV MCP", "transport": "stdio", "command": "kv-mcp", "data_file":{"env":"KV_DATA","name":"kv.db"}},
     {"id": "crm", "name": "Remote CRM MCP", "transport": "http", "url": "` + httpMCP.URL + `", "auth_env": "CRM_API_KEY"}
   ]
 }`
@@ -805,6 +807,10 @@ done
 	// Uninstall removes both manifest and projected active-skills.
 	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite", Fingerprint: consent(t, mgr, "ops-suite"), Uninstall: true}); err != nil {
 		t.Fatalf("Uninstall ops-suite failed: %v", err)
+	}
+	dataPath := filepath.Join(root, ".linger", "plugin-data", "ops-suite", "kv-store", "kv.db")
+	if content, err := os.ReadFile(dataPath); err != nil || string(content) != "stored" {
+		t.Fatalf("connector data missing after uninstall: %v", err)
 	}
 	check("crm", "not_dispatched")
 	check("kv-store", "not_dispatched")
@@ -1310,7 +1316,7 @@ func TestMemoryGraphSurvivesRediscoveryAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := LoadLocalManifests(m.pluginsDir)[0]
-	path, err := m.memoryPath(spec, spec.Connectors[0])
+	path, err := m.connectorDataPath(spec, spec.Connectors[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1328,5 +1334,57 @@ func TestMemoryGraphSurvivesRediscoveryAndUninstall(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "new" {
 		t.Fatal("uninstall lost the latest data")
+	}
+}
+
+func TestConnectorDataFileBoundaries(t *testing.T) {
+	for _, tc := range []struct{ transport, env, name string }{
+		{"http", "DB_PATH", "db.sqlite"},
+		{"stdio", "HOME", "db.sqlite"},
+		{"stdio", "DB_PATH", "../outside"},
+		{"stdio", "DB_PATH", "/absolute"},
+		{"stdio", "DB_PATH", "nested/db"},
+		{"stdio", "DB_PATH", `nested\db`},
+		{"stdio", "API_KEY", "db.sqlite"},
+	} {
+		spec := Spec{ID: "sample", Name: "Sample", AllowedEnv: []EnvKeySpec{{Key: "API_KEY", Label: "Token"}}}
+		conn := ConnectorSpec{ID: "db", Name: "Database", Transport: tc.transport, DataFile: &ConnectorDataFile{Env: tc.env, Name: tc.name}}
+		if tc.transport == "http" {
+			conn.URL = "https://example.org/mcp"
+		} else {
+			conn.Command = "sample"
+		}
+		spec.Connectors = []ConnectorSpec{conn}
+		if _, ok := normalizeLocalSpec(spec, nil); ok {
+			t.Errorf("accepted unsafe data declaration: %+v", tc)
+		}
+	}
+}
+
+func TestCredentialFileRequiresHostPolicy(t *testing.T) {
+	home := t.TempDir()
+	env := map[string]string{"HOME": home}
+	spec := Spec{ID: "example", Name: "Example", Command: "example", AllowedEnv: []EnvKeySpec{{Key: "EXAMPLE_KEY", Label: "Token", Required: true}}}
+	path := filepath.Join(home, ".state")
+	if err := os.WriteFile(path, []byte("login"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"source":"builtin","credential_file":".state","credentialFile":".state"}`)
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if specHasConfiguredCredential(spec, env) || spec.Source != "" {
+		t.Fatal("local manifest claimed host credentials")
+	}
+	spec.credentialFile = ".state"
+	if !specHasConfiguredCredential(spec, env) {
+		t.Fatal("catalog credential not recognized")
+	}
+	digest := digestEnvForPlugin(spec, env)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if specHasConfiguredCredential(spec, env) || digest == digestEnvForPlugin(spec, env) {
+		t.Fatal("removed credential did not invalidate probe cache")
 	}
 }
