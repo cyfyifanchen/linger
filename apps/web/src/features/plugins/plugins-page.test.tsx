@@ -236,7 +236,7 @@ describe("PluginsPage", () => {
     expect(await screen.findByText("DeepSeek Harness")).toBeVisible();
     const openDetails = () =>
       fireEvent.click(screen.getByRole("link", { name: "DeepSeek Harness" }));
-    expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
+    expect(screen.queryByText(readyDshHarness.description!)).toBeNull();
     expect(screen.queryByRole("button", { name: /Uninstall/ })).toBeNull();
     const enable = () =>
       screen.queryByRole("switch", { name: "Enable DeepSeek Harness" });
@@ -251,7 +251,9 @@ describe("PluginsPage", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save & enable" }));
     await waitFor(() => expect(enable()).toBeChecked());
-    expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "DeepSeek Harness" }),
+    ).toHaveTextContent("Runtime");
     expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "DeepSeek Harness" }),
@@ -294,6 +296,7 @@ describe("PluginsPage", () => {
     expect(
       await screen.findByRole("heading", { name: "DeepSeek Harness" }),
     ).toBeVisible();
+    expect(screen.getByText(readyDshHarness.description!)).toBeVisible();
     expect(screen.getByText("Version")).toBeVisible();
     expect(screen.queryByText(/DeepSeek Chat/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));
@@ -452,11 +455,17 @@ describe("PluginsPage", () => {
     const tab = (name: RegExp) => screen.getByRole("tab", { name });
     expect(tab(/All.*2/)).toHaveAttribute("aria-selected", "true");
     expect(tab(/Skill.*2/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Memory Kit" })).toHaveTextContent(
+      "MCP · Skill",
+    );
+    expect(screen.queryByText(compositePlugin.description!)).toBeNull();
     expect(screen.queryByText(/memory-curator/)).not.toBeInTheDocument();
     fireEvent.click(tab(/MCP.*1/));
     expect(screen.queryByText("Notes")).toBeNull();
     const search = () =>
       screen.getByRole("searchbox", { name: "Search plugins" });
+    fireEvent.change(search(), { target: { value: "knowledge graph" } });
+    expect(screen.getByRole("link", { name: "Memory Kit" })).toBeVisible();
     fireEvent.change(search(), { target: { value: "missing" } });
     expect(screen.getByRole("status")).toHaveTextContent("No matching plugins");
     fireEvent.change(search(), { target: { value: " MEMORY-CURATOR " } });

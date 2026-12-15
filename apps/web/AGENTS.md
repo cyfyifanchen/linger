@@ -131,7 +131,9 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Execution policy is independent of inventory availability.
-  Keep setup and health visible in the row. Runtime-only plugins needing
+  Rows show the plugin name and localized capability labels. Health issues
+  take precedence over the labels. Keep full descriptions searchable and
+  show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and
   explain the Computer policy before submitting secrets if local execution is
   explicitly off. Keep disable and removal available. Clearing a required credential

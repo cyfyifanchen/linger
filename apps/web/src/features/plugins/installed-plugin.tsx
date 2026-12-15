@@ -19,6 +19,7 @@ import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { SettingRow, SettingsSection } from "@/features/settings/settings-ui";
 import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
+import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
@@ -28,6 +29,12 @@ interface PluginProps {
   disabled: boolean;
   plugin: TeamHubLocalComputerPlugin;
   onConfigure: () => void;
+}
+
+function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
+  return resolvePluginCapabilities(plugin)
+    .map((id) => t(pluginsMessages[id]))
+    .join(" · ");
 }
 
 function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
@@ -84,10 +91,12 @@ export function PluginRow({
 }: PluginProps & { search: string; onToggle: (enabled: boolean) => void }) {
   const t = useT();
   const issue = pluginIssue(plugin);
+  const subtitle = issue ? t(issue) : pluginCategory(plugin, t);
   return (
     <li className="group relative flex items-center gap-3 py-3.5">
       <Link
         aria-label={plugin.name}
+        aria-description={subtitle}
         className="flex min-w-0 flex-1 items-center gap-3 after:absolute after:inset-0 after:rounded-lg hover:after:bg-muted/40 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
         to={{ search }}
       >
@@ -96,15 +105,13 @@ export function PluginRow({
           <span className="block text-sm font-medium [overflow-wrap:anywhere]">
             {plugin.name}
           </span>
-          <span className="block truncate text-[13px] text-muted-foreground">
-            {issue ? (
-              <span className="text-app-danger">{t(issue)}</span>
-            ) : (
-              plugin.description?.trim() ||
-              resolvePluginCapabilities(plugin)
-                .map((id) => t(pluginsMessages[id]))
-                .join(" · ")
+          <span
+            className={cn(
+              "block text-xs",
+              issue ? "text-app-danger" : "text-muted-foreground",
             )}
+          >
+            {subtitle}
           </span>
         </span>
       </Link>
@@ -152,12 +159,7 @@ export function PluginDetails({
     hasAcpRuntimeCapability(plugin);
 
   const about = [
-    [
-      t(pluginsMessages.category),
-      resolvePluginCapabilities(plugin)
-        .map((id) => t(pluginsMessages[id]))
-        .join(" · "),
-    ],
+    [t(pluginsMessages.category), pluginCategory(plugin, t)],
     [t(pluginsMessages.version), plugin.plugin_version],
     [
       t(pluginsMessages.runtimeVersion),
