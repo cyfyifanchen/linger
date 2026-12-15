@@ -24,6 +24,7 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 		}
 		next[id] = item
 	}
+	m.reconcileAuthorizations(next, allowUnverified)
 	m.cacheMu.Lock()
 	// Revoke prepared stdio bindings atomically with the grants, even on rediscovery.
 	if !allowUnverified {

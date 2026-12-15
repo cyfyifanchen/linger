@@ -83,9 +83,21 @@ export function PluginsPage() {
   const desktopComputer = useDesktopComputer();
   const thisComputerId = desktopComputer?.status?.computerId;
 
-  const { data: inventory } = useSuspenseQuery(
-    localComputersQueryOptions(client, tenantId),
-  );
+  const { data: inventory } = useSuspenseQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    refetchInterval: (query) =>
+      query.state.data?.items.some(
+        (computer) =>
+          computer.status === "online" &&
+          computer.local_plugins?.some((plugin) =>
+            plugin.connectors?.some(
+              (connector) => connector.authorization === "pending",
+            ),
+          ),
+      )
+        ? 2500
+        : false,
+  });
   const computers = inventory.items;
   const requestedComputerId = searchParams.get("computer");
   const selectedComputer =
@@ -168,25 +180,39 @@ export function PluginsPage() {
 
   const toggleMutation = useMutation({
     mutationFn: async ({
-      pluginId,
-      enabled,
+      plugin,
+      action,
     }: {
-      pluginId: string;
-      enabled: boolean;
+      plugin: TeamHubLocalComputerPlugin;
+      action: { enabled: boolean } | { authorize_connector: string };
     }) => {
       if (!selectedComputer) return;
-      await configureLocalComputerPlugin(
-        client,
-        tenantId,
-        selectedComputer.computer_id,
-        pluginId,
-        {
-          enabled,
-          fingerprint: plugins.find((p) => p.id === pluginId)?.fingerprint,
-        },
-      );
-      await invalidateInventory();
+      const configure = (update: typeof action) =>
+        configureLocalComputerPlugin(
+          client,
+          tenantId,
+          selectedComputer.computer_id,
+          plugin.id,
+          { ...update, fingerprint: plugin.fingerprint },
+        );
+      const result = await configure(action);
+      // A single explicit enable can continue to sign-in. Discovery and
+      // partial grants never initiate or expand authorization on their own.
+      if (
+        "enabled" in action &&
+        action.enabled &&
+        result.plugin.enabled &&
+        plugin.fingerprint &&
+        result.plugin.fingerprint === plugin.fingerprint
+      ) {
+        const needed = result.plugin.connectors?.filter(
+          (c) => c.authorization === "required",
+        );
+        if (needed?.length === 1)
+          await configure({ authorize_connector: needed[0]!.id });
+      }
     },
+    onSettled: invalidateInventory,
     onMutate: () => setBannerError(null),
     onError: (error) => {
       setBannerError(
@@ -357,6 +383,12 @@ export function PluginsPage() {
             ].join(":")}
             plugin={detail}
             disabled={!online || busy}
+            onAuthorize={(id) =>
+              toggleMutation.mutate({
+                plugin: detail,
+                action: { authorize_connector: id },
+              })
+            }
             onConfigure={() => setConfigurePluginId(detail.id)}
             onUninstall={() =>
               uninstallMutation.mutate(detail, {
@@ -526,6 +558,12 @@ export function PluginsPage() {
                   search={params.toString()}
                   disabled={!online || busy}
                   onConfigure={() => setConfigurePluginId(plugin.id)}
+                  onAuthorize={(id) =>
+                    toggleMutation.mutate({
+                      plugin,
+                      action: { authorize_connector: id },
+                    })
+                  }
                   onToggle={(enabled) => {
                     if (
                       enabled &&
@@ -534,7 +572,7 @@ export function PluginsPage() {
                       setBannerError(t(computersMessages.acpExecutionBlocked));
                       return;
                     }
-                    toggleMutation.mutate({ enabled, pluginId: plugin.id });
+                    toggleMutation.mutate({ plugin, action: { enabled } });
                   }}
                 />
               );

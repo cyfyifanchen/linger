@@ -746,6 +746,9 @@ export class RunnerLocalCapabilities {
       ...(command.allowUnverified !== undefined
         ? { allow_unverified: command.allowUnverified }
         : {}),
+      ...(command.authorizeConnector
+        ? { authorize_connector: command.authorizeConnector }
+        : {}),
       ...(command.uninstall ? { uninstall: true } : {}),
       ...(command.envEntries && command.envEntries.length > 0
         ? { env_entries: [...command.envEntries] }

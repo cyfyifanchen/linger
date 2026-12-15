@@ -97,13 +97,14 @@ func (d *Daemon) handlePluginCommand(ctx context.Context, stream transport.Strea
 	defer cancel()
 
 	diagnostic, cfgErr := d.localPlugin.Configure(commandCtx, plugins.ConfigureInput{
-		PluginID:        request.PluginID,
-		Fingerprint:     request.Fingerprint,
-		Enabled:         request.Enabled,
-		AllowUnverified: request.AllowUnverified,
-		Uninstall:       request.Uninstall != nil && *request.Uninstall,
-		EnvEntries:      request.EnvEntries,
-		ClearEnvKeys:    request.ClearEnvKeys,
+		PluginID:           request.PluginID,
+		Fingerprint:        request.Fingerprint,
+		Enabled:            request.Enabled,
+		AuthorizeConnector: request.AuthorizeConnector,
+		AllowUnverified:    request.AllowUnverified,
+		Uninstall:          request.Uninstall != nil && *request.Uninstall,
+		EnvEntries:         request.EnvEntries,
+		ClearEnvKeys:       request.ClearEnvKeys,
 	})
 	if cfgErr != nil {
 		var typed *plugins.PluginError

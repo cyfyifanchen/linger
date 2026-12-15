@@ -852,6 +852,7 @@ export interface LocalPluginConfigureCommand {
   readonly allowUnverified?: boolean;
   readonly uninstall?: boolean;
   readonly envEntries?: readonly PluginEnvEntry[];
+  readonly authorizeConnector?: string;
   readonly clearEnvKeys?: readonly string[];
   readonly signal?: AbortSignal;
 }

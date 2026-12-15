@@ -71,6 +71,32 @@ function buildTestApp(
 }
 
 describe("Agent Management local plugin routes", () => {
+  it("only forwards standalone connector authorization with a package fingerprint", async () => {
+    const fn = vi.fn(async () => sampleDiagnostic);
+    const app = buildTestApp(fn);
+    const send = (body: unknown) =>
+      app.request(harnessUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const fingerprint = "a".repeat(64);
+    const auth = { authorize_connector: "chat", fingerprint };
+    expect((await send(auth)).status).toBe(200);
+    expect(fn).toHaveBeenCalledWith(
+      expect.objectContaining({ authorizeConnector: "chat", fingerprint }),
+    );
+    for (const invalid of [
+      { ...auth, enabled: true },
+      { ...auth, env: { KEY: "bad" } },
+      { authorize_connector: "chat" },
+      { ...auth, authorize_connector: "bad/path" },
+    ]) {
+      expect((await send(invalid)).status).toBe(400);
+    }
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it("forwards data-only configuration and returns redacted diagnostic", async () => {
     const fn = vi.fn(async () => sampleDiagnostic);
     const res = await buildTestApp(fn).request(harnessUrl, {

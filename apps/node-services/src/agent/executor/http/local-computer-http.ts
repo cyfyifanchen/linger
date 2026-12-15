@@ -828,14 +828,7 @@ export const createLocalComputerRouteHandlers = (options: {
         ownerActorId: options.pathId(context, "ownerActorId"),
         computerId: options.pathId(context, "computerId"),
         pluginId,
-        ...(body.fingerprint ? { fingerprint: body.fingerprint } : {}),
-        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-        ...(body.allowUnverified !== undefined
-          ? { allowUnverified: body.allowUnverified }
-          : {}),
-        ...(body.uninstall ? { uninstall: true } : {}),
-        ...(body.envEntries ? { envEntries: body.envEntries } : {}),
-        ...(body.clearEnvKeys ? { clearEnvKeys: body.clearEnvKeys } : {}),
+        ...body,
         signal: context.req.raw.signal,
       });
       return writeJson(context, 200, projectPluginDiagnostic(plugin));
@@ -873,6 +866,7 @@ const parsePluginConfigureBody = (
   readonly allowUnverified?: boolean;
   readonly uninstall?: boolean;
   readonly envEntries?: readonly PluginEnvEntry[];
+  readonly authorizeConnector?: string;
   readonly clearEnvKeys?: readonly string[];
 } => {
   if (
@@ -886,8 +880,14 @@ const parsePluginConfigureBody = (
           "uninstall",
           "env",
           "clear_env_keys",
+          "authorize_connector",
         ].includes(key),
     ) ||
+    (value.authorize_connector !== undefined &&
+      (typeof value.authorize_connector !== "string" ||
+        !LOCAL_PLUGIN_ID_PATTERN.test(value.authorize_connector) ||
+        !value.fingerprint ||
+        Object.keys(value).length !== 2)) ||
     (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
     (value.fingerprint !== undefined &&
       (typeof value.fingerprint !== "string" ||
@@ -953,6 +953,9 @@ const parsePluginConfigureBody = (
       : {}),
     ...(value.uninstall ? { uninstall: true } : {}),
     ...(envEntries ? { envEntries } : {}),
+    ...(value.authorize_connector
+      ? { authorizeConnector: value.authorize_connector }
+      : {}),
     ...(clearEnvKeys ? { clearEnvKeys } : {}),
   };
 };

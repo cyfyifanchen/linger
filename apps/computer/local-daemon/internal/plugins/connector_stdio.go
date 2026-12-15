@@ -19,14 +19,15 @@ import (
 )
 
 type stdioMCPSession struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	nextID  atomic.Int64
-	writeMu sync.Mutex
-	pendMu  sync.Mutex
-	pending map[int64]chan stdioRPCResult
-	closed  chan struct{}
-	once    sync.Once
+	authorization string
+	cmd           *exec.Cmd
+	stdin         io.WriteCloser
+	nextID        atomic.Int64
+	writeMu       sync.Mutex
+	pendMu        sync.Mutex
+	pending       map[int64]chan stdioRPCResult
+	closed        chan struct{}
+	once          sync.Once
 }
 
 var errConnectorSignIn = errors.New("connector sign-in required")
@@ -66,7 +67,7 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 
 	initCtx, cancel := context.WithTimeout(ctx, defaultConnectorTimeout)
 	defer cancel()
-	_, err = s.call(initCtx, "initialize", map[string]any{
+	initResult, err := s.call(initCtx, "initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
@@ -75,6 +76,7 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 		_ = s.close()
 		return nil, err
 	}
+	s.authorization = browserAuthorizationState(initResult)
 	_ = s.notify("notifications/initialized", map[string]any{})
 	return s, nil
 }

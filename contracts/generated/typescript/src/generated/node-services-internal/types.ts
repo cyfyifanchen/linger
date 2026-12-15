@@ -2365,6 +2365,8 @@ export interface components {
     /** @description Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
     PluginConfigureRequest: {
       fingerprint?: string;
+      /** @description Start browser authorization for this enabled connector, with the reviewed fingerprint and no other change. */
+      authorize_connector?: components["schemas"]["PluginId"];
       enabled?: boolean;
       allow_unverified?: boolean;
       uninstall?: boolean;
@@ -2425,6 +2427,11 @@ export interface components {
       description?: string;
       transport: components["schemas"]["PluginConnectorTransport"];
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      /**
+       * @description Owner-only browser authorization state advertised by a local MCP server.
+       * @enum {string}
+       */
+      authorization?: "required" | "partial" | "ready" | "pending" | "failed";
       tool_names: string[];
       message?: string;
     };

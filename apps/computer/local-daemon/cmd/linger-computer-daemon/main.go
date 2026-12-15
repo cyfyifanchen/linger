@@ -342,6 +342,7 @@ func run(args []string) (resultErr error) {
 			}
 		},
 	})
+	defer localPlugins.Close()
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
 		shaped := shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
 		snapshot := localPlugins.Discover(context.Background(), terminalCache.Resolve(context.Background(), currentProviderEnvironment(), false))

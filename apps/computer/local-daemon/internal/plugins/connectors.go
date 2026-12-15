@@ -284,6 +284,7 @@ func (m *Manager) evaluateConnectors(
 		rc.status = probed.status
 		rc.tools = slices.Clone(probed.tools)
 		rc.diagnostic.Status = probed.status
+		rc.diagnostic.Authorization = probed.authorization
 		rc.diagnostic.Message = clipString(probed.message, 512)
 		names := make([]string, 0, len(probed.tools))
 		for _, t := range probed.tools {
@@ -296,10 +297,11 @@ func (m *Manager) evaluateConnectors(
 }
 
 type cachedConnectorProbe struct {
-	checkedAt time.Time
-	status    string
-	tools     []mcpToolDef
-	message   string
+	authorization string
+	checkedAt     time.Time
+	status        string
+	tools         []mcpToolDef
+	message       string
 }
 
 func probeMCPConnector(parent context.Context, conn ConnectorSpec, execPath string, env map[string]string) cachedConnectorProbe {
@@ -310,30 +312,24 @@ func probeMCPConnector(parent context.Context, conn ConnectorSpec, execPath stri
 		tools, status, msg := probeHTTPMCP(ctx, conn, env)
 		return cachedConnectorProbe{status: status, tools: tools, message: msg}
 	}
-	tools, status, msg := probeStdioMCP(ctx, conn, execPath, env)
-	return cachedConnectorProbe{status: status, tools: tools, message: msg}
-}
-
-func probeStdioMCP(ctx context.Context, conn ConnectorSpec, execPath string, env map[string]string) ([]mcpToolDef, string, string) {
 	session, err := startStdioMCPSession(ctx, execPath, conn.Args, env)
 	if errors.Is(err, errConnectorSignIn) {
-		return nil, "authentication_required", fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)
+		return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
 	if err != nil {
 		slog.Warn("local_plugin.connector_probe_failed", "connector_id", conn.ID, "error", redact.Text(err.Error()))
-		return nil, "error", fmt.Sprintf("%s failed to start: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
+		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s failed to start: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
 	}
 	defer func() { _ = session.close() }()
 
 	rawTools, err := session.call(ctx, "tools/list", map[string]any{})
 	if errors.Is(err, errConnectorSignIn) {
-		return nil, "authentication_required", fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)
+		return cachedConnectorProbe{status: "authentication_required", authorization: session.authorization, message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
 	if err != nil {
-		return nil, "error", fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
+		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
 	}
-	tools := parseMCPToolList(rawTools)
-	return tools, "ready", ""
+	return cachedConnectorProbe{status: "ready", authorization: session.authorization, tools: parseMCPToolList(rawTools)}
 }
 
 func newConnectorHTTPClient(rawURL string, timeout time.Duration) (*http.Client, error) {

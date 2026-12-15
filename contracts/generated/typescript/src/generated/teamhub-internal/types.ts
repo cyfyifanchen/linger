@@ -2959,6 +2959,11 @@ export interface components {
       description?: string;
       transport: components["schemas"]["PluginConnectorTransport"];
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      /**
+       * @description Owner-only browser authorization state advertised by a local MCP server.
+       * @enum {string}
+       */
+      authorization?: "required" | "partial" | "ready" | "pending" | "failed";
       tool_names: string[];
       message?: string;
     };

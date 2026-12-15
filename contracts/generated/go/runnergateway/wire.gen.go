@@ -3077,13 +3077,14 @@ func (PluginSkill) RequiredFields() []string { return []string{"name", "descript
 
 // PluginConnector mirrors the PluginConnector schema shape.
 type PluginConnector struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Transport   string   `json:"transport"`
-	Status      string   `json:"status"`
-	ToolNames   []string `json:"tool_names"`
-	Message     string   `json:"message,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Transport     string   `json:"transport"`
+	Status        string   `json:"status"`
+	Authorization string   `json:"authorization,omitempty"`
+	ToolNames     []string `json:"tool_names"`
+	Message       string   `json:"message,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a PluginConnector.
@@ -4692,23 +4693,24 @@ func (PluginEnvEntry) RequiredFields() []string { return []string{"key", "value"
 
 // CapabilityPlugin mirrors the CapabilityPlugin schema shape.
 type CapabilityPlugin struct {
-	ProtocolVersion string           `json:"protocol_version"`
-	CommandID       string           `json:"command_id"`
-	RunnerID        string           `json:"runner_id"`
-	TenantID        string           `json:"tenant_id"`
-	OwnerActorID    string           `json:"owner_actor_id"`
-	ConnectionEpoch uint64           `json:"connection_epoch"`
-	ExpiresAt       string           `json:"expires_at"`
-	Type            string           `json:"type"`
-	Kind            string           `json:"kind"`
-	Action          string           `json:"action"`
-	Fingerprint     string           `json:"fingerprint,omitempty"`
-	PluginID        string           `json:"plugin_id"`
-	Enabled         *bool            `json:"enabled,omitempty"`
-	AllowUnverified *bool            `json:"allow_unverified,omitempty"`
-	Uninstall       *bool            `json:"uninstall,omitempty"`
-	EnvEntries      []PluginEnvEntry `json:"env_entries,omitempty"`
-	ClearEnvKeys    []string         `json:"clear_env_keys,omitempty"`
+	ProtocolVersion    string           `json:"protocol_version"`
+	CommandID          string           `json:"command_id"`
+	RunnerID           string           `json:"runner_id"`
+	TenantID           string           `json:"tenant_id"`
+	OwnerActorID       string           `json:"owner_actor_id"`
+	ConnectionEpoch    uint64           `json:"connection_epoch"`
+	ExpiresAt          string           `json:"expires_at"`
+	Type               string           `json:"type"`
+	Kind               string           `json:"kind"`
+	Action             string           `json:"action"`
+	Fingerprint        string           `json:"fingerprint,omitempty"`
+	PluginID           string           `json:"plugin_id"`
+	AuthorizeConnector string           `json:"authorize_connector,omitempty"`
+	Enabled            *bool            `json:"enabled,omitempty"`
+	AllowUnverified    *bool            `json:"allow_unverified,omitempty"`
+	Uninstall          *bool            `json:"uninstall,omitempty"`
+	EnvEntries         []PluginEnvEntry `json:"env_entries,omitempty"`
+	ClearEnvKeys       []string         `json:"clear_env_keys,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityPlugin.

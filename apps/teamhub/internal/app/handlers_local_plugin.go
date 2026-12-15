@@ -112,6 +112,11 @@ func (a *App) configureLocalComputerPlugin(c *gin.Context) {
 }
 
 func validPluginConfigureRequest(request httpapi.PluginConfigureRequest) bool {
+	if request.AuthorizeConnector != nil {
+		return publicPluginIDPattern.MatchString(*request.AuthorizeConnector) &&
+			request.Fingerprint != nil && len(*request.Fingerprint) == 64 && request.Enabled == nil &&
+			request.Uninstall == nil && request.AllowUnverified == nil && request.Env == nil && request.ClearEnvKeys == nil
+	}
 	if request.Env != nil {
 		if len(*request.Env) > 16 {
 			return false

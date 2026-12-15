@@ -105,6 +105,16 @@ components:
           $ref: "#/components/schemas/PluginConnectorTransport"
         status:
           $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+        authorization:
+          description: Owner-only browser authorization state advertised by a local MCP server.
+          type: string
+          enum: [required, partial, ready, pending, failed]
+          x-enum-varnames:
+            - PluginConnectorAuthorizationRequired
+            - PluginConnectorAuthorizationPartial
+            - PluginConnectorAuthorizationReady
+            - PluginConnectorAuthorizationPending
+            - PluginConnectorAuthorizationFailed
         tool_names:
           type: array
           maxItems: 128
@@ -222,6 +232,9 @@ components:
       additionalProperties: false
       properties:
         fingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+        authorize_connector:
+          description: Start browser authorization for this enabled connector, with the reviewed fingerprint and no other change.
+          $ref: "#/components/schemas/PluginId"
         enabled:
           type: boolean
         allow_unverified:

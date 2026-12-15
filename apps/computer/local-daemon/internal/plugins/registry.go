@@ -58,13 +58,14 @@ func (e *PluginError) Error() string { return e.Message }
 
 // ConfigureInput carries an owner's data-only update for one plugin.
 type ConfigureInput struct {
-	Fingerprint     string
-	PluginID        string
-	Enabled         *bool
-	AllowUnverified *bool
-	Uninstall       bool
-	EnvEntries      []wire.PluginEnvEntry
-	ClearEnvKeys    []string
+	AuthorizeConnector string
+	Fingerprint        string
+	PluginID           string
+	Enabled            *bool
+	AllowUnverified    *bool
+	Uninstall          bool
+	EnvEntries         []wire.PluginEnvEntry
+	ClearEnvKeys       []string
 }
 
 type storedState struct {
@@ -103,6 +104,7 @@ type Manager struct {
 	onChanged    func(context.Context)
 
 	writeMu            sync.Mutex
+	authorizations     map[connectorKey]*browserAuthorization
 	mutationSeq        uint64
 	skillIndex         atomic.Pointer[provider.PluginSkills]
 	activeSkillDigests map[string]string
@@ -154,6 +156,7 @@ func NewManager(opts Options) *Manager {
 		cache:              map[probeCacheKey]cachedProbe{},
 		connectorCache:     map[connectorProbeKey]cachedConnectorProbe{},
 		active:             map[string]resolvedPlugin{},
+		authorizations:     make(map[connectorKey]*browserAuthorization),
 	}
 }
 
@@ -270,6 +273,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		return wire.PluginDiagnostic{}, err
 	}
 
+	if input.AuthorizeConnector != "" && (pluginID == LocalPolicyPluginID || input.Enabled != nil || input.AllowUnverified != nil || input.Uninstall || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0) {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Authorize one connector without changing settings."}
+	}
 	if pluginID == LocalPolicyPluginID {
 		if input.AllowUnverified == nil || input.Enabled != nil || input.Uninstall || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin policy only accepts allow_unverified."}
@@ -324,11 +330,18 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	}
 
 	refreshOnly := input.Enabled == nil && input.AllowUnverified == nil && !input.Uninstall && len(input.EnvEntries) == 0 && len(input.ClearEnvKeys) == 0
-	if !refreshOnly && input.Fingerprint != target.fingerprint {
+	if (!refreshOnly || input.AuthorizeConnector != "") && input.Fingerprint != target.fingerprint {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin contents changed. Refresh and review the installed version."}
 	}
 	if input.AllowUnverified != nil && pluginID != LocalPolicyPluginID {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
+	}
+	if input.AuthorizeConnector != "" {
+		entry := state.Plugins[pluginID]
+		if !present || active.spec.fingerprint != target.fingerprint || entry.Fingerprint != target.fingerprint || entry.Enabled == nil || !*entry.Enabled {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable the current plugin version before signing in."}
+		}
+		return m.authorizeConnector(active, input.AuthorizeConnector, state.AllowUnverified)
 	}
 	if input.Uninstall {
 		if input.Enabled != nil || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
@@ -468,6 +481,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	next := maps.Clone(m.active)
 	next[pluginID] = resolved
 	mounted := m.publish(next, state.AllowUnverified)
+	resolved = next[pluginID]
 	resolved.diagnostic.Skills = wirePluginSkills(mounted[pluginID])
 
 	return resolved.diagnostic, nil

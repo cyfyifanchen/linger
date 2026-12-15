@@ -111,6 +111,17 @@ discovery, revocation and unreadable settings. Unchanged grants survive a
 refresh. Discovery retries under the writer lock if another publication won
 during a probe. Never run filesystem or process cleanup under the cache lock.
 
+Local stdio servers can opt into browser login in the MCP initialize result.
+Set `capabilities.experimental["io.linger/authorization"].state` to `required`,
+`partial` or `ready`. Withhold unauthorized tools and return structured
+`authentication_required` data from `tools/list` when none are available.
+On explicit owner authorization the Computer calls `io.linger/authorize`
+with empty parameters on a fresh session. The server handles the browser
+and local credential storage, returning an empty result or an RPC error.
+Keep authorization outside the Agent tool list. The Computer coalesces
+concurrent requests per connector, cancels on grant changes or shutdown,
+and limits the session to five minutes. Only a fresh probe can expose tools.
+
 After welcome, the Computer sends a redacted `plugin_inventory` beside
 `runtime_diagnostics` under the same revision. Only an enabled ACP runtime
 contributes a plugin model. A Skill or connector can be available without ACP.

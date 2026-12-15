@@ -17,7 +17,10 @@ import {
 } from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { SettingRow, SettingsSection } from "@/features/settings/settings-ui";
-import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalComputerPlugin,
+  TeamHubPluginConnector,
+} from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
@@ -29,6 +32,7 @@ interface PluginProps {
   disabled: boolean;
   plugin: TeamHubLocalComputerPlugin;
   onConfigure: () => void;
+  onAuthorize: (id: string) => void;
 }
 
 function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
@@ -37,7 +41,31 @@ function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
     .join(" · ");
 }
 
+function authorizationAction(connector: TeamHubPluginConnector) {
+  switch (connector.authorization) {
+    case "required":
+      return pluginsMessages.authorize;
+    case "partial":
+      return pluginsMessages.grantAccess;
+    case "failed":
+      return pluginsMessages.retryAuthorization;
+    case "ready":
+      return pluginsMessages.signInAgain;
+  }
+}
+
 function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
+  if (plugin.enabled) {
+    if (plugin.connectors?.some((c) => c.authorization === "pending"))
+      return pluginsMessages.waiting;
+    if (plugin.connectors?.some((c) => c.authorization === "failed"))
+      return pluginsMessages.authorizationFailed;
+    if (
+      plugin.connectors?.some((c) => c.authorization === "partial") &&
+      plugin.status === "ready"
+    )
+      return pluginsMessages.partialAccess;
+  }
   return !plugin.enabled
     ? null
     : plugin.status === "authentication_required"
@@ -87,10 +115,19 @@ export function PluginRow({
   search,
   disabled,
   onConfigure,
+  onAuthorize,
   onToggle,
 }: PluginProps & { search: string; onToggle: (enabled: boolean) => void }) {
   const t = useT();
   const issue = pluginIssue(plugin);
+  const connector =
+    plugin.enabled && plugin.connectors?.length === 1
+      ? plugin.connectors[0]
+      : undefined;
+  const action =
+    connector && connector.authorization !== "ready"
+      ? authorizationAction(connector)
+      : undefined;
   const subtitle = issue ? t(issue) : pluginCategory(plugin, t);
   return (
     <li className="group relative flex items-center gap-3 py-3.5">
@@ -108,13 +145,27 @@ export function PluginRow({
           <span
             className={cn(
               "block text-xs",
-              issue ? "text-app-danger" : "text-muted-foreground",
+              issue &&
+                issue !== pluginsMessages.waiting &&
+                issue !== pluginsMessages.partialAccess
+                ? "text-app-danger"
+                : "text-muted-foreground",
             )}
           >
             {subtitle}
           </span>
         </span>
       </Link>
+      {connector && action ? (
+        <Button
+          className="relative"
+          size="compact"
+          disabled={disabled}
+          onClick={() => onAuthorize(connector.id)}
+        >
+          {t(action)}
+        </Button>
+      ) : null}
       {needsRuntimeSetup(plugin) ? (
         <Button size="compact" disabled={disabled} onClick={onConfigure}>
           {t(
@@ -147,6 +198,7 @@ export function PluginDetails({
   disabled,
   plugin,
   onConfigure,
+  onAuthorize,
   onUninstall,
 }: PluginProps & { onUninstall: () => void }) {
   const t = useT();
@@ -155,7 +207,8 @@ export function PluginDetails({
   const canConfigure =
     plugin.allowed_env.length > 0 ||
     Boolean(plugin.docs_url) ||
-    Boolean(plugin.install_hint) ||
+    (Boolean(plugin.install_hint) &&
+      !plugin.connectors?.some((c) => c.authorization)) ||
     hasAcpRuntimeCapability(plugin);
 
   const about = [
@@ -189,7 +242,17 @@ export function PluginDetails({
             </p>
           ) : null}
           {issue ? (
-            <p className="mt-1 text-xs text-app-danger">{t(issue)}</p>
+            <p
+              className={cn(
+                "mt-1 text-xs",
+                issue === pluginsMessages.waiting ||
+                  issue === pluginsMessages.partialAccess
+                  ? "text-muted-foreground"
+                  : "text-app-danger",
+              )}
+            >
+              {t(issue)}
+            </p>
           ) : null}
         </div>
         <div className="flex items-center gap-2">
@@ -216,23 +279,38 @@ export function PluginDetails({
       {plugin.connectors?.length ? (
         <SettingsSection title={t(pluginsMessages.connectorSection)}>
           <div className="divide-y divide-border border-t border-border">
-            {plugin.connectors.map((connector) => (
-              <SettingRow
-                key={connector.id}
-                className="px-0 [overflow-wrap:anywhere]"
-                leading={<Icon icon={PlugSocketIcon} size={20} />}
-                label={connector.name}
-                description={
-                  connector.description?.trim() !== plugin.description?.trim()
-                    ? connector.description
-                    : undefined
-                }
-              >
-                <span className="text-xs text-muted-foreground">
-                  {connector.transport}
-                </span>
-              </SettingRow>
-            ))}
+            {plugin.connectors.map((connector) => {
+              const action = plugin.enabled && authorizationAction(connector);
+              return (
+                <SettingRow
+                  key={connector.id}
+                  className="px-0 [overflow-wrap:anywhere]"
+                  leading={<Icon icon={PlugSocketIcon} size={20} />}
+                  label={connector.name}
+                  description={
+                    connector.description?.trim() !== plugin.description?.trim()
+                      ? connector.description
+                      : undefined
+                  }
+                >
+                  {action ? (
+                    <Button
+                      size="compact"
+                      disabled={disabled}
+                      onClick={() => onAuthorize(connector.id)}
+                    >
+                      {t(action)}
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {connector.authorization === "pending"
+                        ? t(pluginsMessages.waiting)
+                        : connector.transport}
+                    </span>
+                  )}
+                </SettingRow>
+              );
+            })}
           </div>
         </SettingsSection>
       ) : null}

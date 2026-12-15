@@ -73,6 +73,15 @@ test edit is needed.
 JSON Schema and AsyncAPI directories are introduced only when a second real
 protocol needs them.
 
+## Local connector authorization
+
+The owner sends `authorize_connector` and the installed fingerprint as a
+standalone plugin configuration request. The optional connector field
+`authorization` carries the state only. Credentials, browser links and
+device codes stay on the Computer. Deploy TeamHub and Node Services before
+upgrading the Computer and Web. Older Computers omit this capability and
+the UI retains the manual setup path. No stored grants change format.
+
 ## Local models flow
 
 A Computer's model library is the `localmodels` tool's, reached through the

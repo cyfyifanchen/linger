@@ -1,0 +1,136 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+// Only local stdio servers can advertise this extension. The browser URL
+// and device code never enter an Agent's tool list or the control plane.
+func browserAuthorizationState(raw json.RawMessage) string {
+	var init struct {
+		Capabilities struct {
+			Experimental struct {
+				Authorization struct {
+					State string `json:"state"`
+				} `json:"io.linger/authorization"`
+			} `json:"experimental"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(raw, &init) == nil {
+		state := init.Capabilities.Experimental.Authorization.State
+		switch state {
+		case "required", "partial", "ready":
+			return state
+		}
+	}
+	return ""
+}
+
+type connectorKey struct{ plugin, connector string }
+type browserAuthorization struct {
+	grant  uint64
+	cancel context.CancelFunc
+	failed bool
+}
+
+// Close stops outstanding sign-ins when this Computer exits.
+func (m *Manager) Close() {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	for key, job := range m.authorizations {
+		job.cancel()
+		delete(m.authorizations, key)
+	}
+}
+
+// Called under writeMu after matching the installed package fingerprint.
+func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (wire.PluginDiagnostic, error) {
+	if allow && p.enabled {
+		for _, c := range p.connectors {
+			if c.spec.ID != id || c.spec.Transport != "stdio" || c.diagnostic.Authorization == "" {
+				continue
+			}
+			key := connectorKey{p.spec.ID, id}
+			if job := m.authorizations[key]; job == nil || job.failed {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				job = &browserAuthorization{grant: p.grant, cancel: cancel}
+				m.authorizations[key] = job
+				m.mutationSeq++
+				go m.runAuthorization(ctx, key, job, c)
+			}
+			m.projectAuthorization(&p)
+			return p.diagnostic, nil
+		}
+	}
+	return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable a connector that supports browser authorization first."}
+}
+
+func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *browserAuthorization, c resolvedConnector) {
+	session, err := startStdioMCPSession(ctx, c.executablePath, c.spec.Args, c.env)
+	ok := false
+	if err == nil {
+		if session.authorization != "" && ctx.Err() == nil {
+			_, err = session.call(ctx, "io.linger/authorize", struct{}{})
+			ok = err == nil
+		}
+		_ = session.close()
+	}
+	job.cancel()
+	m.writeMu.Lock()
+	if m.authorizations[key] != job {
+		m.writeMu.Unlock()
+		return
+	}
+	if ok {
+		delete(m.authorizations, key)
+	} else {
+		job.failed = true
+	}
+	// Only a fresh tools/list can grant tools. Discard probes racing completion.
+	m.mutationSeq++
+	m.invalidateCacheForPlugin(key.plugin)
+	m.writeMu.Unlock()
+	if m.onChanged != nil {
+		refresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		m.onChanged(refresh)
+	}
+}
+
+func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow bool) {
+	for key, job := range m.authorizations {
+		p := next[key.plugin]
+		if !allow || !p.enabled || p.grant != job.grant {
+			job.cancel()
+			delete(m.authorizations, key)
+		}
+	}
+	if len(m.authorizations) == 0 {
+		return
+	}
+	for id, p := range next {
+		m.projectAuthorization(&p)
+		next[id] = p
+	}
+}
+
+func (m *Manager) projectAuthorization(p *resolvedPlugin) {
+	p.diagnostic.Connectors = slices.Clone(p.diagnostic.Connectors)
+	for i, c := range p.diagnostic.Connectors {
+		key := connectorKey{p.spec.ID, c.ID}
+		if job := m.authorizations[key]; job != nil {
+			if !job.failed {
+				p.diagnostic.Connectors[i].Authorization = "pending"
+			} else if c.Authorization == "ready" {
+				delete(m.authorizations, key)
+			} else if c.Authorization != "" {
+				p.diagnostic.Connectors[i].Authorization = "failed"
+			}
+		}
+	}
+}

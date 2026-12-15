@@ -2060,6 +2060,33 @@ func (e PluginCapability) Valid() bool {
 	}
 }
 
+// Defines values for PluginConnectorAuthorization.
+const (
+	PluginConnectorAuthorizationFailed   PluginConnectorAuthorization = "failed"
+	PluginConnectorAuthorizationPartial  PluginConnectorAuthorization = "partial"
+	PluginConnectorAuthorizationPending  PluginConnectorAuthorization = "pending"
+	PluginConnectorAuthorizationReady    PluginConnectorAuthorization = "ready"
+	PluginConnectorAuthorizationRequired PluginConnectorAuthorization = "required"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorAuthorization enum.
+func (e PluginConnectorAuthorization) Valid() bool {
+	switch e {
+	case PluginConnectorAuthorizationFailed:
+		return true
+	case PluginConnectorAuthorizationPartial:
+		return true
+	case PluginConnectorAuthorizationPending:
+		return true
+	case PluginConnectorAuthorizationReady:
+		return true
+	case PluginConnectorAuthorizationRequired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PluginConnectorTransport.
 const (
 	PluginConnectorTransportHTTP  PluginConnectorTransport = "http"
@@ -3967,17 +3994,22 @@ type PluginCapability string
 
 // PluginConfigureRequest Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
 type PluginConfigureRequest struct {
-	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
-	ClearEnvKeys    *[]string          `json:"clear_env_keys,omitempty"`
-	Enabled         *bool              `json:"enabled,omitempty"`
-	Env             *map[string]string `json:"env,omitempty"`
-	Fingerprint     *string            `json:"fingerprint,omitempty"`
-	Uninstall       *bool              `json:"uninstall,omitempty"`
+	AllowUnverified *bool `json:"allow_unverified,omitempty"`
+
+	// AuthorizeConnector Stable identifier of a curated or locally registered plugin.
+	AuthorizeConnector *PluginId          `json:"authorize_connector,omitempty"`
+	ClearEnvKeys       *[]string          `json:"clear_env_keys,omitempty"`
+	Enabled            *bool              `json:"enabled,omitempty"`
+	Env                *map[string]string `json:"env,omitempty"`
+	Fingerprint        *string            `json:"fingerprint,omitempty"`
+	Uninstall          *bool              `json:"uninstall,omitempty"`
 }
 
 // PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
 type PluginConnector struct {
-	Description *string `json:"description,omitempty"`
+	// Authorization Owner-only browser authorization state advertised by a local MCP server.
+	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
+	Description   *string                       `json:"description,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id        PluginId                     `json:"id"`
@@ -3989,6 +4021,9 @@ type PluginConnector struct {
 	// Transport Transport used by a plugin MCP connector.
 	Transport PluginConnectorTransport `json:"transport"`
 }
+
+// PluginConnectorAuthorization Owner-only browser authorization state advertised by a local MCP server.
+type PluginConnectorAuthorization string
 
 // PluginConnectorTransport Transport used by a plugin MCP connector.
 type PluginConnectorTransport string

@@ -64,11 +64,139 @@ const readyDshHarness: TeamHubLocalComputerPlugin = {
   ],
 };
 
+function renderPlugins(fixture: ReturnType<typeof createTestTeamHubRuntime>) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  const { unmount } = render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={fixture}>
+        <MemoryRouter initialEntries={["/t/tenant-northstar/settings/plugins"]}>
+          <Suspense fallback={<div>Loading…</div>}>
+            <Routes>
+              <Route
+                element={<PluginsPage />}
+                path="/t/:tenantId/settings/plugins"
+              />
+            </Routes>
+          </Suspense>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+  return { unmount, queryClient };
+}
+
 describe("PluginsPage", () => {
   afterEach(() => {
     cleanup();
     delete (window as { lingerDesktop?: unknown }).lingerDesktop;
   });
+
+  it.each(["required", "partial"] as const)(
+    "requests %s access only on the appropriate owner gesture",
+    async (authorization) => {
+      const fixture = createTestTeamHubRuntime();
+      const fingerprint = "a".repeat(64);
+      const plugin: TeamHubLocalComputerPlugin = {
+        id: "demo",
+        name: "Demo",
+        fingerprint,
+        source: "local",
+        installed: true,
+        enabled: false,
+        status: "ready",
+        capabilities: ["connector"],
+        allowed_env: [],
+        configured_env_keys: [],
+        models: [],
+      };
+      const calls: unknown[] = [];
+      fixture.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers",
+        (): TeamHubLocalComputerPage => ({
+          items: [
+            {
+              computer_id: "comp_1",
+              daemon_version: "0.80.0",
+              display_name: "Plugin Test Mac",
+              status: "online",
+              active_operations: 0,
+              upgrade_required: false,
+              allow_unverified_plugins: true,
+              local_plugins: [plugin],
+              runtimes: [
+                {
+                  type: "antigravity",
+                  status: "ready",
+                  models: [{ id: "agy-pro", label: "AGY Pro" }],
+                },
+              ],
+              workspace_grants: [
+                {
+                  grant_id: "grant_1",
+                  label: "Linger",
+                  mode: "workspace-write",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+
+      fixture.server.on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+        async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          calls.push(body);
+          plugin.enabled = true;
+          plugin.connectors = [
+            {
+              id: "chat",
+              name: "Chat",
+              transport: "stdio",
+              tool_names: [],
+              status:
+                authorization === "required"
+                  ? "authentication_required"
+                  : "ready",
+              authorization: body.authorize_connector
+                ? "pending"
+                : authorization,
+            },
+          ];
+          return {
+            computer_id: "comp_1",
+            viewer_is_owner: true,
+            online: true,
+            plugin,
+          };
+        },
+      );
+      renderPlugins(fixture);
+      const toggle = await screen.findByRole("switch", { name: /Demo/ });
+      expect(calls).toHaveLength(0);
+      fireEvent.click(toggle);
+      if (authorization === "partial") {
+        const button = await screen.findByRole("button", {
+          name: "Grant access",
+        });
+        expect(calls).toHaveLength(1);
+        fireEvent.click(button);
+      }
+      expect(
+        await screen.findByText("Waiting for browser approval"),
+      ).toBeVisible();
+      expect(calls).toEqual([
+        { enabled: true, fingerprint },
+        { authorize_connector: "chat", fingerprint },
+      ]);
+      expect(toggle).toBeEnabled();
+    },
+  );
 
   it("imports a zip plugin in Desktop, toggles unverified policy, and uninstalls", async () => {
     const fixture = createTestTeamHubRuntime();
@@ -428,28 +556,7 @@ describe("PluginsPage", () => {
       }),
     );
 
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    const { unmount } = render(
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={fixture}>
-          <MemoryRouter
-            initialEntries={["/t/tenant-northstar/settings/plugins"]}
-          >
-            <Suspense fallback={<div>Loading…</div>}>
-              <Routes>
-                <Route
-                  element={<PluginsPage />}
-                  path="/t/:tenantId/settings/plugins"
-                />
-              </Routes>
-            </Suspense>
-          </MemoryRouter>
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>,
-    );
+    const { unmount, queryClient } = renderPlugins(fixture);
 
     expect(await screen.findByText("Memory Kit")).toBeVisible();
     const tab = (name: RegExp) => screen.getByRole("tab", { name });
