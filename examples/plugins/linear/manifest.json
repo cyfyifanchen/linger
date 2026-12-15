@@ -1,0 +1,24 @@
+{
+  "id": "linear",
+  "name": "Linear",
+  "plugin_version": "1.0.0",
+  "description": "Work with Linear issues, projects and comments.",
+  "docs_url": "https://linear.app/settings/account/security",
+  "allowed_env": [
+    {
+      "key": "LINEAR_API_KEY",
+      "label": "Linear API key",
+      "secret": true,
+      "required": true
+    }
+  ],
+  "connectors": [
+    {
+      "id": "linear",
+      "name": "Linear",
+      "transport": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "auth_env": "LINEAR_API_KEY"
+    }
+  ]
+}
