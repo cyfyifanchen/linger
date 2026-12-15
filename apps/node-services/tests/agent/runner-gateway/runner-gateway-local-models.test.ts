@@ -2,6 +2,7 @@ import type {
   AgentToDaemonEnvelope,
   CapabilityLocalModelsExecute,
   LocalModelsSnapshot,
+  LocalSkillCommandIdentity,
   RuntimeDiagnostic,
   RuntimeDiagnostics,
 } from "@linger/wire-contracts/runner-gateway/types";
@@ -178,7 +179,7 @@ const isLocalModelsCommand = (
 ): frame is CapabilityLocalModelsExecute =>
   frame.type === "execute" && frame.kind === "local_models";
 
-const identityOf = (request: CapabilityLocalModelsExecute) => ({
+const identityOf = (request: LocalSkillCommandIdentity) => ({
   protocol_version: request.protocol_version,
   command_id: request.command_id,
   runner_id: request.runner_id,
@@ -211,6 +212,87 @@ describe("Runner Gateway plugin management", () => {
       ).toBe(false);
     },
   );
+  it.each([
+    { id: "other", hash: "a", matches: false },
+    { id: "demo", hash: "b", matches: false },
+    { id: "demo", hash: "a", matches: true },
+  ])(
+    "checks success against the requested plugin and package ($id, $hash)",
+    async ({ id, hash, matches }) => {
+      const { gateway, sent, connection } = await connect(undefined, "0.80.0");
+      const fingerprint = "a".repeat(64);
+      const pending = gateway.configurePlugin({
+        ...target,
+        pluginId: "demo",
+        enabled: true,
+        fingerprint,
+      });
+      const request = sent.find(
+        (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+      );
+      if (!request) throw new Error("Missing plugin command");
+      const reply = connection.receive({
+        ...identityOf(request),
+        type: "executed",
+        kind: "local_plugin",
+        action: "configure",
+        outcome: "succeeded",
+        plugin: {
+          id,
+          name: "Demo",
+          fingerprint: hash.repeat(64),
+          source: "local",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          allowed_env: [],
+          configured_env_keys: [],
+          models: [],
+        },
+      });
+      if (matches) {
+        await reply;
+        await expect(pending).resolves.toMatchObject({ id, fingerprint });
+      } else {
+        await Promise.all([
+          expect(reply).rejects.toThrow(/identity mismatch/),
+          expect(pending).rejects.toBeInstanceOf(LocalComputerOfflineError),
+        ]);
+      }
+    },
+  );
+  it("cleans up aborted and timed-out plugin commands without sending them again", async () => {
+    const { gateway, sent } = await connect(undefined, "0.80.0");
+    vi.useFakeTimers();
+    try {
+      const command = { ...target, pluginId: "demo" };
+      const controller = new AbortController();
+      const aborted = gateway.configurePlugin({
+        ...command,
+        signal: controller.signal,
+      });
+      controller.abort(new Error("Canceled"));
+      await expect(aborted).rejects.toThrow("Canceled");
+      expect(vi.getTimerCount()).toBe(0);
+
+      const timedOut = expect(
+        gateway.configurePlugin(command),
+      ).rejects.toMatchObject({
+        code: "LOCAL_PLUGIN_TIMEOUT",
+        retryable: true,
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      await timedOut;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(
+        sent.filter(
+          (frame) => frame.type === "execute" && frame.kind === "local_plugin",
+        ),
+      ).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("pins consent to the installed package and rejects a disconnected request", async () => {
     const { gateway, sent, connection } = await connect(undefined, "0.80.0");
     const fingerprint = "a".repeat(64);

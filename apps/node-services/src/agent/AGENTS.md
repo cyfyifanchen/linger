@@ -74,7 +74,8 @@ request. The Live route must not retry it again, with or without tools.
   same redacted plugin fields for configuration and inventory updates.
   Explicitly disabled or removed ACP plugins on a connected Computer reject
   placement as model_not_offered without waiting for a transient outage.
-  Keep the package fingerprint intact. A disconnect after dispatch can leave
+  Match a successful reply to the requested plugin ID and, when specified,
+  the package fingerprint. A disconnect after dispatch can leave
   the update unconfirmed. Refresh Computer inventory before retrying.
 - TeamHub owns persisted Agent Runtime configuration, Execution Context,
   accepted input, Inbox cursor, Local Run, RuntimeSession, Runtime status,
