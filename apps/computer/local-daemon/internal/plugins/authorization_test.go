@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,6 +38,11 @@ while IFS= read -r line; do
     echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"locked","data":{"code":"authentication_required"}}}'
    fi ;;
   *'"io.linger/authorize"'*)
+   if test -f "$HOME/hold"; then
+     /bin/sleep 6 &
+     echo $! > "$HOME/child"
+     wait
+   fi
    echo start >> "$HOME/starts"
    while ! test -f "$HOME/session";do /bin/sleep 0.02;done
    echo '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
@@ -94,12 +102,35 @@ done
 	if got, _ := os.ReadFile(starts); string(got) != "start\n" {
 		t.Fatal("login was not coalesced")
 	}
+	put("hold", "")
 	if _, err := m.Configure(ctx, auth); err != nil {
 		t.Fatal(err)
+	}
+	var child *os.Process
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		data, _ := os.ReadFile(filepath.Join(root, "child"))
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
+			child, err = os.FindProcess(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer child.Release()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("login helper never started")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	enable.Enabled = boolPtrForTest(false)
 	if _, err := m.Configure(ctx, enable); err != nil {
 		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); child.Signal(syscall.Signal(0)) == nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("login helper survived disable")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if _, err := m.Configure(ctx, auth); err == nil {
 		t.Fatal("disabled plugin authorized")

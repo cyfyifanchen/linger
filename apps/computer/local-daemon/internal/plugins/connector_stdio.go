@@ -27,6 +27,8 @@ type stdioMCPSession struct {
 	pendMu        sync.Mutex
 	pending       map[int64]chan stdioRPCResult
 	closed        chan struct{}
+	reaped        chan struct{}
+	clean         bool
 	once          sync.Once
 }
 
@@ -42,7 +44,6 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 	cmd := exec.CommandContext(ctx, inv.Program, inv.Args(args...)...)
 	cmd.Env = inv.Env
 	cmd.Cancel = func() error { return process.Signal(cmd, syscall.SIGKILL) }
-	process.Prepare(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -53,7 +54,8 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 		_ = stdin.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := process.Start(cmd); err != nil {
+		_ = stdout.Close()
 		_ = stdin.Close()
 		return nil, err
 	}
@@ -62,6 +64,7 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 		stdin:   stdin,
 		pending: map[int64]chan stdioRPCResult{},
 		closed:  make(chan struct{}),
+		reaped:  make(chan struct{}),
 	}
 	go s.readLoop(stdout)
 
@@ -83,13 +86,19 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 
 func (s *stdioMCPSession) readLoop(stdout io.Reader) {
 	defer func() {
-		s.once.Do(func() { close(s.closed) })
+		s.stop()
 		s.pendMu.Lock()
 		for id, ch := range s.pending {
 			ch <- stdioRPCResult{err: errors.New("MCP stdio server closed")}
 			delete(s.pending, id)
 		}
 		s.pendMu.Unlock()
+		// A server can close stdout before its caller drops the session.
+		// The sole reader owns Wait and releases the whole process group.
+		_ = s.cmd.Wait()
+		s.clean = process.WaitEmpty(s.cmd, 2*time.Second)
+		process.Release(s.cmd)
+		close(s.reaped)
 	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), maxMCPFrameBytes)
@@ -198,16 +207,22 @@ func (s *stdioMCPSession) call(ctx context.Context, method string, params any) (
 	}
 }
 
+func (s *stdioMCPSession) stop() {
+	s.once.Do(func() {
+		close(s.closed)
+		_ = process.Signal(s.cmd, syscall.SIGKILL)
+		_ = s.stdin.Close()
+	})
+}
+
 func (s *stdioMCPSession) close() error {
-	s.once.Do(func() { close(s.closed) })
-	_ = s.stdin.Close()
-	_ = process.Signal(s.cmd, syscall.SIGKILL)
-	done := make(chan error, 1)
-	go func() { done <- s.cmd.Wait() }()
+	s.stop()
 	select {
-	case <-done:
-		return nil
+	case <-s.reaped:
+		if s.clean {
+			return nil
+		}
 	case <-time.After(2 * time.Second):
-		return mcpproxy.ErrCleanupUnconfirmed
 	}
+	return mcpproxy.ErrCleanupUnconfirmed
 }

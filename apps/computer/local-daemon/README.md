@@ -121,6 +121,8 @@ and local credential storage, returning an empty result or an RPC error.
 Keep authorization outside the Agent tool list. The Computer coalesces
 concurrent requests per connector, cancels on grant changes or shutdown,
 and limits the session to five minutes. Only a fresh probe can expose tools.
+The Computer owns the stdio process tree through session shutdown. Closing
+the session also stops login helpers waiting for browser confirmation.
 
 After welcome, the Computer sends a redacted `plugin_inventory` beside
 `runtime_diagnostics` under the same revision. Only an enabled ACP runtime
