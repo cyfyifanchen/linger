@@ -707,6 +707,10 @@ describe("Message Markdown", () => {
     expect(link).toHaveAttribute("href", url);
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link.querySelector("[data-connection-card]")).toHaveTextContent(
+      "Calendar",
+    );
+    expect(link).toHaveTextContent("login.example.org");
     expect(link).not.toHaveTextContent("user_code");
     expect(fireEvent.click(link)).toBe(true);
     expect(onOpenUrl).not.toHaveBeenCalled();

@@ -1,3 +1,8 @@
+import { computersMessages } from "@/features/local-computer/computers.messages";
+import {
+  ConnectionButton,
+  ConnectionCard,
+} from "@/features/apps/connection-card";
 import {
   AlertCircleIcon,
   Cancel01Icon,
@@ -14,7 +19,7 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
 import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError, CardRow } from "./approval-card-parts";
+import { CardActions, CardError } from "./approval-card-parts";
 import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import type { DecisionMessageCard } from "./decision-card";
@@ -79,17 +84,19 @@ export function BrowserConnectionDecision({
         heading={decisionCardHeading(card, t)}
         label={t(cardsMessages.labelBrowserConnection)}
       >
-        <CardRow
+        <ConnectionCard
           icon={
-            <img
-              alt=""
-              aria-hidden
-              className="size-6 shrink-0 object-contain"
-              src={chromeLogo}
-            />
+            <img alt="" className="size-9 object-contain" src={chromeLogo} />
           }
-          title={t(cardsMessages.everydayChrome)}
-        />
+          name={t(cardsMessages.everydayChrome)}
+          description={t(computersMessages.browserConnectedLabel)}
+        >
+          {!result && owner ? (
+            <ConnectionButton disabled={busy} onClick={() => setOpen(true)}>
+              {t(cardsMessages.connect)}
+            </ConnectionButton>
+          ) : null}
+        </ConnectionCard>
         {result ? (
           <CardDone
             icon={result.icon}
@@ -98,14 +105,6 @@ export function BrowserConnectionDecision({
           />
         ) : owner ? (
           <CardActions>
-            <Button
-              disabled={busy}
-              onClick={() => setOpen(true)}
-              size="large"
-              tone="primary"
-            >
-              {t(cardsMessages.connect)}
-            </Button>
             <Button
               disabled={busy}
               onClick={() => void decide("deny")}

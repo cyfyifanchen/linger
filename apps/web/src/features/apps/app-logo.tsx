@@ -7,6 +7,7 @@ import { useCallback, useState } from "react";
 import { connectorMessages as m } from "./connectors.messages";
 
 const SIZES = {
+  connection: { icon: 24, image: "size-9", text: "text-base" },
   md: { icon: 20, image: "size-6", text: "text-xs" },
   profile: { icon: 15, image: "size-4", text: "text-[10px]" },
   sm: { icon: 12, image: "size-3", text: "text-[9px]" },

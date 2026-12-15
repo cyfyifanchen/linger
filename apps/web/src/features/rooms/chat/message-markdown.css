@@ -409,3 +409,19 @@ button.agent-mention:focus-visible {
   .agent-mention {
   color: color-mix(in srgb, var(--agent-mention-color) 45%, white);
 }
+
+/* A standalone connection is already a card. Keep mixed prose in its bubble. */
+.room-message-bubble:has(
+    > .message-row-body
+      > .message-markdown
+      > p[data-single-link]:only-child
+      [data-connection-card]
+  ):not(:has(> .message-row-body ~ .message-row-body)) {
+  width: min(100%, 28rem);
+  background: transparent;
+  padding: 0;
+}
+
+.message-markdown [data-connection-card] {
+  width: 28rem;
+}

@@ -6,7 +6,7 @@ import {
 } from "react";
 
 const FULL_WIDTH_DESCENDANT_SELECTOR =
-  "pre, table, figure, hr, .agent-status-card, .tiptap-table-scroll-wrapper, .message-code-block";
+  "pre, table, figure, hr, [data-connection-card], .agent-status-card, .tiptap-table-scroll-wrapper, .message-code-block";
 
 const RTL_UNSUPPORTED_INDENT_SELECTOR = "ul, ol, blockquote";
 

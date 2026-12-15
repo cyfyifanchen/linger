@@ -1,4 +1,9 @@
 import {
+  ConnectionButton,
+  ConnectionCard,
+} from "@/features/apps/connection-card";
+import { appSummary } from "@/features/apps/app-groups";
+import {
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -427,16 +432,14 @@ function SetupAppRow({
       connection.status_error_code === "provider_identity_unavailable",
   );
   return (
-    <div className="p-2">
-      <div className="flex min-h-8 items-center gap-2.5">
-        <span className="flex size-10 shrink-0 items-center justify-center [&>svg]:size-6 [&>img]:size-7">
-          <AppLogo name={name} size="profile" url={app?.logo_url} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-          {name}
-        </span>
+    <div className="mb-2 last:mb-0">
+      <ConnectionCard
+        icon={<AppLogo name={name} size="connection" url={app?.logo_url} />}
+        name={name}
+        description={app && appSummary(app, t)}
+      >
         {active ? (
-          <span className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+          <span className="flex max-w-[45%] min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
             <span
               aria-hidden
               className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-success-text)]"
@@ -451,27 +454,25 @@ function SetupAppRow({
             {t(cardsMessages.verifyingConnection)}
           </span>
         ) : app && showConnections ? (
-          <Button
+          <ConnectionButton
             aria-label={t(cardsMessages.connectApp, { name })}
             disabled={
               !interactive || !flow.canStart(app) || flow.connection.isPending
             }
             onClick={() => flow.start(app, pending)}
-            size="large"
-            tone="subtle"
           >
             {t(
               pending
                 ? cardsMessages.continueConnecting
                 : cardsMessages.connect,
             )}
-          </Button>
+          </ConnectionButton>
         ) : showConnections && catalogLoaded && !app ? (
           <span className="text-xs text-muted-foreground">
             {t(cardsMessages.notAvailableYet)}
           </span>
         ) : null}
-      </div>
+      </ConnectionCard>
       {interactive ? <ConnectAppStatus className="mt-1.5" flow={flow} /> : null}
     </div>
   );

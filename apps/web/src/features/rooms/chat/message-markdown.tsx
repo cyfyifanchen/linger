@@ -28,6 +28,12 @@ import remarkGfm from "remark-gfm";
 import "./message-markdown.css";
 
 import { Icon } from "@/components/ui/icon";
+import { buttonClassName } from "@/components/ui/button";
+import {
+  ConnectionCard,
+  connectionButtonClass,
+} from "@/features/apps/connection-card";
+import { connectorMessages } from "@/features/apps/connectors.messages";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -275,8 +281,19 @@ const markdownComponents: Components = {
   ol({ children }) {
     return <ol>{children}</ol>;
   },
-  p({ children }) {
-    return <p>{children}</p>;
+  p({ children, node }) {
+    return (
+      <p
+        data-single-link={
+          (node?.children.length === 1 &&
+            node.children[0]?.type === "element" &&
+            node.children[0].tagName === "a") ||
+          undefined
+        }
+      >
+        {children}
+      </p>
+    );
   },
   pre({ children }) {
     return <MarkdownCodeBlock>{children}</MarkdownCodeBlock>;
@@ -439,17 +456,41 @@ function AuthorizationLink({ href, app }: { href: string; app: string }) {
   }
   return (
     <a
-      className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-background px-3 py-1.5 align-middle text-sm shadow-xs hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
+      aria-label={`${t(chatMessages.connectApp, { app })} · ${target.host}`}
+      className="block max-w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
       data-authorization-link=""
       href={target.href}
       rel="noopener noreferrer"
       target="_blank"
     >
-      <bdi className="font-medium">{t(chatMessages.connectApp, { app })}</bdi>
-      <bdi className="text-xs text-muted-foreground" dir="ltr">
-        {target.host}
-      </bdi>
-      <Icon className="shrink-0" icon={LinkSquare02Icon} size={14} />
+      <ConnectionCard
+        icon={
+          <Icon
+            className="text-muted-foreground"
+            icon={LinkSquare02Icon}
+            size={26}
+          />
+        }
+        name={app}
+        description={
+          <bdi
+            dir="ltr"
+            className="block whitespace-normal [overflow-wrap:anywhere]"
+          >
+            {target.host}
+          </bdi>
+        }
+      >
+        <span
+          className={buttonClassName({
+            size: "compact",
+            tone: "info",
+            className: connectionButtonClass,
+          })}
+        >
+          {t(connectorMessages.connect)}
+        </span>
+      </ConnectionCard>
     </a>
   );
 }

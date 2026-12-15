@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { Suspense } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -216,6 +217,8 @@ describe("PluginsPage", () => {
     const plugin: TeamHubLocalComputerPlugin = {
       id: "docs",
       name: "Documents",
+      description: "Search the workspace.",
+      icon_svg: dshIconSvg,
       source: "local",
       enabled: false,
       installed: true,
@@ -263,7 +266,7 @@ describe("PluginsPage", () => {
             transport: "http",
             status: plugin.status,
             tool_names: body.authorize_connector ? ["read"] : [],
-            authorization: body.authorize_connector ? "ready" : "required",
+            authorization: body.authorize_connector ? "pending" : "required",
           },
         ];
         return {
@@ -274,7 +277,7 @@ describe("PluginsPage", () => {
         };
       },
     );
-    renderPlugins(
+    const { queryClient } = renderPlugins(
       fixture,
       `[Untrusted](/mcp/comp_1/docs/docs/${fingerprint} "linger:connect")`,
     );
@@ -283,8 +286,24 @@ describe("PluginsPage", () => {
       name: /Connect Docs.*Work Mac/,
     });
     expect(calls).toEqual([{ enabled: true, fingerprint }]);
+    const card = action.closest<HTMLElement>("[data-connection-card]")!;
+    expect(action).toHaveTextContent(/^Connect$/);
+    expect(card.querySelector("img")?.src).toContain("data:image/svg+xml");
+    expect(within(card).getByText("Search the workspace.")).toBeVisible();
+    expect(within(card).getByText("Docs")).toBeVisible();
+    expect(card).not.toHaveTextContent("Untrusted");
     fireEvent.click(action);
-    expect(await screen.findByText("Connected to Docs")).toBeVisible();
+    expect(
+      await within(card).findByText("Waiting for browser approval"),
+    ).toBeVisible();
+    expect(within(card).queryByRole("button")).toBeNull();
+    await waitFor(() => expect(calls).toHaveLength(2));
+    plugin.connectors![0]!.authorization = "ready";
+    await queryClient.invalidateQueries();
+    expect(await within(card).findByRole("status")).toHaveTextContent(
+      "Connected to Docs",
+    );
+    expect(within(card).queryByRole("button")).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "Documents" }));
     fireEvent.click(
       await screen.findByRole("button", {
