@@ -36,12 +36,14 @@ type browserAuthorization struct {
 	grant  uint64
 	cancel context.CancelFunc
 	failed bool
+	http   bool
 }
 
 // Close stops outstanding sign-ins when this Computer exits.
 func (m *Manager) Close() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	m.oauthClient.CloseIdleConnections()
 	for key, job := range m.authorizations {
 		job.cancel()
 		delete(m.authorizations, key)
@@ -50,15 +52,15 @@ func (m *Manager) Close() {
 
 // Called under writeMu after matching the installed package fingerprint.
 func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (wire.PluginDiagnostic, error) {
-	if allow && p.enabled {
+	if p.enabled {
 		for _, c := range p.connectors {
-			if c.spec.ID != id || c.spec.Transport != "stdio" || c.diagnostic.Authorization == "" {
+			if c.spec.ID != id || (c.spec.Transport == "stdio" && !allow) || c.diagnostic.Authorization == "" {
 				continue
 			}
 			key := connectorKey{p.spec.ID, id}
 			if job := m.authorizations[key]; job == nil || job.failed {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				job = &browserAuthorization{grant: p.grant, cancel: cancel}
+				job = &browserAuthorization{grant: p.grant, cancel: cancel, http: c.spec.Transport == "http"}
 				m.authorizations[key] = job
 				m.mutationSeq++
 				go m.runAuthorization(ctx, key, job, c)
@@ -71,22 +73,35 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 }
 
 func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *browserAuthorization, c resolvedConnector) {
-	session, err := startStdioMCPSession(ctx, c.executablePath, c.spec.Args, c.env)
+	var grant oauthGrant
 	ok := false
-	if err == nil {
-		if session.authorization != "" && ctx.Err() == nil {
-			_, err = session.call(ctx, "io.linger/authorize", struct{}{})
-			ok = err == nil
+	if job.http {
+		if c.diagnostic.Authorization == "ready" {
+			c.challenge = probeHTTPMCP(ctx, c.spec, "").challenge
 		}
-		_ = session.close()
+		var err error
+		grant, err = m.browserLogin(ctx, c.spec.URL, c.challenge)
+		if err == nil {
+			result := probeHTTPMCP(ctx, c.spec, grant.Access)
+			ok = result.status == "ready" && len(result.tools) > 0
+		}
+	} else {
+		session, err := startStdioMCPSession(ctx, c.executablePath, c.spec.Args, c.env)
+		if err == nil {
+			if session.authorization != "" && ctx.Err() == nil {
+				_, err = session.call(ctx, "io.linger/authorize", struct{}{})
+				ok = err == nil
+			}
+			_ = session.close()
+		}
 	}
-	job.cancel()
+	defer job.cancel()
 	m.writeMu.Lock()
 	if m.authorizations[key] != job {
 		m.writeMu.Unlock()
 		return
 	}
-	if ok {
+	if ok && ctx.Err() == nil && (!job.http || m.saveOAuth(key, job, grant)) {
 		delete(m.authorizations, key)
 	} else {
 		job.failed = true
@@ -105,7 +120,7 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow bool) {
 	for key, job := range m.authorizations {
 		p := next[key.plugin]
-		if !allow || !p.enabled || p.grant != job.grant {
+		if (!allow && !job.http) || !p.enabled || p.grant != job.grant {
 			job.cancel()
 			delete(m.authorizations, key)
 		}

@@ -138,9 +138,14 @@ tool completions and the next call, until a narrative beat or Run stop.
   explain the Computer policy before submitting secrets if local execution is
   explicitly off. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
-  Explicit enable can start browser sign-in for one connector reporting
+  Explicit enable can start browser sign-in for one stdio connector reporting
   `required` with a matching package fingerprint. Offer partial grants and
   retries as owner actions. Poll only while authorization is pending.
+  HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
+  Agent links marked `linger:connect` identify the Computer, plugin, connector
+  and fingerprint. Resolve the name and status from the owner's inventory.
+  Never use a supplied label or URL to open OAuth. Disconnect forgets just
+  this local connection. Disabling preserves the grant.
   ZIP import requires the selected Computer to match the local Desktop identity.
   Desktop opens the native file picker. Every plugin with the runtime capability
   shares the full built-in setup steps, including after sign-in and while

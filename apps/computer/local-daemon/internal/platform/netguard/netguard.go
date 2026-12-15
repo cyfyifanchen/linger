@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -134,6 +135,10 @@ func PreferIPv4(addrs []netip.Addr) []netip.Addr {
 // and enforces ValidateDialAddr / FilterDialAddrs at connect time to prevent
 // DNS rebinding and SSRF.
 func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return guardedDial(requirePrivate, false, timeout)
+}
+
+func guardedDial(requirePrivate, publicOnly bool, timeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
 	dialer := &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
@@ -144,6 +149,9 @@ func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Co
 			return nil, err
 		}
 		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+			if publicOnly && IsPrivateIP(ip) {
+				return nil, ErrDisallowedIP
+			}
 			if err := ValidateDialAddr(ip, requirePrivate); err != nil {
 				return nil, err
 			}
@@ -159,6 +167,12 @@ func DialContext(requirePrivate bool, timeout time.Duration) func(ctx context.Co
 		allowed, err := FilterDialAddrs(ips, requirePrivate)
 		if err != nil {
 			return nil, err
+		}
+		if publicOnly {
+			allowed = slices.DeleteFunc(allowed, IsPrivateIP)
+			if len(allowed) == 0 {
+				return nil, ErrDisallowedIP
+			}
 		}
 		var lastErr error
 		for _, ip := range PreferIPv4(allowed) {
@@ -192,4 +206,12 @@ func NewHTTPClient(private, requirePrivate bool, timeout time.Duration) *http.Cl
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+// NewPublicHTTPClient disallows private dial targets, redirects and proxy
+// resolution for endpoints selected by untrusted OAuth discovery metadata.
+func NewPublicHTTPClient(timeout time.Duration) *http.Client {
+	client := NewHTTPClient(true, false, timeout)
+	client.Transport.(*http.Transport).DialContext = guardedDial(false, true, timeout)
+	return client
 }

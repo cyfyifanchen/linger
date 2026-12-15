@@ -3997,17 +3997,20 @@ type PluginConfigureRequest struct {
 	AllowUnverified *bool `json:"allow_unverified,omitempty"`
 
 	// AuthorizeConnector Stable identifier of a curated or locally registered plugin.
-	AuthorizeConnector *PluginId          `json:"authorize_connector,omitempty"`
-	ClearEnvKeys       *[]string          `json:"clear_env_keys,omitempty"`
-	Enabled            *bool              `json:"enabled,omitempty"`
-	Env                *map[string]string `json:"env,omitempty"`
-	Fingerprint        *string            `json:"fingerprint,omitempty"`
-	Uninstall          *bool              `json:"uninstall,omitempty"`
+	AuthorizeConnector *PluginId `json:"authorize_connector,omitempty"`
+	ClearEnvKeys       *[]string `json:"clear_env_keys,omitempty"`
+
+	// DisconnectConnector Stable identifier of a curated or locally registered plugin.
+	DisconnectConnector *PluginId          `json:"disconnect_connector,omitempty"`
+	Enabled             *bool              `json:"enabled,omitempty"`
+	Env                 *map[string]string `json:"env,omitempty"`
+	Fingerprint         *string            `json:"fingerprint,omitempty"`
+	Uninstall           *bool              `json:"uninstall,omitempty"`
 }
 
 // PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
 type PluginConnector struct {
-	// Authorization Owner-only browser authorization state advertised by a local MCP server.
+	// Authorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
 	Description   *string                       `json:"description,omitempty"`
 
@@ -4022,7 +4025,7 @@ type PluginConnector struct {
 	Transport PluginConnectorTransport `json:"transport"`
 }
 
-// PluginConnectorAuthorization Owner-only browser authorization state advertised by a local MCP server.
+// PluginConnectorAuthorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 type PluginConnectorAuthorization string
 
 // PluginConnectorTransport Transport used by a plugin MCP connector.

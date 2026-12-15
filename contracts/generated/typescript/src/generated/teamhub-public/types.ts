@@ -5475,7 +5475,7 @@ export interface components {
       transport: components["schemas"]["PluginConnectorTransport"];
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       /**
-       * @description Owner-only browser authorization state advertised by a local MCP server.
+       * @description Owner-only browser authorization state for stdio or remote HTTP MCP.
        * @enum {string}
        */
       authorization?: "required" | "partial" | "ready" | "pending" | "failed";
@@ -6896,6 +6896,8 @@ export interface components {
     /** @description Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file. */
     PluginConfigureRequest: {
       fingerprint?: string;
+      /** @description Forget the local OAuth grant for one HTTP connector, with the reviewed fingerprint and no other change. */
+      disconnect_connector?: components["schemas"]["PluginId"];
       /** @description Start browser authorization for this enabled connector, with the reviewed fingerprint and no other change. */
       authorize_connector?: components["schemas"]["PluginId"];
       enabled?: boolean;

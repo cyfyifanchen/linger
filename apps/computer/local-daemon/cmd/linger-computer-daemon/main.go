@@ -330,6 +330,7 @@ func run(args []string) (resultErr error) {
 	var onPluginChanged func(context.Context)
 	acpEnabled := computer.EnabledRuntimes == nil || slices.Contains(computer.EnabledRuntimes, "acp")
 	localPlugins := plugins.NewManager(plugins.Options{
+		ComputerID:     computer.ComputerID,
 		DisableACP:     !acpEnabled,
 		StateDirectory: computer.StateDirectory,
 		TempBase:       operationTempBase,

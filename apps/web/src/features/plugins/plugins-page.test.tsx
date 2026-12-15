@@ -16,6 +16,7 @@ import {
   hasAcpRuntimeCapability,
   resolveAgentPlugin,
 } from "@/features/local-computer/local-plugin";
+import { MessageMarkdown } from "@/features/rooms/chat/message-markdown";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -64,7 +65,10 @@ const readyDshHarness: TeamHubLocalComputerPlugin = {
   ],
 };
 
-function renderPlugins(fixture: ReturnType<typeof createTestTeamHubRuntime>) {
+function renderPlugins(
+  fixture: ReturnType<typeof createTestTeamHubRuntime>,
+  chat?: string,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -76,7 +80,14 @@ function renderPlugins(fixture: ReturnType<typeof createTestTeamHubRuntime>) {
           <Suspense fallback={<div>Loading…</div>}>
             <Routes>
               <Route
-                element={<PluginsPage />}
+                element={
+                  <>
+                    {chat ? (
+                      <MessageMarkdown authorKind="agent" body={chat} />
+                    ) : null}
+                    <PluginsPage />
+                  </>
+                }
                 path="/t/:tenantId/settings/plugins"
               />
             </Routes>
@@ -197,6 +208,98 @@ describe("PluginsPage", () => {
       expect(toggle).toBeEnabled();
     },
   );
+
+  it("lets the owner connect remote MCP from chat and forget just that login in Settings", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const fingerprint = "b".repeat(64);
+    const calls: unknown[] = [];
+    const plugin: TeamHubLocalComputerPlugin = {
+      id: "docs",
+      name: "Documents",
+      source: "local",
+      enabled: false,
+      installed: true,
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+      fingerprint,
+      status: "not_installed",
+      capabilities: ["connector"],
+    };
+    fixture.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers",
+      (): TeamHubLocalComputerPage => ({
+        items: [
+          {
+            computer_id: "comp_1",
+            daemon_version: "0.80.0",
+            display_name: "Work Mac",
+            status: "online",
+            active_operations: 0,
+            upgrade_required: false,
+            allow_unverified_plugins: false,
+            local_plugins: [plugin],
+            runtimes: [],
+            workspace_grants: [],
+          },
+        ],
+      }),
+    );
+    fixture.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-plugins/{pluginId}",
+      async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        calls.push(body);
+        plugin.enabled = true;
+        plugin.status = body.authorize_connector
+          ? "ready"
+          : "authentication_required";
+        plugin.connectors = [
+          {
+            id: "docs",
+            name: "Docs",
+            transport: "http",
+            status: plugin.status,
+            tool_names: body.authorize_connector ? ["read"] : [],
+            authorization: body.authorize_connector ? "ready" : "required",
+          },
+        ];
+        return {
+          computer_id: "comp_1",
+          viewer_is_owner: true,
+          online: true,
+          plugin,
+        };
+      },
+    );
+    renderPlugins(
+      fixture,
+      `[Untrusted](/mcp/comp_1/docs/docs/${fingerprint} "linger:connect")`,
+    );
+    fireEvent.click(await screen.findByRole("switch", { name: /Documents/ }));
+    const action = await screen.findByRole("button", {
+      name: /Connect Docs.*Work Mac/,
+    });
+    expect(calls).toEqual([{ enabled: true, fingerprint }]);
+    fireEvent.click(action);
+    expect(await screen.findByText("Connected to Docs")).toBeVisible();
+    fireEvent.click(screen.getByRole("link", { name: "Documents" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Disconnect on this Computer",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Connect Docs.*Work Mac/ }),
+    ).toBeVisible();
+    expect(calls).toEqual([
+      { enabled: true, fingerprint },
+      { authorize_connector: "docs", fingerprint },
+      { disconnect_connector: "docs", fingerprint },
+    ]);
+  });
 
   it("imports a zip plugin in Desktop, toggles unverified policy, and uninstalls", async () => {
     const fixture = createTestTeamHubRuntime();

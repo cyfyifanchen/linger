@@ -91,7 +91,7 @@ func (m *Manager) evaluatePlugin(
 		mergedEnv[k] = v
 	}
 	envDigest := spec.fingerprint + digestEnvForPlugin(spec, filteredEnv)
-	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, envDigest, forceLive)
+	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, stored.OAuth, envDigest, forceLive)
 	var wireConns []wire.PluginConnector
 	if len(resolvedConns) > 0 {
 		wireConns = make([]wire.PluginConnector, 0, len(resolvedConns))

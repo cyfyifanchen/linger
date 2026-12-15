@@ -106,7 +106,7 @@ components:
         status:
           $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
         authorization:
-          description: Owner-only browser authorization state advertised by a local MCP server.
+          description: Owner-only browser authorization state for stdio or remote HTTP MCP.
           type: string
           enum: [required, partial, ready, pending, failed]
           x-enum-varnames:
@@ -232,6 +232,9 @@ components:
       additionalProperties: false
       properties:
         fingerprint: { type: string, pattern: "^[a-f0-9]{64}$" }
+        disconnect_connector:
+          description: Forget the local OAuth grant for one HTTP connector, with the reviewed fingerprint and no other change.
+          $ref: "#/components/schemas/PluginId"
         authorize_connector:
           description: Start browser authorization for this enabled connector, with the reviewed fingerprint and no other change.
           $ref: "#/components/schemas/PluginId"

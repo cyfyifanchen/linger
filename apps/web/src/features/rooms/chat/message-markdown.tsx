@@ -6,6 +6,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import {
   createContext,
+  lazy,
+  Suspense,
   memo,
   useContext,
   useEffect,
@@ -42,6 +44,8 @@ import { useAgentMentionStyle } from "./agent-mention-style";
 import { chatMessages } from "./chat.messages";
 import { followChatExternalLink } from "./chat-external-link";
 import { remarkAutolinkCjkBoundary } from "./remark-autolink-cjk-boundary";
+
+const MCPConnection = lazy(() => import("./mcp-connection"));
 
 const mentionUrlPrefix = "linger-actor:";
 const documentUrlPrefix = "linger-document:";
@@ -382,6 +386,24 @@ function MarkdownLink({
     } catch {
       return <span>{children}</span>;
     }
+  }
+  if (title === "linger:connect") {
+    const target =
+      /^\/mcp\/([a-zA-Z0-9_-]{1,128})\/([a-z0-9_-]{1,32})\/([a-z0-9_-]{1,32})\/([a-f0-9]{64})$/u.exec(
+        href,
+      );
+    if (authorKind !== "agent" || readOnlyReferences || inActivity || !target)
+      return <span>{children}</span>;
+    return (
+      <Suspense fallback={<span>{children}</span>}>
+        <MCPConnection
+          computerId={target[1]!}
+          pluginId={target[2]!}
+          connectorId={target[3]!}
+          fingerprint={target[4]!}
+        />
+      </Suspense>
+    );
   }
   if (authorKind === "agent" && isLocalFileReference(href)) {
     return <span>{children}</span>;

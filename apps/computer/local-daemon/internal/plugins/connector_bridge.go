@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,7 +20,7 @@ import (
 )
 
 // HasActiveConnectors reports whether at least one enabled plugin on this
-// Computer currently exposes a ready MCP connector.
+// Computer can expose tools or an owner connection action.
 func (m *Manager) HasActiveConnectors() bool {
 	if m == nil {
 		return false
@@ -31,7 +32,7 @@ func (m *Manager) HasActiveConnectors() bool {
 			continue
 		}
 		for _, conn := range item.connectors {
-			if conn.status == "ready" && len(conn.tools) > 0 {
+			if conn.bindable() {
 				return true
 			}
 		}
@@ -39,7 +40,7 @@ func (m *Manager) HasActiveConnectors() bool {
 	return false
 }
 
-// BindMCPConnectors mounts all ready plugin MCP connectors into an Agent
+// BindMCPConnectors mounts available plugin MCP connectors into an Agent
 // Operation's mcpproxy.Set over isolated loopback HTTP bridges.
 func (m *Manager) BindMCPConnectors(
 	ctx context.Context,
@@ -62,23 +63,12 @@ func (m *Manager) BindMCPConnectors(
 			continue
 		}
 		for _, conn := range item.connectors {
-			if conn.status == "ready" && len(conn.tools) > 0 {
-				grant := item.grant
-				stdioGeneration := m.stdioGeneration
-				connectorID := conn.spec.ID
-				conn.authorized = func() bool {
-					m.cacheMu.Lock()
-					defer m.cacheMu.Unlock()
-					if conn.spec.Transport == "stdio" && m.stdioGeneration != stdioGeneration {
-						return false
-					}
-					current := m.active[id]
-					if !current.enabled || current.grant != grant {
-						return false
-					}
-					return slices.ContainsFunc(current.connectors, func(c resolvedConnector) bool {
-						return c.spec.ID == connectorID && c.status == "ready" && c.executablePath == conn.executablePath
-					})
+			if conn.bindable() {
+				conn.binding = &connectorBinding{manager: m, grant: item.grant, stdioGeneration: m.stdioGeneration, session: conn.oauth.ID}
+				if conn.needsLogin() {
+					conn.binding.session = ""
+					conn.binding.link = fmt.Sprintf("[Connect](/mcp/%s/%s/%s/%s \"linger:connect\")", m.computerID, id, conn.spec.ID, item.spec.fingerprint)
+					conn.tools = connectionTools()
 				}
 				activeConns = append(activeConns, conn)
 			}
@@ -288,7 +278,13 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 			callErr = errors.New("Tool not advertised by this connector")
 			break
 		}
-		rawResult, forwardErr := b.forwardToolCall(callCtx, params)
+		var rawResult json.RawMessage
+		var forwardErr error
+		if b.connector.needsLogin() {
+			rawResult, forwardErr = b.connectAndCall(callCtx, name, params)
+		} else {
+			rawResult, forwardErr = b.forwardToolCall(callCtx, params)
+		}
 		cancel()
 		if forwardErr != nil {
 			callErr = forwardErr
@@ -378,9 +374,21 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		sessionID := b.httpSession
 		initialized := b.httpInitialized
 		b.mu.Unlock()
-		authToken := ""
-		if b.connector.spec.AuthEnv != "" {
-			authToken = strings.TrimSpace(b.connector.env[b.connector.spec.AuthEnv])
+		current, ok := b.connector.current()
+		if !ok || current.status != "ready" || !slices.ContainsFunc(current.tools, func(tool mcpToolDef) bool { return tool.Name == params["name"] }) {
+			return nil, errRevoked
+		}
+		authToken := current.oauth.Access
+		if current.spec.AuthEnv != "" {
+			authToken = strings.TrimSpace(current.env[current.spec.AuthEnv])
+		}
+		if current.oauth.expiring() {
+			renewed, err := b.connector.binding.manager.renewBinding(ctx, current)
+			if err != nil {
+				return nil, err
+			}
+			current.oauth = renewed
+			authToken = renewed.Access
 		}
 		if !initialized {
 			_, nextSession, _, initErr := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, "", map[string]any{
@@ -394,7 +402,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 				},
 			})
 			if initErr != nil {
-				return nil, initErr
+				return nil, b.handleHTTPRefusal(ctx, current, initErr)
 			}
 			_, _, _, _ = sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, nextSession, map[string]any{
 				"jsonrpc": "2.0",
@@ -417,6 +425,10 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 			"method":  "tools/call",
 			"params":  params,
 		})
+		var rejected *mcpAuthError
+		if errors.As(err, &rejected) {
+			return nil, b.handleHTTPRefusal(ctx, current, err)
+		}
 		return toolResult(res, err)
 	}
 

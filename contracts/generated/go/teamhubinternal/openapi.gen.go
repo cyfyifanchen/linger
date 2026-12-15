@@ -5726,7 +5726,7 @@ type PluginCapability string
 
 // PluginConnector Redacted status and discovered MCP tools of one connector bundled in a local plugin.
 type PluginConnector struct {
-	// Authorization Owner-only browser authorization state advertised by a local MCP server.
+	// Authorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
 	Description   *string                       `json:"description,omitempty"`
 
@@ -5741,7 +5741,7 @@ type PluginConnector struct {
 	Transport PluginConnectorTransport `json:"transport"`
 }
 
-// PluginConnectorAuthorization Owner-only browser authorization state advertised by a local MCP server.
+// PluginConnectorAuthorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 type PluginConnectorAuthorization string
 
 // PluginConnectorTransport Transport used by a plugin MCP connector.

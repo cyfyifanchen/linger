@@ -2960,7 +2960,7 @@ export interface components {
       transport: components["schemas"]["PluginConnectorTransport"];
       status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
       /**
-       * @description Owner-only browser authorization state advertised by a local MCP server.
+       * @description Owner-only browser authorization state for stdio or remote HTTP MCP.
        * @enum {string}
        */
       authorization?: "required" | "partial" | "ready" | "pending" | "failed";

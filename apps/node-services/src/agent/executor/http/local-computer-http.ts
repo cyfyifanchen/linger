@@ -867,6 +867,7 @@ const parsePluginConfigureBody = (
   readonly uninstall?: boolean;
   readonly envEntries?: readonly PluginEnvEntry[];
   readonly authorizeConnector?: string;
+  readonly disconnectConnector?: string;
   readonly clearEnvKeys?: readonly string[];
 } => {
   if (
@@ -881,13 +882,17 @@ const parsePluginConfigureBody = (
           "env",
           "clear_env_keys",
           "authorize_connector",
+          "disconnect_connector",
         ].includes(key),
     ) ||
-    (value.authorize_connector !== undefined &&
-      (typeof value.authorize_connector !== "string" ||
-        !LOCAL_PLUGIN_ID_PATTERN.test(value.authorize_connector) ||
-        !value.fingerprint ||
-        Object.keys(value).length !== 2)) ||
+    [value.authorize_connector, value.disconnect_connector].some(
+      (id) =>
+        id !== undefined &&
+        (typeof id !== "string" ||
+          !LOCAL_PLUGIN_ID_PATTERN.test(id) ||
+          !value.fingerprint ||
+          Object.keys(value).length !== 2),
+    ) ||
     (value.enabled !== undefined && typeof value.enabled !== "boolean") ||
     (value.fingerprint !== undefined &&
       (typeof value.fingerprint !== "string" ||
@@ -953,7 +958,10 @@ const parsePluginConfigureBody = (
       : {}),
     ...(value.uninstall ? { uninstall: true } : {}),
     ...(envEntries ? { envEntries } : {}),
-    ...(value.authorize_connector
+    ...(typeof value.disconnect_connector === "string"
+      ? { disconnectConnector: value.disconnect_connector }
+      : {}),
+    ...(typeof value.authorize_connector === "string"
       ? { authorizeConnector: value.authorize_connector }
       : {}),
     ...(clearEnvKeys ? { clearEnvKeys } : {}),

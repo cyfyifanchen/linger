@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/browser"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -670,26 +670,7 @@ func stopConfiguredDaemon(ctx context.Context, configPath string, ifIdle bool, e
 func openBrowser(output io.Writer, goos string, environment map[string]string) func(string) error {
 	return func(target string) error {
 		_, _ = fmt.Fprintf(output, "If the browser does not open, visit:\n%s\n", target)
-		var command *exec.Cmd
-		switch goos {
-		case "darwin":
-			command = exec.Command("open", target)
-		case "linux":
-			command = exec.Command("xdg-open", target)
-		case "windows":
-			systemRoot := environment["SYSTEMROOT"]
-			if systemRoot == "" {
-				systemRoot = `C:\Windows`
-			}
-			command = exec.Command(filepath.Join(systemRoot, "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", target)
-		default:
-			return errors.New("Automatic browser setup is unsupported on this platform")
-		}
-		if err := command.Start(); err != nil {
-			return err
-		}
-		go func() { _ = command.Wait() }()
-		return nil
+		return browser.Open(target, goos, environment)
 	}
 }
 

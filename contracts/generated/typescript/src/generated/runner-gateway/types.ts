@@ -339,6 +339,7 @@ export type CapabilityPlugin = LocalSkillCommandIdentity & {
   action: "configure";
   fingerprint?: string;
   plugin_id: PluginId;
+  disconnect_connector?: PluginId;
   authorize_connector?: PluginId;
   enabled?: boolean;
   allow_unverified?: boolean;

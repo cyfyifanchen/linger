@@ -1,0 +1,438 @@
+package plugins
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+)
+
+const testResource = "https://example.com/mcp"
+
+type oauthFixture struct {
+	opts                         Options
+	links                        chan string
+	registered, refreshed, calls atomic.Int32
+	challenge                    atomic.Value
+	reject                       atomic.Bool
+	refusal                      atomic.Int32
+}
+
+func newOAuthFixture(t *testing.T) *oauthFixture {
+	t.Helper()
+	f := &oauthFixture{opts: Options{ComputerID: "test-computer", PluginsDirectory: t.TempDir(), StateDirectory: t.TempDir()}, links: make(chan string, 3)}
+	const manifest = `{"id":"demo","name":"Demo","connectors":[{"id":"remote","name":"Remote","transport":"http","url":"https://example.com/mcp"}]}`
+	if err := os.WriteFile(filepath.Join(f.opts.PluginsDirectory, "demo.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/mcp":
+			if r.Header.Get("Authorization") != "Bearer test-access" {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="OAuth", resource_metadata="https://example.com/metadata", scope="read"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var req struct{ Method string }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Method {
+			case "initialize":
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}`)
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/list":
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]}}`)
+			case "tools/call":
+				f.calls.Add(1)
+				if status := f.refusal.Load(); status != 0 {
+					w.WriteHeader(int(status))
+					return
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"found"}]}}`)
+			default:
+				t.Error("unexpected method")
+			}
+		case "/metadata":
+			_, _ = io.WriteString(w, `{"resource":"https://example.com/mcp","authorization_servers":["https://example.com"]}`)
+		case "/.well-known/oauth-authorization-server":
+			_, _ = io.WriteString(w, `{"issuer":"https://example.com","authorization_endpoint":"https://example.com/login","registration_endpoint":"https://example.com/register","token_endpoint":"https://example.com/token","code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true}`)
+		case "/register":
+			f.registered.Add(1)
+			var reg struct {
+				Redirects []string `json:"redirect_uris"`
+			}
+			if json.NewDecoder(r.Body).Decode(&reg) != nil || len(reg.Redirects) != 1 || !strings.HasPrefix(reg.Redirects[0], "http://127.0.0.1:") {
+				t.Error("invalid loopback registration")
+			}
+			_, _ = io.WriteString(w, `{"client_id":"demo-client","token_endpoint_auth_method":"none"}`)
+		case "/token":
+			if r.FormValue("client_id") != "demo-client" || r.FormValue("resource") != testResource {
+				t.Error("invalid audience")
+			}
+			if r.FormValue("grant_type") == "authorization_code" {
+				sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
+				if f.challenge.Load() != base64.RawURLEncoding.EncodeToString(sum[:]) || r.FormValue("code") != "test-code" {
+					t.Error("invalid PKCE")
+				}
+			} else {
+				f.refreshed.Add(1)
+				if f.reject.Load() {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+					return
+				}
+				if r.FormValue("refresh_token") != "test-refresh" {
+					t.Error("unexpected refresh")
+				}
+			}
+			_, _ = io.WriteString(w, `{"access_token":"test-access","refresh_token":"test-refresh","expires_in":3600,"token_type":"Bearer"}`)
+		default:
+			t.Error("unexpected endpoint")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	// Redirect only the test issuer to our TLS fixture. Real loopback callbacks
+	// and the Runtime's local bridge still run over plain HTTP.
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != "example.com:443" {
+			return nil, errOAuth
+		}
+		return (&tls.Dialer{Config: transport.TLSClientConfig}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	old := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { transport.CloseIdleConnections(); http.DefaultTransport = old })
+	return f
+}
+
+func (f *oauthFixture) manager(t *testing.T) *Manager {
+	t.Helper()
+	m := NewManager(f.opts)
+	m.openBrowser = func(target string) error { f.links <- target; return nil }
+	t.Cleanup(m.Close)
+	return m
+}
+
+func (f *oauthFixture) approval(t *testing.T) url.Values {
+	t.Helper()
+	select {
+	case link := <-f.links:
+		u, err := url.Parse(link)
+		if err != nil || u.Host != "example.com" {
+			t.Fatal("wrong issuer")
+		}
+		q := u.Query()
+		if q.Get("code_challenge_method") != "S256" || q.Get("resource") != testResource || q.Get("scope") != "read" || q.Get("state") == "" {
+			t.Fatal("missing request binding")
+		}
+		f.challenge.Store(q.Get("code_challenge"))
+		return q
+	case <-time.After(4 * time.Second):
+		t.Fatal("no authorization link")
+		return nil
+	}
+}
+
+func respond(t *testing.T, q url.Values, state, issuer string, deny bool, want int) {
+	t.Helper()
+	v := url.Values{"state": {state}, "iss": {issuer}, "code": {"test-code"}}
+	if deny {
+		v.Set("error", "access_denied")
+	}
+	r, err := http.Get(q.Get("redirect_uri") + "?" + v.Encode())
+	if err != nil {
+		t.Fatal("callback not served")
+	}
+	defer r.Body.Close()
+	if r.StatusCode != want {
+		t.Fatalf("callback status %d", r.StatusCode)
+	}
+}
+
+func oauthBridge(t *testing.T, m *Manager, runtime string) string {
+	t.Helper()
+	identity := mcpproxy.OperationIdentity{OperationID: "op", ExecutionLeaseID: "lease", RuntimeType: runtime}
+	set, err := mcpproxy.Open(t.Context(), nil, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	if err = m.BindMCPConnectors(t.Context(), identity, set); err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Servers map[string]struct{ URL string } `json:"mcpServers"`
+	}
+	if json.Unmarshal(set.Config(), &cfg) != nil || cfg.Servers["remote"].URL == "" {
+		t.Fatal("no bridge")
+	}
+	return cfg.Servers["remote"].URL
+}
+
+func invoke(endpoint, name, args string) string {
+	resp, err := http.Post(endpoint, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
+	if err != nil {
+		return "transport failure"
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return string(data)
+}
+
+func waitOAuth(t *testing.T, m *Manager, want string) {
+	t.Helper()
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(15 * time.Millisecond) {
+		diag := m.Discover(t.Context(), nil).Plugins[0]
+		if diag.Connectors[0].Authorization == want {
+			data, _ := json.Marshal(diag)
+			if strings.Contains(string(data), "test-access") || strings.Contains(string(data), "test-refresh") {
+				t.Fatal("token in inventory")
+			}
+			return
+		}
+	}
+	t.Fatal("missing state", want)
+}
+
+func TestRemoteOAuthLifecycle(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	ctx := t.Context()
+	enable := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}
+	auth := ConfigureInput{PluginID: "demo", Fingerprint: enable.Fingerprint, AuthorizeConnector: "remote"}
+	if _, err := m.Configure(ctx, enable); err != nil {
+		t.Fatal(err)
+	}
+	waitOAuth(t, m, "required")
+	bridge := oauthBridge(t, m, "codex")
+	if link := invoke(bridge, "connect", "{}"); !strings.Contains(link, "/mcp/test-computer/demo/remote/"+enable.Fingerprint) || strings.Contains(link, "code_challenge") || f.registered.Load() != 0 {
+		t.Fatal("unexpected passive login", link)
+	}
+	const call = `{"name":"lookup","arguments":{}}`
+	if !strings.Contains(invoke(bridge, "call_tool", call), "not_dispatched") {
+		t.Fatal("premature read")
+	}
+	done := make(chan string, 1)
+	go func() { done <- invoke(bridge, "connect", `{"wait":true}`) }()
+	for range 2 {
+		if _, err := m.Configure(ctx, auth); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := f.approval(t)
+	respond(t, q, "bad", "https://example.com", false, 400)
+	respond(t, q, q.Get("state"), "https://wrong.example.org", false, 400)
+	waitOAuth(t, m, "pending")
+	respond(t, q, q.Get("state"), "https://example.com", false, 200)
+	waitOAuth(t, m, "ready")
+	if result := <-done; !strings.Contains(result, "lookup") || f.registered.Load() != 1 {
+		t.Fatal("same-turn tool catalog", result)
+	}
+	if !strings.Contains(invoke(bridge, "call_tool", call), "found") {
+		t.Fatal("could not continue")
+	}
+	raw, err := os.ReadFile(m.storePath())
+	if err != nil || !strings.Contains(string(raw), sealedSchema) || strings.Contains(string(raw), "test-access") || strings.Contains(string(raw), "test-refresh") {
+		t.Fatal("unsealed OAuth store")
+	}
+	m.Close()
+	m = f.manager(t)
+	state, err := m.readStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := state.Plugins["demo"]
+	grant := entry.OAuth["remote"]
+	grant.Expires = time.Now().Add(-time.Minute)
+	entry.OAuth["remote"] = grant
+	if err := m.writeStore(state); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { m.Discover(ctx, nil) })
+	}
+	wg.Wait()
+	waitOAuth(t, m, "ready")
+	pi := oauthBridge(t, m, "pi")
+	claude := oauthBridge(t, m, "claude")
+	for _, url := range []string{pi, claude} {
+		if !strings.Contains(invoke(url, "lookup", "{}"), "found") {
+			t.Fatal("grant not shared")
+		}
+	}
+	if f.refreshed.Load() != 1 || f.registered.Load() != 1 {
+		t.Fatal("unexpected refresh or registration")
+	}
+	if _, err = m.Configure(ctx, ConfigureInput{PluginID: "demo", Fingerprint: enable.Fingerprint, DisconnectConnector: "remote"}); err != nil {
+		t.Fatal(err)
+	}
+	waitOAuth(t, m, "required")
+	if !strings.Contains(invoke(pi, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 3 {
+		t.Fatal("stale grant allowed")
+	}
+	state, err = m.readStore()
+	if err != nil || len(state.Plugins["demo"].OAuth) != 0 {
+		t.Fatal("stored grant retained")
+	}
+}
+
+func TestRemoteOAuthDenialAndCancellation(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	req := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}
+	if _, err := m.Configure(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	auth := ConfigureInput{PluginID: "demo", Fingerprint: req.Fingerprint, AuthorizeConnector: "remote"}
+	if _, err := m.Configure(t.Context(), auth); err != nil {
+		t.Fatal(err)
+	}
+	q := f.approval(t)
+	respond(t, q, q.Get("state"), "https://example.com", true, 200)
+	waitOAuth(t, m, "failed")
+	if _, err := m.Configure(t.Context(), auth); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.approval(t)
+	req.Enabled = boolPtrForTest(false)
+	if _, err := m.Configure(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if m.HasActiveConnectors() {
+		t.Fatal("disabled connector exposed")
+	}
+	state, err := m.readStore()
+	if err != nil || len(state.Plugins["demo"].OAuth) != 0 {
+		t.Fatal("saved a cancelled grant")
+	}
+}
+
+func TestRemoteOAuthRefusal(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	enable := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}
+	if _, err := m.Configure(t.Context(), enable); err != nil {
+		t.Fatal(err)
+	}
+	auth := ConfigureInput{PluginID: "demo", Fingerprint: enable.Fingerprint, AuthorizeConnector: "remote"}
+	if _, err := m.Configure(t.Context(), auth); err != nil {
+		t.Fatal(err)
+	}
+	q := f.approval(t)
+	respond(t, q, q.Get("state"), "https://example.com", false, 200)
+	waitOAuth(t, m, "ready")
+	bridge := oauthBridge(t, m, "codex")
+	f.refusal.Store(http.StatusForbidden)
+	if !strings.Contains(invoke(bridge, "lookup", "{}"), "lacks permission") || f.refreshed.Load() != 0 {
+		t.Fatal("must not try another token on insufficient permission")
+	}
+	f.refusal.Store(http.StatusUnauthorized)
+	if !strings.Contains(invoke(bridge, "lookup", "{}"), "session renewed") || f.refreshed.Load() != 1 || f.calls.Load() != 2 {
+		t.Fatal("explicit rejection should renew once without replay")
+	}
+	f.reject.Store(true)
+	if !strings.Contains(invoke(bridge, "lookup", "{}"), "authorization is required") {
+		t.Fatal("invalid grant did not require sign-in")
+	}
+	waitOAuth(t, m, "required")
+	if !strings.Contains(invoke(bridge, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 3 || f.registered.Load() != 1 {
+		t.Fatal("stale session was reused or browser reopened")
+	}
+	state, err := m.readStore()
+	if err != nil || len(state.Plugins["demo"].OAuth) != 0 {
+		t.Fatal("invalid grant retained")
+	}
+}
+
+func TestRemoteOAuthDiscoveryBoundaries(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	for _, raw := range []string{"http://example.com", "https://example.com#fragment", "https://user@example.com", "https://127.0.0.1/mcp", "https://[::1]/", "https://192.168.0.1/mcp"} {
+		if publicEndpoint(raw) {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	challenge := oauthChallenge{metadata: "https://example.com/metadata", scope: "read"}
+	if _, err := discoverOAuth(t.Context(), m.oauthClient, "https://example.com/other", challenge); !errors.Is(err, errOAuth) || f.registered.Load() != 0 {
+		t.Fatal("resource mismatch accepted")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := m.browserLogin(ctx, testResource, challenge); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("missing authorization deadline", err)
+	}
+	q := f.approval(t)
+	if res, err := http.Get(q.Get("redirect_uri")); err == nil {
+		_ = res.Body.Close()
+		t.Fatal("callback still open after timeout")
+	}
+}
+
+func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	fp := consent(t, m, "demo")
+	configure := func(input ConfigureInput) {
+		t.Helper()
+		input.Fingerprint, input.PluginID = fp, "demo"
+		if _, err := m.Configure(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(ConfigureInput{Enabled: boolPtrForTest(true)})
+	signIn := func() {
+		t.Helper()
+		configure(ConfigureInput{AuthorizeConnector: "remote"})
+		q := f.approval(t)
+		respond(t, q, q.Get("state"), "https://example.com", false, http.StatusOK)
+		waitOAuth(t, m, "ready")
+	}
+	signIn()
+	first := oauthBridge(t, m, "codex")
+	signIn()
+	if !strings.Contains(invoke(first, "lookup", "{}"), "not_dispatched") {
+		t.Fatal("old binding adopted the new account")
+	}
+	second := oauthBridge(t, m, "codex")
+	configure(ConfigureInput{Enabled: boolPtrForTest(false)})
+	if m.HasActiveConnectors() {
+		t.Fatal("disabled connector exposed")
+	}
+	configure(ConfigureInput{Enabled: boolPtrForTest(true)})
+	waitOAuth(t, m, "ready")
+	if !strings.Contains(invoke(second, "lookup", "{}"), "not_dispatched") || f.registered.Load() != 2 {
+		t.Fatal("enable reactivated an old binding or prompted again")
+	}
+	third := oauthBridge(t, m, "codex")
+	if !strings.Contains(invoke(third, "lookup", "{}"), "found") {
+		t.Fatal("saved login lost")
+	}
+	configure(ConfigureInput{Uninstall: true})
+	if !strings.Contains(invoke(third, "lookup", "{}"), "not_dispatched") {
+		t.Fatal("uninstalled connector callable")
+	}
+	state, err := m.readStore()
+	if err != nil || len(state.Plugins) != 0 {
+		t.Fatal("uninstalled grant retained")
+	}
+}

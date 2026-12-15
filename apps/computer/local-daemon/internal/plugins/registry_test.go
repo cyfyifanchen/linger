@@ -923,13 +923,14 @@ func TestHTTPMCPSSEProgressNotificationAndRedirectBlocked(t *testing.T) {
 	}))
 	defer redirector.Close()
 
-	tools, status, _ := probeHTTPMCP(t.Context(), ConnectorSpec{
+	redirect := probeHTTPMCP(t.Context(), ConnectorSpec{
 		ID:        "redir",
 		Name:      "Redirecting MCP",
 		Transport: "http",
 		URL:       redirector.URL,
 		AuthEnv:   "SECRET_TOKEN",
-	}, map[string]string{"SECRET_TOKEN": "sk-top-secret"})
+	}, "sk-top-secret")
+	status, tools := redirect.status, redirect.tools
 	if status != "error" || len(tools) != 0 {
 		t.Fatalf("expected HTTP redirect to fail closed, got status=%q tools=%+v", status, tools)
 	}
@@ -959,12 +960,13 @@ func TestHTTPMCPSSEProgressNotificationAndRedirectBlocked(t *testing.T) {
 	}))
 	defer sseServer.Close()
 
-	sseTools, sseStatus, sseMsg := probeHTTPMCP(t.Context(), ConnectorSpec{
+	sse := probeHTTPMCP(t.Context(), ConnectorSpec{
 		ID:        "sse",
 		Name:      "SSE MCP",
 		Transport: "http",
 		URL:       sseServer.URL,
-	}, map[string]string{})
+	}, "")
+	sseStatus, sseTools, sseMsg := sse.status, sse.tools, sse.message
 	if sseStatus != "ready" || len(sseTools) != 1 || sseTools[0].Name != "sse_search" {
 		t.Fatalf("expected SSE MCP probe to skip progress notification and read sse_search, got status=%q msg=%q tools=%+v", sseStatus, sseMsg, sseTools)
 	}
@@ -1545,7 +1547,7 @@ done
 	spec := Spec{ID: "example", Connectors: []ConnectorSpec{{ID: "demo", Name: "Demo", Transport: "stdio", Command: "demo"}}}
 	check := func(force bool, status string, count int) {
 		t.Helper()
-		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, "", force)[0]
+		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, nil, "", force)[0]
 		if result.status != status || len(result.tools) != count {
 			t.Fatalf("want %s with %d tools: %+v", status, count, result.diagnostic)
 		}

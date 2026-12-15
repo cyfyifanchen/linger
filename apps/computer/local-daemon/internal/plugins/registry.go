@@ -11,14 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/browser"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -58,14 +62,15 @@ func (e *PluginError) Error() string { return e.Message }
 
 // ConfigureInput carries an owner's data-only update for one plugin.
 type ConfigureInput struct {
-	AuthorizeConnector string
-	Fingerprint        string
-	PluginID           string
-	Enabled            *bool
-	AllowUnverified    *bool
-	Uninstall          bool
-	EnvEntries         []wire.PluginEnvEntry
-	ClearEnvKeys       []string
+	AuthorizeConnector  string
+	DisconnectConnector string
+	Fingerprint         string
+	PluginID            string
+	Enabled             *bool
+	AllowUnverified     *bool
+	Uninstall           bool
+	EnvEntries          []wire.PluginEnvEntry
+	ClearEnvKeys        []string
 }
 
 type storedState struct {
@@ -76,13 +81,15 @@ type storedState struct {
 }
 
 type storedPluginEntry struct {
-	Fingerprint string            `json:"fingerprint,omitempty"`
-	Enabled     *bool             `json:"enabled,omitempty"`
-	Env         map[string]string `json:"env,omitempty"`
+	OAuth       map[string]oauthGrant `json:"oauth,omitempty"`
+	Fingerprint string                `json:"fingerprint,omitempty"`
+	Enabled     *bool                 `json:"enabled,omitempty"`
+	Env         map[string]string     `json:"env,omitempty"`
 }
 
 // Options configures a local plugin Manager.
 type Options struct {
+	ComputerID       string
 	DisableACP       bool
 	StateDirectory   string
 	PluginsDirectory string
@@ -95,6 +102,9 @@ type Options struct {
 // Manager discovers locally trusted ACP 1.0 plugins, persists owner-supplied
 // business keys via `privatefs`, and resolves per-model execution profiles.
 type Manager struct {
+	computerID   string
+	oauthClient  *http.Client
+	openBrowser  func(string) error
 	disableACP   bool
 	stateDir     string
 	pluginsDir   string
@@ -144,7 +154,9 @@ func NewManager(opts Options) *Manager {
 			pluginsDir = filepath.Join(home, ".linger", "plugins")
 		}
 	}
-	return &Manager{
+	m := &Manager{
+		computerID:         opts.ComputerID,
+		oauthClient:        netguard.NewPublicHTTPClient(defaultConnectorTimeout),
 		disableACP:         opts.DisableACP,
 		stateDir:           strings.TrimSpace(opts.StateDirectory),
 		pluginsDir:         pluginsDir,
@@ -158,6 +170,8 @@ func NewManager(opts Options) *Manager {
 		active:             map[string]resolvedPlugin{},
 		authorizations:     make(map[connectorKey]*browserAuthorization),
 	}
+	m.openBrowser = func(target string) error { return browser.Open(target, runtime.GOOS, m.baseEnvironment()) }
+	return m
 }
 
 func (m *Manager) storePath() string {
@@ -248,20 +262,19 @@ func (m *Manager) baseEnvironment() map[string]string {
 	return out
 }
 
-// Configure updates the persisted `enabled` flag, local trust policy,
-// uninstall state, and allowlisted `env` keys for one trusted plugin on this
-// Computer, probes its live ACP catalog when enabled and installed, and
-// returns its redacted diagnostic view.
+func (m *Manager) unlockAndNotify(ctx context.Context, start uint64) {
+	changed := start != m.mutationSeq
+	m.writeMu.Unlock()
+	if changed && m.onChanged != nil {
+		m.onChanged(ctx)
+	}
+}
+
+// Configure applies one owner action to the reviewed plugin and returns its
+// redacted diagnostic. Browser authorization completes asynchronously.
 func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.PluginDiagnostic, error) {
 	m.writeMu.Lock()
-	start := m.mutationSeq
-	defer func() {
-		changed := start != m.mutationSeq
-		m.writeMu.Unlock()
-		if changed && m.onChanged != nil {
-			m.onChanged(ctx)
-		}
-	}()
+	defer m.unlockAndNotify(ctx, m.mutationSeq)
 
 	pluginID := strings.TrimSpace(input.PluginID)
 	if !pluginIDPattern.MatchString(pluginID) {
@@ -273,8 +286,10 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		return wire.PluginDiagnostic{}, err
 	}
 
-	if input.AuthorizeConnector != "" && (pluginID == LocalPolicyPluginID || input.Enabled != nil || input.AllowUnverified != nil || input.Uninstall || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0) {
-		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Authorize one connector without changing settings."}
+	authAction := input.AuthorizeConnector != "" || input.DisconnectConnector != ""
+	settingsChange := input.Enabled != nil || input.AllowUnverified != nil || input.Uninstall || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0
+	if authAction && (settingsChange || pluginID == LocalPolicyPluginID || input.AuthorizeConnector != "" && input.DisconnectConnector != "") {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Connect or disconnect one connector without changing settings."}
 	}
 	if pluginID == LocalPolicyPluginID {
 		if input.AllowUnverified == nil || input.Enabled != nil || input.Uninstall || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
@@ -329,19 +344,32 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeNotFound, Message: fmt.Sprintf("local plugin %q is not registered on this Computer.", pluginID)}
 	}
 
-	refreshOnly := input.Enabled == nil && input.AllowUnverified == nil && !input.Uninstall && len(input.EnvEntries) == 0 && len(input.ClearEnvKeys) == 0
-	if (!refreshOnly || input.AuthorizeConnector != "") && input.Fingerprint != target.fingerprint {
+	refreshOnly := !settingsChange && !authAction
+	if !refreshOnly && input.Fingerprint != target.fingerprint {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin contents changed. Refresh and review the installed version."}
 	}
 	if input.AllowUnverified != nil && pluginID != LocalPolicyPluginID {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
 	}
-	if input.AuthorizeConnector != "" {
+	if authAction {
 		entry := state.Plugins[pluginID]
 		if !present || active.spec.fingerprint != target.fingerprint || entry.Fingerprint != target.fingerprint || entry.Enabled == nil || !*entry.Enabled {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable the current plugin version before signing in."}
 		}
-		return m.authorizeConnector(active, input.AuthorizeConnector, state.AllowUnverified)
+		if input.DisconnectConnector == "" {
+			return m.authorizeConnector(active, input.AuthorizeConnector, state.AllowUnverified)
+		}
+		id := input.DisconnectConnector
+		key := connectorKey{pluginID, id}
+		if _, exists := entry.OAuth[id]; !exists && (m.authorizations[key] == nil || !m.authorizations[key].http) {
+			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "No local OAuth grant for this connector."}
+		}
+		if job := m.authorizations[key]; job != nil {
+			job.cancel()
+			delete(m.authorizations, key)
+			m.mutationSeq++
+		}
+		delete(entry.OAuth, id)
 	}
 	if input.Uninstall {
 		if input.Enabled != nil || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
@@ -442,8 +470,12 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		Fingerprint: target.fingerprint,
 		Enabled:     &enabled,
 		Env:         nextEnv,
+		OAuth:       existing.OAuth,
 	}
 
+	if enabled {
+		m.refreshExpired(ctx, state, *target)
+	}
 	baseEnv := m.baseEnvironment()
 	m.invalidateCacheForPlugin(pluginID)
 	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, true)

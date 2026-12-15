@@ -1,21 +1,23 @@
 # Linear MCP
 
-This example connects directly to [Linear's hosted MCP server](https://linear.app/docs/mcp)
-over Streamable HTTP. The Computer sends the configured personal API key as a
-bearer token and discovers tools from the server. No local program is needed.
+This example uses [Linear's hosted MCP server](https://linear.app/docs/mcp).
+The manifest declares a Streamable HTTP endpoint. Linger discovers OAuth
+and tools from the server. No local program or API key is required.
 
-1. From this directory, run `zip -X linear.zip manifest.json icon.svg` and
-   import the ZIP in Linger Desktop under **Settings → Plugins**.
-2. In [Linear security settings](https://linear.app/settings/account/security),
-   create a personal API key. Start with **Read** and limit the key to the
-   teams you want Agents on this Computer to access.
-3. Open Linear in Plugins, enter the key without a Bearer prefix, and save
-   and enable. Start a new chat and ask the Agent to use Linear MCP to list
-   up to three open issues assigned to you.
+1. In this directory, run `zip -X linear.zip manifest.json icon.svg`. Import
+   the ZIP in **Settings → Plugins** on the updated Desktop. If replacing
+   the API key example, remove that package first. This removes the saved
+   key from Linger. It does not revoke the key in Linear.
+2. Enable Linear. Ask the Agent in private chat to list your open Linear
+   issues. Click **Connect Linear** in chat or **Connect** in Plugins.
+3. Approve in the browser on the selected Computer. For a first test choose
+   read-only access and limit the teams you share. If the Agent has stopped
+   waiting, repeat the request.
 
-The standard endpoint offers write tools too. The key's permissions determine
-what calls succeed. Disabling the plugin stops new calls through Linger.
-Revoke the key in Linear to invalidate it everywhere.
+All Agents on this Computer share the connection. Turning off the plugin
+pauses access. In the plugin details you can sign in again or disconnect
+on this Computer to forget the local grant. To revoke access at the provider
+use Linear's settings.
 
 The optional icon is the unmodified dark logomark from
 [Linear's brand assets](https://linear.app/brand).

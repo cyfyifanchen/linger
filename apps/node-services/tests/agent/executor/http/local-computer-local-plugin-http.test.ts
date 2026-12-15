@@ -86,7 +86,15 @@ describe("Agent Management local plugin routes", () => {
     expect(fn).toHaveBeenCalledWith(
       expect.objectContaining({ authorizeConnector: "chat", fingerprint }),
     );
+    const disconnect = { disconnect_connector: "chat", fingerprint };
+    expect((await send(disconnect)).status).toBe(200);
+    expect(fn).toHaveBeenCalledWith(
+      expect.objectContaining({ disconnectConnector: "chat", fingerprint }),
+    );
     for (const invalid of [
+      { ...auth, ...disconnect },
+      { ...disconnect, enabled: true },
+      { disconnect_connector: "chat" },
       { ...auth, enabled: true },
       { ...auth, env: { KEY: "bad" } },
       { authorize_connector: "chat" },
@@ -94,7 +102,7 @@ describe("Agent Management local plugin routes", () => {
     ]) {
       expect((await send(invalid)).status).toBe(400);
     }
-    expect(fn).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 
   it("forwards data-only configuration and returns redacted diagnostic", async () => {

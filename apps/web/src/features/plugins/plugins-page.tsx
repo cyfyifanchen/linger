@@ -184,7 +184,10 @@ export function PluginsPage() {
       action,
     }: {
       plugin: TeamHubLocalComputerPlugin;
-      action: { enabled: boolean } | { authorize_connector: string };
+      action:
+        | { enabled: boolean }
+        | { authorize_connector: string }
+        | { disconnect_connector: string };
     }) => {
       if (!selectedComputer) return;
       const configure = (update: typeof action) =>
@@ -196,8 +199,7 @@ export function PluginsPage() {
           { ...update, fingerprint: plugin.fingerprint },
         );
       const result = await configure(action);
-      // A single explicit enable can continue to sign-in. Discovery and
-      // partial grants never initiate or expand authorization on their own.
+      // Only a local stdio connector can continue from enable into sign-in.
       if (
         "enabled" in action &&
         action.enabled &&
@@ -206,7 +208,7 @@ export function PluginsPage() {
         result.plugin.fingerprint === plugin.fingerprint
       ) {
         const needed = result.plugin.connectors?.filter(
-          (c) => c.authorization === "required",
+          (c) => c.transport === "stdio" && c.authorization === "required",
         );
         if (needed?.length === 1)
           await configure({ authorize_connector: needed[0]!.id });
@@ -387,6 +389,12 @@ export function PluginsPage() {
               toggleMutation.mutate({
                 plugin: detail,
                 action: { authorize_connector: id },
+              })
+            }
+            onDisconnect={(id) =>
+              toggleMutation.mutate({
+                plugin: detail,
+                action: { disconnect_connector: id },
               })
             }
             onConfigure={() => setConfigurePluginId(detail.id)}

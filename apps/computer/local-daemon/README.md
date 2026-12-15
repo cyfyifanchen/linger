@@ -85,6 +85,30 @@ a live probe before an enable or configuration change is committed. Failed
 probes preserve the prior grant. Discovery still reports expired credentials
 so the owner can repair the configuration or disable the plugin.
 
+An HTTP connector with `auth_env` uses the declared static bearer token.
+For public HTTPS connectors without it, a 401 challenge can offer owner
+sign-in. The Computer discovers protected resource and authorization server
+metadata and uses public-client dynamic registration, S256 PKCE, state and
+a loopback callback. Servers without the required metadata, dynamic
+registration or public client support cannot use this flow. The browser
+runs on this Computer. Installation, enable and discovery never open it.
+A successful token exchange still requires a live tool listing.
+
+OAuth grants are sealed in the plugin store per package fingerprint and
+connector, separate from the environment. A refresh keeps the same account
+binding. An explicit reconnect replaces it. Disconnect forgets just that
+local grant. Disable cancels pending sign-in and stops calls but preserves
+the grant. Uninstall removes local credentials. Provider-side revocation
+is separate. Avoid exposing personal grants to untrusted Agents.
+
+An enabled remote connector awaiting approval initially offers connection
+tools. The Agent can send a private `linger:connect` action to the owner,
+then wait up to 90 seconds. Only the owner action starts browser sign-in.
+The bridge checks the current grant and tools before dispatch, including
+for Runtimes that freeze tool lists for a turn. Future turns see the
+server's discovered tools. Expired waits require another turn. A refused
+tool call is not automatically replayed.
+
 A stdio server that needs an external login can reject `initialize` or
 `tools/list` with JSON-RPC `error.data.code = "authentication_required"`.
 This projects the same status as HTTP 401 and advertises no tools. Other

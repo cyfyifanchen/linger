@@ -75,12 +75,18 @@ protocol needs them.
 
 ## Local connector authorization
 
-The owner sends `authorize_connector` and the installed fingerprint as a
-standalone plugin configuration request. The optional connector field
-`authorization` carries the state only. Credentials, browser links and
-device codes stay on the Computer. Deploy TeamHub and Node Services before
-upgrading the Computer and Web. Older Computers omit this capability and
-the UI retains the manual setup path. No stored grants change format.
+The owner sends the installed fingerprint and one connector ID in
+`authorize_connector` or `disconnect_connector`. Both are standalone
+configuration requests. Only the Computer runs the browser flow. The
+optional `authorization` field carries status. OAuth URLs, verifiers and
+credentials never cross the gateway. Disconnect forgets one HTTP grant
+on that Computer. It does not revoke provider access elsewhere.
+
+Deploy TeamHub and Node Services before Computer, then Web. Older Computers
+do not report HTTP authorization support. Older Web versions can start
+sign-in on explicit enable and do not offer local disconnect. Existing
+API key and stdio packages continue to work. A Computer downgrade can lose
+saved OAuth grants on a settings rewrite. Reconnect after upgrading.
 
 ## Local models flow
 

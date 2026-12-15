@@ -44,7 +44,9 @@ function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
 function authorizationAction(connector: TeamHubPluginConnector) {
   switch (connector.authorization) {
     case "required":
-      return pluginsMessages.authorize;
+      return connector.transport === "http"
+        ? pluginsMessages.connect
+        : pluginsMessages.authorize;
     case "partial":
       return pluginsMessages.grantAccess;
     case "failed":
@@ -200,7 +202,11 @@ export function PluginDetails({
   onConfigure,
   onAuthorize,
   onUninstall,
-}: PluginProps & { onUninstall: () => void }) {
+  onDisconnect,
+}: PluginProps & {
+  onUninstall: () => void;
+  onDisconnect: (id: string) => void;
+}) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const issue = pluginIssue(plugin);
@@ -293,6 +299,17 @@ export function PluginDetails({
                       : undefined
                   }
                 >
+                  {plugin.enabled &&
+                  connector.transport === "http" &&
+                  connector.authorization === "ready" ? (
+                    <Button
+                      size="compact"
+                      disabled={disabled}
+                      onClick={() => onDisconnect(connector.id)}
+                    >
+                      {t(pluginsMessages.disconnectLocal)}
+                    </Button>
+                  ) : null}
                   {action ? (
                     <Button
                       size="compact"

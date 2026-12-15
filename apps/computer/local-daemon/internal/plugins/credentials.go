@@ -78,7 +78,7 @@ func (m *Manager) storeCipher(create bool) (cipher.AEAD, error) {
 
 func (s storedState) hasCredentials() bool {
 	for _, entry := range s.Plugins {
-		if len(entry.Env) > 0 {
+		if len(entry.Env) > 0 || len(entry.OAuth) > 0 {
 			return true
 		}
 	}

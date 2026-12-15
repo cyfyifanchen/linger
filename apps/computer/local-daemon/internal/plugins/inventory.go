@@ -77,7 +77,6 @@ func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]stri
 		baseEnv = m.baseEnvironment()
 	}
 	m.writeMu.Lock()
-	startSeq := m.mutationSeq
 	state, err := m.loadGrants()
 	if err != nil {
 		m.writeMu.Unlock()
@@ -85,6 +84,21 @@ func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]stri
 		snapshot.Error = &provider.DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: err.Error()}
 		return snapshot
 	}
+	for id, entry := range state.Plugins {
+		if len(entry.OAuth) == 0 || entry.Enabled == nil || !*entry.Enabled {
+			continue
+		}
+		for _, g := range entry.OAuth {
+			if !g.expiring() {
+				continue
+			}
+			if spec := m.lookupSpecForConfigure(id); spec != nil {
+				m.refreshExpired(ctx, state, *spec)
+			}
+			break
+		}
+	}
+	startSeq := m.mutationSeq
 	// A racing owner update wins. Retry once under the same lock as Configure.
 	if !serialized {
 		m.writeMu.Unlock()

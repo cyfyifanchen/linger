@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,11 +52,12 @@ type ConnectorSpec struct {
 }
 
 type connectorProbeKey struct {
-	pluginID    string
-	connectorID string
-	target      string
-	modUnixNs   int64
-	envDigest   string
+	pluginID     string
+	connectorID  string
+	target       string
+	modUnixNs    int64
+	envDigest    string
+	accessDigest [32]byte
 }
 
 type mcpToolDef struct {
@@ -65,7 +67,10 @@ type mcpToolDef struct {
 }
 
 type resolvedConnector struct {
-	authorized     func() bool
+	challenge oauthChallenge
+	oauth     oauthGrant
+
+	binding        *connectorBinding
 	pluginID       string
 	spec           ConnectorSpec
 	status         string
@@ -176,6 +181,7 @@ func (m *Manager) evaluateConnectors(
 	allowUnverified bool,
 	filteredEnv map[string]string,
 	mergedEnv map[string]string,
+	grants map[string]oauthGrant,
 	envDigest string,
 	forceLive bool,
 ) []resolvedConnector {
@@ -255,12 +261,16 @@ func (m *Manager) evaluateConnectors(
 			continue
 		}
 
+		if conn.Transport == "http" && conn.AuthEnv == "" {
+			rc.oauth = grants[conn.ID]
+		}
 		cacheKey := connectorProbeKey{
-			pluginID:    pluginSpec.ID,
-			connectorID: conn.ID,
-			target:      targetKey,
-			modUnixNs:   modUnixNs,
-			envDigest:   envDigest,
+			pluginID:     pluginSpec.ID,
+			connectorID:  conn.ID,
+			target:       targetKey,
+			modUnixNs:    modUnixNs,
+			envDigest:    envDigest,
+			accessDigest: sha256.Sum256([]byte(rc.oauth.Access)),
 		}
 		var probed cachedConnectorProbe
 		cachedOK := false
@@ -270,8 +280,8 @@ func (m *Manager) evaluateConnectors(
 			m.cacheMu.Unlock()
 		}
 		// A local CLI may sign in or out without changing its executable or grant.
-		if !cachedOK || (conn.Transport == "stdio" && time.Since(probed.checkedAt) >= time.Minute) {
-			probed = probeMCPConnector(ctx, conn, execPath, rc.env)
+		if !cachedOK || ((conn.Transport == "stdio" || probed.authorization != "") && time.Since(probed.checkedAt) >= time.Minute) {
+			probed = probeMCPConnector(ctx, rc)
 			probed.checkedAt = time.Now()
 			m.cacheMu.Lock()
 			if probed.status == "ready" || probed.status == "authentication_required" {
@@ -281,6 +291,7 @@ func (m *Manager) evaluateConnectors(
 			}
 			m.cacheMu.Unlock()
 		}
+		rc.challenge = probed.challenge
 		rc.status = probed.status
 		rc.tools = slices.Clone(probed.tools)
 		rc.diagnostic.Status = probed.status
@@ -297,6 +308,7 @@ func (m *Manager) evaluateConnectors(
 }
 
 type cachedConnectorProbe struct {
+	challenge     oauthChallenge
 	authorization string
 	checkedAt     time.Time
 	status        string
@@ -304,15 +316,19 @@ type cachedConnectorProbe struct {
 	message       string
 }
 
-func probeMCPConnector(parent context.Context, conn ConnectorSpec, execPath string, env map[string]string) cachedConnectorProbe {
+func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConnectorProbe {
+	conn := rc.spec
 	ctx, cancel := context.WithTimeout(parent, defaultConnectorTimeout)
 	defer cancel()
 
 	if conn.Transport == "http" {
-		tools, status, msg := probeHTTPMCP(ctx, conn, env)
-		return cachedConnectorProbe{status: status, tools: tools, message: msg}
+		token := rc.oauth.Access
+		if conn.AuthEnv != "" {
+			token = strings.TrimSpace(rc.env[conn.AuthEnv])
+		}
+		return probeHTTPMCP(ctx, conn, token)
 	}
-	session, err := startStdioMCPSession(ctx, execPath, conn.Args, env)
+	session, err := startStdioMCPSession(ctx, rc.executablePath, conn.Args, rc.env)
 	if errors.Is(err, errConnectorSignIn) {
 		return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
@@ -340,14 +356,26 @@ func newConnectorHTTPClient(rawURL string, timeout time.Duration) (*http.Client,
 	return netguard.NewHTTPClient(privateHost, requirePrivate, timeout), nil
 }
 
-func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, env map[string]string) ([]mcpToolDef, string, string) {
-	authToken := ""
-	if conn.AuthEnv != "" {
-		authToken = strings.TrimSpace(env[conn.AuthEnv])
+func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, authToken string) cachedConnectorProbe {
+	fail := func(stage string, status int, err error) cachedConnectorProbe {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			var challenge *mcpAuthError
+			if conn.AuthEnv == "" && authToken != "" && status == http.StatusForbidden {
+				return cachedConnectorProbe{status: "authentication_required", authorization: "required", message: "This account lacks access to the MCP server."}
+			}
+			if conn.AuthEnv == "" && publicEndpoint(conn.URL) && errors.As(err, &challenge) && (status == http.StatusUnauthorized || challenge.bearer) {
+				return cachedConnectorProbe{status: "authentication_required", authorization: "required", challenge: challenge.challenge, message: "Connect this account to use its tools."}
+			}
+			if conn.AuthEnv == "" {
+				return cachedConnectorProbe{status: "error", message: "The MCP server denied access."}
+			}
+			return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("%s rejected the configured API key (HTTP %d)", conn.Name, status)}
+		}
+		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s %s failed", conn.Name, stage)}
 	}
 	client, err := newConnectorHTTPClient(conn.URL, defaultConnectorTimeout)
 	if err != nil {
-		return nil, "error", fmt.Sprintf("%s endpoint rejected: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
+		return fail("endpoint validation", 0, err)
 	}
 	defer client.CloseIdleConnections()
 	initBody := map[string]any{
@@ -361,11 +389,8 @@ func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, env map[string]string
 		},
 	}
 	_, sessionID, statusCode, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, "", initBody)
-	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-		return nil, "authentication_required", fmt.Sprintf("%s rejected the configured API key (HTTP %d)", conn.Name, statusCode)
-	}
 	if err != nil {
-		return nil, "error", fmt.Sprintf("%s handshake failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
+		return fail("handshake", statusCode, err)
 	}
 	// Best-effort notifications/initialized.
 	_, _, _, _ = sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, map[string]any{
@@ -378,14 +403,23 @@ func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, env map[string]string
 		"method":  "tools/list",
 		"params":  map[string]any{},
 	})
-	if listStatus == http.StatusUnauthorized || listStatus == http.StatusForbidden {
-		return nil, "authentication_required", fmt.Sprintf("%s rejected the configured API key (HTTP %d)", conn.Name, listStatus)
-	}
 	if err != nil {
-		return nil, "error", fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))
+		return fail("tools/list", listStatus, err)
 	}
-	return parseMCPToolList(listRes), "ready", ""
+	result := cachedConnectorProbe{status: "ready", tools: parseMCPToolList(listRes)}
+	if conn.AuthEnv == "" && authToken != "" {
+		result.authorization = "ready"
+	}
+	return result
 }
+
+type mcpAuthError struct {
+	status    int
+	challenge oauthChallenge
+	bearer    bool
+}
+
+func (*mcpAuthError) Error() string { return "MCP authorization required" }
 
 func sendHTTPMCPRequest(
 	ctx context.Context,
@@ -420,6 +454,17 @@ func sendHTTPMCPRequest(
 	nextSession := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id"))
 	if nextSession == "" {
 		nextSession = sessionID
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		auth := &mcpAuthError{status: resp.StatusCode}
+		for _, header := range resp.Header.Values("WWW-Authenticate") {
+			if scheme, _, _ := strings.Cut(header, " "); strings.EqualFold(scheme, "Bearer") {
+				auth.bearer = true
+				auth.challenge = bearerChallenge(header)
+				break
+			}
+		}
+		return nil, nextSession, resp.StatusCode, auth
 	}
 	if _, hasID := payload["id"]; !hasID && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil, nextSession, resp.StatusCode, nil
