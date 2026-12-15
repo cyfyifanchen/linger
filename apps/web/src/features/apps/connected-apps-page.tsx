@@ -4,8 +4,7 @@ import { type MouseEvent, type ReactNode, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
-import { Button, buttonClassName } from "@/components/ui/button";
-import { ConnectionCard, ConnectionButton } from "./connection-card";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
@@ -421,29 +420,36 @@ function CatalogAppCard({
           : appSummary(app, t);
 
   return (
-    <article aria-current={selected ? "true" : undefined} className="min-w-0">
-      <ConnectionCard
-        className={selected ? "bg-muted" : "hover:bg-accent"}
-        icon={
-          <AppLogo
-            name={app.display_name}
-            url={app.logo_url}
-            size="connection"
-          />
-        }
-        name={app.display_name}
-        onOpen={onOpen}
-        description={
-          <span className="flex min-w-0 items-center gap-1.5">
-            {connectedLabel || showNeedsReconnecting ? (
+    <article
+      aria-current={selected ? "true" : undefined}
+      className={cn(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 transition-colors duration-150 motion-reduce:transition-none",
+        selected ? "bg-muted" : "hover:bg-accent",
+      )}
+    >
+      <button
+        aria-label={app.display_name}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onOpen}
+        type="button"
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center text-foreground">
+          <AppLogo name={app.display_name} url={app.logo_url} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {app.display_name}
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            {connectedLabel ? (
               <span
                 aria-hidden
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  connectedLabel
-                    ? "bg-[var(--app-status-success-text)]"
-                    : "bg-[var(--app-status-warning-text)]",
-                )}
+                className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-success-text)]"
+              />
+            ) : showNeedsReconnecting ? (
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-warning-text)]"
               />
             ) : null}
             <span
@@ -459,49 +465,51 @@ function CatalogAppCard({
               {connectedLabel ?? summary}
             </span>
           </span>
-        }
-      >
-        {active.length === 0 && needsReconnecting > 0 ? (
-          <Button
-            aria-label={t(m.manageApp, { app: app.display_name })}
-            className="px-2.5"
-            onClick={(event) => {
-              stopCardClick(event);
-              onOpen();
-            }}
-            size="compact"
-            tone="secondary"
-          >
-            {t(m.manage)}
-          </Button>
-        ) : canStart && active.length === 0 ? (
-          <ConnectionButton
-            aria-label={t(m.connectApp, { app: app.display_name })}
-            disabled={createConnection.isPending}
-            onClick={(event) => {
-              stopCardClick(event);
-              connectFlow.start(app, pending);
-            }}
-          >
-            {t(m.connect)}
-          </ConnectionButton>
-        ) : null}
-        {canConnect && active.length === 1 ? (
-          // Disconnecting is destructive, so it sits in a menu, not beside Connect.
-          <ActionMenu
-            items={[
-              { label: t(m.manage), onSelect: onOpen },
-              {
-                danger: true,
-                label: t(m.disconnect),
-                onSelect: () => setDisconnecting(active[0] ?? null),
-              },
-            ]}
-            label={t(m.actionsFor, { app: app.display_name })}
-          />
-        ) : null}
-      </ConnectionCard>
-      <ConnectAppStatus className="mt-1.5" flow={connectFlow} />
+        </span>
+      </button>
+      {active.length === 0 && needsReconnecting > 0 ? (
+        <Button
+          aria-label={t(m.manageApp, { app: app.display_name })}
+          className="px-2.5"
+          onClick={(event) => {
+            stopCardClick(event);
+            onOpen();
+          }}
+          size="compact"
+          tone="secondary"
+        >
+          {t(m.manage)}
+        </Button>
+      ) : canStart && active.length === 0 ? (
+        <Button
+          aria-label={t(m.connectApp, { app: app.display_name })}
+          className="px-2.5"
+          disabled={createConnection.isPending}
+          onClick={(event) => {
+            stopCardClick(event);
+            connectFlow.start(app, pending);
+          }}
+          size="compact"
+          tone="secondary"
+        >
+          {t(m.connect)}
+        </Button>
+      ) : null}
+      {canConnect && active.length === 1 ? (
+        // Disconnecting is destructive, so it sits in a menu, not beside Connect.
+        <ActionMenu
+          items={[
+            { label: t(m.manage), onSelect: onOpen },
+            {
+              danger: true,
+              label: t(m.disconnect),
+              onSelect: () => setDisconnecting(active[0] ?? null),
+            },
+          ]}
+          label={t(m.actionsFor, { app: app.display_name })}
+        />
+      ) : null}
+      <ConnectAppStatus className="basis-full" flow={connectFlow} />
       {disconnecting ? (
         <DisconnectConnectionDialog
           connection={disconnecting}
@@ -543,14 +551,20 @@ function PluginConnectorCard({
   )}`;
 
   return (
-    <article className="min-w-0">
-      <ConnectionCard
-        className="hover:bg-accent"
-        icon={<PluginLogo iconSvg={plugin.icon_svg} size={36} />}
-        name={connector.name}
+    <article className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none">
+      <Link
+        aria-label={connector.name}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         to={manageUrl}
-        description={
-          <span className="flex min-w-0 items-center gap-1.5">
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/30 text-foreground">
+          <PluginLogo active={ready} iconSvg={plugin.icon_svg} size={22} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {connector.name}
+          </span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <span
               aria-hidden
               className={cn(
@@ -564,16 +578,15 @@ function PluginConnectorCard({
               {statusLabel}
             </span>
           </span>
-        }
+        </span>
+      </Link>
+      <Link
+        aria-label={t(m.manageApp, { app: connector.name })}
+        className="inline-flex h-7 items-center rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        to={manageUrl}
       >
-        <Link
-          aria-label={t(m.manageApp, { app: connector.name })}
-          className={buttonClassName({ size: "compact" })}
-          to={manageUrl}
-        >
-          {t(m.manage)}
-        </Link>
-      </ConnectionCard>
+        {t(m.manage)}
+      </Link>
     </article>
   );
 }

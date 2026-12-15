@@ -1,9 +1,5 @@
 import { computersMessages } from "@/features/local-computer/computers.messages";
 import {
-  ConnectionButton,
-  ConnectionCard,
-} from "@/features/apps/connection-card";
-import {
   AlertCircleIcon,
   Cancel01Icon,
   Clock01Icon,
@@ -18,6 +14,7 @@ import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
+import { ConnectionButton, ConnectionCard } from "./connection-card";
 import { decisionCardHeading } from "./card-prompts";
 import { CardActions, CardError } from "./approval-card-parts";
 import { CardBox, CardDone, type ReceiptTone } from "./card-shell";

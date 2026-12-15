@@ -29,10 +29,6 @@ import "./message-markdown.css";
 
 import { Icon } from "@/components/ui/icon";
 import { buttonClassName } from "@/components/ui/button";
-import {
-  ConnectionCard,
-  connectionButtonClass,
-} from "@/features/apps/connection-card";
 import { connectorMessages } from "@/features/apps/connectors.messages";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
@@ -46,6 +42,10 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { teamHubMentionTokenAliases } from "@/features/teamhub/teamhub-message-content";
 
+import {
+  ConnectionCard,
+  connectionButtonClass,
+} from "../cards/connection-card";
 import { useAgentMentionStyle } from "./agent-mention-style";
 import { chatMessages } from "./chat.messages";
 import { followChatExternalLink } from "./chat-external-link";

@@ -1,8 +1,3 @@
-import { Spinner } from "@/components/ui/spinner";
-import {
-  ConnectionButton,
-  ConnectionCard,
-} from "@/features/apps/connection-card";
 import {
   ArrowRight01Icon,
   PlugSocketIcon,
@@ -164,12 +159,14 @@ export function PluginRow({
         </span>
       </Link>
       {connector && action ? (
-        <ConnectionButton
+        <Button
+          className="relative"
+          size="compact"
           disabled={disabled}
           onClick={() => onAuthorize(connector.id)}
         >
           {t(action)}
-        </ConnectionButton>
+        </Button>
       ) : null}
       {needsRuntimeSetup(plugin) ? (
         <Button size="compact" disabled={disabled} onClick={onConfigure}>
@@ -287,22 +284,19 @@ export function PluginDetails({
       </header>
       {plugin.connectors?.length ? (
         <SettingsSection title={t(pluginsMessages.connectorSection)}>
-          <div className="grid gap-2">
+          <div className="divide-y divide-border border-t border-border">
             {plugin.connectors.map((connector) => {
               const action = plugin.enabled && authorizationAction(connector);
-              const pending = connector.authorization === "pending";
               return (
-                <ConnectionCard
+                <SettingRow
                   key={connector.id}
-                  icon={<PluginLogo iconSvg={plugin.icon_svg} size={36} />}
-                  name={connector.name}
+                  className="px-0 [overflow-wrap:anywhere]"
+                  leading={<Icon icon={PlugSocketIcon} size={20} />}
+                  label={connector.name}
                   description={
-                    pending
-                      ? t(pluginsMessages.waiting)
-                      : connector.description?.trim() !==
-                          plugin.description?.trim()
-                        ? connector.description
-                        : undefined
+                    connector.description?.trim() !== plugin.description?.trim()
+                      ? connector.description
+                      : undefined
                   }
                 >
                   {plugin.enabled &&
@@ -317,20 +311,21 @@ export function PluginDetails({
                     </Button>
                   ) : null}
                   {action ? (
-                    <ConnectionButton
+                    <Button
+                      size="compact"
                       disabled={disabled}
                       onClick={() => onAuthorize(connector.id)}
                     >
                       {t(action)}
-                    </ConnectionButton>
-                  ) : pending ? (
-                    <Spinner size={16} />
+                    </Button>
                   ) : (
                     <span className="text-xs text-muted-foreground">
-                      {connector.transport}
+                      {connector.authorization === "pending"
+                        ? t(pluginsMessages.waiting)
+                        : connector.transport}
                     </span>
                   )}
-                </ConnectionCard>
+                </SettingRow>
               );
             })}
           </div>

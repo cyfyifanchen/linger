@@ -1,7 +1,3 @@
-import {
-  ConnectionButton,
-  ConnectionCard,
-} from "@/features/apps/connection-card";
 import { appSummary } from "@/features/apps/app-groups";
 import {
   ArrowDown01Icon,
@@ -56,6 +52,7 @@ import type {
   TeamHubMessageAttachmentUpload,
 } from "@/features/teamhub/teamhub-types";
 
+import { ConnectionButton, ConnectionCard } from "./connection-card";
 import { decisionCardHeading } from "./card-prompts";
 import { CardActions, CardError } from "./approval-card-parts";
 import { CardBox, CardDone } from "./card-shell";

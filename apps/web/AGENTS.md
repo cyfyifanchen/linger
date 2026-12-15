@@ -142,8 +142,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   `required` with a matching package fingerprint. Offer partial grants and
   retries as owner actions. Poll only while authorization is pending.
   HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
-  Use the shared `apps/connection-card.tsx` for app, browser, CLI and MCP
-  connection prompts. Show the trusted name and one line of context beside
+  Use `rooms/cards/connection-card.tsx` only for app, browser, CLI and MCP
+  connection prompts in chat. Keep the directory and Settings layouts independent.
+  Show the trusted name and one line of context beside
   the icon, with the action or status on the right. Use the installed plugin
   icon and description for MCP. CLI links must expose the real destination
   host even when the Agent supplied a different label.

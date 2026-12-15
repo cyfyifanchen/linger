@@ -1,13 +1,9 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { Icon } from "@/components/ui/icon";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 
+import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  ConnectionCard,
-  ConnectionButton,
-} from "@/features/apps/connection-card";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
@@ -15,6 +11,7 @@ import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
+import { ConnectionCard, ConnectionButton } from "../cards/connection-card";
 import { chatMessages } from "./chat.messages";
 
 interface Target {
@@ -91,7 +88,17 @@ export default function MCPConnection({
     : t(chatMessages.connectApp, { app: connector.name });
   return (
     <ConnectionCard
-      icon={<PluginLogo iconSvg={plugin.icon_svg} size={36} />}
+      icon={
+        <PluginLogo
+          iconSvg={plugin.icon_svg}
+          size={36}
+          className={
+            plugin.icon_svg
+              ? "[[data-theme=dark]_&]:rounded-[24%] [[data-theme=dark]_&]:bg-white [[data-theme=dark]_&]:p-0.5"
+              : undefined
+          }
+        />
+      }
       name={connector.name}
       description={
         inventory.data?.items.length === 1 && !offline
