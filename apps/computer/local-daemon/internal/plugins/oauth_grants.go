@@ -63,7 +63,7 @@ func (m *Manager) renewBinding(ctx context.Context, c resolvedConnector) (oauthG
 	}
 	entry := state.Plugins[c.pluginID]
 	current := entry.OAuth[c.spec.ID]
-	if current.ID == "" || current.ID != c.oauth.ID || entry.Fingerprint != m.active[c.pluginID].spec.fingerprint || entry.Enabled == nil || !*entry.Enabled {
+	if current.ID == "" || current.ID != c.oauth.ID || entry.Fingerprint != m.active[c.pluginID].spec.fingerprint || !entry.enabled() {
 		return oauthGrant{}, errRevoked
 	}
 	// A later expiry alone cannot repair a 401 for the same bearer.
@@ -78,7 +78,7 @@ func (m *Manager) renewBinding(ctx context.Context, c resolvedConnector) (oauthG
 func (m *Manager) saveOAuth(key connectorKey, job *browserAuthorization, g oauthGrant) bool {
 	active := m.active[key.plugin]
 	spec := m.lookupSpecForConfigure(key.plugin)
-	if !active.enabled || active.grant != job.grant || spec == nil || spec.fingerprint != active.spec.fingerprint {
+	if !active.diagnostic.Enabled || active.grant != job.grant || spec == nil || spec.fingerprint != active.spec.fingerprint {
 		return false
 	}
 	state, err := m.loadGrants()
@@ -86,7 +86,7 @@ func (m *Manager) saveOAuth(key connectorKey, job *browserAuthorization, g oauth
 		return false
 	}
 	entry := state.Plugins[key.plugin]
-	if entry.Fingerprint != spec.fingerprint || entry.Enabled == nil || !*entry.Enabled {
+	if entry.Fingerprint != spec.fingerprint || !entry.enabled() {
 		return false
 	}
 	if entry.OAuth == nil {

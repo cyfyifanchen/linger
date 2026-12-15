@@ -52,7 +52,7 @@ func (m *Manager) Close() {
 
 // Called under writeMu after matching the installed package fingerprint.
 func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (wire.PluginDiagnostic, error) {
-	if p.enabled {
+	if p.diagnostic.Enabled {
 		for _, c := range p.connectors {
 			if c.spec.ID != id || (c.spec.Transport == "stdio" && !allow) || c.diagnostic.Authorization == "" {
 				continue
@@ -120,7 +120,7 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow bool) {
 	for key, job := range m.authorizations {
 		p := next[key.plugin]
-		if (!allow && !job.http) || !p.enabled || p.grant != job.grant {
+		if (!allow && !job.http) || !p.diagnostic.Enabled || p.grant != job.grant {
 			job.cancel()
 			delete(m.authorizations, key)
 		}

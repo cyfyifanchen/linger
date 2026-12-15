@@ -23,7 +23,23 @@ func (c resolvedConnector) needsLogin() bool {
 }
 
 func (c resolvedConnector) bindable() bool {
-	return c.needsLogin() || c.status == "ready" && len(c.tools) > 0
+	return c.needsLogin() || c.diagnostic.Status == "ready" && len(c.tools) > 0
+}
+
+func (c resolvedConnector) offers(name string) bool {
+	return slices.ContainsFunc(c.tools, func(tool mcpToolDef) bool { return tool.Name == name })
+}
+
+// A turn can lose tools, but cannot gain a new entry point until the next binding.
+func (c resolvedConnector) visibleTools() []mcpToolDef {
+	current, ok := c.current()
+	if !ok {
+		return []mcpToolDef{}
+	}
+	if c.needsLogin() {
+		return c.tools
+	}
+	return slices.DeleteFunc(slices.Clone(current.tools), func(t mcpToolDef) bool { return !c.offers(t.Name) })
 }
 
 func (c resolvedConnector) current() (resolvedConnector, bool) {
@@ -32,17 +48,17 @@ func (c resolvedConnector) current() (resolvedConnector, bool) {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	plugin := m.active[c.pluginID]
-	if !plugin.enabled || plugin.grant != b.grant || (c.spec.Transport == "stdio" && m.stdioGeneration != b.stdioGeneration) {
+	if !plugin.diagnostic.Enabled || plugin.grant != b.grant || (c.spec.Transport == "stdio" && m.stdioGeneration != b.stdioGeneration) {
 		return resolvedConnector{}, false
 	}
 	for i, next := range plugin.connectors {
 		if next.spec.ID != c.spec.ID || next.executablePath != c.executablePath || !next.bindable() {
 			continue
 		}
-		if b.link != "" && b.session == "" && next.status == "ready" && next.oauth.ID != "" {
+		if b.link != "" && b.session == "" && next.diagnostic.Status == "ready" && next.oauth.ID != "" {
 			b.session = next.oauth.ID
 		}
-		if (b.link == "" || b.session != "") && (next.oauth.ID != b.session || next.status != "ready") {
+		if (b.link == "" || b.session != "") && (next.oauth.ID != b.session || next.diagnostic.Status != "ready") {
 			break
 		}
 		next.binding = b
@@ -81,12 +97,12 @@ func (b *connectorBridgeServer) connectAndCall(ctx context.Context, name string,
 		if name == "call_tool" {
 			requested, _ := args["name"].(string)
 			arguments, valid := args["arguments"].(map[string]any)
-			if !valid || c.status != "ready" || c.oauth.ID == "" || !slices.ContainsFunc(c.tools, func(t mcpToolDef) bool { return t.Name == requested }) {
+			if !valid || c.diagnostic.Status != "ready" || c.oauth.ID == "" || !c.offers(requested) {
 				return nil, errors.New("Connect first and select an authorized tool")
 			}
 			return b.forwardToolCall(ctx, map[string]any{"name": requested, "arguments": arguments})
 		}
-		if c.status == "ready" && c.oauth.ID != "" {
+		if c.diagnostic.Status == "ready" && c.oauth.ID != "" {
 			tools, _ := json.Marshal(c.tools)
 			return loginText("Connected. Continue with call_tool using these available tools: " + string(tools)), nil
 		}

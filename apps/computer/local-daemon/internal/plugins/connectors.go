@@ -73,7 +73,6 @@ type resolvedConnector struct {
 	binding        *connectorBinding
 	pluginID       string
 	spec           ConnectorSpec
-	status         string
 	executablePath string
 	env            map[string]string
 	tools          []mcpToolDef
@@ -207,14 +206,12 @@ func (m *Manager) evaluateConnectors(
 			},
 		}
 		if !enabled {
-			rc.status = "not_installed"
 			rc.diagnostic.Status = "not_installed"
 			rc.diagnostic.Message = fmt.Sprintf("%s is disabled on this Computer", conn.Name)
 			out = append(out, rc)
 			continue
 		}
 		if conn.Transport == "stdio" && !allowUnverified {
-			rc.status = "error"
 			rc.diagnostic.Status = "error"
 			rc.diagnostic.Message = "Enable 'Allow unverified local plugins' in Settings > Plugins to run this connector."
 			out = append(out, rc)
@@ -226,7 +223,6 @@ func (m *Manager) evaluateConnectors(
 		if conn.Transport == "stdio" {
 			_, execPath, modUnixNs = pluginSpec.findCommandExecutable(conn.Command, mergedEnv)
 			if execPath == "" {
-				rc.status = "not_installed"
 				rc.diagnostic.Status = "not_installed"
 				rc.diagnostic.Message = fmt.Sprintf("%s CLI (%s) is not installed on this Computer", conn.Name, conn.Command)
 				out = append(out, rc)
@@ -235,7 +231,6 @@ func (m *Manager) evaluateConnectors(
 			if conn.DataFile != nil {
 				path, err := m.connectorDataPath(pluginSpec, conn)
 				if err != nil {
-					rc.status = "error"
 					rc.diagnostic.Status = "error"
 					rc.diagnostic.Message = "Cannot prepare the connector data file."
 					out = append(out, rc)
@@ -247,14 +242,12 @@ func (m *Manager) evaluateConnectors(
 			targetKey = execPath
 		}
 		if conn.AuthEnv != "" && strings.TrimSpace(filteredEnv[conn.AuthEnv]) == "" {
-			rc.status = "authentication_required"
 			rc.diagnostic.Status = "authentication_required"
 			rc.diagnostic.Message = fmt.Sprintf("Configure %s in Settings > Plugins", conn.AuthEnv)
 			out = append(out, rc)
 			continue
 		}
 		if !specHasConfiguredCredential(pluginSpec, filteredEnv) {
-			rc.status = "authentication_required"
 			rc.diagnostic.Status = "authentication_required"
 			rc.diagnostic.Message = fmt.Sprintf("Configure credentials for %s in Settings > Plugins", pluginSpec.Name)
 			out = append(out, rc)
@@ -292,7 +285,6 @@ func (m *Manager) evaluateConnectors(
 			m.cacheMu.Unlock()
 		}
 		rc.challenge = probed.challenge
-		rc.status = probed.status
 		rc.tools = slices.Clone(probed.tools)
 		rc.diagnostic.Status = probed.status
 		rc.diagnostic.Authorization = probed.authorization
@@ -316,17 +308,20 @@ type cachedConnectorProbe struct {
 	message       string
 }
 
+func (c resolvedConnector) httpToken() string {
+	if c.spec.AuthEnv != "" {
+		return strings.TrimSpace(c.env[c.spec.AuthEnv])
+	}
+	return c.oauth.Access
+}
+
 func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConnectorProbe {
 	conn := rc.spec
 	ctx, cancel := context.WithTimeout(parent, defaultConnectorTimeout)
 	defer cancel()
 
 	if conn.Transport == "http" {
-		token := rc.oauth.Access
-		if conn.AuthEnv != "" {
-			token = strings.TrimSpace(rc.env[conn.AuthEnv])
-		}
-		return probeHTTPMCP(ctx, conn, token)
+		return probeHTTPMCP(ctx, conn, rc.httpToken())
 	}
 	session, err := startStdioMCPSession(ctx, rc.executablePath, conn.Args, rc.env)
 	if errors.Is(err, errConnectorSignIn) {
@@ -356,6 +351,33 @@ func newConnectorHTTPClient(rawURL string, timeout time.Duration) (*http.Client,
 	return netguard.NewHTTPClient(privateHost, requirePrivate, timeout), nil
 }
 
+func mcpInitializeParams() map[string]any {
+	return map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
+	}
+}
+
+func initializeHTTPMCP(ctx context.Context, client *http.Client, endpoint, authToken string) (string, int, error) {
+	initBody := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params":  mcpInitializeParams(),
+	}
+	_, sessionID, statusCode, err := sendHTTPMCPRequest(ctx, client, endpoint, authToken, "", initBody)
+	if err != nil {
+		return "", statusCode, err
+	}
+	// Best-effort notifications/initialized.
+	_, _, _, _ = sendHTTPMCPRequest(ctx, client, endpoint, authToken, sessionID, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/initialized",
+	})
+	return sessionID, statusCode, nil
+}
+
 func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, authToken string) cachedConnectorProbe {
 	fail := func(stage string, status int, err error) cachedConnectorProbe {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -378,25 +400,10 @@ func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, authToken string) cac
 		return fail("endpoint validation", 0, err)
 	}
 	defer client.CloseIdleConnections()
-	initBody := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params": map[string]any{
-			"protocolVersion": "2025-03-26",
-			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
-		},
-	}
-	_, sessionID, statusCode, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, "", initBody)
+	sessionID, statusCode, err := initializeHTTPMCP(ctx, client, conn.URL, authToken)
 	if err != nil {
 		return fail("handshake", statusCode, err)
 	}
-	// Best-effort notifications/initialized.
-	_, _, _, _ = sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, map[string]any{
-		"jsonrpc": "2.0",
-		"method":  "notifications/initialized",
-	})
 	listRes, _, listStatus, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,

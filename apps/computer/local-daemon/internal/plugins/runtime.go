@@ -63,6 +63,11 @@ func SplitModelID(model string) (pluginID, rawModel string, ok bool) {
 	return h, strings.TrimSpace(r), true
 }
 
+func (p resolvedPlugin) runtimeReady() bool {
+	return p.diagnostic.Enabled && p.diagnostic.Installed && p.executablePath != "" &&
+		p.diagnostic.Status == "ready" && len(p.diagnostic.Models) > 0
+}
+
 // ResolveModelExecution resolves the trusted binary, argv, isolated environment,
 // and raw model ID for a namespaced `<pluginID>/<rawModelID>` model (or the
 // default ready plugin when model is empty or `"acp-default"`).
@@ -86,7 +91,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 		found := false
 		for _, id := range ids {
 			item := activeSnapshot[id]
-			if item.enabled && item.installed && item.diagnostic.Status == "ready" && len(item.diagnostic.Models) > 0 {
+			if item.runtimeReady() {
 				chosen = item
 				_, rawModel, _ = SplitModelID(item.diagnostic.Models[0].ID)
 				for _, dm := range item.diagnostic.Models {
@@ -108,7 +113,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 			return Execution{}, false
 		}
 		item, exists := activeSnapshot[pluginID]
-		if !exists || !item.enabled || !item.installed || item.executablePath == "" || item.diagnostic.Status != "ready" ||
+		if !exists || !item.runtimeReady() ||
 			!slices.ContainsFunc(item.diagnostic.Models, func(m wire.RuntimeModel) bool { return m.ID == trimmed }) {
 			return Execution{}, false
 		}

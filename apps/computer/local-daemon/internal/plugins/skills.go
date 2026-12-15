@@ -178,7 +178,7 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 	desired := map[string]SkillSpec{}
 	owners := map[string]string{}
 	for _, item := range resolved {
-		if !item.enabled {
+		if !item.diagnostic.Enabled {
 			continue
 		}
 		for _, skill := range item.spec.Skills {

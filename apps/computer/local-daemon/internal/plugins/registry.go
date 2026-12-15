@@ -87,6 +87,57 @@ type storedPluginEntry struct {
 	Env         map[string]string     `json:"env,omitempty"`
 }
 
+func (entry storedPluginEntry) enabled() bool {
+	return entry.Enabled != nil && *entry.Enabled
+}
+
+// A different package version cannot inherit credentials or consent.
+func (entry storedPluginEntry) forSpec(spec Spec) storedPluginEntry {
+	if entry.Fingerprint != spec.fingerprint {
+		return storedPluginEntry{Fingerprint: spec.fingerprint}
+	}
+	return entry
+}
+
+func (input ConfigureInput) candidate(spec Spec, stored storedPluginEntry) (storedPluginEntry, error) {
+	next := stored.forSpec(spec)
+	if input.Enabled != nil {
+		next.Enabled = input.Enabled
+	}
+	allowed := make(map[string]EnvKeySpec, len(spec.AllowedEnv))
+	for _, field := range spec.AllowedEnv {
+		allowed[field.Key] = field
+	}
+	// An explicit value wins over a clear for the same key.
+	changes := make([]wire.PluginEnvEntry, 0, len(input.ClearEnvKeys)+len(input.EnvEntries))
+	for _, key := range input.ClearEnvKeys {
+		changes = append(changes, wire.PluginEnvEntry{Key: key})
+	}
+	env := make(map[string]string, len(next.Env))
+	maps.Copy(env, next.Env)
+	for _, change := range append(changes, input.EnvEntries...) {
+		key := strings.TrimSpace(change.Key)
+		if IsForbiddenEnvKey(key) {
+			return storedPluginEntry{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is forbidden.", key)}
+		}
+		field, ok := allowed[key]
+		if !ok {
+			return storedPluginEntry{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is not allowlisted for %s.", key, spec.Name)}
+		}
+		value, err := validateEnvValue(field, change.Value)
+		if err != nil {
+			return storedPluginEntry{}, err
+		}
+		if value == "" {
+			delete(env, key)
+		} else {
+			env[key] = value
+		}
+	}
+	next.Env = env
+	return next, nil
+}
+
 // Options configures a local plugin Manager.
 type Options struct {
 	ComputerID       string
@@ -128,8 +179,6 @@ type Manager struct {
 type resolvedPlugin struct {
 	grant          uint64
 	spec           Spec
-	enabled        bool
-	installed      bool
 	executablePath string
 	entryPath      string
 	env            map[string]string
@@ -287,12 +336,13 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	}
 
 	authAction := input.AuthorizeConnector != "" || input.DisconnectConnector != ""
-	settingsChange := input.Enabled != nil || input.AllowUnverified != nil || input.Uninstall || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0
+	grantChange := input.Enabled != nil || len(input.EnvEntries)+len(input.ClearEnvKeys) != 0
+	settingsChange := grantChange || input.AllowUnverified != nil || input.Uninstall
 	if authAction && (settingsChange || pluginID == LocalPolicyPluginID || input.AuthorizeConnector != "" && input.DisconnectConnector != "") {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Connect or disconnect one connector without changing settings."}
 	}
 	if pluginID == LocalPolicyPluginID {
-		if input.AllowUnverified == nil || input.Enabled != nil || input.Uninstall || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
+		if input.AllowUnverified == nil || grantChange || input.Uninstall || input.Fingerprint != "" {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin policy only accepts allow_unverified."}
 		}
 		wasAllowed := state.AllowUnverified
@@ -309,7 +359,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 					item.connectors = slices.Clone(item.connectors)
 					for i, conn := range item.connectors {
 						if conn.spec.Transport == "stdio" {
-							item.connectors[i].status = "error"
+							item.connectors[i].diagnostic.Status = "error"
 						}
 					}
 					next[id] = item
@@ -345,15 +395,15 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	}
 
 	refreshOnly := !settingsChange && !authAction
-	if !refreshOnly && input.Fingerprint != target.fingerprint {
+	if (!refreshOnly || input.Fingerprint != "") && input.Fingerprint != target.fingerprint {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin contents changed. Refresh and review the installed version."}
 	}
-	if input.AllowUnverified != nil && pluginID != LocalPolicyPluginID {
+	if input.AllowUnverified != nil {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Change computer policy separately."}
 	}
 	if authAction {
 		entry := state.Plugins[pluginID]
-		if !present || active.spec.fingerprint != target.fingerprint || entry.Fingerprint != target.fingerprint || entry.Enabled == nil || !*entry.Enabled {
+		if !present || active.spec.fingerprint != target.fingerprint || entry.Fingerprint != target.fingerprint || !entry.enabled() {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable the current plugin version before signing in."}
 		}
 		if input.DisconnectConnector == "" {
@@ -372,7 +422,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		delete(entry.OAuth, id)
 	}
 	if input.Uninstall {
-		if input.Enabled != nil || len(input.EnvEntries) > 0 || len(input.ClearEnvKeys) > 0 {
+		if grantChange {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Uninstall cannot be combined with credential or enable updates."}
 		}
 		if err := m.preserveConnectorData(*target); err != nil {
@@ -411,68 +461,11 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		}, nil
 	}
 
-	allowedByKey := make(map[string]EnvKeySpec, len(target.AllowedEnv))
-	for _, item := range target.AllowedEnv {
-		allowedByKey[item.Key] = item
+	candidate, err := input.candidate(*target, state.Plugins[pluginID])
+	if err != nil {
+		return wire.PluginDiagnostic{}, err
 	}
-	for _, entry := range input.EnvEntries {
-		key := strings.TrimSpace(entry.Key)
-		if IsForbiddenEnvKey(key) {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is forbidden.", key)}
-		}
-		if _, ok := allowedByKey[key]; !ok {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is not allowlisted for %s.", key, target.Name)}
-		}
-	}
-	for _, rawKey := range input.ClearEnvKeys {
-		key := strings.TrimSpace(rawKey)
-		if IsForbiddenEnvKey(key) {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is forbidden.", key)}
-		}
-		if _, ok := allowedByKey[key]; !ok {
-			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: fmt.Sprintf("Environment variable %q is not allowlisted for %s.", key, target.Name)}
-		}
-	}
-
-	existing := state.Plugins[pluginID]
-	if existing.Fingerprint != target.fingerprint {
-		existing = storedPluginEntry{}
-	}
-	nextEnv := maps.Clone(existing.Env)
-	if nextEnv == nil {
-		nextEnv = map[string]string{}
-	}
-	for _, rawKey := range input.ClearEnvKeys {
-		delete(nextEnv, strings.TrimSpace(rawKey))
-	}
-	for _, entry := range input.EnvEntries {
-		key := strings.TrimSpace(entry.Key)
-		spec := allowedByKey[key]
-		cleaned, err := validateEnvValue(spec, entry.Value)
-		if err != nil {
-			return wire.PluginDiagnostic{}, err
-		}
-		if cleaned == "" {
-			delete(nextEnv, key)
-			continue
-		}
-		nextEnv[key] = cleaned
-	}
-
-	enabled := false
-	if existing.Enabled != nil {
-		enabled = *existing.Enabled
-	}
-	if input.Enabled != nil {
-		enabled = *input.Enabled
-	}
-	candidate := storedPluginEntry{
-		Fingerprint: target.fingerprint,
-		Enabled:     &enabled,
-		Env:         nextEnv,
-		OAuth:       existing.OAuth,
-	}
-
+	enabled := candidate.enabled()
 	if enabled {
 		m.refreshExpired(ctx, state, *target)
 	}
@@ -521,16 +514,8 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 
 func (m *Manager) invalidateCacheForPlugin(pluginID string) {
 	m.cacheMu.Lock()
-	for k := range m.cache {
-		if k.pluginID == pluginID {
-			delete(m.cache, k)
-		}
-	}
-	for k := range m.connectorCache {
-		if k.pluginID == pluginID {
-			delete(m.connectorCache, k)
-		}
-	}
+	maps.DeleteFunc(m.cache, func(k probeCacheKey, _ cachedProbe) bool { return k.pluginID == pluginID })
+	maps.DeleteFunc(m.connectorCache, func(k connectorProbeKey, _ cachedConnectorProbe) bool { return k.pluginID == pluginID })
 	m.cacheMu.Unlock()
 }
 

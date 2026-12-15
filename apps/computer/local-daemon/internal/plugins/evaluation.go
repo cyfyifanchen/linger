@@ -51,13 +51,8 @@ func (m *Manager) evaluatePlugin(
 	baseEnv map[string]string,
 	forceLive bool,
 ) resolvedPlugin {
-	if stored.Fingerprint != spec.fingerprint {
-		stored = storedPluginEntry{}
-	}
-	enabled := false
-	if stored.Enabled != nil {
-		enabled = *stored.Enabled
-	}
+	stored = stored.forSpec(spec)
+	enabled := stored.enabled()
 	allowedSet := make(map[string]bool, len(spec.AllowedEnv))
 	allowedWire := make([]wire.PluginEnvKeySpec, 0, len(spec.AllowedEnv))
 	for _, item := range spec.AllowedEnv {
@@ -121,8 +116,6 @@ func (m *Manager) evaluatePlugin(
 
 	out := resolvedPlugin{
 		spec:           spec,
-		enabled:        enabled,
-		installed:      installed,
 		executablePath: execPath,
 		entryPath:      entryPath,
 		env:            filteredEnv,
@@ -234,7 +227,7 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 		connErr := false
 		var connMsg string
 		for _, rc := range p.connectors {
-			switch rc.status {
+			switch rc.diagnostic.Status {
 			case "ready":
 				connReady = true
 			case "authentication_required":

@@ -70,11 +70,7 @@ func startStdioMCPSession(ctx context.Context, execPath string, args []string, e
 
 	initCtx, cancel := context.WithTimeout(ctx, defaultConnectorTimeout)
 	defer cancel()
-	initResult, err := s.call(initCtx, "initialize", map[string]any{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
-	})
+	initResult, err := s.call(initCtx, "initialize", mcpInitializeParams())
 	if err != nil {
 		_ = s.close()
 		return nil, err

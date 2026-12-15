@@ -48,7 +48,7 @@ func (m *Manager) revokePlugin(id string, allowUnverified bool) {
 }
 
 func (p resolvedPlugin) sameGrant(other resolvedPlugin) bool {
-	return p.spec.ID == other.spec.ID && p.enabled == other.enabled &&
+	return p.spec.ID == other.spec.ID && p.diagnostic.Enabled == other.diagnostic.Enabled &&
 		p.spec.fingerprint == other.spec.fingerprint && maps.Equal(p.env, other.env)
 }
 
@@ -85,7 +85,7 @@ func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]stri
 		return snapshot
 	}
 	for id, entry := range state.Plugins {
-		if len(entry.OAuth) == 0 || entry.Enabled == nil || !*entry.Enabled {
+		if len(entry.OAuth) == 0 || !entry.enabled() {
 			continue
 		}
 		for _, g := range entry.OAuth {
@@ -141,11 +141,11 @@ func (snapshot *Snapshot) aggregateACP(specs []Spec, active map[string]resolvedP
 
 	for _, spec := range specs {
 		resolved := active[spec.ID]
-		if disabled || spec.Command == "" || !resolved.enabled {
+		if disabled || spec.Command == "" || !resolved.diagnostic.Enabled {
 			continue
 		}
 		snapshot.HasRuntime = true
-		if !resolved.installed {
+		if !resolved.diagnostic.Installed {
 			continue
 		}
 		if diag.ExecutablePath == "" && resolved.executablePath != "" {

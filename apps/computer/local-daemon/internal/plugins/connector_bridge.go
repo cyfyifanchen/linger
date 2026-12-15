@@ -9,9 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +26,7 @@ func (m *Manager) HasActiveConnectors() bool {
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
 	for _, item := range m.active {
-		if !item.enabled {
+		if !item.diagnostic.Enabled {
 			continue
 		}
 		for _, conn := range item.connectors {
@@ -59,7 +57,7 @@ func (m *Manager) BindMCPConnectors(
 	var activeConns []resolvedConnector
 	for _, id := range ids {
 		item := m.active[id]
-		if !item.enabled {
+		if !item.diagnostic.Enabled {
 			continue
 		}
 		for _, conn := range item.connectors {
@@ -131,12 +129,12 @@ type connectorBridgeServer struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 
-	mu              sync.Mutex
-	stdioSession    *stdioMCPSession
-	httpClient      *http.Client
-	httpSession     string
-	httpInitialized bool
-	closeOnce       sync.Once
+	mu            sync.Mutex
+	stdioSession  *stdioMCPSession
+	httpClient    *http.Client
+	httpSession   string
+	httpRequestID uint64
+	closeOnce     sync.Once
 }
 
 func openConnectorBridgeServer(
@@ -172,6 +170,7 @@ func openConnectorBridgeServer(
 	b.url = "http://" + listener.Addr().String() + b.path
 	b.server = &http.Server{
 		Handler:           http.HandlerFunc(b.handle),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() { _ = b.server.Serve(listener) }()
@@ -255,11 +254,11 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		result = map[string]any{}
 	case "tools/list":
-		result = map[string]any{"tools": b.connector.tools}
+		result = map[string]any{"tools": b.connector.visibleTools()}
 	case "tools/call":
 		callCtx, cancel := context.WithTimeout(r.Context(), connectorCallTimeout)
 		defer cancel()
-		if callErr = b.checkDispatch(callCtx); callErr != nil {
+		if callErr = b.checkDispatch(callCtx, ""); callErr != nil {
 			break
 		}
 		if b.identity.BeforeToolCall != nil {
@@ -274,22 +273,14 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		name, _ := params["name"].(string)
-		if !slices.ContainsFunc(b.connector.tools, func(tool mcpToolDef) bool { return tool.Name == name }) {
+		if !b.connector.offers(name) {
 			callErr = errors.New("Tool not advertised by this connector")
 			break
 		}
-		var rawResult json.RawMessage
-		var forwardErr error
 		if b.connector.needsLogin() {
-			rawResult, forwardErr = b.connectAndCall(callCtx, name, params)
+			result, callErr = b.connectAndCall(callCtx, name, params)
 		} else {
-			rawResult, forwardErr = b.forwardToolCall(callCtx, params)
-		}
-		cancel()
-		if forwardErr != nil {
-			callErr = forwardErr
-		} else {
-			result = rawResult
+			result, callErr = b.forwardToolCall(callCtx, params)
 		}
 	default:
 		b.writeRPCError(w, request.ID, -32601, "Method not found")
@@ -356,72 +347,44 @@ func toolResult(raw json.RawMessage, err error) (json.RawMessage, error) {
 }
 
 // A lazy handshake can outlive reconciliation or a grant. Check again at dispatch.
-func (b *connectorBridgeServer) checkDispatch(ctx context.Context) error {
+func (b *connectorBridgeServer) checkDispatch(ctx context.Context, tool string) error {
 	if b.identity.BeforeRequest != nil {
 		if err := b.identity.BeforeRequest(ctx); err != nil {
 			return err
 		}
 	}
-	if !b.connector.authorized() {
+	current, ok := b.connector.current()
+	if !ok || (tool != "" && !current.offers(tool)) {
 		return errRevoked
 	}
 	return ctx.Err()
 }
 
 func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[string]any) (json.RawMessage, error) {
-	if b.connector.spec.Transport == "http" {
-		b.mu.Lock()
-		sessionID := b.httpSession
-		initialized := b.httpInitialized
-		b.mu.Unlock()
-		current, ok := b.connector.current()
-		if !ok || current.status != "ready" || !slices.ContainsFunc(current.tools, func(tool mcpToolDef) bool { return tool.Name == params["name"] }) {
-			return nil, errRevoked
-		}
-		authToken := current.oauth.Access
-		if current.spec.AuthEnv != "" {
-			authToken = strings.TrimSpace(current.env[current.spec.AuthEnv])
-		}
+	name, _ := params["name"].(string)
+	current, ok := b.connector.current()
+	if !ok || !current.offers(name) {
+		return nil, errRevoked
+	}
+	if current.spec.Transport == "http" {
 		if current.oauth.expiring() {
 			renewed, err := b.connector.binding.manager.renewBinding(ctx, current)
 			if err != nil {
 				return nil, err
 			}
 			current.oauth = renewed
-			authToken = renewed.Access
 		}
-		if !initialized {
-			_, nextSession, _, initErr := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, "", map[string]any{
-				"jsonrpc": "2.0",
-				"id":      1,
-				"method":  "initialize",
-				"params": map[string]any{
-					"protocolVersion": "2025-03-26",
-					"capabilities":    map[string]any{},
-					"clientInfo":      map[string]string{"name": "linger-plugin-connector", "version": "1.0.0"},
-				},
-			})
-			if initErr != nil {
-				return nil, b.handleHTTPRefusal(ctx, current, initErr)
-			}
-			_, _, _, _ = sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, nextSession, map[string]any{
-				"jsonrpc": "2.0",
-				"method":  "notifications/initialized",
-			})
-			b.mu.Lock()
-			if !b.httpInitialized {
-				b.httpSession = nextSession
-				b.httpInitialized = true
-			}
-			sessionID = b.httpSession
-			b.mu.Unlock()
+		authToken := current.httpToken()
+		sessionID, requestID, err := b.nextHTTPRequest(ctx, authToken)
+		if err != nil {
+			return nil, b.handleHTTPRefusal(ctx, current, err)
 		}
-		if err := b.checkDispatch(ctx); err != nil {
+		if err := b.checkDispatch(ctx, name); err != nil {
 			return nil, err
 		}
 		res, _, _, err := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, sessionID, map[string]any{
 			"jsonrpc": "2.0",
-			"id":      2,
+			"id":      requestID,
 			"method":  "tools/call",
 			"params":  params,
 		})
@@ -456,8 +419,23 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		b.stdioSession = session
 	}
 	b.mu.Unlock()
-	if err := b.checkDispatch(ctx); err != nil {
+	if err := b.checkDispatch(ctx, name); err != nil {
 		return nil, err
 	}
 	return toolResult(session.call(ctx, "tools/call", params))
+}
+
+// Concurrent first calls must share the same upstream MCP session.
+func (b *connectorBridgeServer) nextHTTPRequest(ctx context.Context, token string) (string, uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.httpRequestID == 0 {
+		session, _, err := initializeHTTPMCP(ctx, b.httpClient, b.connector.spec.URL, token)
+		if err != nil {
+			return "", 0, err
+		}
+		b.httpSession, b.httpRequestID = session, 1 // initialize uses ID 1
+	}
+	b.httpRequestID++
+	return b.httpSession, b.httpRequestID, nil
 }

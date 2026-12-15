@@ -41,8 +41,10 @@ Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`
 (or YAML) or use a flat `*.json`, `*.yaml` or `*.yml` file. Discovery hashes the
 package tree, including bundled executables and npm links. A new package starts
 disabled. Enabling, editing credentials and uninstalling require the fingerprint
-that the owner reviewed. Changing the package invalidates its previous grant
-and credentials on rediscovery. Programs resolved through the system PATH
+that the owner reviewed. Discovery can omit the fingerprint. A request that
+supplies one must match the current package, even on refresh. Changing the
+package invalidates its previous grant and credentials on rediscovery.
+Programs resolved through the system PATH
 remain managed by the host. Uninstall removes the registered source and local
 settings, leaving host installations alone.
 
@@ -117,8 +119,11 @@ stdio results aged one minute or more to notice external login and logout.
 An optional runtime `subscription_url` is a public HTTPS link without
 credentials, query or fragment. It has no effect on readiness or grants.
 
-Each Operation gets loopback MCP endpoints. New tool requests check the
-connection, current grant and connector before dispatch. A refused request
+Each Operation gets loopback MCP endpoints. A bound tool list can shrink
+when discovery removes tools. Adding a tool requires a new binding except
+for the explicit post-login call described above. Both transports recheck
+the connection, grant and tool after initialization, immediately before
+dispatch. Concurrent HTTP calls share one session. A refused request
 reports `not_dispatched`. A transport failure after dispatch may leave the
 external result `unknown`. Check that result before retrying. Revocation
 cannot undo an already dispatched operation.

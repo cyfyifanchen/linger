@@ -297,13 +297,14 @@ allowed_env:
 		t.Fatal("failed activation persisted a grant")
 	}
 
-	// Unallowed key must be refused before touching disk.
-	_, err = mgr.Configure(t.Context(), ConfigureInput{
-		PluginID: "alpha", Fingerprint: consent(t, mgr, "alpha"),
-		EnvEntries: []wire.PluginEnvEntry{{Key: "UNDECLARED_KEY", Value: "secret"}},
-	})
-	if !errors.As(err, &harnessErr) || harnessErr.Code != CodeInvalidConfig {
-		t.Fatalf("expected CodeInvalidConfig for undeclared key, got %v", err)
+	for _, input := range []ConfigureInput{
+		{EnvEntries: []wire.PluginEnvEntry{{Key: "UNDECLARED_KEY", Value: "secret"}}},
+		{ClearEnvKeys: []string{"UNDECLARED_KEY"}},
+	} {
+		input.PluginID, input.Fingerprint = "alpha", consent(t, mgr, "alpha")
+		if _, err := mgr.Configure(t.Context(), input); !errors.As(err, &harnessErr) || harnessErr.Code != CodeInvalidConfig {
+			t.Fatalf("expected CodeInvalidConfig for undeclared key, got %v", err)
+		}
 	}
 
 	// Non-HTTP URL on *_URL key must be refused.
@@ -535,7 +536,8 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 		}
 	}
 
-	var calls atomic.Int64
+	var calls, handshakes atomic.Int64
+	firstIDs := make(chan int, 2)
 	var dropResult atomic.Bool
 	httpMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk-crm-secret" && r.Header.Get("Authorization") != "Bearer rotated" {
@@ -544,7 +546,7 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			ID     any    `json:"id"`
+			ID     int    `json:"id"`
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(body, &req)
@@ -552,6 +554,7 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 		w.Header().Set("Mcp-Session-Id", "sess-crm-1")
 		switch req.Method {
 		case "initialize":
+			handshakes.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -568,7 +571,9 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 				},
 			})
 		case "tools/call":
-			calls.Add(1)
+			if calls.Add(1) <= 2 {
+				firstIDs <- req.ID
+			}
 			if dropResult.Load() {
 				w.WriteHeader(http.StatusBadGateway)
 				return
@@ -604,6 +609,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}\n'
       ;;
     *'"tools/list"'*)
+      if test -f "$KV_DATA.limited"; then
+        echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"kv_status"}]}}'
+        continue
+      fi
       printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"kv_get","description":"Read key"}]}}\n'
       ;;
     *'"tools/call"'*)
@@ -745,15 +754,58 @@ done
 	reconciled.Store(false)
 	check("kv-store", "not_dispatched")
 	reconciled.Store(true)
+	// A narrower tools/list must revoke a single tool even when the connector stays ready.
+	dataPath := filepath.Join(root, ".linger", "plugin-data", "ops-suite", "kv-store", "kv.db")
+	if err := os.WriteFile(dataPath+".limited", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(cfg.MCPServers["kv-store"].URL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || !bytes.Contains(listed, []byte(`"tools":[]`)) {
+		t.Fatalf("old bridge advertised tools outside its current grant: %s, %v", listed, err)
+	}
+	check("kv-store", "not_dispatched")
+	if err := os.Remove(dataPath + ".limited"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite"}); err != nil {
+		t.Fatal(err)
+	}
 	check("kv-store", "val:42")
 	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite"}); err != nil {
 		t.Fatal(err)
 	}
-	check("crm", "customer:acme")
+	// Two callers sharing an Operation must use a single MCP session.
+	before := handshakes.Load()
+	answers := make(chan string, 2)
+	for range 2 {
+		go func(endpoint string) { answers <- invoke(endpoint, "crm_lookup", "{}") }(cfg.MCPServers["crm"].URL)
+	}
+	for range 2 {
+		if response := <-answers; !strings.Contains(response, "customer:acme") {
+			t.Fatalf("concurrent bridge call failed: %s", response)
+		}
+	}
+	if len(firstIDs) != 2 {
+		t.Fatal("expected both tool calls to reach the server")
+	}
+	if first := <-firstIDs; first == <-firstIDs {
+		t.Fatal("concurrent calls must use distinct JSON-RPC IDs")
+	}
+	if handshakes.Load() != before+1 {
+		t.Fatal("concurrent first calls started duplicate MCP sessions")
+	}
 	dropResult.Store(true)
 	check("crm", "unknown")
 	dropResult.Store(false)
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatal("the bridge retried a tool call with an unknown result")
 	}
 	allow = false
@@ -816,7 +868,6 @@ done
 	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite", Fingerprint: consent(t, mgr, "ops-suite"), Uninstall: true}); err != nil {
 		t.Fatalf("Uninstall ops-suite failed: %v", err)
 	}
-	dataPath := filepath.Join(root, ".linger", "plugin-data", "ops-suite", "kv-store", "kv.db")
 	if content, err := os.ReadFile(dataPath); err != nil || string(content) != "stored" {
 		t.Fatalf("connector data missing after uninstall: %v", err)
 	}
@@ -1199,6 +1250,12 @@ func TestPackageConsentAndSecretsAreBoundToContents(t *testing.T) {
 	if _, err := restarted.Configure(t.Context(), input); err == nil {
 		t.Fatal("stale grant was accepted")
 	}
+	if _, err := restarted.Configure(t.Context(), ConfigureInput{PluginID: "kit", Fingerprint: first.Fingerprint}); err == nil {
+		t.Fatal("pinned refresh returned a different package")
+	}
+	if diag, err := restarted.Configure(t.Context(), ConfigureInput{PluginID: "kit"}); err != nil || diag.Fingerprint != changed.Fingerprint {
+		t.Fatal("unpinned discovery did not report the current package")
+	}
 	input.Fingerprint = changed.Fingerprint
 	input.EnvEntries = nil
 	if diag, err := restarted.Configure(t.Context(), input); err != nil || len(diag.ConfiguredEnvKeys) > 0 {
@@ -1548,7 +1605,7 @@ done
 	check := func(force bool, status string, count int) {
 		t.Helper()
 		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, nil, "", force)[0]
-		if result.status != status || len(result.tools) != count {
+		if result.diagnostic.Status != status || len(result.tools) != count {
 			t.Fatalf("want %s with %d tools: %+v", status, count, result.diagnostic)
 		}
 	}
