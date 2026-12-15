@@ -211,6 +211,12 @@ info:
     0.80.0 and later (FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION), because older
     Computers enforce additionalProperties: false and close the connection on
     unknown fields.
+    capability.system_telemetry.subscribe and
+    capability.system_telemetry.unsubscribe manage an on-demand renewable
+    collection lease on Computer 0.81.0 and later. The Computer sends
+    runner.system_telemetry frames only while a lease is active and only after
+    a runner.welcome whose service_features names system_telemetry, stopping
+    collection immediately on unsubscribe, lease expiry, or disconnect.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32
