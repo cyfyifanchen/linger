@@ -19,6 +19,7 @@ export const pluginsMessages = defineMessages("plugins", {
   importPlugin: "Import plugin",
   importingPlugin: "Importing…",
   computerLabel: "Computer",
+  inventoryUnavailable: "Plugin list unavailable",
   emptyTitle: "No plugins installed yet",
   emptyDescription: "Import a ZIP in Linger Desktop.",
   desktopOnlyHint:

@@ -130,7 +130,8 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
 - `src/features/plugins` renders Settings › Plugins from TeamHub's
   `local_plugins` inventory. An absent list is unknown, an empty list is
-  authoritative. Execution policy is independent of inventory availability.
+  authoritative. Allow retry when online and require a known list for import.
+  Show the execution policy switch only when its own value is reported.
   Rows show the plugin name and localized capability labels. Health issues
   take precedence over the labels. Keep full descriptions searchable and
   show them in details. Keep setup visible in the row. Runtime-only plugins needing

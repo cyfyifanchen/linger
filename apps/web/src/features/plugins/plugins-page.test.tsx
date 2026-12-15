@@ -322,6 +322,7 @@ describe("PluginsPage", () => {
 
   it("imports a zip plugin in Desktop, toggles unverified policy, and uninstalls", async () => {
     const fixture = createTestTeamHubRuntime();
+    let reported = false;
     let allowUnverified = false;
     let plugins: TeamHubLocalComputerPlugin[] = [];
 
@@ -337,8 +338,12 @@ describe("PluginsPage", () => {
             status: "online",
             active_operations: 0,
             upgrade_required: false,
-            allow_unverified_plugins: allowUnverified,
-            ...(plugins.length > 0 ? { local_plugins: plugins } : {}),
+            ...(reported
+              ? {
+                  allow_unverified_plugins: allowUnverified,
+                  local_plugins: plugins,
+                }
+              : {}),
             runtimes: [
               {
                 type: "antigravity",
@@ -446,34 +451,15 @@ describe("PluginsPage", () => {
       plugins: { importZip },
     };
 
-    render(
-      <QueryClientProvider
-        client={
-          new QueryClient({
-            defaultOptions: {
-              queries: { retry: false },
-              mutations: { retry: false },
-            },
-          })
-        }
-      >
-        <TeamHubRuntimeProvider runtime={fixture}>
-          <MemoryRouter
-            initialEntries={["/t/tenant-northstar/settings/plugins"]}
-          >
-            <Suspense fallback={<div>Loading…</div>}>
-              <Routes>
-                <Route
-                  element={<PluginsPage />}
-                  path="/t/:tenantId/settings/plugins"
-                />
-              </Routes>
-            </Suspense>
-          </MemoryRouter>
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>,
-    );
-
+    renderPlugins(fixture);
+    expect(await screen.findByText("Plugin list unavailable")).toBeVisible();
+    expect(screen.queryByText("No plugins installed yet")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Import plugin" }),
+    ).toBeDisabled();
+    reported = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("No plugins installed yet")).toBeVisible();
 
     await waitFor(() =>

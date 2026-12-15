@@ -44,6 +44,7 @@ import type {
   TeamHubLocalComputerPlugin,
   TeamHubPluginCapability,
 } from "@/features/teamhub/teamhub-types";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { PluginDetails, PluginRow } from "./installed-plugin";
@@ -121,7 +122,19 @@ export function PluginsPage() {
     });
   };
 
+  const mutationOptions = {
+    onMutate: () => setBannerError(null),
+    onError: (error: unknown) =>
+      setBannerError(
+        error instanceof Error
+          ? error.message
+          : t(pluginsMessages.importFailedFallback),
+      ),
+  };
+
   const importMutation = useMutation({
+    ...mutationOptions,
+    onSettled: invalidateInventory,
     mutationFn: async () => {
       if (!selectedComputer) {
         throw new Error(t(pluginsMessages.noComputersDescription));
@@ -161,31 +174,24 @@ export function PluginsPage() {
           {},
         );
       }
-      await invalidateInventory();
       setSearch("");
       setFilter("all");
       return imported;
     },
-    onMutate: () => {
-      setBannerError(null);
-    },
-    onError: (error) => {
-      setBannerError(
-        error instanceof Error
-          ? error.message
-          : t(pluginsMessages.importFailedFallback),
-      );
-    },
   });
 
-  const toggleMutation = useMutation({
+  const configureMutation = useMutation({
+    ...mutationOptions,
+    onSettled: invalidateInventory,
     mutationFn: async ({
       plugin,
       action,
     }: {
-      plugin: TeamHubLocalComputerPlugin;
+      plugin: Pick<TeamHubLocalComputerPlugin, "id" | "fingerprint">;
       action:
         | { enabled: boolean }
+        | { uninstall: true }
+        | { allow_unverified: boolean }
         | { authorize_connector: string }
         | { disconnect_connector: string };
     }) => {
@@ -213,65 +219,6 @@ export function PluginsPage() {
         if (needed?.length === 1)
           await configure({ authorize_connector: needed[0]!.id });
       }
-    },
-    onSettled: invalidateInventory,
-    onMutate: () => setBannerError(null),
-    onError: (error) => {
-      setBannerError(
-        error instanceof Error
-          ? error.message
-          : t(pluginsMessages.importFailedFallback),
-      );
-    },
-  });
-
-  const uninstallMutation = useMutation({
-    mutationFn: async ({
-      id: pluginId,
-      fingerprint,
-    }: TeamHubLocalComputerPlugin) => {
-      if (!selectedComputer) return;
-      await configureLocalComputerPlugin(
-        client,
-        tenantId,
-        selectedComputer.computer_id,
-        pluginId,
-        {
-          uninstall: true,
-          fingerprint,
-        },
-      );
-      await invalidateInventory();
-    },
-    onMutate: () => setBannerError(null),
-    onError: (error) => {
-      setBannerError(
-        error instanceof Error
-          ? error.message
-          : t(pluginsMessages.importFailedFallback),
-      );
-    },
-  });
-
-  const policyMutation = useMutation({
-    mutationFn: async (allowUnverified: boolean) => {
-      if (!selectedComputer) return;
-      await configureLocalComputerPlugin(
-        client,
-        tenantId,
-        selectedComputer.computer_id,
-        LOCAL_POLICY_PLUGIN_ID,
-        { allow_unverified: allowUnverified },
-      );
-      await invalidateInventory();
-    },
-    onMutate: () => setBannerError(null),
-    onError: (error) => {
-      setBannerError(
-        error instanceof Error
-          ? error.message
-          : t(pluginsMessages.importFailedFallback),
-      );
     },
   });
 
@@ -304,21 +251,17 @@ export function PluginsPage() {
     !!desktopPluginsApi() &&
     !!thisComputerId &&
     selectedComputer.computer_id === thisComputerId;
-  const plugins = selectedComputer.local_plugins ?? [];
-  const allowUnverified = Boolean(selectedComputer.allow_unverified_plugins);
+  const plugins = selectedComputer.local_plugins;
   const configureTarget: TeamHubLocalComputerPlugin | null = configurePluginId
-    ? (plugins.find((item) => item.id === configurePluginId) ?? null)
+    ? (plugins?.find((item) => item.id === configurePluginId) ?? null)
     : null;
 
   const selectedId = searchParams.get("plugin");
   const detail =
     requestedComputerId === selectedComputer.computer_id
-      ? plugins.find((item) => item.id === selectedId)
+      ? plugins?.find((item) => item.id === selectedId)
       : undefined;
-  const busy =
-    toggleMutation.isPending ||
-    uninstallMutation.isPending ||
-    policyMutation.isPending;
+  const busy = configureMutation.isPending || importMutation.isPending;
   const listParams = new URLSearchParams(searchParams);
   listParams.delete("plugin");
   const notices = (
@@ -386,22 +329,26 @@ export function PluginsPage() {
             plugin={detail}
             disabled={!online || busy}
             onAuthorize={(id) =>
-              toggleMutation.mutate({
+              configureMutation.mutate({
                 plugin: detail,
                 action: { authorize_connector: id },
               })
             }
             onDisconnect={(id) =>
-              toggleMutation.mutate({
+              configureMutation.mutate({
                 plugin: detail,
                 action: { disconnect_connector: id },
               })
             }
             onConfigure={() => setConfigurePluginId(detail.id)}
             onUninstall={() =>
-              uninstallMutation.mutate(detail, {
-                onSuccess: () => setSearchParams(listParams, { replace: true }),
-              })
+              configureMutation.mutate(
+                { plugin: detail, action: { uninstall: true } },
+                {
+                  onSuccess: () =>
+                    setSearchParams(listParams, { replace: true }),
+                },
+              )
             }
           />
         </SettingsPageBody>
@@ -411,7 +358,7 @@ export function PluginsPage() {
   }
 
   const query = search.trim().toLowerCase();
-  const matches = plugins.filter(
+  const matches = plugins?.filter(
     (plugin) =>
       (filter === "all" ||
         resolvePluginCapabilities(plugin).includes(filter)) &&
@@ -473,7 +420,7 @@ export function PluginsPage() {
               }
             >
               <Button
-                disabled={!online || !local}
+                disabled={!online || !local || !plugins || busy}
                 loading={importMutation.isPending}
                 onClick={() => importMutation.mutate()}
                 tone="primary"
@@ -494,7 +441,7 @@ export function PluginsPage() {
       </p>
       <SettingsPageBody
         tabs={
-          plugins.length ? (
+          plugins?.length ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <SegmentedTabs<PluginFilter>
                 className="flex-wrap"
@@ -537,7 +484,15 @@ export function PluginsPage() {
         }
       >
         {notices}
-        {plugins.length === 0 ? (
+        {!plugins ? (
+          online ? (
+            <SettingRow label={t(pluginsMessages.inventoryUnavailable)}>
+              <Button size="compact" onClick={() => void invalidateInventory()}>
+                {t(commonMessages.retry)}
+              </Button>
+            </SettingRow>
+          ) : null
+        ) : plugins.length === 0 ? (
           <SettingsCard className="space-y-1 px-4 py-5">
             <div className="text-sm font-medium text-foreground">
               {t(pluginsMessages.emptyTitle)}
@@ -546,7 +501,7 @@ export function PluginsPage() {
               {t(pluginsMessages.emptyDescription)}
             </p>
           </SettingsCard>
-        ) : !matches.length ? (
+        ) : !matches?.length ? (
           <p
             role="status"
             className="py-8 text-center text-sm text-muted-foreground"
@@ -567,7 +522,7 @@ export function PluginsPage() {
                   disabled={!online || busy}
                   onConfigure={() => setConfigurePluginId(plugin.id)}
                   onAuthorize={(id) =>
-                    toggleMutation.mutate({
+                    configureMutation.mutate({
                       plugin,
                       action: { authorize_connector: id },
                     })
@@ -580,29 +535,36 @@ export function PluginsPage() {
                       setBannerError(t(computersMessages.acpExecutionBlocked));
                       return;
                     }
-                    toggleMutation.mutate({ plugin, action: { enabled } });
+                    configureMutation.mutate({ plugin, action: { enabled } });
                   }}
                 />
               );
             })}
           </ul>
         )}
-        <SettingsCard>
-          <SettingRow
-            label={t(pluginsMessages.allowUnverifiedTitle)}
-            description={t(pluginsMessages.allowUnverifiedDescription)}
-          >
-            <input
-              aria-label={t(pluginsMessages.allowUnverifiedTitle)}
-              checked={allowUnverified}
-              className="agent-connector-switch mt-0.5 shrink-0"
-              disabled={!online || busy}
-              onChange={(event) => policyMutation.mutate(event.target.checked)}
-              role="switch"
-              type="checkbox"
-            />
-          </SettingRow>
-        </SettingsCard>
+        {selectedComputer.allow_unverified_plugins !== undefined ? (
+          <SettingsCard>
+            <SettingRow
+              label={t(pluginsMessages.allowUnverifiedTitle)}
+              description={t(pluginsMessages.allowUnverifiedDescription)}
+            >
+              <input
+                aria-label={t(pluginsMessages.allowUnverifiedTitle)}
+                checked={selectedComputer.allow_unverified_plugins}
+                className="agent-connector-switch mt-0.5 shrink-0"
+                disabled={!online || busy}
+                onChange={(event) =>
+                  configureMutation.mutate({
+                    plugin: { id: LOCAL_POLICY_PLUGIN_ID },
+                    action: { allow_unverified: event.target.checked },
+                  })
+                }
+                role="switch"
+                type="checkbox"
+              />
+            </SettingRow>
+          </SettingsCard>
+        ) : null}
       </SettingsPageBody>
       {setupDialog}
     </SettingsPage>

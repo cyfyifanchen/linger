@@ -4709,6 +4709,7 @@
     "importPlugin": "导入插件",
     "importingPlugin": "正在导入…",
     "computerLabel": "电脑",
+    "inventoryUnavailable": "暂时无法获取插件列表",
     "emptyTitle": "尚未安装任何插件",
     "emptyDescription": "请在桌面端导入 ZIP 文件。",
     "desktopOnlyHint": "请在 {computer} 上打开 Linger 桌面端以导入本地 .zip 插件包。",
