@@ -60,6 +60,7 @@ zip -X feishu-cli.zip manifest.json bin/linger-feishu-mcp.cjs bin/login.command
 
 For an existing MCP server, declare a connector with its own ID, name,
 transport and executable plus arguments for stdio, or URL for HTTP.
-The server supplies tools through `tools/list`. A plain CLI needs a bridge
-such as [server.mjs](server.mjs) to translate typed tool calls into fixed
-commands. Keep that bridge in the package.
+The server supplies tools through `tools/list`. To expose a plain CLI as MCP tools, bundle a
+bridge such as [server.mjs](server.mjs) that maps typed calls to fixed
+commands. For direct shell use, see the
+[Feishu Inbox Skill experiment](../feishu-inbox/README.md).

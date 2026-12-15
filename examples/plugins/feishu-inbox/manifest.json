@@ -1,0 +1,16 @@
+{
+  "id": "feishu-inbox",
+  "name": "Feishu Inbox",
+  "plugin_version": "0.1.0",
+  "description": "Check Feishu message access with the local CLI.",
+  "x_cli_auth": {
+    "program": "lark-cli",
+    "check": ["auth", "status", "--verify", "--json"],
+    "require": {
+      "identities.user.available": true,
+      "identities.user.verified": true
+    },
+    "scopes": { "field": "identities.user.scope", "all": ["search:message"] },
+    "login": ["auth", "login", "--scope", "search:message"]
+  }
+}
