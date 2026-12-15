@@ -247,14 +247,14 @@
   word-break: break-word;
 }
 
-.message-markdown a {
+.message-markdown a:not([data-authorization-link]) {
   color: var(--app-link);
   text-decoration: none;
   text-underline-offset: 2px;
   cursor: pointer;
 }
 
-.message-markdown a:hover {
+.message-markdown a:not([data-authorization-link]):hover {
   text-decoration: underline;
 }
 

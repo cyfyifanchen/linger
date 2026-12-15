@@ -1,4 +1,9 @@
-import { Copy01Icon, File01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import {
+  Copy01Icon,
+  File01Icon,
+  LinkSquare02Icon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import {
   createContext,
   memo,
@@ -169,7 +174,12 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
     ]),
   );
   // Link targets change with the content; a new value only re-renders links.
-  const links = { authorKind, mentionsByUrl, documentsByUrl };
+  const links = {
+    authorKind,
+    mentionsByUrl,
+    documentsByUrl,
+    inActivity: !!variant,
+  };
 
   return (
     <div
@@ -218,11 +228,13 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
 });
 
 const MarkdownLinksContext = createContext<{
+  inActivity: boolean;
   authorKind: "agent" | "human";
   mentionsByUrl: ReadonlyMap<string, MentionToken>;
   documentsByUrl: ReadonlyMap<string, TeamHubMessageDocumentSegment>;
 }>({
   authorKind: "human",
+  inActivity: false,
   mentionsByUrl: new Map(),
   documentsByUrl: new Map(),
 });
@@ -231,8 +243,12 @@ const MarkdownLinksContext = createContext<{
 // types, so a renderer created per render remounts its whole subtree (and
 // leaves the replaced DOM to whatever still references it).
 const markdownComponents: Components = {
-  a({ children, href }) {
-    return <MarkdownLink href={href}>{children}</MarkdownLink>;
+  a({ children, href, title }) {
+    return (
+      <MarkdownLink href={href} title={title}>
+        {children}
+      </MarkdownLink>
+    );
   },
   blockquote({ children }) {
     return <blockquote>{children}</blockquote>;
@@ -284,11 +300,13 @@ const markdownComponents: Components = {
 function MarkdownLink({
   children,
   href,
+  title,
 }: {
+  title?: string;
   children?: ReactNode;
   href?: string;
 }) {
-  const { authorKind, mentionsByUrl, documentsByUrl } =
+  const { authorKind, mentionsByUrl, documentsByUrl, inActivity } =
     useContext(MarkdownLinksContext);
   const {
     documentTitles = {},
@@ -369,7 +387,49 @@ function MarkdownLink({
     return <span>{children}</span>;
   }
 
+  if (authorKind === "agent" && title === "linger:authorize") {
+    if (
+      readOnlyReferences ||
+      inActivity ||
+      typeof children !== "string" ||
+      !children.trim()
+    ) {
+      return <span>{children}</span>;
+    }
+    return <AuthorizationLink href={href} app={children} />;
+  }
+
   return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
+}
+
+// Keep the provider in the system browser. The label comes from the Agent,
+// so always show the actual destination independently of that label.
+function AuthorizationLink({ href, app }: { href: string; app: string }) {
+  const t = useT();
+  let target: URL;
+  try {
+    target = new URL(href);
+  } catch {
+    return <span>{app}</span>;
+  }
+  if (target.protocol !== "https:" || target.username || target.password) {
+    return <span>{app}</span>;
+  }
+  return (
+    <a
+      className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border bg-background px-3 py-1.5 align-middle text-sm shadow-xs hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
+      data-authorization-link=""
+      href={target.href}
+      rel="noopener noreferrer"
+      target="_blank"
+    >
+      <bdi className="font-medium">{t(chatMessages.connectApp, { app })}</bdi>
+      <bdi className="text-xs text-muted-foreground" dir="ltr">
+        {target.host}
+      </bdi>
+      <Icon className="shrink-0" icon={LinkSquare02Icon} size={14} />
+    </a>
+  );
 }
 
 function MarkdownExternalLink({

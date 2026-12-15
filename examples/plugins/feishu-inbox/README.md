@@ -1,43 +1,37 @@
-# Feishu Inbox CLI Skill experiment
+# Feishu Inbox
 
-This example uses one local CLI login across shell-capable Runtimes on the
-same Computer. The Agent reads the Skill and invokes the CLI directly.
-The ZIP contains no adapter. Desktop imports it as a Skill. For typed tools
-and browser sign-in through Settings, see the [MCP connector](../feishu-cli/README.md).
+A two-file Skill for macOS and Linux. The official CLI owns login, polling
+and credentials. The Skill selects the command and requested scope. Linger
+renders a link to the provider in the sponsor's private chat.
 
-## Try it on macOS or Linux
+## Install
 
 1. Install `jq` and `@larksuite/cli` (tested with 1.0.101) for the account
-   running the Computer. Use the same home directory for setup and execution.
-   Configure the Feishu app first. The CLI owns its credentials.
+   running the Computer. Use the same home directory across Runtimes.
 2. Build the ZIP from this directory.
 
    ```sh
    zip -X feishu-inbox.zip manifest.json skills/feishu-inbox/SKILL.md
    ```
 
-3. Check an existing login with the optional [terminal helper](../cli_auth.py).
-   Use the full path to the trusted CLI if it is outside PATH.
+3. Import the ZIP in Settings → Plugins and enable Feishu Inbox. Installation
+   and activation do not initiate login. For typed MCP tools and sign-in in
+   Settings, the [MCP connector](../feishu-cli/README.md) is a separate package.
 
-   ```sh
-   python3 ../cli_auth.py feishu-inbox.zip "$(command -v lark-cli)"
-   ```
+## First use
 
-   Review the arguments before approving execution. Only use trusted packages.
-   Add `--authorize` to offer one interactive login when the check detects an
-   unverified account or missing scopes. The helper rechecks after login.
-   The experimental `x_cli_auth` field is read from the original ZIP by this
-   helper alone. Desktop drops it during import.
+Ask the Agent in a direct chat to check for messages in a time window.
+An existing verified grant with `search:message` is reused. Otherwise follow
+the connection link and review the permissions in your browser. New app
+registration requires separate consent. An access check alone never signs in.
+The Skill rechecks permissions before searching, returning at most one match
+as a count. API quota limits can still prevent reads.
 
-4. Disable the Feishu MCP connector for this experiment. Import the ZIP
-   in Settings → Plugins and enable Feishu Inbox. Ask the Agent to verify
-   login and message search permission, then to search a time range and
-   report only the number of results or an error code. Switch Runtimes on
-   the same Computer and repeat. Verify each run invokes the CLI.
-5. Disable the Skill and restore the original connector setting. Disabling
-   removes the Skill from discovery. The CLI stays signed in and can still be
-   called through a shell. Use the CLI to sign out if needed.
+For other CLI Skills, send `[App](<https://login.example.org/verify> "linger:authorize")`
+with `teamhub message direct`. Substitute the plain app name and the provider's
+public HTTPS verification URL. Only send links from the expected provider to
+the owner. Keep private device codes and tokens inside the CLI. Older clients
+can display the same Markdown as a regular link.
 
-An online token check and the `search:message` scope do not guarantee
-available quota. The Skill requests at most one match without reaction
-enrichment. The result count applies to that page only.
+Disabling removes the Skill from discovery. The CLI stays signed in and may
+still be called through a shell. Sign out separately to end the CLI session.

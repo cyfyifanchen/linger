@@ -758,6 +758,14 @@ computer` group. An absent model is downloadable unless the Computer refuses
   entered text and adjacent labels on their own text tokens.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
+- An Agent can offer browser authorization in Chat with a Markdown link
+  such as `[App](<https://login.example.org/verify> "linger:authorize")`.
+  Use a plain app name for the label and only the provider's
+  public HTTPS verification URL in a private conversation with the account
+  owner. Never put a device code, token, or secret in messages. Show the
+  destination host and open it externally on click, skipping the preview.
+  The CLI owns login and credential storage. Verify the result and required
+  permissions before resuming work. Following a link never proves access.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out

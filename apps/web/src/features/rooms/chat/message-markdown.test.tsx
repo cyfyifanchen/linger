@@ -691,6 +691,65 @@ describe("Message Markdown", () => {
     ).toHaveAttribute("href", "https://example.com/review");
   });
 
+  it("shows the real authorization host and leaves login to the external browser", () => {
+    const onOpenUrl = vi.fn();
+    const url = "https://login.example.org/verify?user_code=example&lang=en";
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        body={`[Calendar](<${url}> "linger:authorize")`}
+        onOpenUrl={onOpenUrl}
+      />,
+    );
+    const link = screen.getByRole("link", {
+      name: /Connect Calendar.*login.example.org/,
+    });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).not.toHaveTextContent("user_code");
+    expect(fireEvent.click(link)).toBe(true);
+    expect(onOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "https://login.example.org@bad.example.org/start",
+    "http://login.example.org/start",
+    "//login.example.org/start",
+    "/start",
+    "javascript:alert(1)",
+  ])("keeps unsafe authorization targets inert (%s)", (url) => {
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        body={`[Connect](${url} "linger:authorize")`}
+      />,
+    );
+    expect(screen.getByText("Connect").closest("a")).toBeNull();
+  });
+
+  it("does not turn ordinary links, user messages or activity output into login actions", () => {
+    const body =
+      '[Connect](https://login.example.org/start "linger:authorize")';
+    const { container } = render(
+      <>
+        <MessageMarkdown authorKind="human" body={body} />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          variant="activity-output"
+        />
+        <MessageMarkdown authorKind="agent" body={body} readOnlyReferences />
+        <MessageMarkdown
+          authorKind="agent"
+          body='[Connect](https://example.org "Other")'
+        />
+      </>,
+    );
+    expect(container.querySelector("[data-authorization-link]")).toBeNull();
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+  });
+
   it("opens an http link in the sidebar unless a modifier keeps the new tab", () => {
     const onOpenUrl = vi.fn();
     render(

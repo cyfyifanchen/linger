@@ -139,6 +139,7 @@ export const chatMessages = defineMessages("chat", {
   emojiSymbols: "Symbols",
   emojiFlags: "Flags",
   // Message bodies.
+  connectApp: "Connect {app}",
   sourceLinkUnavailable: "Source link unavailable",
   copyCode: "Copy code",
   widgetActions: "Widget actions",

@@ -63,4 +63,4 @@ transport and executable plus arguments for stdio, or URL for HTTP.
 The server supplies tools through `tools/list`. To expose a plain CLI as MCP tools, bundle a
 bridge such as [server.mjs](server.mjs) that maps typed calls to fixed
 commands. For direct shell use, see the
-[Feishu Inbox Skill experiment](../feishu-inbox/README.md).
+[Feishu Inbox Skill](../feishu-inbox/README.md).

@@ -431,6 +431,7 @@
     "emojiObjects": "物品",
     "emojiSymbols": "符号",
     "emojiFlags": "旗帜",
+    "connectApp": "连接 {app}",
     "sourceLinkUnavailable": "来源链接不可用",
     "copyCode": "复制代码",
     "widgetActions": "小组件操作",
