@@ -18,10 +18,10 @@
     },
     {
       "key": "DEEPSEEK_BASE_URL",
-      "label": "Custom base URL",
+      "label": "Base URL",
       "secret": false,
       "required": false,
-      "placeholder": "https://api.deepseek.com"
+      "placeholder": "https://api.deepseek.com/anthropic"
     }
   ]
 }
