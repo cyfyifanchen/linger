@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ import { z } from "zod";
 const local = join(homedir(), ".local", "bin", "lark-cli");
 const executable = existsSync(local) ? local : "lark-cli";
 const run = promisify(execFile);
-const identity = { name: "feishu-cli", version: "1.1.0" };
+const identity = { name: "feishu-cli", version: "1.2.1" };
 const server = new McpServer(identity);
 const query = z
   .string()
@@ -39,20 +40,65 @@ function result(text, isError = false) {
   return { content: [{ type: "text", text }], isError };
 }
 
-function failureMessage(error) {
-  if (error.killed) return "Feishu CLI request timed out or was cancelled.";
-  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-    return "Response too large. Narrow the search or request an outline.";
+// Preserve machine-readable failures, never provider prose, URLs, or credentials.
+function cliError(error) {
+  for (const raw of [error.stderr, error.stdout]) {
+    try {
+      const detail = JSON.parse(raw).error;
+      if (detail) return detail;
+    } catch {
+      // Some CLI versions emit diagnostics on the other stream.
+    }
   }
-  // CLI errors may include private URLs or login details. Only return a structured code.
-  let code;
-  try {
-    code = JSON.parse(error.stdout || error.stderr).error?.subtype;
-  } catch {
-    // Process and network failures may have no JSON output.
+  return {};
+}
+
+function failure(error) {
+  const { code, subtype, type } = cliError(error);
+  const numeric = Number.isSafeInteger(code) ? code : undefined;
+  let reason = "cli_error";
+  let message = "Feishu CLI failed.";
+  if (numeric === 99991403) {
+    reason = "monthly_quota_exceeded";
+    message =
+      "The organization's monthly Feishu API quota is exhausted. Ask the administrator to check usage or wait for reset. Do not retry or sign in again.";
+  } else if (numeric === 99992402 || subtype === "invalid_parameters") {
+    reason = "invalid_parameters";
+    message =
+      "Feishu rejected a request parameter. Check the search filters and time range.";
+  } else if (numeric === 99991672 || subtype === "app_scope_not_applied") {
+    reason = "app_permission_required";
+    message = "The Feishu administrator must grant this app permission.";
+  } else if (
+    type === "authorization" ||
+    [99991676, 99991679].includes(numeric) ||
+    ["missing_scope", "token_scope_insufficient"].includes(subtype)
+  ) {
+    reason = "permission_required";
+    message =
+      "Grant the missing permissions in Settings > Plugins > Feishu CLI.";
+  } else if (type === "authentication" || subtype === "not_configured") {
+    reason = subtype === "not_configured" ? subtype : "authentication_required";
+    message = "Sign in from Settings > Plugins > Feishu CLI.";
+  } else if (error.killed || error.name === "AbortError") {
+    reason = "timeout";
+    message = "Feishu CLI request timed out or was cancelled.";
+  } else if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    reason = "response_too_large";
+    message = "Narrow the search or request an outline.";
+  } else if (type === "rate_limit" || numeric === 99991400) {
+    reason = "rate_limited";
+    message = "Feishu rate limit reached. Try again later.";
   }
-  const reason = /^[a-z_]{1,64}$/.test(code ?? "") ? code : "cli_error";
-  return `Feishu CLI failed (${reason}). Check lark-cli auth status and the required permissions.`;
+  return {
+    ...result(
+      `${reason}${numeric === undefined ? "" : " (" + numeric + ")"}: ${message}`,
+      true,
+    ),
+    structuredContent: {
+      error: { reason, ...(numeric === undefined ? {} : { code: numeric }) },
+    },
+  };
 }
 
 function tool(name, description, shape, handle) {
@@ -67,7 +113,7 @@ function tool(name, description, shape, handle) {
       try {
         return result(await handle(args, signal));
       } catch (error) {
-        return result(failureMessage(error), true);
+        return failure(error);
       }
     },
   );
@@ -91,10 +137,97 @@ async function userScopes(signal) {
   }
 }
 
+// Both commands poll in the foreground. Keep the device code in the CLI,
+// and open only the provider's HTTPS confirmation page on this Computer.
+async function browserStep(args, registration, signal) {
+  const child = spawn(executable, args, {
+    signal,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const done = new Promise((resolve) => {
+    child.once("error", () => resolve(-1));
+    child.once("close", (code) => resolve(code));
+  });
+  const source = registration ? child.stderr : child.stdout;
+  (registration ? child.stdout : child.stderr).resume();
+  let opened = false;
+  try {
+    for await (const line of createInterface({ input: source })) {
+      if (opened) continue;
+      let url;
+      if (registration) {
+        if (!URL.canParse(line.trim())) continue;
+        url = new URL(line.trim());
+      } else {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.event !== "device_authorization") continue;
+        url = new URL(event.verification_uri_complete);
+      }
+      if (
+        url.protocol !== "https:" ||
+        url.username ||
+        url.password ||
+        url.port ||
+        !/^(accounts|open|passport)\.(feishu\.cn|larksuite\.com)$/.test(
+          url.hostname,
+        )
+      )
+        throw new Error("Invalid verification URL");
+      await run(
+        process.platform === "darwin" ? "open" : "xdg-open",
+        [url.href],
+        { signal, timeout: 10000 },
+      );
+      opened = true;
+    }
+    if ((await done) !== 0 || !opened)
+      throw new Error("Authorization incomplete");
+  } finally {
+    child.kill();
+    await done;
+  }
+}
+
+function registerAuthorization(host, state, scopes) {
+  host.registerCapabilities({
+    experimental: { "io.linger/authorization": { state } },
+  });
+  host.setRequestHandler(
+    z.object({ method: z.literal("io.linger/authorize") }),
+    async (_, { signal }) => {
+      try {
+        try {
+          await cli(["auth", "status", "--json"], signal);
+        } catch (error) {
+          if (cliError(error).subtype !== "not_configured") throw error;
+          await browserStep(
+            ["config", "init", "--new", "--brand", "feishu"],
+            true,
+            signal,
+          );
+        }
+        await browserStep(
+          ["auth", "login", "--json", "--scope", scopes],
+          false,
+          signal,
+        );
+        const verified = JSON.parse(
+          await cli(["auth", "status", "--verify", "--json"], signal),
+        );
+        if (verified.identities?.user?.verified !== true) throw new Error();
+        return {};
+      } catch {
+        throw new McpError(-32000, "Authorization incomplete.");
+      }
+    },
+  );
+}
+
 async function start() {
+  const scopes = [...new Set(reads.flatMap((read) => read.scopes))].join(" ");
   if (process.argv[2] === "--scopes") {
-    const scopes = new Set(reads.flatMap((read) => read.scopes));
-    process.stdout.write([...scopes].join(" "));
+    process.stdout.write(scopes);
     return;
   }
   const version = await cli(["--version"]);
@@ -105,6 +238,7 @@ async function start() {
   if (!available.length) {
     // Do not register tools on the unauthenticated server, even for direct calls.
     const locked = new Server(identity, { capabilities: { tools: {} } });
+    registerAuthorization(locked, "required", scopes);
     locked.setRequestHandler(ListToolsRequestSchema, () => {
       throw new McpError(-32000, "Sign in to Feishu CLI on this Computer.", {
         code: "authentication_required",
@@ -113,6 +247,11 @@ async function start() {
     await locked.connect(new StdioServerTransport());
     return;
   }
+  registerAuthorization(
+    server.server,
+    available.length === reads.length ? "ready" : "partial",
+    scopes,
+  );
   for (const { name, description, shape, command } of available) {
     tool(name, description, shape, (args, signal) =>
       cli([...command(args), "--as=user"], signal),
@@ -129,7 +268,10 @@ async function start() {
           userAvailable: Boolean(await userScopes(signal)),
         });
       } catch (error) {
-        return JSON.stringify({ version, diagnostic: failureMessage(error) });
+        return JSON.stringify({
+          version,
+          diagnostic: failure(error).structuredContent.error,
+        });
       }
     },
   );
@@ -170,9 +312,30 @@ read(
   ],
 );
 
+const messageScopes = ["search:message", "im:message.reactions:read"];
+read(
+  "recent_messages",
+  messageScopes,
+  "Read recent visible messages across Feishu chats without a keyword. Defaults to the last 24 hours. This is a limited page, not an unread count.",
+  { hours: z.number().int().min(1).max(168).default(24), limit: page },
+  ({ hours, limit }) => {
+    // The CLI passes these strings through. Feishu rejects fractional seconds.
+    const timestamp = (ms) =>
+      new Date(ms).toISOString().slice(0, 19) + "+00:00";
+    const end = Date.now();
+    return [
+      "im",
+      "+messages-search",
+      `--start=${timestamp(end - hours * 3600000)}`,
+      `--end=${timestamp(end)}`,
+      `--page-size=${limit}`,
+    ];
+  },
+);
+
 read(
   "search_messages",
-  ["search:message", "im:message.reactions:read"],
+  messageScopes,
   "Search visible messages by keyword.",
   { query, limit: page },
   ({ query, limit }) => [

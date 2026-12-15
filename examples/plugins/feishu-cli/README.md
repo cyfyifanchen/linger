@@ -12,21 +12,24 @@ access token or arbitrary shell command from the Agent.
    looks in `~/.local/bin` for the CLI before searching PATH.
 2. In **Settings → Plugins**, select **Import plugin** and choose the ZIP.
    Review the package, allow unverified local plugins and enable **Feishu CLI**.
-   Without a user session or any usable read
-   permission, the plugin reports **Sign-in required** and
-   withholds its tools. A configured app alone does not sign in a user.
-3. In a local terminal on that Computer run
-   `~/.linger/plugins/feishu-cli/bin/login.command`. For an isolated home,
-   use the absolute path to the installed script in that home. Do not run
-   login in an Agent sandbox. Use an existing approved app. Enter its ID
-   and secret only at the prompts, then follow the browser authorization
-   link. Pass `--repair` to replace an incorrect app configuration. The
-   CLI owns its session and keeps it after plugin removal.
-4. In the plugin settings choose **Save & check**. Under **Connectors**,
-   check the tools. Full authorization exposes seven. Partial authorization
-   exposes only reads with all required scopes and the status tool. Ask an
-   Agent to check `status` and search for a known file. Each operation still depends on its own granted scopes and
-   resource access. A local login alone does not verify those permissions.
+   If no read tool is authorized, enabling opens the local browser. Confirm
+   app registration if no app is configured, then approve user access.
+3. Open the connector in plugin settings to sign in again or grant missing
+   scopes. The CLI owns the session and keeps it after plugin removal.
+   Partial grants expose only reads with all required scopes plus `status`.
+   Full access exposes eight tools. A local login does not verify resource
+   access or available API quota.
+4. Ask the Agent for recent messages. `recent_messages` searches a time range
+   without a keyword or chat ID, by default the last 24 hours. This is a page
+   of visible messages, not an unread count. Error `99991403` indicates that
+   the organization has exhausted its monthly API quota. Check usage with
+   the administrator or wait for reset. Reauthorization cannot restore quota.
+
+To use an existing approved app before the first login, run
+`~/.linger/plugins/feishu-cli/bin/login.command` on the Computer, outside
+the Agent sandbox. Use the installed script's absolute path for an isolated
+home. Enter the app credentials only at the prompts. Pass `--repair` to
+replace an incorrect app configuration. The script also supports older hosts.
 
 | MCP tool          | CLI command                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------ |
@@ -34,6 +37,7 @@ access token or arbitrary shell command from the Agent.
 | `search_files`    | `drive +search`                                                                            |
 | `read_document`   | `docs +fetch`                                                                              |
 | `search_messages` | `im +messages-search`                                                                      |
+| `recent_messages` | `im +messages-search --start ... --end ...`                                                |
 | `list_messages`   | `im +chat-messages-list`                                                                   |
 | `search_people`   | `contact +search-user`                                                                     |
 | `agenda`          | `calendar +agenda`                                                                         |
