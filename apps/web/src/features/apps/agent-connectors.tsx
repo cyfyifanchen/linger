@@ -36,6 +36,7 @@ import {
   externalConnectionAgentAccessQueryKey,
   externalConnectionAgentAccessQueryOptions,
 } from "./connected-apps-queries";
+import { pluginConnectorRows } from "./plugin-connectors";
 import { connectorMessages as m } from "./connectors.messages";
 
 export function AgentConnectors({
@@ -64,14 +65,9 @@ export function AgentConnectors({
   const agentComputer = computers.data?.items.find(
     (item) => item.computer_id === computerId,
   );
-  const pluginConnectors = (agentComputer?.local_plugins ?? [])
-    .filter((plugin) => plugin.enabled)
-    .flatMap((plugin) =>
-      (plugin.connectors ?? []).map((connector) => ({
-        connector,
-        plugin,
-      })),
-    );
+  const pluginConnectors = agentComputer
+    ? pluginConnectorRows(agentComputer, t)
+    : [];
   const groupLabel = t(m.agentAccounts);
   if (apps.isPending || connections.isPending)
     return (
@@ -127,52 +123,36 @@ export function AgentConnectors({
             computer: agentComputer.display_name,
           })}
         >
-          {pluginConnectors.map(({ connector, plugin }) => {
-            const ready =
-              agentComputer.status === "online" && connector.status === "ready";
-            const statusText = ready
-              ? connector.tool_names.length > 0
-                ? t(m.pluginConnectorReadyWithTools, {
-                    computer: agentComputer.display_name,
-                    count: connector.tool_names.length,
-                  })
-                : t(m.pluginConnectorReady, {
-                    computer: agentComputer.display_name,
-                  })
-              : connector.status === "authentication_required"
-                ? t(m.pluginConnectorAuthRequired, {
-                    computer: agentComputer.display_name,
-                  })
-                : t(m.pluginConnectorNeedsAttention, {
-                    computer: agentComputer.display_name,
-                  });
-            return (
-              <SettingsRow
-                icon={
-                  <PluginLogo
-                    active={ready}
-                    iconSvg={plugin.icon_svg}
-                    size={20}
-                  />
-                }
-                key={`${plugin.id}:${connector.id}`}
-              >
-                <SettingsRowText
-                  description={statusText}
-                  muted={!ready}
-                  title={connector.name}
-                />
-                <Link
-                  className="shrink-0 text-xs font-medium text-app-link hover:underline"
-                  to={`/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
-                    agentComputer.computer_id,
-                  )}`}
+          {pluginConnectors.map(
+            ({ connector, plugin, connected: ready, statusText }) => {
+              return (
+                <SettingsRow
+                  icon={
+                    <PluginLogo
+                      active={ready}
+                      iconSvg={plugin.icon_svg}
+                      size={20}
+                    />
+                  }
+                  key={`${plugin.id}:${connector.id}`}
                 >
-                  {t(m.manage)}
-                </Link>
-              </SettingsRow>
-            );
-          })}
+                  <SettingsRowText
+                    description={statusText}
+                    muted={!ready}
+                    title={connector.name}
+                  />
+                  <Link
+                    className="shrink-0 text-xs font-medium text-app-link hover:underline"
+                    to={`/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
+                      agentComputer.computer_id,
+                    )}`}
+                  >
+                    {t(m.manage)}
+                  </Link>
+                </SettingsRow>
+              );
+            },
+          )}
         </SettingsGroup>
       ) : null}
       <SettingsGroup ariaLabel={groupLabel}>

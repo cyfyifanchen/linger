@@ -133,6 +133,26 @@ registration or public client support cannot use this flow. The browser
 runs on this Computer. Installation, enable and discovery never open it.
 A successful token exchange still requires a live tool listing.
 
+Plugin consent, connector probe status and browser authorization are distinct.
+A disabled package reports `disabled` even if its executable is installed.
+An anonymous HTTP listing reports `discovered`. Public tools can still run.
+Only a nonempty listing with a verified login reports both `status: ready`
+and `authorization: ready`. This does not establish access to every tool.
+Never run a business action to test a grant.
+
+A tool-level challenge can arrive after successful discovery. An anonymous
+403 without a bearer challenge only denies that call. A missing login is
+`required` and a rejected refresh is `expired`. Store an OAuth 403 against
+the denied tool in the sealed connector entry and keep other tools available.
+Offer the owner a private connection action on refusal and on later turns
+with `partial` access. Never shadow a server tool of the same name.
+
+After sign-in, newly granted scopes can satisfy the challenge. An explicit
+scope gap stays `partial`. Ambiguous evidence stays `unverified` until that
+tool succeeds on a user request. A listing or another tool's success cannot
+clear it. Disconnect clears this local account's challenges. Changing a
+static token resets only the affected connector.
+
 OAuth grants are sealed in the plugin store per package fingerprint and
 connector, separate from the environment. A refresh keeps the same account
 binding. Concurrent callers share one refresh per connector. The issuer
@@ -145,7 +165,7 @@ cancels pending sign-in and stops calls but preserves the grant. Uninstall
 removes local credentials. Provider-side revocation is separate. Avoid
 exposing personal grants to untrusted Agents.
 
-An enabled remote connector awaiting approval initially offers connection
+An enabled MCP connector awaiting approval initially offers connection
 tools. The Agent can send a private `linger:connect` action to the owner,
 then wait up to 90 seconds. Only the owner action starts browser sign-in.
 The bridge checks the current grant and tools before dispatch, including
@@ -153,9 +173,10 @@ for Runtimes that freeze tool lists for a turn. Future turns see the
 server's discovered tools. Expired waits require another turn. A refused
 tool call is not automatically replayed.
 
-A stdio server that needs an external login can reject `initialize` or
-`tools/list` with JSON-RPC `error.data.code = "authentication_required"`.
-This projects the same status as HTTP 401 and advertises no tools. Other
+A stdio server that needs an external login can reject `initialize`,
+`tools/list` or `tools/call` with JSON-RPC `error.data.code = "authentication_required"`.
+Discard the refused session and cached listing. This projects the same
+status as HTTP 401. Only servers declaring browser login can offer an action. Other
 failures stay errors. A settings check probes immediately. Discovery rechecks
 ACP and MCP results aged one minute or more to notice external sign-in,
 sign-out and catalog changes. Publish cached probes with their inventory.

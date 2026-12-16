@@ -59,7 +59,11 @@ import { isManagedSetupRuntime } from "./computer-runtime-setup-api";
 import { isUpgradeRecommended } from "./computer-version";
 import { computersMessages } from "./computers.messages";
 import { PluginLogo } from "./local-plugin-brand";
-import { hasAcpRuntimeCapability, needsRuntimeSetup } from "./local-plugin";
+import {
+  pluginRuntimeStatus,
+  hasAcpRuntimeCapability,
+  needsRuntimeSetup,
+} from "./local-plugin";
 import { ComputerPluginSetupDialog } from "./local-plugin-setup-dialog";
 import type { BuiltinRuntime } from "./local-runtime-commands";
 import { localRuntimeMessage } from "./local-runtime-message";
@@ -184,7 +188,7 @@ export function ComputerDetail({
             );
           }
           const plugin = item;
-          const ready = plugin.enabled && plugin.status === "ready";
+          const ready = pluginRuntimeStatus(plugin) === "ready";
           const status = !online
             ? computersMessages.offline
             : needsRuntimeSetup(plugin)
@@ -193,7 +197,7 @@ export function ComputerDetail({
                 : computersMessages.setUp
               : !plugin.enabled
                 ? computersMessages.acpDisabled
-                : runtimeStatusLabels[plugin.status];
+                : runtimeStatusLabels[pluginRuntimeStatus(plugin)];
           return (
             <button
               className={cn(

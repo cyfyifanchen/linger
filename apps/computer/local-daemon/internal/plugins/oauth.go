@@ -54,6 +54,7 @@ type oauthServer struct {
 
 // Never project these fields into diagnostics, environment variables or tool results.
 type oauthGrant struct {
+	Scope    string    `json:"scope,omitempty"`
 	Resource string    `json:"resource,omitempty"`
 	ID       string    `json:"id"`
 	ClientID string    `json:"client_id"`
@@ -182,16 +183,20 @@ func (g oauthGrant) exchange(ctx context.Context, client *http.Client, resource 
 	}
 	form.Set("resource", resource)
 	var token struct {
-		Access   string `json:"access_token"`
-		Refresh  string `json:"refresh_token"`
-		Type     string `json:"token_type"`
-		Lifetime int64  `json:"expires_in"`
+		Scope    *string `json:"scope"`
+		Access   string  `json:"access_token"`
+		Refresh  string  `json:"refresh_token"`
+		Type     string  `json:"token_type"`
+		Lifetime int64   `json:"expires_in"`
 	}
 	if err := oauthJSON(ctx, client, g.TokenURL, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()), &token); err != nil {
 		return g, err
 	}
 	if token.Access == "" || !strings.EqualFold(token.Type, "Bearer") || token.Lifetime < 0 || token.Lifetime > 1<<33 {
 		return g, errOAuth
+	}
+	if token.Scope != nil {
+		g.Scope = *token.Scope
 	}
 	g.Access = token.Access
 	if token.Refresh != "" {

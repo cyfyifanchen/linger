@@ -79,6 +79,32 @@ components:
           maxLength: 1024
         has_scripts:
           type: boolean
+    LocalPluginStatus:
+      description: >-
+        A disabled package has not been probed. Discovered means an HTTP
+        server advertised tools without authenticating an account.
+        Ready reports a successful probe, not permission for every operation.
+      type: string
+      enum:
+        [
+          disabled,
+          discovered,
+          not_installed,
+          authentication_required,
+          ready,
+          incompatible,
+          error,
+          unknown,
+        ]
+      x-enum-varnames:
+        - LocalPluginStatusDisabled
+        - LocalPluginStatusDiscovered
+        - LocalPluginStatusNotInstalled
+        - LocalPluginStatusAuthenticationRequired
+        - LocalPluginStatusReady
+        - LocalPluginStatusIncompatible
+        - LocalPluginStatusError
+        - LocalPluginStatusUnknown
     PluginConnectorTransport:
       description: Transport used by a plugin MCP connector.
       type: string
@@ -104,17 +130,29 @@ components:
         transport:
           $ref: "#/components/schemas/PluginConnectorTransport"
         status:
-          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+          $ref: "#/components/schemas/LocalPluginStatus"
         authorization:
           description: Owner-only browser authorization state for stdio or remote HTTP MCP.
           type: string
-          enum: [required, partial, ready, pending, failed]
+          enum: [required, expired, partial, unverified, ready, pending, failed]
           x-enum-varnames:
             - PluginConnectorAuthorizationRequired
+            - PluginConnectorAuthorizationExpired
             - PluginConnectorAuthorizationPartial
+            - PluginConnectorAuthorizationUnverified
             - PluginConnectorAuthorizationReady
             - PluginConnectorAuthorizationPending
             - PluginConnectorAuthorizationFailed
+        authorization_attempt:
+          description: Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+          type: string
+          enum: [pending, failed]
+          x-enum-varnames:
+            - PluginConnectorAttemptPending
+            - PluginConnectorAttemptFailed
+        has_saved_grant:
+          description: A local OAuth grant can be forgotten even when the server cannot be reached.
+          type: boolean
         tool_names:
           type: array
           maxItems: 128
@@ -160,7 +198,7 @@ components:
         installed:
           type: boolean
         status:
-          $ref: "./domain.yaml#/components/schemas/LocalRuntimeDiagnosticStatus"
+          $ref: "#/components/schemas/LocalPluginStatus"
         version:
           type: string
           maxLength: 120

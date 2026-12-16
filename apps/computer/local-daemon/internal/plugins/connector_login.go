@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -16,18 +17,44 @@ type connectorBinding struct {
 	grant, stdioGeneration uint64
 	session                string // protected by the manager's cacheMu
 	link                   string
+	loginOnly              bool
+	grantTool              string
 }
 
 func (c resolvedConnector) needsLogin() bool {
-	return c.spec.Transport == "http" && c.diagnostic.Authorization == "required"
+	switch c.diagnostic.Authorization {
+	case "required", "expired":
+		return true
+	case "partial":
+		return !c.hasTools()
+	}
+	return false
+}
+
+func (c resolvedConnector) hasTools() bool {
+	return (c.diagnostic.Status == "ready" || c.diagnostic.Status == "discovered") && len(c.tools) > 0
 }
 
 func (c resolvedConnector) bindable() bool {
-	return c.needsLogin() || c.diagnostic.Status == "ready" && len(c.tools) > 0
+	return c.needsLogin() || c.hasTools()
 }
 
 func (c resolvedConnector) offers(name string) bool {
 	return slices.ContainsFunc(c.tools, func(tool mcpToolDef) bool { return tool.Name == name })
+}
+
+// A partial grant can still expose native tools, including one named connect.
+func (c *resolvedConnector) offerGrantAction() {
+	name := "connect"
+	for i := 1; c.offers(name); i++ {
+		name = "linger_connect_" + strconv.Itoa(i)
+	}
+	c.binding.grantTool = name
+	c.tools = append(slices.Clone(c.tools), mcpToolDef{
+		Name:        name,
+		Description: "Request missing permissions from the owner. Send the returned Markdown privately. Do not replay a refused operation.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`),
+	})
 }
 
 // A turn can lose tools, but cannot gain a new entry point until the next binding.
@@ -39,7 +66,13 @@ func (c resolvedConnector) visibleTools() []mcpToolDef {
 	if c.needsLogin() {
 		return c.tools
 	}
-	return slices.DeleteFunc(slices.Clone(current.tools), func(t mcpToolDef) bool { return !c.offers(t.Name) })
+	tools := slices.DeleteFunc(slices.Clone(current.tools), func(t mcpToolDef) bool {
+		return t.Name == c.binding.grantTool || !c.offers(t.Name)
+	})
+	if c.binding.grantTool != "" && current.diagnostic.Authorization == "partial" {
+		tools = append(tools, c.tools[len(c.tools)-1])
+	}
+	return tools
 }
 
 func (c resolvedConnector) current() (resolvedConnector, bool) {
@@ -55,14 +88,14 @@ func (c resolvedConnector) current() (resolvedConnector, bool) {
 		if next.spec.ID != c.spec.ID || next.executablePath != c.executablePath || !next.bindable() {
 			continue
 		}
-		if b.link != "" && b.session == "" && next.diagnostic.Status == "ready" && next.oauth.ID != "" {
+		if b.loginOnly && b.session == "" && next.hasTools() && next.oauth.ID != "" {
 			b.session = next.oauth.ID
 		}
-		if (b.link == "" || b.session != "") && (next.oauth.ID != b.session || next.diagnostic.Status != "ready") {
+		if (!b.loginOnly || b.session != "") && (next.oauth.ID != b.session || !next.hasTools()) {
 			break
 		}
 		next.binding = b
-		next.diagnostic.Authorization = plugin.diagnostic.Connectors[i].Authorization
+		next.diagnostic.AuthorizationAttempt = plugin.diagnostic.Connectors[i].AuthorizationAttempt
 		return next, true
 	}
 	return resolvedConnector{}, false
@@ -97,19 +130,19 @@ func (b *connectorBridgeServer) connectAndCall(ctx context.Context, name string,
 		if name == "call_tool" {
 			requested, _ := args["name"].(string)
 			arguments, valid := args["arguments"].(map[string]any)
-			if !valid || c.diagnostic.Status != "ready" || c.oauth.ID == "" || !c.offers(requested) {
+			if !valid || !c.hasTools() || c.needsLogin() || !c.offers(requested) {
 				return nil, errors.New("Connect first and select an authorized tool")
 			}
 			return b.forwardToolCall(ctx, map[string]any{"name": requested, "arguments": arguments})
 		}
-		if c.diagnostic.Status == "ready" && c.oauth.ID != "" {
+		if c.hasTools() && !c.needsLogin() {
 			tools, _ := json.Marshal(c.tools)
-			return loginText("Connected. Continue with call_tool using these available tools: " + string(tools)), nil
+			return loginText("Tools available. Authorization: " + c.diagnostic.Authorization + ". Continue with call_tool using these available tools: " + string(tools)), nil
 		}
 		if !wait {
 			return loginText("Send this exact Markdown once with teamhub message direct to the owner, then immediately call connect with wait=true to continue. Only the owner can approve in Linger.\n" + b.connector.binding.link), nil
 		}
-		if c.diagnostic.Authorization == "failed" {
+		if c.diagnostic.AuthorizationAttempt == "failed" {
 			return nil, errLoginRequired
 		}
 		select {
@@ -122,18 +155,64 @@ func (b *connectorBridgeServer) connectAndCall(ctx context.Context, name string,
 	}
 }
 
-// Do not automatically replay a tool call. Renew on an explicit refusal so
-// that the next dispatch can use the new token or request a new login.
-func (b *connectorBridgeServer) handleHTTPRefusal(ctx context.Context, c resolvedConnector, err error) error {
-	var auth *mcpAuthError
-	if !errors.As(err, &auth) || c.oauth.ID == "" {
+// Only the bridge can attach an owner action. The link identifies the
+// reviewed package, never an authorization URL supplied by the MCP server.
+type ownerAction struct {
+	cause error
+	state string
+}
+
+func (a ownerAction) Error() string { return a.cause.Error() }
+func (a ownerAction) Unwrap() error { return a.cause }
+
+func (b *connectorBridgeServer) handleStdioRefusal(ctx context.Context, c resolvedConnector, err error) error {
+	if !errors.Is(err, errConnectorSignIn) {
 		return err
+	}
+	if changed := c.binding.manager.stdioSignInRequired(ctx, c); changed != nil {
+		return changed
+	}
+	if c.diagnostic.Authorization == "" {
+		return errLoginRequired
+	}
+	return ownerAction{errLoginRequired, "required"}
+}
+
+// Refused calls are never replayed. Return the recovery action in the
+// same turn, even for Runtimes that snapshot tools/list on startup.
+func (b *connectorBridgeServer) handleHTTPRefusal(ctx context.Context, c resolvedConnector, name string, err error) error {
+	var auth *mcpAuthError
+	if !errors.As(err, &auth) {
+		return err
+	}
+	if auth.status == http.StatusUnauthorized && c.oauth.ID != "" {
+		if _, err := c.binding.manager.renewBinding(ctx, c); err != nil {
+			if errors.Is(err, errLoginRequired) {
+				return ownerAction{errLoginRequired, "expired"}
+			}
+			return err
+		}
+		return errors.New("MCP session renewed. Retry the request")
+	}
+	browser := c.spec.AuthEnv == "" && publicEndpoint(c.spec.URL)
+	const forbidden = rpcRefusal("The connected account lacks permission for this request.")
+	if auth.status == http.StatusForbidden && (!browser || c.oauth.ID == "" && !auth.bearer) {
+		return forbidden
+	}
+	if !browser && c.spec.AuthEnv == "" {
+		return errLoginRequired
+	}
+	if err := c.binding.manager.recordToolAccess(ctx, c, name, auth); err != nil {
+		if errors.Is(err, errRevoked) {
+			return errRevoked
+		}
+		return errors.New("MCP access denied. Could not record the authorization state")
 	}
 	if auth.status == http.StatusForbidden {
-		return rpcRefusal("The connected account lacks permission for this request.")
+		return ownerAction{forbidden, "partial"}
 	}
-	if _, err := c.binding.manager.renewBinding(ctx, c); err != nil {
-		return err
+	if browser {
+		return ownerAction{errLoginRequired, "required"}
 	}
-	return errors.New("MCP session renewed. Retry the request")
+	return errLoginRequired
 }

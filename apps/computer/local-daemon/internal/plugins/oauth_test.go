@@ -27,12 +27,16 @@ import (
 const testResource = "https://example.com/mcp"
 
 type oauthFixture struct {
-	opts                         Options
-	links                        chan string
-	registered, refreshed, calls atomic.Int32
-	challenge                    atomic.Value
-	reject                       atomic.Bool
-	refusal                      atomic.Int32
+	opts                                         Options
+	links                                        chan string
+	registered, refreshed, calls                 atomic.Int32
+	challenge                                    atomic.Value
+	reject                                       atomic.Bool
+	publicListing                                atomic.Bool
+	forbidListing                                atomic.Bool
+	noChallenge, obsolete, secondTool, toolError atomic.Bool
+	scope                                        atomic.Value
+	refusal                                      atomic.Int32
 }
 
 func newOAuthFixture(t *testing.T) *oauthFixture {
@@ -46,7 +50,7 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/mcp":
-			if r.Header.Get("Authorization") != "Bearer test-access" {
+			if f.obsolete.Load() || r.Header.Get("Authorization") != "Bearer test-access" && !f.publicListing.Load() {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="OAuth", resource_metadata="https://example.com/metadata", scope="read"`)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -59,11 +63,28 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 			case "notifications/initialized":
 				w.WriteHeader(http.StatusAccepted)
 			case "tools/list":
-				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]}}`)
+				if f.forbidListing.Load() {
+					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example.com/metadata", scope="read"`)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				tools := `{"name":"lookup","inputSchema":{"type":"object"}}`
+				if f.secondTool.Load() {
+					tools += `,{"name":"other","inputSchema":{"type":"object"}}`
+				}
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[%s]}}`, tools)
 			case "tools/call":
 				f.calls.Add(1)
 				if status := f.refusal.Load(); status != 0 {
+					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example.com/metadata", scope="read"`)
+					if f.noChallenge.Load() {
+						w.Header().Del("WWW-Authenticate")
+					}
 					w.WriteHeader(int(status))
+					return
+				}
+				if f.toolError.Load() {
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"isError":true,"content":[]}}`, req.ID)
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"found"}]}}`, req.ID)
@@ -107,7 +128,11 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 					t.Error("unexpected refresh")
 				}
 			}
-			_, _ = io.WriteString(w, `{"access_token":"test-access","refresh_token":"test-refresh","expires_in":3600,"token_type":"Bearer"}`)
+			token := map[string]any{"access_token": "test-access", "refresh_token": "test-refresh", "expires_in": 3600, "token_type": "Bearer"}
+			if scope := f.scope.Load(); scope != nil {
+				token["scope"] = scope
+			}
+			_ = json.NewEncoder(w).Encode(token)
 		default:
 			t.Error("unexpected endpoint")
 			w.WriteHeader(http.StatusNotFound)
@@ -207,7 +232,8 @@ func waitOAuth(t *testing.T, m *Manager, want string) {
 	t.Helper()
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(15 * time.Millisecond) {
 		diag := m.Discover(t.Context(), nil).Plugins[0]
-		if diag.Connectors[0].Authorization == want {
+		c := diag.Connectors[0]
+		if c.AuthorizationAttempt == want || c.AuthorizationAttempt == "" && c.Authorization == want {
 			data, _ := json.Marshal(diag)
 			if strings.Contains(string(data), "test-access") || strings.Contains(string(data), "test-refresh") {
 				t.Fatal("token in inventory")
@@ -216,6 +242,169 @@ func waitOAuth(t *testing.T, m *Manager, want string) {
 		}
 	}
 	t.Fatal("missing state", want)
+}
+
+func TestPublicToolListingDoesNotGrantAccess(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.publicListing.Store(true)
+	m := f.manager(t)
+	fp := consent(t, m, "demo")
+	d, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Enabled: boolPtrForTest(true)})
+	if err != nil || d.Status != "discovered" || d.Connectors[0].Status != "discovered" || d.Connectors[0].Authorization != "" || len(d.Connectors[0].ToolNames) != 1 || f.calls.Load() != 0 || f.registered.Load() != 0 {
+		t.Fatal("listing should only advertise tools", d, err)
+	}
+	bridge := oauthBridge(t, m, "codex", "remote")
+	f.refusal.Store(http.StatusUnauthorized)
+	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "authorization is required") || !strings.Contains(got, "/mcp/test-computer/demo/remote/"+fp) {
+		t.Fatal("missing in-turn connection card")
+	}
+	waitOAuth(t, m, "required")
+	if !strings.Contains(invoke(bridge, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 1 {
+		t.Fatal("unexpected replay or stale tools")
+	}
+	fresh := f.manager(t)
+	waitOAuth(t, fresh, "required")
+	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "authentication_required" || len(c.ToolNames) != 0 || f.registered.Load() != 0 {
+		t.Fatal("anonymous rediscovery overrode a refusal", c)
+	}
+	f.refusal.Store(0)
+	if _, err := fresh.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, AuthorizeConnector: "remote"}); err != nil {
+		t.Fatal(err)
+	}
+	q := f.approval(t)
+	respond(t, q, q.Get("state"), "https://example.com", false, http.StatusOK)
+	waitOAuth(t, fresh, "ready")
+	if !strings.Contains(invoke(oauthBridge(t, fresh, "codex", "remote"), "lookup", "{}"), "found") {
+		t.Fatal("approved login did not restore access")
+	}
+}
+
+func TestPublicToolDenialIsLocalToTheCall(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.publicListing.Store(true)
+	f.noChallenge.Store(true)
+	f.secondTool.Store(true)
+	m := f.manager(t)
+	enable := ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}
+	if _, err := m.Configure(t.Context(), enable); err != nil {
+		t.Fatal(err)
+	}
+	bridge := oauthBridge(t, m, "codex", "remote")
+	f.refusal.Store(http.StatusForbidden)
+	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "lacks permission") || strings.Contains(got, "linger:connect") {
+		t.Fatal("unexpected denial", got)
+	}
+	f.refusal.Store(0)
+	if !strings.Contains(invoke(bridge, "other", "{}"), "found") {
+		t.Fatal("unrelated tool lost")
+	}
+	for _, enabled := range []bool{false, true} {
+		enable.Enabled = boolPtrForTest(enabled)
+		if _, err := m.Configure(t.Context(), enable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh := f.manager(t)
+	if c := fresh.Discover(t.Context(), nil).Plugins[0].Connectors[0]; c.Status != "discovered" || len(c.ToolNames) != 2 {
+		t.Fatal("permanent denial", c)
+	}
+	if !strings.Contains(invoke(oauthBridge(t, fresh, "codex", "remote"), "lookup", "{}"), "found") || f.calls.Load() != 3 {
+		t.Fatal("explicit retry did not recover")
+	}
+}
+
+func (f *oauthFixture) login(t *testing.T, m *Manager, deny bool) {
+	t.Helper()
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), AuthorizeConnector: "remote"}); err != nil {
+		t.Fatal(err)
+	}
+	q := f.approval(t)
+	respond(t, q, q.Get("state"), "https://example.com", deny, 200)
+}
+
+func (f *oauthFixture) connected(t *testing.T) *Manager {
+	t.Helper()
+	m := f.manager(t)
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true)}); err != nil {
+		t.Fatal(err)
+	}
+	f.login(t, m, false)
+	waitOAuth(t, m, "ready")
+	return m
+}
+
+func TestGrantActionLeavesNativeToolsIntact(t *testing.T) {
+	c := resolvedConnector{binding: &connectorBinding{}, tools: []mcpToolDef{{Name: "connect"}, {Name: "linger_connect_1"}}}
+	c.offerGrantAction()
+	if len(c.tools) != 3 || c.tools[0].Name != "connect" || c.tools[1].Name != "linger_connect_1" || c.tools[2].Name != c.binding.grantTool || c.binding.grantTool != "linger_connect_2" {
+		t.Fatal("local action shadowed an advertised tool", c.tools)
+	}
+}
+
+func TestOAuthReconsentNeedsEvidence(t *testing.T) {
+	for _, tc := range []struct{ scope, want string }{
+		{"", "unverified"}, {"write", "partial"}, {"write read", "ready"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			f := newOAuthFixture(t)
+			f.secondTool.Store(true)
+			m := f.connected(t)
+			bridge := oauthBridge(t, m, "codex", "remote")
+			f.refusal.Store(http.StatusForbidden)
+			if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "linger:connect") || !strings.Contains(got, "lacks permission") {
+				t.Fatal("missing grant action", got)
+			}
+			waitOAuth(t, m, "partial")
+			if got := invoke(oauthBridge(t, m, "pi", "remote"), "connect", "{}"); !strings.Contains(got, "linger:connect") {
+				t.Fatal("a partial grant with live tools should still offer an owner action", got)
+			}
+			if tc.scope != "" {
+				f.scope.Store(tc.scope)
+			}
+			f.login(t, m, false)
+			waitOAuth(t, m, tc.want)
+			if f.calls.Load() != 1 {
+				t.Fatal("replayed a refused tool")
+			}
+			fresh := f.manager(t)
+			waitOAuth(t, fresh, tc.want)
+			f.refusal.Store(0)
+			retry := oauthBridge(t, fresh, "codex", "remote")
+			_ = invoke(retry, "other", "{}")
+			f.toolError.Store(true)
+			_ = invoke(retry, "lookup", "{}")
+			waitOAuth(t, fresh, tc.want)
+			f.toolError.Store(false)
+			if !strings.Contains(invoke(retry, "lookup", "{}"), "found") {
+				t.Fatal("retry failed")
+			}
+			waitOAuth(t, fresh, "ready")
+			waitOAuth(t, f.manager(t), "ready")
+		})
+	}
+}
+
+func TestDeclinedReplacementPreservesAccountAndReportsFailure(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.connected(t)
+	f.login(t, m, true)
+	waitOAuth(t, m, "failed")
+	c := m.Discover(t.Context(), nil).Plugins[0].Connectors[0]
+	if c.Authorization != "ready" || c.AuthorizationAttempt != "failed" || c.HasSavedGrant == nil || !*c.HasSavedGrant {
+		t.Fatal("lost existing login or failed attempt", c)
+	}
+	if !strings.Contains(invoke(oauthBridge(t, m, "codex", "remote"), "lookup", "{}"), "found") {
+		t.Fatal("previous login was lost")
+	}
+	f.obsolete.Store(true)
+	d, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo"})
+	if err != nil || d.Connectors[0].Authorization != "expired" || d.Connectors[0].HasSavedGrant == nil || !*d.Connectors[0].HasSavedGrant {
+		t.Fatal("expired credential not revocable", err)
+	}
+	d, err = m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), DisconnectConnector: "remote"})
+	if err != nil || d.Connectors[0].HasSavedGrant != nil && *d.Connectors[0].HasSavedGrant || d.Connectors[0].AuthorizationAttempt != "" {
+		t.Fatal("disconnect retained grant or login attempt", err)
+	}
 }
 
 func TestRemoteOAuthLifecycle(t *testing.T) {
@@ -351,6 +540,15 @@ func TestRemoteOAuthRefusal(t *testing.T) {
 	if !strings.Contains(invoke(bridge, "lookup", "{}"), "lacks permission") || f.refreshed.Load() != 0 {
 		t.Fatal("must not try another token on insufficient permission")
 	}
+	waitOAuth(t, m, "partial")
+	waitOAuth(t, f.manager(t), "partial")
+	f.forbidListing.Store(true)
+	limited := f.manager(t)
+	waitOAuth(t, limited, "partial")
+	if link := invoke(oauthBridge(t, limited, "codex", "remote"), "connect", "{}"); !strings.Contains(link, "/mcp/test-computer/demo/remote/") {
+		t.Fatal("a denied listing must still offer an owner connection", link)
+	}
+	f.forbidListing.Store(false)
 	f.refusal.Store(http.StatusUnauthorized)
 	if !strings.Contains(invoke(bridge, "lookup", "{}"), "session renewed") || f.refreshed.Load() != 1 || f.calls.Load() != 2 {
 		t.Fatal("explicit rejection should renew once without replay")
@@ -359,7 +557,8 @@ func TestRemoteOAuthRefusal(t *testing.T) {
 	if !strings.Contains(invoke(bridge, "lookup", "{}"), "authorization is required") {
 		t.Fatal("invalid grant did not require sign-in")
 	}
-	waitOAuth(t, m, "required")
+	waitOAuth(t, m, "expired")
+	waitOAuth(t, f.manager(t), "expired")
 	if !strings.Contains(invoke(bridge, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 3 || f.registered.Load() != 1 {
 		t.Fatal("stale session was reused or browser reopened")
 	}
@@ -529,6 +728,12 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 	configure(ConfigureInput{Enabled: boolPtrForTest(false)})
 	if m.HasActiveConnectors() {
 		t.Fatal("disabled connector exposed")
+	}
+	for _, manager := range []*Manager{m, f.manager(t)} {
+		d := manager.Discover(t.Context(), nil).Plugins[0]
+		if d.Enabled || !d.Installed || d.Status != "disabled" || d.Connectors[0].Status != "disabled" || len(d.Connectors[0].ToolNames) != 0 {
+			t.Fatal("disabled plugin must stay installed without tools", d)
+		}
 	}
 	configure(ConfigureInput{Enabled: boolPtrForTest(true)})
 	waitOAuth(t, m, "ready")

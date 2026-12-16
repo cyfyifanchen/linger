@@ -17,18 +17,22 @@ import {
 } from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { SettingRow, SettingsSection } from "@/features/settings/settings-ui";
-import type {
-  TeamHubLocalComputerPlugin,
-  TeamHubPluginConnector,
-} from "@/features/teamhub/teamhub-types";
+import type { TeamHubLocalComputerPlugin } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import {
+  canDisconnect,
+  connectorAction,
+  connectorLabels,
+  connectorState,
+} from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
 
 interface PluginProps {
+  online: boolean;
   disabled: boolean;
   plugin: TeamHubLocalComputerPlugin;
   onConfigure: () => void;
@@ -41,45 +45,23 @@ function pluginCategory(plugin: TeamHubLocalComputerPlugin, t: Translate) {
     .join(" · ");
 }
 
-function authorizationAction(connector: TeamHubPluginConnector) {
-  switch (connector.authorization) {
-    case "required":
-      return connector.transport === "http"
-        ? pluginsMessages.connect
-        : pluginsMessages.authorize;
-    case "partial":
-      return pluginsMessages.grantAccess;
-    case "failed":
-      return pluginsMessages.retryAuthorization;
-    case "ready":
-      return pluginsMessages.signInAgain;
-  }
-}
-
+// Connector diagnostics belong to their own rows. A mixed package can also
+// have a runtime or local dependency that needs attention independently.
 function pluginIssue(plugin: TeamHubLocalComputerPlugin) {
-  if (plugin.enabled) {
-    if (plugin.connectors?.some((c) => c.authorization === "pending"))
-      return pluginsMessages.waiting;
-    if (plugin.connectors?.some((c) => c.authorization === "failed"))
-      return pluginsMessages.authorizationFailed;
-    if (
-      plugin.connectors?.some((c) => c.authorization === "partial") &&
-      plugin.status === "ready"
-    )
-      return pluginsMessages.partialAccess;
-  }
-  return !plugin.enabled
+  if (!plugin.enabled)
+    return plugin.status === "error"
+      ? pluginsMessages.statusNeedsAttention
+      : null;
+  if (plugin.connectors?.length && !hasAcpRuntimeCapability(plugin))
+    return null;
+  if (plugin.status === "authentication_required")
+    return plugin.allowed_env.some((field) => field.required && field.secret)
+      ? pluginsMessages.statusApiKeyRequired
+      : pluginsMessages.statusSignInRequired;
+  if (!plugin.installed) return pluginsMessages.statusNotInstalled;
+  return plugin.status === "ready"
     ? null
-    : plugin.status === "authentication_required"
-      ? plugin.allowed_env.some((field) => field.required && field.secret)
-        ? pluginsMessages.statusApiKeyRequired
-        : pluginsMessages.statusSignInRequired
-      : !plugin.installed
-        ? pluginsMessages.statusNotInstalled
-        : plugin.status !== "ready" ||
-            plugin.connectors?.some((c) => c.status !== "ready")
-          ? pluginsMessages.statusNeedsAttention
-          : null;
+    : pluginsMessages.statusNeedsAttention;
 }
 
 function PluginIcon({
@@ -113,6 +95,7 @@ function PluginIcon({
 }
 
 export function PluginRow({
+  online,
   plugin,
   search,
   disabled,
@@ -122,15 +105,26 @@ export function PluginRow({
 }: PluginProps & { search: string; onToggle: (enabled: boolean) => void }) {
   const t = useT();
   const issue = pluginIssue(plugin);
-  const connector =
-    plugin.enabled && plugin.connectors?.length === 1
-      ? plugin.connectors[0]
-      : undefined;
+  const connectors = plugin.connectors ?? [];
+  const connector = connectors.length === 1 ? connectors[0] : undefined;
+  const states = connectors.map((c) => connectorState(online, plugin, c));
+  const state =
+    states.length === 1
+      ? states[0]
+      : (states.find(
+          (s) => s !== "connected" && s !== "available" && s !== "discovered",
+        ) ?? states.find((s) => s === "discovered"));
   const action =
-    connector && connector.authorization !== "ready"
-      ? authorizationAction(connector)
+    state && connector
+      ? connectorAction(state, connector.transport)
       : undefined;
-  const subtitle = issue ? t(issue) : pluginCategory(plugin, t);
+  const subtitle = issue
+    ? t(issue)
+    : state && state !== "available"
+      ? t(connectorLabels[state])
+      : !plugin.enabled && !needsRuntimeSetup(plugin)
+        ? t(pluginsMessages.statusDisabled)
+        : pluginCategory(plugin, t);
   return (
     <li className="group relative flex items-center gap-3 py-3.5">
       <Link
@@ -147,11 +141,7 @@ export function PluginRow({
           <span
             className={cn(
               "block text-xs",
-              issue &&
-                issue !== pluginsMessages.waiting &&
-                issue !== pluginsMessages.partialAccess
-                ? "text-app-danger"
-                : "text-muted-foreground",
+              issue ? "text-app-danger" : "text-muted-foreground",
             )}
           >
             {subtitle}
@@ -197,6 +187,7 @@ export function PluginRow({
 }
 
 export function PluginDetails({
+  online,
   disabled,
   plugin,
   onConfigure,
@@ -248,17 +239,7 @@ export function PluginDetails({
             </p>
           ) : null}
           {issue ? (
-            <p
-              className={cn(
-                "mt-1 text-xs",
-                issue === pluginsMessages.waiting ||
-                  issue === pluginsMessages.partialAccess
-                  ? "text-muted-foreground"
-                  : "text-app-danger",
-              )}
-            >
-              {t(issue)}
-            </p>
+            <p className="mt-1 text-xs text-app-danger">{t(issue)}</p>
           ) : null}
         </div>
         <div className="flex items-center gap-2">
@@ -286,7 +267,11 @@ export function PluginDetails({
         <SettingsSection title={t(pluginsMessages.connectorSection)}>
           <div className="divide-y divide-border border-t border-border">
             {plugin.connectors.map((connector) => {
-              const action = plugin.enabled && authorizationAction(connector);
+              const state = connectorState(online, plugin, connector);
+              const action =
+                state === "connected" || state === "unverified"
+                  ? pluginsMessages.signInAgain
+                  : connectorAction(state, connector.transport);
               return (
                 <SettingRow
                   key={connector.id}
@@ -299,9 +284,10 @@ export function PluginDetails({
                       : undefined
                   }
                 >
-                  {plugin.enabled &&
-                  connector.transport === "http" &&
-                  connector.authorization === "ready" ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t(connectorLabels[state])}
+                  </span>
+                  {plugin.enabled && canDisconnect(connector) ? (
                     <Button
                       size="compact"
                       disabled={disabled}
@@ -318,13 +304,7 @@ export function PluginDetails({
                     >
                       {t(action)}
                     </Button>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {connector.authorization === "pending"
-                        ? t(pluginsMessages.waiting)
-                        : connector.transport}
-                    </span>
-                  )}
+                  ) : null}
                 </SettingRow>
               );
             })}

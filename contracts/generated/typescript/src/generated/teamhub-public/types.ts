@@ -5443,6 +5443,19 @@ export interface components {
      * @enum {string}
      */
     PluginSource: "builtin" | "local";
+    /**
+     * @description A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+     * @enum {string}
+     */
+    LocalPluginStatus:
+      | "disabled"
+      | "discovered"
+      | "not_installed"
+      | "authentication_required"
+      | "ready"
+      | "incompatible"
+      | "error"
+      | "unknown";
     /** @description One allowlisted business environment variable declared by a trusted local local plugin. */
     PluginEnvKeySpec: {
       key: string;
@@ -5473,12 +5486,26 @@ export interface components {
       name: string;
       description?: string;
       transport: components["schemas"]["PluginConnectorTransport"];
-      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      status: components["schemas"]["LocalPluginStatus"];
       /**
        * @description Owner-only browser authorization state for stdio or remote HTTP MCP.
        * @enum {string}
        */
-      authorization?: "required" | "partial" | "ready" | "pending" | "failed";
+      authorization?:
+        | "required"
+        | "expired"
+        | "partial"
+        | "unverified"
+        | "ready"
+        | "pending"
+        | "failed";
+      /**
+       * @description Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+       * @enum {string}
+       */
+      authorization_attempt?: "pending" | "failed";
+      /** @description A local OAuth grant can be forgotten even when the server cannot be reached. */
+      has_saved_grant?: boolean;
       tool_names: string[];
       message?: string;
     };
@@ -5490,7 +5517,7 @@ export interface components {
       source: components["schemas"]["PluginSource"];
       enabled: boolean;
       installed: boolean;
-      status: components["schemas"]["LocalRuntimeDiagnosticStatus"];
+      status: components["schemas"]["LocalPluginStatus"];
       version?: string;
       fingerprint?: string;
       plugin_version?: string;

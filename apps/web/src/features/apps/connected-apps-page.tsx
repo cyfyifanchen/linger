@@ -12,12 +12,9 @@ import { teamHubIdentityQueryOptions } from "@/features/rooms/room-queries";
 import { cn } from "@/lib/cn";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
-  TeamHubPluginConnector,
   TeamHubExternalApp,
   TeamHubExternalAppKey,
   TeamHubExternalConnection,
-  TeamHubLocalComputer,
-  TeamHubLocalComputerPlugin,
 } from "@/features/teamhub/teamhub-types";
 import {
   connectedWebSearchBackends,
@@ -49,6 +46,7 @@ import {
   externalConnectionsQueryOptions,
 } from "./connected-apps-queries";
 import { ConnectAppStatus, useConnectAppFlow } from "./connect-app-flow";
+import { pluginConnectorRows } from "./plugin-connectors";
 import { connectorMessages as m } from "./connectors.messages";
 import { WebSearchSection } from "./web-search-connectors";
 
@@ -148,24 +146,9 @@ export function ConnectedAppsPage() {
         searchBackends.length > 0 ||
         webSearch.isPending ||
         Boolean(webSearch.error)));
-  const allPluginConnectors = (localComputers.data?.items ?? []).flatMap(
-    (computer) =>
-      (computer.local_plugins ?? [])
-        .filter((plugin) => plugin.enabled)
-        .flatMap((plugin) =>
-          (plugin.connectors ?? []).map((connector) => ({
-            computer,
-            connector,
-            plugin,
-          })),
-        ),
-  );
-  const visiblePluginConnectors = connectedOnly
-    ? allPluginConnectors.filter(
-        ({ computer, connector }) =>
-          computer.status === "online" && connector.status === "ready",
-      )
-    : allPluginConnectors;
+  const visiblePluginConnectors = (localComputers.data?.items ?? [])
+    .flatMap((computer) => pluginConnectorRows(computer, t))
+    .filter((row) => !connectedOnly || row.connected);
   const showPluginConnectors =
     effectiveFilter === "all" &&
     Boolean(activeTenantId) &&
@@ -324,17 +307,13 @@ export function ConnectedAppsPage() {
                   {t(m.pluginConnectorsSection)}
                 </h2>
                 <div className={APP_GRID_CLASS}>
-                  {visiblePluginConnectors.map(
-                    ({ computer, connector, plugin }) => (
-                      <PluginConnectorCard
-                        computer={computer}
-                        connector={connector}
-                        plugin={plugin}
-                        key={`${computer.computer_id}:${plugin.id}:${connector.id}`}
-                        tenantId={activeTenantId}
-                      />
-                    ),
-                  )}
+                  {visiblePluginConnectors.map((row) => (
+                    <PluginConnectorCard
+                      row={row}
+                      key={`${row.computer.computer_id}:${row.plugin.id}:${row.connector.id}`}
+                      tenantId={activeTenantId}
+                    />
+                  ))}
                 </div>
               </section>
             ) : null}
@@ -521,31 +500,20 @@ function CatalogAppCard({
 }
 
 function PluginConnectorCard({
-  computer,
-  connector,
-  plugin,
+  row,
   tenantId,
 }: {
-  computer: TeamHubLocalComputer;
-  connector: TeamHubPluginConnector;
-  plugin: TeamHubLocalComputerPlugin;
+  row: ReturnType<typeof pluginConnectorRows>[number];
   tenantId: string;
 }) {
   const t = useT();
-  const ready = computer.status === "online" && connector.status === "ready";
-  const authRequired = connector.status === "authentication_required";
-  const statusLabel = ready
-    ? connector.tool_names.length > 0
-      ? t(m.pluginConnectorReadyWithTools, {
-          computer: computer.display_name,
-          count: connector.tool_names.length,
-        })
-      : t(m.pluginConnectorReady, { computer: computer.display_name })
-    : authRequired
-      ? t(m.pluginConnectorAuthRequired, { computer: computer.display_name })
-      : t(m.pluginConnectorNeedsAttention, {
-          computer: computer.display_name,
-        });
+  const {
+    computer,
+    connector,
+    plugin,
+    connected: ready,
+    statusText: statusLabel,
+  } = row;
   const manageUrl = `/t/${tenantId}/settings/plugins?computer=${encodeURIComponent(
     computer.computer_id,
   )}`;

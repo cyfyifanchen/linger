@@ -116,7 +116,7 @@ func (m *Manager) evaluatePlugin(
 		mergedEnv[k] = v
 	}
 	envDigest := spec.fingerprint + digestEnvForPlugin(spec, filteredEnv)
-	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, stored.OAuth, envDigest, probes)
+	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, stored, envDigest, probes)
 	var wireConns []wire.PluginConnector
 	if len(resolvedConns) > 0 {
 		wireConns = make([]wire.PluginConnector, 0, len(resolvedConns))
@@ -178,8 +178,7 @@ func (m *Manager) evaluatePlugin(
 		return out
 	}
 	if !enabled {
-		out.diagnostic.Status = "not_installed"
-		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: fmt.Sprintf("%s is disabled on this Computer", spec.Name)}
+		out.diagnostic.Status = "disabled"
 		return out
 	}
 	if !hasRuntime {
@@ -233,6 +232,7 @@ func (m *Manager) evaluatePlugin(
 }
 
 func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlugin {
+	p.diagnostic.Error = nil
 	anyScriptSkill := false
 	for _, s := range p.spec.Skills {
 		if s.HasScripts {
@@ -250,6 +250,7 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 	}
 	if len(p.connectors) > 0 {
 		connReady := false
+		discovered := false
 		connAuth := false
 		connErr := false
 		var connMsg string
@@ -257,6 +258,8 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 			switch rc.diagnostic.Status {
 			case "ready":
 				connReady = true
+			case "discovered":
+				discovered = true
 			case "authentication_required":
 				connAuth = true
 				if connMsg == "" {
@@ -282,6 +285,8 @@ func (p resolvedPlugin) evaluateToolsAndSkills(allowUnverified bool) resolvedPlu
 				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
 				Message: clipString(connMsg, 240),
 			}
+		case discovered:
+			p.diagnostic.Status = "discovered"
 		case connReady:
 			p.diagnostic.Status = "ready"
 		default:

@@ -30,7 +30,6 @@ import "./message-markdown.css";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Icon } from "@/components/ui/icon";
 import { buttonClassName } from "@/components/ui/button";
-import { connectorMessages } from "@/features/apps/connectors.messages";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
@@ -38,6 +37,7 @@ import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 
 import type {
   TeamHubActorRef,
+  TeamHubLocalComputer,
   TeamHubLocalComputerPlugin,
   TeamHubMessageDocumentSegment,
   TeamHubMessageSegment,
@@ -99,7 +99,7 @@ const agentElements = [
 ];
 
 interface MessageMarkdownProps {
-  authorizationPlugins?: readonly TeamHubLocalComputerPlugin[];
+  authorizationComputer?: TeamHubLocalComputer;
   variant?: "activity-thought" | "activity-output";
   readOnlyReferences?: boolean;
   authorKind: "agent" | "human";
@@ -120,7 +120,7 @@ const MarkdownActionsContext = createContext<
     | "onOpenActor"
     | "onOpenDocument"
     | "onOpenUrl"
-    | "authorizationPlugins"
+    | "authorizationComputer"
     | "readOnlyReferences"
   >
 >({});
@@ -133,7 +133,7 @@ export function MessageMarkdown({
   onOpenDocument,
   onOpenUrl,
   readOnlyReferences,
-  authorizationPlugins,
+  authorizationComputer,
   ...content
 }: MessageMarkdownProps) {
   const actions = useMemo(
@@ -143,7 +143,7 @@ export function MessageMarkdown({
       onOpenDocument,
       onOpenUrl,
       readOnlyReferences,
-      authorizationPlugins,
+      authorizationComputer,
     }),
     [
       documentTitles,
@@ -151,7 +151,7 @@ export function MessageMarkdown({
       onOpenDocument,
       onOpenUrl,
       readOnlyReferences,
-      authorizationPlugins,
+      authorizationComputer,
     ],
   );
   return (
@@ -341,7 +341,7 @@ function MarkdownLink({
     onOpenActor,
     onOpenDocument,
     readOnlyReferences,
-    authorizationPlugins,
+    authorizationComputer,
   } = useContext(MarkdownActionsContext);
   const t = useT();
 
@@ -412,43 +412,40 @@ function MarkdownLink({
       return <span>{children}</span>;
     }
   }
-  if (title === "linger:connect") {
-    const target =
-      /^\/mcp\/([a-zA-Z0-9_-]{1,128})\/([a-z0-9_-]{1,32})\/([a-z0-9_-]{1,32})\/([a-f0-9]{64})$/u.exec(
-        href,
-      );
-    if (authorKind !== "agent" || readOnlyReferences || inActivity || !target)
-      return <span>{children}</span>;
-    return (
-      <Suspense fallback={<span>{children}</span>}>
-        <MCPConnection
-          computerId={target[1]!}
-          pluginId={target[2]!}
-          connectorId={target[3]!}
-          fingerprint={target[4]!}
-        />
-      </Suspense>
-    );
-  }
-  if (authorKind === "agent" && isLocalFileReference(href)) {
-    return <span>{children}</span>;
-  }
-
-  if (
+  const cliAuthorization =
     authorKind === "agent" &&
-    (title === "linger:authorize" || title?.startsWith("linger:authorize/"))
-  ) {
+    (title === "linger:authorize" || title?.startsWith("linger:authorize/"));
+  if (title === "linger:connect" || cliAuthorization) {
     if (
-      !authorizationPlugins ||
+      authorKind !== "agent" ||
       readOnlyReferences ||
       inActivity ||
-      typeof children !== "string" ||
-      !children.trim()
-    ) {
+      authorizationComputer?.status !== "online"
+    )
+      return <span>{children}</span>;
+    if (title === "linger:connect") {
+      const target =
+        /^\/mcp\/([a-zA-Z0-9_-]{1,128})\/([a-z0-9_-]{1,32})\/([a-z0-9_-]{1,32})\/([a-f0-9]{64})$/u.exec(
+          href,
+        );
+      if (!target || target[1] !== authorizationComputer.computer_id)
+        return <span>{children}</span>;
+      return (
+        <Suspense fallback={<span>{children}</span>}>
+          <MCPConnection
+            computer={authorizationComputer}
+            pluginId={target[2]!}
+            connectorId={target[3]!}
+            fingerprint={target[4]!}
+          />
+        </Suspense>
+      );
+    }
+    if (typeof children !== "string" || !children.trim()) {
       return <span>{children}</span>;
     }
-    const id = title.slice("linger:authorize/".length);
-    const plugin = authorizationPlugins.find(
+    const id = title?.slice("linger:authorize/".length);
+    const plugin = authorizationComputer.local_plugins?.find(
       (item) =>
         item.id === id &&
         item.enabled &&
@@ -457,6 +454,9 @@ function MarkdownLink({
         item.skills?.length,
     );
     return <AuthorizationLink href={href} label={children} plugin={plugin} />;
+  }
+  if (authorKind === "agent" && isLocalFileReference(href)) {
+    return <span>{children}</span>;
   }
 
   return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
@@ -501,7 +501,7 @@ function AuthorizationLink({
   const app = plugin.name;
   return (
     <a
-      aria-label={`${t(chatMessages.connectApp, { app })} · ${target.host}`}
+      aria-label={`${t(chatMessages.openAuthorizationFor, { app })} · ${target.host}`}
       className="block max-w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
       data-authorization-link=""
       href={target.href}
@@ -537,7 +537,7 @@ function AuthorizationLink({
             className: connectionButtonClass,
           })}
         >
-          {t(connectorMessages.connect)}
+          {t(chatMessages.openAuthorization)} <span aria-hidden="true">↗</span>
         </span>
       </ConnectionCard>
     </a>

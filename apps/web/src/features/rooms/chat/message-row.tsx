@@ -26,7 +26,7 @@ import type {
 } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubActorRef,
-  TeamHubLocalComputerPlugin,
+  TeamHubLocalComputer,
   TeamHubMessage,
   TeamHubMessageDocumentSegment,
   TeamHubMessageFileSegment,
@@ -126,7 +126,7 @@ export interface PendingRoomMessage {
 }
 
 interface MessageRowProps {
-  authorizationPlugins?: readonly TeamHubLocalComputerPlugin[];
+  authorizationComputer?: TeamHubLocalComputer;
   actorDisplayNames: Readonly<Record<string, string>>;
   currentActorId?: string;
   canMentionAuthor?: boolean;
@@ -234,7 +234,7 @@ const EMPTY_MESSAGE_MENTIONS: TeamHubActorRef[] = [];
 const EMPTY_ATTACHMENTS: TeamHubPresentedAttachment[] = [];
 
 function ConversationMessageRow({
-  authorizationPlugins,
+  authorizationComputer,
   actorDisplayNames,
   currentActorId,
   canMentionAuthor = false,
@@ -434,7 +434,7 @@ function ConversationMessageRow({
       key={`text:${index}`}
     >
       <MessageMarkdown
-        authorizationPlugins={authorizationPlugins}
+        authorizationComputer={authorizationComputer}
         authorKind={message.author.kind}
         body={block.body}
         segments={block.segments}

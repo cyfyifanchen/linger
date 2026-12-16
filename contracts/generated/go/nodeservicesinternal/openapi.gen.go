@@ -1211,6 +1211,42 @@ func (e LocalModelsKitUpdateState) Valid() bool {
 	}
 }
 
+// Defines values for LocalPluginStatus.
+const (
+	LocalPluginStatusAuthenticationRequired LocalPluginStatus = "authentication_required"
+	LocalPluginStatusDisabled               LocalPluginStatus = "disabled"
+	LocalPluginStatusDiscovered             LocalPluginStatus = "discovered"
+	LocalPluginStatusError                  LocalPluginStatus = "error"
+	LocalPluginStatusIncompatible           LocalPluginStatus = "incompatible"
+	LocalPluginStatusNotInstalled           LocalPluginStatus = "not_installed"
+	LocalPluginStatusReady                  LocalPluginStatus = "ready"
+	LocalPluginStatusUnknown                LocalPluginStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalPluginStatus enum.
+func (e LocalPluginStatus) Valid() bool {
+	switch e {
+	case LocalPluginStatusAuthenticationRequired:
+		return true
+	case LocalPluginStatusDisabled:
+		return true
+	case LocalPluginStatusDiscovered:
+		return true
+	case LocalPluginStatusError:
+		return true
+	case LocalPluginStatusIncompatible:
+		return true
+	case LocalPluginStatusNotInstalled:
+		return true
+	case LocalPluginStatusReady:
+		return true
+	case LocalPluginStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalRuntimeDiagnosticErrorCode.
 const (
 	LOCALCOMPUTEROFFLINE          LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_OFFLINE"
@@ -1235,36 +1271,6 @@ func (e LocalRuntimeDiagnosticErrorCode) Valid() bool {
 	case RUNTIMEINCOMPATIBLE:
 		return true
 	case RUNTIMENOTINSTALLED:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LocalRuntimeDiagnosticStatus.
-const (
-	LocalRuntimeDiagnosticStatusAuthenticationRequired LocalRuntimeDiagnosticStatus = "authentication_required"
-	LocalRuntimeDiagnosticStatusError                  LocalRuntimeDiagnosticStatus = "error"
-	LocalRuntimeDiagnosticStatusIncompatible           LocalRuntimeDiagnosticStatus = "incompatible"
-	LocalRuntimeDiagnosticStatusNotInstalled           LocalRuntimeDiagnosticStatus = "not_installed"
-	LocalRuntimeDiagnosticStatusReady                  LocalRuntimeDiagnosticStatus = "ready"
-	LocalRuntimeDiagnosticStatusUnknown                LocalRuntimeDiagnosticStatus = "unknown"
-)
-
-// Valid indicates whether the value is a known member of the LocalRuntimeDiagnosticStatus enum.
-func (e LocalRuntimeDiagnosticStatus) Valid() bool {
-	switch e {
-	case LocalRuntimeDiagnosticStatusAuthenticationRequired:
-		return true
-	case LocalRuntimeDiagnosticStatusError:
-		return true
-	case LocalRuntimeDiagnosticStatusIncompatible:
-		return true
-	case LocalRuntimeDiagnosticStatusNotInstalled:
-		return true
-	case LocalRuntimeDiagnosticStatusReady:
-		return true
-	case LocalRuntimeDiagnosticStatusUnknown:
 		return true
 	default:
 		return false
@@ -2062,16 +2068,20 @@ func (e PluginCapability) Valid() bool {
 
 // Defines values for PluginConnectorAuthorization.
 const (
-	PluginConnectorAuthorizationFailed   PluginConnectorAuthorization = "failed"
-	PluginConnectorAuthorizationPartial  PluginConnectorAuthorization = "partial"
-	PluginConnectorAuthorizationPending  PluginConnectorAuthorization = "pending"
-	PluginConnectorAuthorizationReady    PluginConnectorAuthorization = "ready"
-	PluginConnectorAuthorizationRequired PluginConnectorAuthorization = "required"
+	PluginConnectorAuthorizationExpired    PluginConnectorAuthorization = "expired"
+	PluginConnectorAuthorizationFailed     PluginConnectorAuthorization = "failed"
+	PluginConnectorAuthorizationPartial    PluginConnectorAuthorization = "partial"
+	PluginConnectorAuthorizationPending    PluginConnectorAuthorization = "pending"
+	PluginConnectorAuthorizationReady      PluginConnectorAuthorization = "ready"
+	PluginConnectorAuthorizationRequired   PluginConnectorAuthorization = "required"
+	PluginConnectorAuthorizationUnverified PluginConnectorAuthorization = "unverified"
 )
 
 // Valid indicates whether the value is a known member of the PluginConnectorAuthorization enum.
 func (e PluginConnectorAuthorization) Valid() bool {
 	switch e {
+	case PluginConnectorAuthorizationExpired:
+		return true
 	case PluginConnectorAuthorizationFailed:
 		return true
 	case PluginConnectorAuthorizationPartial:
@@ -2081,6 +2091,26 @@ func (e PluginConnectorAuthorization) Valid() bool {
 	case PluginConnectorAuthorizationReady:
 		return true
 	case PluginConnectorAuthorizationRequired:
+		return true
+	case PluginConnectorAuthorizationUnverified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorAuthorizationAttempt.
+const (
+	PluginConnectorAttemptFailed  PluginConnectorAuthorizationAttempt = "failed"
+	PluginConnectorAttemptPending PluginConnectorAuthorizationAttempt = "pending"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorAuthorizationAttempt enum.
+func (e PluginConnectorAuthorizationAttempt) Valid() bool {
+	switch e {
+	case PluginConnectorAttemptFailed:
+		return true
+	case PluginConnectorAttemptPending:
 		return true
 	default:
 		return false
@@ -3059,8 +3089,10 @@ type LocalComputerPlugin struct {
 	Skills        *[]PluginSkill `json:"skills,omitempty"`
 
 	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
-	Source PluginSource                 `json:"source"`
-	Status LocalRuntimeDiagnosticStatus `json:"status"`
+	Source PluginSource `json:"source"`
+
+	// Status A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+	Status LocalPluginStatus `json:"status"`
 
 	// SubscriptionUrl Optional public HTTPS page for subscribing to or managing a runtime plan.
 	SubscriptionUrl *string `json:"subscription_url,omitempty"`
@@ -3279,11 +3311,11 @@ type LocalModelsKitUpdateStatus struct {
 	State LocalModelsKitUpdateState `json:"state"`
 }
 
+// LocalPluginStatus A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+type LocalPluginStatus string
+
 // LocalRuntimeDiagnosticErrorCode defines model for LocalRuntimeDiagnosticErrorCode.
 type LocalRuntimeDiagnosticErrorCode string
-
-// LocalRuntimeDiagnosticStatus defines model for LocalRuntimeDiagnosticStatus.
-type LocalRuntimeDiagnosticStatus string
 
 // LocalSkillCandidate defines model for LocalSkillCandidate.
 type LocalSkillCandidate struct {
@@ -4015,14 +4047,22 @@ type PluginConfigureRequest struct {
 type PluginConnector struct {
 	// Authorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
-	Description   *string                       `json:"description,omitempty"`
+
+	// AuthorizationAttempt Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+	AuthorizationAttempt *PluginConnectorAuthorizationAttempt `json:"authorization_attempt,omitempty"`
+	Description          *string                              `json:"description,omitempty"`
+
+	// HasSavedGrant A local OAuth grant can be forgotten even when the server cannot be reached.
+	HasSavedGrant *bool `json:"has_saved_grant,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
-	Id        PluginId                     `json:"id"`
-	Message   *string                      `json:"message,omitempty"`
-	Name      string                       `json:"name"`
-	Status    LocalRuntimeDiagnosticStatus `json:"status"`
-	ToolNames []string                     `json:"tool_names"`
+	Id      PluginId `json:"id"`
+	Message *string  `json:"message,omitempty"`
+	Name    string   `json:"name"`
+
+	// Status A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+	Status    LocalPluginStatus `json:"status"`
+	ToolNames []string          `json:"tool_names"`
 
 	// Transport Transport used by a plugin MCP connector.
 	Transport PluginConnectorTransport `json:"transport"`
@@ -4030,6 +4070,9 @@ type PluginConnector struct {
 
 // PluginConnectorAuthorization Owner-only browser authorization state for stdio or remote HTTP MCP.
 type PluginConnectorAuthorization string
+
+// PluginConnectorAuthorizationAttempt Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+type PluginConnectorAuthorizationAttempt string
 
 // PluginConnectorTransport Transport used by a plugin MCP connector.
 type PluginConnectorTransport string

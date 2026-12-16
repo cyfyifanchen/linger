@@ -37,6 +37,9 @@ while IFS= read -r line; do
    else
     echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"locked","data":{"code":"authentication_required"}}}'
    fi ;;
+  *'"tools/call"'*)
+   /bin/rm -f "$HOME/session"
+   echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"locked","data":{"code":"authentication_required"}}}' ;;
   *'"io.linger/authorize"'*)
    if test -f "$HOME/hold"; then
      /bin/sleep 6 &
@@ -49,7 +52,7 @@ while IFS= read -r line; do
  esac
 done
 `)
-	m := NewManager(Options{StateDirectory: filepath.Join(root, "state"), PluginsDirectory: root, Environment: func() map[string]string { return map[string]string{"HOME": root, "PATH": root} }})
+	m := NewManager(Options{ComputerID: "test-computer", StateDirectory: filepath.Join(root, "state"), PluginsDirectory: root, Environment: func() map[string]string { return map[string]string{"HOME": root, "PATH": root} }})
 	defer m.Close()
 	ctx := t.Context()
 	if _, err := m.Configure(ctx, ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)}); err != nil {
@@ -80,11 +83,13 @@ done
 	}
 	for range 2 {
 		result, err := m.Configure(ctx, auth)
-		if err != nil || result.Connectors[0].Authorization != "pending" {
+		if err != nil || result.Connectors[0].AuthorizationAttempt != "pending" {
 			t.Fatalf("login: %+v %v", result, err)
 		}
 	}
-	check("pending")
+	if c := m.Discover(ctx, nil).Plugins[0].Connectors[0]; c.AuthorizationAttempt != "pending" || c.Authorization != "required" {
+		t.Fatal("missing pending login", c)
+	}
 	put("session", "")
 	for deadline := time.Now().Add(3 * time.Second); ; {
 		m.writeMu.Lock()
@@ -101,6 +106,17 @@ done
 	check("ready")
 	if got, _ := os.ReadFile(starts); string(got) != "start\n" {
 		t.Fatal("login was not coalesced")
+	}
+	bridge := oauthBridge(t, m, "codex", "chat")
+	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "/mcp/test-computer/sample/chat/"+fp) {
+		t.Fatal("missing owner action", got)
+	}
+	if c := m.MonitorSnapshot(ctx).Plugins[0].Connectors[0]; c.Authorization != "required" || len(c.ToolNames) != 0 {
+		t.Fatal("refusal left tools active", c)
+	}
+	check("required")
+	if !strings.Contains(invoke(oauthBridge(t, m, "codex", "chat"), "connect", "{}"), "linger:connect") {
+		t.Fatal("missing sign-in after rediscovery")
 	}
 	put("hold", "")
 	if _, err := m.Configure(ctx, auth); err != nil {

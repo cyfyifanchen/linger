@@ -1,21 +1,27 @@
 import { Tick02Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Spinner } from "@/components/ui/spinner";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
-import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
 import { configureLocalComputerPlugin } from "@/features/local-computer/local-plugin-api";
+import {
+  connectorAction,
+  connectorLabels,
+  connectorState,
+} from "@/features/plugins/plugin-status";
 import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubLocalComputer } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
 import { ConnectionCard, ConnectionButton } from "../cards/connection-card";
 import { chatMessages } from "./chat.messages";
 
 interface Target {
-  computerId: string;
+  computer: TeamHubLocalComputer;
   pluginId: string;
   connectorId: string;
   fingerprint: string;
@@ -24,7 +30,7 @@ interface Target {
 // A message is only a pointer. Resolve the name, availability and permission
 // from the viewer's Computers, never from Agent-supplied text or a login URL.
 export default function MCPConnection({
-  computerId,
+  computer,
   pluginId,
   connectorId,
   fingerprint,
@@ -33,59 +39,45 @@ export default function MCPConnection({
   const { tenantId = "" } = useParams();
   const { client } = useTeamHubRuntime();
   const cache = useQueryClient();
-  const options = localComputersQueryOptions(client, tenantId);
-  const inventory = useQuery({
-    ...options,
-    enabled: !!tenantId,
-    refetchInterval: (query) =>
-      query.state.data?.items
-        .find((c) => c.computer_id === computerId)
-        ?.local_plugins?.find((p) => p.id === pluginId)
-        ?.connectors?.some(
-          (c) => c.id === connectorId && c.authorization === "pending",
-        )
-        ? 2500
-        : false,
-  });
-  const computer = inventory.data?.items.find(
-    (c) => c.computer_id === computerId,
+  const computerId = computer.computer_id;
+  const plugin = computer.local_plugins?.find(
+    (p) => p.id === pluginId && p.fingerprint === fingerprint,
   );
-  const plugin = computer?.local_plugins?.find(
-    (p) => p.id === pluginId && p.enabled && p.fingerprint === fingerprint,
-  );
-  const connector = plugin?.connectors?.find(
-    (c) => c.id === connectorId && c.transport === "http",
-  );
+  const connector = plugin?.connectors?.find((c) => c.id === connectorId);
   const request = useMutation({
     mutationFn: () =>
       configureLocalComputerPlugin(client, tenantId, computerId, pluginId, {
         fingerprint,
         authorize_connector: connectorId,
       }),
-    onSettled: () => cache.invalidateQueries({ queryKey: options.queryKey }),
+    onSettled: () =>
+      cache.invalidateQueries({ queryKey: localComputersQueryKey(tenantId) }),
   });
-  if (inventory.isLoading) return <Spinner size={16} />;
-  if (!plugin || !connector?.authorization || !computer) {
+  if (!plugin || !connector) {
     return <span>{t(pluginsMessages.connectionUnavailable)}</span>;
   }
-  const pending = request.isPending || connector.authorization === "pending";
-  const failed = request.isError || connector.authorization === "failed";
-  const connected = connector.authorization === "ready";
-  const offline = computer.status !== "online";
-  const description = offline
-    ? t(pluginsMessages.connectionUnavailable)
-    : pending
-      ? t(pluginsMessages.waiting)
-      : failed && !connected
-        ? t(pluginsMessages.authorizationFailed)
-        : connector.description?.trim() || plugin.description?.trim();
-  const target = computer.display_name;
-  const action = t(
-    failed ? pluginsMessages.retryAuthorization : pluginsMessages.connect,
+  const observed = connectorState(
+    computer.status === "online",
+    plugin,
+    connector,
   );
-  const label = failed
-    ? action
-    : t(chatMessages.connectApp, { app: connector.name });
+  const state = connectorAction(observed, connector.transport)
+    ? request.isPending
+      ? "pending"
+      : request.isError
+        ? "failed"
+        : observed
+    : observed;
+  const action = connectorAction(state, connector.transport);
+  const description =
+    state === "required" || state === "connected"
+      ? connector.description?.trim() || plugin.description?.trim()
+      : t(connectorLabels[state]);
+  const target = computer.display_name;
+  const label =
+    state === "required"
+      ? t(chatMessages.connectApp, { app: connector.name })
+      : action && t(action);
   return (
     <ConnectionCard
       icon={
@@ -100,13 +92,9 @@ export default function MCPConnection({
         />
       }
       name={connector.name}
-      description={
-        inventory.data?.items.length === 1 && !offline
-          ? description || target
-          : [target, description].filter(Boolean).join(" · ")
-      }
+      description={description || target}
     >
-      {offline ? null : connected ? (
+      {state === "connected" ? (
         <span
           role="status"
           className="mr-1 flex items-center text-muted-foreground"
@@ -116,7 +104,7 @@ export default function MCPConnection({
             {t(pluginsMessages.connected, { app: connector.name })}
           </span>
         </span>
-      ) : pending ? (
+      ) : state === "pending" ? (
         <span
           className="flex h-7 w-12 items-center justify-center text-muted-foreground"
           role="status"
@@ -124,15 +112,15 @@ export default function MCPConnection({
         >
           <Spinner size={16} />
         </span>
-      ) : (
+      ) : action ? (
         <ConnectionButton
           aria-label={`${label} · ${target}`}
           title={target}
           onClick={() => request.mutate()}
         >
-          {action}
+          {t(action)}
         </ConnectionButton>
-      )}
+      ) : null}
     </ConnectionCard>
   );
 }

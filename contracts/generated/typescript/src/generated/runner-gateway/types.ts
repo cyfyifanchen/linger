@@ -2290,6 +2290,8 @@ export interface PluginDiagnostic {
   enabled: boolean;
   installed: boolean;
   status:
+    | "disabled"
+    | "discovered"
     | "not_installed"
     | "authentication_required"
     | "ready"
@@ -2801,12 +2803,23 @@ export interface PluginConnector {
   description?: string;
   transport: "stdio" | "http";
   status:
+    | "disabled"
+    | "discovered"
     | "not_installed"
     | "authentication_required"
     | "ready"
     | "incompatible"
     | "error";
-  authorization?: "required" | "partial" | "ready" | "pending" | "failed";
+  authorization?:
+    | "required"
+    | "expired"
+    | "partial"
+    | "unverified"
+    | "ready"
+    | "pending"
+    | "failed";
+  authorization_attempt?: "pending" | "failed";
+  has_saved_grant?: boolean;
   /**
    * @maxItems 128
    */

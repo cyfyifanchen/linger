@@ -25,6 +25,17 @@ const calendar = {
   skills: [{ name: "calendar", description: "Calendar access" }],
   authorization_origins: ["https://login.example.org"],
 };
+const computer = {
+  computer_id: "comp_1",
+  daemon_version: "0.80.0",
+  display_name: "Work Mac",
+  status: "online" as const,
+  active_operations: 0,
+  upgrade_required: false,
+  runtimes: [],
+  workspace_grants: [],
+  local_plugins: [calendar],
+};
 
 describe("Message Markdown", () => {
   it("uses the same presentation class for Human and Agent messages", () => {
@@ -706,19 +717,58 @@ describe("Message Markdown", () => {
     ).toHaveAttribute("href", "https://example.com/review");
   });
 
+  it("ignores MCP actions outside the owner's active DM or for another Computer", () => {
+    const body = `[Restricted](/mcp/comp_1/calendar/cal/${calendar.fingerprint} "linger:connect")`;
+    render(
+      <>
+        <MessageMarkdown authorKind="agent" body={body} />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={{ ...computer, computer_id: "other" }}
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={{ ...computer, status: "offline" }}
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          variant="activity-output"
+        />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationComputer={computer}
+          readOnlyReferences
+        />
+        <MessageMarkdown
+          authorKind="human"
+          body={body}
+          authorizationComputer={computer}
+        />
+      </>,
+    );
+    expect(screen.getAllByText("Restricted")).toHaveLength(6);
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("shows the real authorization host and leaves login to the external browser", () => {
     const onOpenUrl = vi.fn();
     const url = "https://login.example.org/verify?user_code=example&lang=en";
     render(
       <MessageMarkdown
         authorKind="agent"
-        authorizationPlugins={[calendar]}
+        authorizationComputer={computer}
         body={`[Spoofed](<${url}> "linger:authorize/calendar")`}
         onOpenUrl={onOpenUrl}
       />,
     );
     const link = screen.getByRole("link", {
-      name: /Connect Calendar.*login.example.org/,
+      name: /Open authorization page for Calendar.*login.example.org/,
     });
     expect(link).toHaveAttribute("href", url);
     expect(link).toHaveAttribute("target", "_blank");
@@ -728,6 +778,7 @@ describe("Message Markdown", () => {
     );
     expect(link).toHaveTextContent("login.example.org");
     expect(link).not.toHaveTextContent("Spoofed");
+    expect(link).toHaveTextContent("Open authorization page");
     expect(link).not.toHaveTextContent("user_code");
     expect(fireEvent.click(link)).toBe(true);
     expect(onOpenUrl).not.toHaveBeenCalled();
@@ -737,9 +788,10 @@ describe("Message Markdown", () => {
     render(
       <MessageMarkdown
         authorKind="agent"
-        authorizationPlugins={[
-          { ...calendar, status: "authentication_required" },
-        ]}
+        authorizationComputer={{
+          ...computer,
+          local_plugins: [{ ...calendar, status: "authentication_required" }],
+        }}
         body='[Connect](https://login.example.org/start "linger:authorize/calendar")'
       />,
     );
@@ -762,7 +814,7 @@ describe("Message Markdown", () => {
     render(
       <MessageMarkdown
         authorKind="agent"
-        authorizationPlugins={[calendar]}
+        authorizationComputer={computer}
         body={`[Connect](${url} "linger:authorize/calendar")`}
       />,
     );
@@ -797,7 +849,7 @@ describe("Message Markdown", () => {
       render(
         <MessageMarkdown
           authorKind="agent"
-          authorizationPlugins={[plugin]}
+          authorizationComputer={{ ...computer, local_plugins: [plugin] }}
           body={"[Spoofed](" + url + ' "' + title + '")'}
           onOpenUrl={onOpenUrl}
         />,
@@ -819,13 +871,13 @@ describe("Message Markdown", () => {
         <MessageMarkdown
           authorKind="agent"
           body={body}
-          authorizationPlugins={[calendar]}
+          authorizationComputer={computer}
           variant="activity-output"
         />
         <MessageMarkdown
           authorKind="agent"
           body={body}
-          authorizationPlugins={[calendar]}
+          authorizationComputer={computer}
           readOnlyReferences
         />
         <MessageMarkdown

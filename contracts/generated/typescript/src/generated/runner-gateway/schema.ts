@@ -9462,6 +9462,8 @@ export const runnerGatewayEnvelopeSchema = {
         },
         status: {
           enum: [
+            "disabled",
+            "discovered",
             "not_installed",
             "authentication_required",
             "ready",
@@ -9470,7 +9472,21 @@ export const runnerGatewayEnvelopeSchema = {
           ],
         },
         authorization: {
-          enum: ["required", "partial", "ready", "pending", "failed"],
+          enum: [
+            "required",
+            "expired",
+            "partial",
+            "unverified",
+            "ready",
+            "pending",
+            "failed",
+          ],
+        },
+        authorization_attempt: {
+          enum: ["pending", "failed"],
+        },
+        has_saved_grant: {
+          type: "boolean",
         },
         tool_names: {
           type: "array",
@@ -9525,6 +9541,8 @@ export const runnerGatewayEnvelopeSchema = {
         },
         status: {
           enum: [
+            "disabled",
+            "discovered",
             "not_installed",
             "authentication_required",
             "ready",

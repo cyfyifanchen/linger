@@ -1149,7 +1149,7 @@ func TestHTTPMCPSSEProgressNotificationAndRedirectBlocked(t *testing.T) {
 		URL:       sseServer.URL,
 	}, "")
 	sseStatus, sseTools, sseMsg := sse.status, sse.tools, sse.message
-	if sseStatus != "ready" || len(sseTools) != 1 || sseTools[0].Name != "sse_search" {
+	if sseStatus != "discovered" || len(sseTools) != 1 || sseTools[0].Name != "sse_search" {
 		t.Fatalf("expected SSE MCP probe to skip progress notification and read sse_search, got status=%q msg=%q tools=%+v", sseStatus, sseMsg, sseTools)
 	}
 
@@ -1853,7 +1853,7 @@ done
 		if force {
 			mgr.probes.forget(spec.ID)
 		}
-		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, nil, "", mgr.probes)[0]
+		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, storedPluginEntry{}, "", mgr.probes)[0]
 		if result.diagnostic.Status != status || len(result.tools) != count {
 			t.Fatalf("want %s with %d tools: %+v", status, count, result.diagnostic)
 		}

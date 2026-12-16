@@ -78,11 +78,15 @@ protocol needs them.
 The owner sends the installed fingerprint and one connector ID in
 `authorize_connector` or `disconnect_connector`. Both are standalone
 configuration requests. Only the Computer runs the browser flow. The
-optional `authorization` field carries status. OAuth URLs, verifiers and
-credentials never cross the gateway. Disconnect forgets one HTTP grant
+optional `authorization` describes access. A tool denial with insufficient
+evidence after sign-in is `unverified`. `authorization_attempt` reports
+`pending` or `failed` independently of an existing login. Older Computers
+put those two values in `authorization`. `has_saved_grant` permits local
+disconnect even when a probe fails. OAuth URLs, verifiers and credentials
+never cross the gateway. Disconnect forgets one HTTP grant
 on that Computer. It does not revoke provider access elsewhere.
 
-Deploy TeamHub and Node Services before Computer, then Web. Older Computers
+Deploy TeamHub and Web, then the Gateway, then Computer. Older Computers
 do not report HTTP authorization support. Older Web versions can start
 sign-in on explicit enable and do not offer local disconnect. Existing
 API key and stdio packages continue to work. A Computer downgrade can lose
@@ -174,7 +178,14 @@ Progress and outcomes travel back only as snapshots:
    `runtime_diagnostics` on each post-welcome diagnostics frame. The snapshot
    contains the Computer policy and a required, possibly empty `plugins`
    array. Omission means unknown. Never attach it to a Runtime registration
-   or send it in the hello. Deploy TeamHub before enabling Gateway forwarding.
+   or send it in the hello. Deploy TeamHub and Web, then the Gateway, then
+   Computers that send `disabled`, `discovered`, authorization `expired` or
+   `unverified`, `authorization_attempt` or `has_saved_grant`.
+   These are plugin inventory values only. Runtime diagnostics retain their
+   original enum. Older plugin builds can report `not_installed` while
+   disabled or `ready` after anonymous HTTP discovery. Consumers must check
+   enablement and authorization separately. Drain newer Computers before
+   rolling the Gateway back to a schema that rejects those values.
    Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
    `requested_posture`, `effective_posture`, `degradation_reason`,
    `memory_pressure_warning`, `oom_retries`, `forced`, and `shortfall_bytes` /

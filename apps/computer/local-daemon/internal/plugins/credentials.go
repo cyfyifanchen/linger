@@ -28,8 +28,9 @@ type sealedEntry struct {
 }
 
 type pluginSecrets struct {
-	Env   map[string]string     `json:"env,omitempty"`
-	OAuth map[string]oauthGrant `json:"oauth,omitempty"`
+	AccessIssues map[string]accessIssue `json:"access_issues,omitempty"`
+	Env          map[string]string      `json:"env,omitempty"`
+	OAuth        map[string]oauthGrant  `json:"oauth,omitempty"`
 }
 
 func lockedCredentialsError() *PluginError {
@@ -66,7 +67,7 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 				plain, err := key.Open(nil, nil, record.Credentials, credentialBinding(id, record.Fingerprint))
 				var secrets pluginSecrets
 				if err == nil && json.Unmarshal(plain, &secrets) == nil {
-					entry.Env, entry.OAuth, entry.locked = secrets.Env, secrets.OAuth, nil
+					entry.Env, entry.OAuth, entry.AccessIssues, entry.locked = secrets.Env, secrets.OAuth, secrets.AccessIssues, nil
 				}
 			}
 		}
@@ -105,7 +106,7 @@ func (m *Manager) readLegacyStore(disk sealedStore, data []byte) (storedState, e
 
 func (s storedState) hasCredentials() bool {
 	for _, entry := range s.Plugins {
-		if entry.locked != nil || len(entry.Env)+len(entry.OAuth) > 0 {
+		if entry.locked != nil || len(entry.Env)+len(entry.OAuth)+len(entry.AccessIssues) > 0 {
 			return true
 		}
 	}
@@ -117,11 +118,11 @@ func (m *Manager) sealEntries(state storedState) ([]byte, error) {
 	var key cipher.AEAD
 	for id, entry := range state.Plugins {
 		record := sealedEntry{Fingerprint: entry.Fingerprint, Enabled: entry.Enabled, Credentials: entry.locked}
-		if len(entry.Env)+len(entry.OAuth) > 0 {
+		if len(entry.Env)+len(entry.OAuth)+len(entry.AccessIssues) > 0 {
 			if entry.locked != nil {
 				return nil, lockedCredentialsError()
 			}
-			plain, err := json.Marshal(pluginSecrets{Env: entry.Env, OAuth: entry.OAuth})
+			plain, err := json.Marshal(pluginSecrets{Env: entry.Env, OAuth: entry.OAuth, AccessIssues: entry.AccessIssues})
 			if err != nil {
 				return nil, err
 			}

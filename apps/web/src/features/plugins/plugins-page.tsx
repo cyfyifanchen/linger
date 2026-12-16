@@ -48,6 +48,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { PluginDetails, PluginRow } from "./installed-plugin";
+import { connectorState } from "./plugin-status";
 import { pluginsMessages } from "./plugins.messages";
 
 interface DesktopPluginImportResult {
@@ -84,21 +85,9 @@ export function PluginsPage() {
   const desktopComputer = useDesktopComputer();
   const thisComputerId = desktopComputer?.status?.computerId;
 
-  const { data: inventory } = useSuspenseQuery({
-    ...localComputersQueryOptions(client, tenantId),
-    refetchInterval: (query) =>
-      query.state.data?.items.some(
-        (computer) =>
-          computer.status === "online" &&
-          computer.local_plugins?.some((plugin) =>
-            plugin.connectors?.some(
-              (connector) => connector.authorization === "pending",
-            ),
-          ),
-      )
-        ? 2500
-        : false,
-  });
+  const { data: inventory } = useSuspenseQuery(
+    localComputersQueryOptions(client, tenantId),
+  );
   const computers = inventory.items;
   const requestedComputerId = searchParams.get("computer");
   const selectedComputer =
@@ -214,7 +203,9 @@ export function PluginsPage() {
         result.plugin.fingerprint === plugin.fingerprint
       ) {
         const needed = result.plugin.connectors?.filter(
-          (c) => c.transport === "stdio" && c.authorization === "required",
+          (c) =>
+            c.transport === "stdio" &&
+            connectorState(result.online, result.plugin, c) === "required",
         );
         if (needed?.length === 1)
           await configure({ authorize_connector: needed[0]!.id });
@@ -321,6 +312,7 @@ export function PluginsPage() {
         <SettingsPageBody>
           {notices}
           <PluginDetails
+            online={online}
             key={[
               selectedComputer.computer_id,
               detail.id,
@@ -516,6 +508,7 @@ export function PluginsPage() {
               params.set("plugin", plugin.id);
               return (
                 <PluginRow
+                  online={online}
                   key={plugin.id}
                   plugin={plugin}
                   search={params.toString()}

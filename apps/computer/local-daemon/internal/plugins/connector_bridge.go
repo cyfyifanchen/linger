@@ -64,10 +64,13 @@ func (m *Manager) BindMCPConnectors(
 		for _, conn := range item.connectors {
 			if conn.bindable() {
 				conn.binding = &connectorBinding{manager: m, grant: item.grant, stdioGeneration: m.stdioGeneration, session: conn.oauth.ID}
+				conn.binding.link = fmt.Sprintf(`[Connect](/mcp/%s/%s/%s/%s "linger:connect")`, m.computerID, id, conn.spec.ID, item.spec.fingerprint)
 				if conn.needsLogin() {
+					conn.binding.loginOnly = true
 					conn.binding.session = ""
-					conn.binding.link = fmt.Sprintf("[Connect](/mcp/%s/%s/%s/%s \"linger:connect\")", m.computerID, id, conn.spec.ID, item.spec.fingerprint)
 					conn.tools = connectionTools()
+				} else if conn.diagnostic.Authorization == "partial" {
+					conn.offerGrantAction()
 				}
 				activeConns = append(activeConns, conn)
 			}
@@ -277,7 +280,13 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 			callErr = errors.New("Tool not advertised by this connector")
 			break
 		}
-		if b.connector.needsLogin() {
+		if name == b.connector.binding.grantTool {
+			if c, ok := b.connector.current(); !ok || c.diagnostic.Authorization != "partial" {
+				callErr = errRevoked
+				break
+			}
+			result = loginText("Send this exact Markdown privately to the owner with teamhub message direct. Do not replay this request.\n" + b.connector.binding.link)
+		} else if b.connector.needsLogin() {
 			result, callErr = b.connectAndCall(callCtx, name, params)
 		} else {
 			result, callErr = b.forwardToolCall(callCtx, params)
@@ -298,12 +307,19 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 		case errors.As(callErr, &refusal):
 			outcome = "failed"
 		}
+		detail := map[string]string{"outcome": outcome, "error": message}
+		var action ownerAction
+		if errors.As(callErr, &action) {
+			detail["authorization"] = action.state
+			detail["connection"] = b.connector.binding.link
+			message += " Send this exact Markdown privately to the owner with teamhub message direct. Do not replay this request.\n" + b.connector.binding.link
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      request.ID,
 			"result": map[string]any{
 				"isError":           true,
-				"structuredContent": map[string]string{"outcome": outcome, "error": message},
+				"structuredContent": detail,
 				"content":           []map[string]string{{"type": "text", "text": message}},
 			},
 		})
@@ -369,6 +385,9 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 	if current.spec.Transport == "http" {
 		if current.oauth.expiring() {
 			renewed, err := b.connector.binding.manager.renewBinding(ctx, current)
+			if errors.Is(err, errLoginRequired) {
+				return nil, ownerAction{errLoginRequired, "expired"}
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -377,7 +396,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		authToken := current.httpToken()
 		session, requestID, err := b.nextHTTPRequest(ctx, authToken)
 		if err != nil {
-			return nil, b.handleHTTPRefusal(ctx, current, err)
+			return nil, b.handleHTTPRefusal(ctx, current, name, err)
 		}
 		if err := b.checkDispatch(ctx, name); err != nil {
 			return nil, err
@@ -393,7 +412,10 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 			b.mu.Unlock()
 		}
 		if rejected != nil {
-			return nil, b.handleHTTPRefusal(ctx, current, err)
+			return nil, b.handleHTTPRefusal(ctx, current, name, err)
+		}
+		if err == nil {
+			current.confirmTool(ctx, name, res)
 		}
 		return toolResult(res, err)
 	}
@@ -416,7 +438,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		started, err := startStdioMCPSession(b.ctx, b.connector.executablePath, b.connector.spec.Args, b.connector.env)
 		if err != nil {
 			b.mu.Unlock()
-			return nil, err
+			return nil, b.handleStdioRefusal(ctx, current, err)
 		}
 		session = started
 		b.stdioSession = session
@@ -425,7 +447,17 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 	if err := b.checkDispatch(ctx, name); err != nil {
 		return nil, err
 	}
-	return toolResult(session.call(ctx, "tools/call", params))
+	result, err := session.call(ctx, "tools/call", params)
+	if errors.Is(err, errConnectorSignIn) {
+		b.mu.Lock()
+		if b.stdioSession == session {
+			b.stdioSession = nil
+		}
+		b.mu.Unlock()
+		_ = session.close()
+		return nil, b.handleStdioRefusal(ctx, current, err)
+	}
+	return toolResult(result, err)
 }
 
 type httpMCPSession struct {

@@ -132,8 +132,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   `local_plugins` inventory. An absent list is unknown, an empty list is
   authoritative. Allow retry when online and require a known list for import.
   Show the execution policy switch only when its own value is reported.
-  Rows show the plugin name and localized capability labels. Health issues
-  take precedence over the labels. Keep full descriptions searchable and
+  Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
+  The switch reflects enablement. Only an online, enabled connector with a
+  verified login and a successful, nonempty listing counts as connected.
+  An anonymous listing proves only discovery, including legacy HTTP `ready`
+  without authorization. Show connector state before capability labels when
+  attention is needed. Keep full descriptions searchable and
   show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and
   explain the Computer policy before submitting secrets if local execution is
@@ -142,6 +146,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   Explicit enable can start browser sign-in for one stdio connector reporting
   `required` with a matching package fingerprint. Offer partial grants and
   retries as owner actions. Poll only while authorization is pending.
+  Show an unsuccessful replacement alongside the still-connected account.
+  Use saved grant presence to offer local disconnect even on a failed probe.
+  Keep unverified access distinct from a confirmed connection.
   HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
   Use `rooms/cards/connection-card.tsx` only for app, browser, CLI and MCP
   connection prompts in chat. Keep the directory and Settings layouts independent.
@@ -149,8 +156,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   the icon, with the action or status on the right. Use the installed plugin
   icon and description for MCP. CLI links must expose the real destination
   host even when the Agent supplied a different label.
+  CLI and MCP actions require the same active owner DM and Agent author.
   Agent links marked `linger:connect` identify the Computer, plugin, connector
-  and fingerprint. Resolve the name and status from the owner's inventory.
+  and fingerprint. Match the peer's online local Computer and resolve names
+  and status from its inventory. A CLI action opens the authorization page.
+  The Skill checks the result.
   Never use a supplied label or URL to open OAuth. Disconnect forgets just
   this local connection. Disabling preserves the grant.
   ZIP import requires the selected Computer to match the local Desktop identity.

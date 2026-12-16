@@ -83,6 +83,17 @@ export function runtimeBlockedByPolicy(
   );
 }
 
+// Connector discovery and plugin consent are not ACP diagnostics.
+export function pluginRuntimeStatus(plugin: TeamHubLocalComputerPlugin) {
+  if (
+    !plugin.enabled ||
+    plugin.status === "disabled" ||
+    plugin.status === "discovered"
+  )
+    return "unknown";
+  return plugin.status;
+}
+
 export function needsRuntimeSetup(plugin: TeamHubLocalComputerPlugin): boolean {
   if (!isStandaloneRuntime(plugin)) return false;
   // A running CLI can authenticate through its own login without a saved key.
@@ -111,7 +122,7 @@ export function resolveAgentPlugin(
     return plugins.find((item) => item.id === parsed.pluginId);
   }
   return (
-    plugins.find((item) => item.enabled && item.status === "ready") ??
+    plugins.find((item) => pluginRuntimeStatus(item) === "ready") ??
     plugins.find((item) => item.enabled) ??
     plugins[0]
   );
@@ -155,7 +166,7 @@ export function pluginRuntimeSelection({
     : resolveAgentPlugin(computer, runtime?.type, modelId);
   const modelOptions =
     activePlugin?.enabled &&
-    activePlugin.status === "ready" &&
+    pluginRuntimeStatus(activePlugin) === "ready" &&
     runtime?.type === "acp"
       ? models.filter(
           (item) => splitPluginModelId(item.id)?.pluginId === activePlugin.id,
@@ -171,7 +182,7 @@ export function pluginRuntimeSelection({
       runtime?.type === "acp" && activePlugin
         ? {
             ...runtime,
-            status: activePlugin.status,
+            status: pluginRuntimeStatus(activePlugin),
             message: activePlugin.message,
           }
         : runtime,

@@ -33,6 +33,7 @@ import { computersMessages } from "./computers.messages";
 import { localComputersQueryKey } from "./local-computer-queries";
 import { configureLocalComputerPlugin } from "./local-plugin-api";
 import {
+  pluginRuntimeStatus,
   hasAcpRuntimeCapability,
   isStandaloneRuntime,
   needsRuntimeSetup,
@@ -137,7 +138,7 @@ export function PluginSetupDialog({
     (spec) => !spec.required && !spec.secret,
   );
   const isRuntime = hasAcpRuntimeCapability(plugin);
-  const ready = plugin.enabled && plugin.status === "ready";
+  const ready = pluginRuntimeStatus(plugin) === "ready";
   // Saved values never enter the form. Empty input always preserves them.
   const env = Object.fromEntries<string>(
     plugin.allowed_env.flatMap(({ key }) => {

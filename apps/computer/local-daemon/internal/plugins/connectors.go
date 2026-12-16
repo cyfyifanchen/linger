@@ -68,6 +68,7 @@ type mcpToolDef struct {
 }
 
 type resolvedConnector struct {
+	denied    map[string]toolDenial
 	challenge oauthChallenge
 	oauth     oauthGrant
 
@@ -181,7 +182,7 @@ func (m *Manager) evaluateConnectors(
 	allowUnverified bool,
 	filteredEnv map[string]string,
 	mergedEnv map[string]string,
-	grants map[string]oauthGrant,
+	entry storedPluginEntry,
 	envDigest string,
 	probes probeCache,
 ) []resolvedConnector {
@@ -206,9 +207,11 @@ func (m *Manager) evaluateConnectors(
 				ToolNames:   []string{},
 			},
 		}
+		if conn.Transport == "http" && conn.AuthEnv == "" {
+			rc.diagnostic.HasSavedGrant = new(entry.OAuth[conn.ID].ID != "")
+		}
 		if !enabled {
-			rc.diagnostic.Status = "not_installed"
-			rc.diagnostic.Message = fmt.Sprintf("%s is disabled on this Computer", conn.Name)
+			rc.diagnostic.Status = "disabled"
 			out = append(out, rc)
 			continue
 		}
@@ -256,7 +259,7 @@ func (m *Manager) evaluateConnectors(
 		}
 
 		if conn.Transport == "http" && conn.AuthEnv == "" {
-			rc.oauth = grants[conn.ID]
+			rc.oauth = entry.OAuth[conn.ID]
 		}
 		cacheKey := connectorProbeKey{
 			pluginID:     pluginSpec.ID,
@@ -269,7 +272,7 @@ func (m *Manager) evaluateConnectors(
 		probed, ok := probes.connectors[cacheKey]
 		if !ok {
 			probed = probeMCPConnector(ctx, rc)
-			if probed.status == "ready" || probed.status == "authentication_required" {
+			if probed.status == "ready" || probed.status == "discovered" || probed.status == "authentication_required" {
 				probed.checkedAt = time.Now()
 				probes.connectors[cacheKey] = probed
 			}
@@ -284,6 +287,7 @@ func (m *Manager) evaluateConnectors(
 			names = append(names, t.Name)
 		}
 		rc.diagnostic.ToolNames = names
+		rc.applyAccessIssue(entry.AccessIssues[conn.ID])
 		out = append(out, rc)
 	}
 	return out
@@ -331,6 +335,9 @@ func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConne
 	if err != nil {
 		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
 	}
+	if len(tools) == 0 {
+		return cachedConnectorProbe{status: "error", authorization: session.authorization, message: "No tools available."}
+	}
 	return cachedConnectorProbe{status: "ready", authorization: session.authorization, tools: tools}
 }
 
@@ -368,10 +375,14 @@ func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) 
 		if errors.As(err, &challenge) {
 			status := challenge.status
 			if conn.AuthEnv == "" && authToken != "" && status == http.StatusForbidden {
-				return cachedConnectorProbe{status: "authentication_required", authorization: "required", message: "This account lacks access to the MCP server."}
+				return cachedConnectorProbe{status: "authentication_required", authorization: "partial", challenge: challenge.challenge, message: "This account lacks access to the MCP server."}
 			}
 			if conn.AuthEnv == "" && publicEndpoint(conn.URL) && (status == http.StatusUnauthorized || challenge.bearer) {
-				return cachedConnectorProbe{status: "authentication_required", authorization: "required", challenge: challenge.challenge, message: "Connect this account to use its tools."}
+				authorization := "required"
+				if authToken != "" {
+					authorization = "expired"
+				}
+				return cachedConnectorProbe{status: "authentication_required", authorization: authorization, challenge: challenge.challenge, message: "Connect this account to use its tools."}
 			}
 			if conn.AuthEnv == "" {
 				return cachedConnectorProbe{status: "error", message: "The MCP server denied access."}
@@ -398,8 +409,14 @@ func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) 
 	if err != nil {
 		return fail("tools/list", err)
 	}
+	if len(tools) == 0 {
+		return cachedConnectorProbe{status: "error", message: "No tools available."}
+	}
+	if authToken == "" {
+		return cachedConnectorProbe{status: "discovered", tools: tools}
+	}
 	result := cachedConnectorProbe{status: "ready", tools: tools}
-	if conn.AuthEnv == "" && authToken != "" {
+	if conn.AuthEnv == "" {
 		result.authorization = "ready"
 	}
 	return result

@@ -4783,9 +4783,9 @@ function renderTimeline(
     >["voiceLiveReplies"];
     bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
     directPeerId?: string;
-    authorizationPlugins?: ComponentProps<
+    authorizationComputer?: ComponentProps<
       typeof MessageTimeline
-    >["authorizationPlugins"];
+    >["authorizationComputer"];
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];
@@ -5285,8 +5285,20 @@ it("limits CLI authorization to the owning direct peer in the timeline", () => {
     skills: [{ name: "calendar", description: "Calendar access" }],
     authorization_origins: ["https://login.example.org"],
   };
+  const computer = {
+    computer_id: "comp_1",
+    daemon_version: "0.80.0",
+    display_name: "Work Mac",
+    status: "online" as const,
+    active_operations: 0,
+    upgrade_required: false,
+    runtimes: [],
+    workspace_grants: [],
+    local_plugins: [calendar],
+  };
+
   const { container, rerender } = renderTimeline(message, {
-    authorizationPlugins: [calendar],
+    authorizationComputer: computer,
   });
   const card = () => container.querySelector("[data-authorization-link]");
   expect(card()).toBeNull();
@@ -5295,14 +5307,14 @@ it("limits CLI authorization to the owning direct peer in the timeline", () => {
   rerender(
     timelineElement(message, {
       directPeerId: "someone-else",
-      authorizationPlugins: [calendar],
+      authorizationComputer: computer,
     }),
   );
   expect(card()).toBeNull();
   rerender(
     timelineElement(message, {
       directPeerId: id,
-      authorizationPlugins: [calendar],
+      authorizationComputer: computer,
     }),
   );
   expect(card()).toHaveTextContent("login.example.org");

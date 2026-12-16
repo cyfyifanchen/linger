@@ -83,11 +83,12 @@ type storedState struct {
 }
 
 type storedPluginEntry struct {
-	locked      []byte
-	OAuth       map[string]oauthGrant `json:"oauth,omitempty"`
-	Fingerprint string                `json:"fingerprint,omitempty"`
-	Enabled     *bool                 `json:"enabled,omitempty"`
-	Env         map[string]string     `json:"env,omitempty"`
+	locked       []byte
+	OAuth        map[string]oauthGrant  `json:"oauth,omitempty"`
+	AccessIssues map[string]accessIssue `json:"access_issues,omitempty"`
+	Fingerprint  string                 `json:"fingerprint,omitempty"`
+	Enabled      *bool                  `json:"enabled,omitempty"`
+	Env          map[string]string      `json:"env,omitempty"`
 }
 
 func (entry storedPluginEntry) enabled() bool {
@@ -135,6 +136,11 @@ func (input ConfigureInput) candidate(spec Spec, stored storedPluginEntry) (stor
 			delete(env, key)
 		} else {
 			env[key] = value
+		}
+	}
+	for _, conn := range spec.Connectors {
+		if conn.AuthEnv != "" && env[conn.AuthEnv] != stored.Env[conn.AuthEnv] {
+			delete(next.AccessIssues, conn.ID)
 		}
 	}
 	next.Env = env
@@ -428,6 +434,7 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 			m.mutationSeq++
 		}
 		delete(entry.OAuth, id)
+		delete(entry.AccessIssues, id)
 	}
 	if input.Uninstall {
 		if grantChange {

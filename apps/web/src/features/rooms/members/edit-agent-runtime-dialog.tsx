@@ -9,6 +9,7 @@ import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
+  pluginRuntimeStatus,
   pluginChoice,
   pluginModelName,
   stripPluginPrefixFromModelLabel,
@@ -292,9 +293,15 @@ export function EditAgentRuntimeDialog({
                         status={
                           <>
                             <StatusDot
-                              tone={plugin.status === "ready" ? "ok" : "warn"}
+                              tone={
+                                pluginRuntimeStatus(plugin) === "ready"
+                                  ? "ok"
+                                  : "warn"
+                              }
                             />
-                            {t(runtimeStatusLabels[plugin.status])}
+                            {t(
+                              runtimeStatusLabels[pluginRuntimeStatus(plugin)],
+                            )}
                           </>
                         }
                       />

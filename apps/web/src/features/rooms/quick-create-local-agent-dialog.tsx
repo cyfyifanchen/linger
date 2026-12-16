@@ -11,6 +11,7 @@ import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
+  pluginRuntimeStatus,
   type LocalRuntimeChoice,
   pluginChoice,
   pluginRuntimeSelection,
@@ -458,10 +459,16 @@ export function QuickCreateLocalAgentDialog({
                                 <>
                                   <StatusDot
                                     tone={
-                                      plugin.status === "ready" ? "ok" : "warn"
+                                      pluginRuntimeStatus(plugin) === "ready"
+                                        ? "ok"
+                                        : "warn"
                                     }
                                   />
-                                  {t(runtimeStatusLabels[plugin.status])}
+                                  {t(
+                                    runtimeStatusLabels[
+                                      pluginRuntimeStatus(plugin)
+                                    ],
+                                  )}
                                 </>
                               }
                             />

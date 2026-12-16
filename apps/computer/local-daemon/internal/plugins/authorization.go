@@ -149,15 +149,13 @@ func (m *Manager) reconcileAuthorizations(next map[string]resolvedPlugin, allow 
 
 func (m *Manager) projectAuthorization(p *resolvedPlugin) {
 	p.diagnostic.Connectors = slices.Clone(p.diagnostic.Connectors)
-	for i, c := range p.diagnostic.Connectors {
-		key := connectorKey{p.spec.ID, c.ID}
-		if job := m.authorizations[key]; job != nil {
-			if !job.failed {
-				p.diagnostic.Connectors[i].Authorization = "pending"
-			} else if c.Authorization == "ready" {
-				delete(m.authorizations, key)
-			} else if c.Authorization != "" {
-				p.diagnostic.Connectors[i].Authorization = "failed"
+	for i := range p.diagnostic.Connectors {
+		c := &p.diagnostic.Connectors[i]
+		c.AuthorizationAttempt = ""
+		if job := m.authorizations[connectorKey{p.spec.ID, c.ID}]; job != nil {
+			c.AuthorizationAttempt = "pending"
+			if job.failed {
+				c.AuthorizationAttempt = "failed"
 			}
 		}
 	}

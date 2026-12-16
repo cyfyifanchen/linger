@@ -223,13 +223,10 @@ export const connectorMessages = defineMessages("connectors", {
 
   // Local Computer plugin MCP connectors
   pluginConnectorsSection: "Plugin connectors",
-  pluginConnectorReady: "Connected · {computer}",
   pluginConnectorReadyWithTools: {
     one: "Connected · {count} tool · {computer}",
     other: "Connected · {count} tools · {computer}",
   },
-  pluginConnectorAuthRequired: "Authorization required · {computer}",
-  pluginConnectorNeedsAttention: "Needs attention · {computer}",
   agentPluginConnectors: "Plugin connectors on {computer}",
   managePlugins: "Manage plugins",
 });

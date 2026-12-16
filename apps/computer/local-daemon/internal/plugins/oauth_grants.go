@@ -66,6 +66,10 @@ func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey
 		entry.OAuth[key.connector] = job.grant
 	} else {
 		delete(entry.OAuth, key.connector)
+		issue := entry.AccessIssues[key.connector]
+		issue.State = "expired"
+		entry.setAccessIssue(key.connector, issue)
+		state.Plugins[key.plugin] = entry
 	}
 	if err := m.writeStore(state); err != nil {
 		job.err = err
@@ -74,22 +78,30 @@ func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey
 	m.mutationSeq++
 	m.lastScan = time.Time{}
 	m.probes.forget(key.plugin)
-	m.publishOAuth(key, current.ID, entry.OAuth[key.connector], state.AllowUnverified)
+	m.updateConnector(key, current.ID, state.AllowUnverified, func(c *resolvedConnector) {
+		c.oauth = entry.OAuth[key.connector]
+		c.diagnostic.HasSavedGrant = new(c.oauth.ID != "")
+		if job.err != nil {
+			c.applyAccessIssue(entry.AccessIssues[key.connector])
+		}
+	})
 	return job.grant, job.err
 }
 
 // Token rotation keeps the session. Removing it stops existing bridges at
 // their dispatch check, without revoking other connectors in the package.
-func (m *Manager) publishOAuth(key connectorKey, session string, grant oauthGrant, allow bool) {
+func (m *Manager) updateConnector(key connectorKey, session string, allow bool, update func(*resolvedConnector)) {
 	active := m.active[key.plugin]
 	for i, conn := range active.connectors {
 		if conn.spec.ID != key.connector || conn.oauth.ID != session {
 			continue
 		}
 		active.connectors = slices.Clone(active.connectors)
-		active.connectors[i].oauth = grant
-		if grant.ID == "" {
-			active.connectors[i].diagnostic.Status = "authentication_required"
+		update(&active.connectors[i])
+		active.diagnostic.Connectors = slices.Clone(active.diagnostic.Connectors)
+		active.diagnostic.Connectors[i] = active.connectors[i].diagnostic
+		if active.spec.Command == "" {
+			active = active.evaluateToolsAndSkills(allow)
 		}
 		next := maps.Clone(m.active)
 		next[key.plugin] = active
@@ -181,9 +193,15 @@ func (m *Manager) saveOAuth(key connectorKey, job *browserAuthorization, g oauth
 	previous := m.active
 	old := entry.OAuth[key.connector]
 	if old.ID != "" {
-		m.publishOAuth(key, old.ID, oauthGrant{}, state.AllowUnverified)
+		m.updateConnector(key, old.ID, state.AllowUnverified, func(c *resolvedConnector) {
+			c.oauth = oauthGrant{}
+			c.diagnostic.Status = "authentication_required"
+		})
 	}
 	entry.OAuth[key.connector] = g
+	issue := entry.AccessIssues[key.connector]
+	issue.afterLogin(old, g)
+	entry.setAccessIssue(key.connector, issue)
 	state.Plugins[key.plugin] = entry
 	if err := m.writeStore(state); err != nil {
 		if old.ID != "" {

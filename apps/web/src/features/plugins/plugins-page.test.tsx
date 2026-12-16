@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -17,9 +21,13 @@ import {
   hasAcpRuntimeCapability,
   resolveAgentPlugin,
 } from "@/features/local-computer/local-plugin";
+import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import { MessageMarkdown } from "@/features/rooms/chat/message-markdown";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
-import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import {
+  TeamHubRuntimeProvider,
+  useTeamHubRuntime,
+} from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalComputerPlugin,
   TeamHubLocalComputerPage,
@@ -66,6 +74,20 @@ const readyDshHarness: TeamHubLocalComputerPlugin = {
   ],
 };
 
+function OwnerChat({ body }: { body: string }) {
+  const { client } = useTeamHubRuntime();
+  const { data } = useSuspenseQuery(
+    localComputersQueryOptions(client, "tenant-northstar"),
+  );
+  return (
+    <MessageMarkdown
+      authorKind="agent"
+      authorizationComputer={data.items[0]}
+      body={body}
+    />
+  );
+}
+
 function renderPlugins(
   fixture: ReturnType<typeof createTestTeamHubRuntime>,
   chat?: string,
@@ -83,9 +105,7 @@ function renderPlugins(
               <Route
                 element={
                   <>
-                    {chat ? (
-                      <MessageMarkdown authorKind="agent" body={chat} />
-                    ) : null}
+                    {chat ? <OwnerChat body={chat} /> : null}
                     <PluginsPage />
                   </>
                 }
@@ -298,13 +318,90 @@ describe("PluginsPage", () => {
     ).toBeVisible();
     expect(within(card).queryByRole("button")).toBeNull();
     await waitFor(() => expect(calls).toHaveLength(2));
-    plugin.connectors![0]!.authorization = "ready";
+    const docs = plugin.connectors![0]!;
+    docs.authorization = "ready";
+    docs.status = "error";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByText("Connection unavailable"),
+    ).toBeVisible();
+    expect(within(card).queryByRole("status")).toBeNull();
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveTextContent(
+      "Connection unavailable",
+    );
+    docs.status = "discovered";
+    delete docs.authorization;
+    await queryClient.invalidateQueries();
+    expect(await within(card).findByText("Tools discovered")).toBeVisible();
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveTextContent(
+      "Tools discovered",
+    );
+    docs.transport = "stdio";
+    docs.authorization = "required";
+    docs.status = "authentication_required";
+    await queryClient.invalidateQueries();
+    expect(await within(card).findByRole("button")).toHaveTextContent(
+      "Sign in",
+    );
+    docs.transport = "http";
+    docs.status = "ready";
+    docs.has_saved_grant = true;
+    docs.authorization = "partial";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByRole("button", { name: /Grant access/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveTextContent(
+      "Limited access",
+    );
+    docs.authorization = "unverified";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByText("Access not yet verified"),
+    ).toBeVisible();
+    expect(within(card).queryByRole("status")).toBeNull();
+    docs.authorization = "expired";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByRole("button", { name: /Reconnect/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Documents" })).toHaveTextContent(
+      "Sign-in expired",
+    );
+    plugin.enabled = false;
+    await queryClient.invalidateQueries();
+    expect(await within(card).findByText("Disabled")).toBeVisible();
+    expect(within(card).queryByRole("button")).toBeNull();
+    plugin.enabled = true;
+    docs.authorization = "ready";
     await queryClient.invalidateQueries();
     expect(await within(card).findByRole("status")).toHaveTextContent(
       "Connected to Docs",
     );
     expect(within(card).queryByRole("button")).toBeNull();
+    docs.authorization_attempt = "pending";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByText("Waiting for browser approval"),
+    ).toBeVisible();
+    docs.authorization_attempt = "failed";
+    await queryClient.invalidateQueries();
+    expect(
+      await within(card).findByText(/Previous account still connected/),
+    ).toBeVisible();
+    expect(
+      within(card).getByRole("button", { name: /Try again/ }),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "Documents" }));
+    delete docs.authorization_attempt;
+    docs.authorization = "expired";
+    docs.tool_names = [];
+    docs.status = "authentication_required";
+    await queryClient.invalidateQueries();
+    expect(
+      await screen.findByRole("button", { name: "Reconnect" }),
+    ).toBeVisible();
     fireEvent.click(
       await screen.findByRole("button", {
         name: "Disconnect on this Computer",
@@ -719,9 +816,28 @@ describe("PluginsPage", () => {
 
     expect(await screen.findByText("Plugin connectors")).toBeVisible();
     expect(screen.getByText("Memory Graph")).toBeVisible();
+    expect(screen.getByText("Available · Plugin Test Mac")).toBeVisible();
+    const connector = compositePlugin.connectors![0]!;
+    connector.transport = "http";
+    await queryClient.invalidateQueries();
     expect(
-      screen.getByText("Connected \u00b7 2 tools \u00b7 Plugin Test Mac"),
+      await screen.findByText("Tools discovered · Plugin Test Mac"),
     ).toBeVisible();
+    const connectedOnly = screen.getByRole("switch", {
+      name: "Connected only",
+    });
+    fireEvent.click(connectedOnly);
+    expect(screen.queryByText("Memory Graph")).toBeNull();
+    connector.authorization = "ready";
+    await queryClient.invalidateQueries();
+    expect(
+      await screen.findByText("Connected · 2 tools · Plugin Test Mac"),
+    ).toBeVisible();
+    connector.authorization = "partial";
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(screen.queryByText("Memory Graph")).toBeNull());
+    fireEvent.click(connectedOnly);
+    expect(screen.getByText("Limited access · Plugin Test Mac")).toBeVisible();
     appsView.unmount();
 
     // Verify projection into Agent Info > Connectors
@@ -742,5 +858,6 @@ describe("PluginsPage", () => {
       await screen.findByText("Plugin connectors on Plugin Test Mac"),
     ).toBeVisible();
     expect(screen.getByText("Memory Graph")).toBeVisible();
+    expect(screen.getByText("Limited access · Plugin Test Mac")).toBeVisible();
   });
 });

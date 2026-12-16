@@ -1,5 +1,8 @@
 import { Link } from "react-router";
-import { splitPluginModelId } from "@/features/local-computer/local-plugin";
+import {
+  pluginRuntimeStatus,
+  splitPluginModelId,
+} from "@/features/local-computer/local-plugin";
 import { pluginsMessages } from "@/features/plugins/plugins.messages";
 import { formatLocale } from "@/i18n/language";
 import { useT, useTranslation } from "@/i18n/use-translation";
@@ -57,7 +60,7 @@ export function projectDirectPeerState(
   const blockedPlugin =
     computer?.status === "online" &&
     computer.local_plugins !== undefined &&
-    (!plugin?.enabled || plugin.status !== "ready")
+    (!plugin || pluginRuntimeStatus(plugin) !== "ready")
       ? `/t/${encodeURIComponent(room.tenant_id)}/settings/plugins?computer=${encodeURIComponent(computer.computer_id)}`
       : undefined;
   const runtimeHealthy =
