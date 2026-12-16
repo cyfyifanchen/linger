@@ -74,23 +74,28 @@ func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey
 	m.mutationSeq++
 	m.lastScan = time.Time{}
 	m.probes.forget(key.plugin)
-	// A live bridge must not keep sending an invalid or superseded bearer
-	// while the monitor queues the next tools/list.
+	m.publishOAuth(key, current.ID, entry.OAuth[key.connector], state.AllowUnverified)
+	return job.grant, job.err
+}
+
+// Token rotation keeps the session. Removing it stops existing bridges at
+// their dispatch check, without revoking other connectors in the package.
+func (m *Manager) publishOAuth(key connectorKey, session string, grant oauthGrant, allow bool) {
 	active := m.active[key.plugin]
 	for i, conn := range active.connectors {
-		if conn.spec.ID == key.connector && conn.oauth.ID == current.ID {
-			active.connectors = slices.Clone(active.connectors)
-			active.connectors[i].oauth = entry.OAuth[key.connector]
-			if job.err != nil {
-				active.connectors[i].diagnostic.Status = "authentication_required"
-			}
-			next := maps.Clone(m.active)
-			next[key.plugin] = active
-			m.publish(next, state.AllowUnverified)
-			break
+		if conn.spec.ID != key.connector || conn.oauth.ID != session {
+			continue
 		}
+		active.connectors = slices.Clone(active.connectors)
+		active.connectors[i].oauth = grant
+		if grant.ID == "" {
+			active.connectors[i].diagnostic.Status = "authentication_required"
+		}
+		next := maps.Clone(m.active)
+		next[key.plugin] = active
+		m.publish(next, allow)
+		return
 	}
-	return job.grant, job.err
 }
 
 // Any attempted exchange releases the writer. Callers then re-read the store.
@@ -171,7 +176,20 @@ func (m *Manager) saveOAuth(key connectorKey, job *browserAuthorization, g oauth
 	if entry.OAuth == nil {
 		entry.OAuth = make(map[string]oauthGrant)
 	}
+	// Retire the previous session before the new login becomes durable.
+	// Only rediscovery can expose tools for the replacement account.
+	previous := m.active
+	old := entry.OAuth[key.connector]
+	if old.ID != "" {
+		m.publishOAuth(key, old.ID, oauthGrant{}, state.AllowUnverified)
+	}
 	entry.OAuth[key.connector] = g
 	state.Plugins[key.plugin] = entry
-	return m.writeStore(state) == nil
+	if err := m.writeStore(state); err != nil {
+		if old.ID != "" {
+			m.publish(maps.Clone(previous), state.AllowUnverified)
+		}
+		return false
+	}
+	return true
 }

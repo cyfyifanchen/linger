@@ -107,6 +107,31 @@ func TestCredentialHelperThroughPrivatePipes(t *testing.T) {
 	}
 }
 
+func TestVaultParentUsesExecutable(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Darwin process identity")
+	}
+	t.Setenv("PATH", "/bin")
+	for _, name := range []string{"sleep", "/bin/echo"} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "sleep", "30")
+			cmd.Args[0] = name
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			want, err := os.Stat(cmd.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := vaultParent(cmd.Process.Pid)
+			if err != nil || !os.SameFile(got, want) {
+				t.Fatalf("expected the executable regardless of the process name: %v", err)
+			}
+		})
+	}
+}
+
 func TestLegacySealedMigration(t *testing.T) {
 	opts := Options{StateDirectory: t.TempDir()}
 	m := NewManager(opts)
@@ -153,11 +178,28 @@ func TestProvisionedKeyMustBePrivate(t *testing.T) {
 	}
 }
 
+func lockTestVault(t *testing.T, seed *Manager) func() {
+	t.Helper()
+	account := seed.keyAccount()
+	saved, err := keyring.Get(pluginVaultName, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Delete(pluginVaultName, account); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := keyring.Set(pluginVaultName, account, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	opts := Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()}
 	seed := NewManager(opts)
 	state := storedState{AllowUnverified: true, Plugins: map[string]storedPluginEntry{}}
-	for _, id := range []string{"notes", "sync"} {
+	for _, id := range []string{"notes", "sync", "tasks"} {
 		pkg := filepath.Join(opts.PluginsDirectory, id)
 		dir := filepath.Join(pkg, "skills", id)
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -170,7 +212,7 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 			t.Fatal(err)
 		}
 		entry := storedPluginEntry{Fingerprint: consent(t, seed, id), Enabled: boolPtrForTest(true)}
-		if id == "sync" {
+		if id != "notes" {
 			entry.Env = map[string]string{"TOKEN": "private-value"}
 			entry.OAuth = map[string]oauthGrant{"example": {ID: "sample", Refresh: "private-refresh"}}
 		}
@@ -179,21 +221,19 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	if err := seed.writeStore(state); err != nil {
 		t.Fatal(err)
 	}
-	account := seed.keyAccount()
-	saved, err := keyring.Get(pluginVaultName, account)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keyring.Delete(pluginVaultName, account); err != nil {
-		t.Fatal(err)
-	}
+	unlock := lockTestVault(t, seed)
 	cold := NewManager(opts)
 	defer cold.Close()
 	check := func() {
 		t.Helper()
 		snap := cold.Discover(t.Context(), nil)
-		if snap.PluginInventory == nil || !snap.AllowUnverified || len(snap.Plugins) != 2 || len(snap.Plugins[0].Skills) != 1 || !snap.Plugins[0].Enabled || snap.Plugins[1].Enabled || snap.Plugins[1].Status != "error" || len(snap.Plugins[1].Skills) > 0 {
+		if snap.PluginInventory == nil || !snap.AllowUnverified || len(snap.Plugins) != 3 || len(snap.Plugins[0].Skills) != 1 || !snap.Plugins[0].Enabled {
 			t.Fatal("wrong grant projection while locked")
+		}
+		for _, diag := range snap.Plugins[1:] {
+			if diag.Enabled || diag.Status != "error" || len(diag.Skills) > 0 {
+				t.Fatal("locked skill exposed")
+			}
 		}
 	}
 	check()
@@ -209,12 +249,13 @@ func TestLockedCredentialDoesNotSuspendOtherSkills(t *testing.T) {
 	if _, err := cold.Configure(t.Context(), notes); err != nil {
 		t.Fatal(err)
 	}
-	if err := keyring.Set(pluginVaultName, account, saved); err != nil {
-		t.Fatal(err)
-	}
+	unlock()
 	check() // No background vault retry until the owner asks.
 	if diag, err := cold.Configure(t.Context(), sync); err != nil || !diag.Enabled || len(diag.Skills) != 1 {
 		t.Fatalf("owner retry did not recover: %v", err)
+	}
+	if sibling := cold.MonitorSnapshot(t.Context()).Plugins[2]; !sibling.Enabled || sibling.Status != "ready" || len(sibling.Skills) != 1 {
+		t.Fatal("sibling still locked after vault recovery")
 	}
 	next := NewManager(opts)
 	defer next.Close()

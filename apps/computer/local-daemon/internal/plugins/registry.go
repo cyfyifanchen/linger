@@ -238,6 +238,18 @@ func (m *Manager) storePath() string {
 	return filepath.Join(m.stateDir, storeFileName)
 }
 
+// Only an explicit credential action may retry a cancelled vault prompt.
+// A successful unlock can restore other plugins in the same store.
+func (m *Manager) retryVault() (storedState, error) {
+	m.vaultUnavailable = false
+	state, err := m.loadGrants()
+	if err == nil && m.wrappingKey != nil {
+		m.mutationSeq++
+		m.lastScan = time.Time{}
+	}
+	return state, err
+}
+
 // The caller holds writeMu. Unreadable state cannot authorize existing bindings.
 func (m *Manager) loadGrants() (storedState, error) {
 	state, err := m.readStore()
@@ -315,13 +327,10 @@ func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, ref
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin ID is invalid."}
 	}
 
-	// Only retry on an explicit request involving the affected credential.
-	// Sweeps and unrelated edits must not reopen a cancelled system prompt.
 	retryVault := refresh && m.vaultUnavailable && pluginID != LocalPolicyPluginID && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
 	state, err := m.loadGrants()
 	if retryVault && (err != nil || state.Plugins[pluginID].locked != nil || len(input.EnvEntries) > 0) {
-		m.vaultUnavailable = false
-		state, err = m.loadGrants()
+		state, err = m.retryVault()
 	}
 	if err != nil {
 		return wire.PluginDiagnostic{}, err

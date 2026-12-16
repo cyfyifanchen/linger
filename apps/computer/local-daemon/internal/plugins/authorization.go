@@ -60,8 +60,19 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 			}
 			key := connectorKey{p.spec.ID, id}
 			if job := m.authorizations[key]; job == nil || job.failed {
+				// A first HTTP login will need to save a grant even when the
+				// connector has no credentials yet. Stdio handles its own login.
+				isHTTP := c.spec.Transport == "http"
+				if isHTTP && m.vaultUnavailable {
+					if _, err := m.retryVault(); err != nil {
+						return wire.PluginDiagnostic{}, err
+					}
+					if m.vaultUnavailable {
+						return wire.PluginDiagnostic{}, lockedCredentialsError()
+					}
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				job = &browserAuthorization{grant: p.grant, cancel: cancel, http: c.spec.Transport == "http"}
+				job = &browserAuthorization{grant: p.grant, cancel: cancel, http: isHTTP}
 				m.authorizations[key] = job
 				m.mutationSeq++
 				go m.runAuthorization(ctx, key, job, c)

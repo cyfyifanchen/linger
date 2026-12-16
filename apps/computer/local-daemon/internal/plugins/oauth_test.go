@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,7 +51,7 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			var req struct{ Method string }
+			var req mcpRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			switch req.Method {
 			case "initialize":
@@ -65,7 +66,7 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 					w.WriteHeader(int(status))
 					return
 				}
-				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"found"}]}}`)
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"found"}]}}`, req.ID)
 			default:
 				t.Error("unexpected method")
 			}
@@ -172,7 +173,7 @@ func respond(t *testing.T, q url.Values, state, issuer string, deny bool, want i
 	}
 }
 
-func oauthBridge(t *testing.T, m *Manager, runtime string) string {
+func oauthBridge(t *testing.T, m *Manager, runtime, connector string) string {
 	t.Helper()
 	identity := mcpproxy.OperationIdentity{OperationID: "op", ExecutionLeaseID: "lease", RuntimeType: runtime}
 	set, err := mcpproxy.Open(t.Context(), nil, identity)
@@ -186,10 +187,10 @@ func oauthBridge(t *testing.T, m *Manager, runtime string) string {
 	var cfg struct {
 		Servers map[string]struct{ URL string } `json:"mcpServers"`
 	}
-	if json.Unmarshal(set.Config(), &cfg) != nil || cfg.Servers["remote"].URL == "" {
+	if json.Unmarshal(set.Config(), &cfg) != nil || cfg.Servers[connector].URL == "" {
 		t.Fatal("no bridge")
 	}
-	return cfg.Servers["remote"].URL
+	return cfg.Servers[connector].URL
 }
 
 func invoke(endpoint, name, args string) string {
@@ -227,7 +228,7 @@ func TestRemoteOAuthLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitOAuth(t, m, "required")
-	bridge := oauthBridge(t, m, "codex")
+	bridge := oauthBridge(t, m, "codex", "remote")
 	if link := invoke(bridge, "connect", "{}"); !strings.Contains(link, "/mcp/test-computer/demo/remote/"+enable.Fingerprint) || strings.Contains(link, "code_challenge") || f.registered.Load() != 0 {
 		t.Fatal("unexpected passive login", link)
 	}
@@ -277,8 +278,8 @@ func TestRemoteOAuthLifecycle(t *testing.T) {
 	}
 	wg.Wait()
 	waitOAuth(t, m, "ready")
-	pi := oauthBridge(t, m, "pi")
-	claude := oauthBridge(t, m, "claude")
+	pi := oauthBridge(t, m, "pi", "remote")
+	claude := oauthBridge(t, m, "claude", "remote")
 	for _, url := range []string{pi, claude} {
 		if !strings.Contains(invoke(url, "lookup", "{}"), "found") {
 			t.Fatal("grant not shared")
@@ -345,7 +346,7 @@ func TestRemoteOAuthRefusal(t *testing.T) {
 	q := f.approval(t)
 	respond(t, q, q.Get("state"), "https://example.com", false, 200)
 	waitOAuth(t, m, "ready")
-	bridge := oauthBridge(t, m, "codex")
+	bridge := oauthBridge(t, m, "codex", "remote")
 	f.refusal.Store(http.StatusForbidden)
 	if !strings.Contains(invoke(bridge, "lookup", "{}"), "lacks permission") || f.refreshed.Load() != 0 {
 		t.Fatal("must not try another token on insufficient permission")
@@ -399,8 +400,100 @@ func TestRemoteOAuthDiscoveryBoundaries(t *testing.T) {
 	}
 }
 
+func TestFirstOAuthConnectAfterVaultUnlock(t *testing.T) {
+	f := newOAuthFixture(t)
+	seed := f.manager(t)
+	fp := consent(t, seed, "demo")
+	if err := seed.writeStore(storedState{Plugins: map[string]storedPluginEntry{
+		"demo":  {Fingerprint: fp, Enabled: boolPtrForTest(true)},
+		"other": {Env: map[string]string{"TOKEN": "test"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	unlock := lockTestVault(t, seed)
+	m := f.manager(t)
+	waitOAuth(t, m, "required")
+	auth := ConfigureInput{PluginID: "demo", Fingerprint: fp, AuthorizeConnector: "remote"}
+	if _, err := m.Configure(t.Context(), auth); err == nil || len(m.authorizations) != 0 {
+		t.Fatal("started a browser login while the vault was still locked")
+	}
+	unlock()
+	if _, err := m.Configure(t.Context(), auth); err != nil {
+		t.Fatal(err)
+	}
+	q := f.approval(t)
+	respond(t, q, q.Get("state"), "https://example.com", false, http.StatusOK)
+	waitOAuth(t, m, "ready")
+	restored, err := f.manager(t).readStore()
+	if err != nil || restored.Plugins["demo"].OAuth["remote"].ID == "" || restored.Plugins["other"].Env["TOKEN"] != "test" {
+		t.Fatal("login or existing credentials lost on restart")
+	}
+}
+
+func TestOAuthReplacementRollbackAndIsolation(t *testing.T) {
+	f := newOAuthFixture(t)
+	const manifest = `{"id":"demo","name":"Demo","connectors":[
+		{"id":"remote","name":"Remote","transport":"http","url":"https://example.com/mcp"},
+		{"id":"other","name":"Other","transport":"http","url":"https://example.com/mcp"}
+	]}`
+	if err := os.WriteFile(filepath.Join(f.opts.PluginsDirectory, "demo.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := f.manager(t)
+	entry := storedPluginEntry{
+		Fingerprint: consent(t, m, "demo"), Enabled: boolPtrForTest(true),
+		OAuth: map[string]oauthGrant{
+			"remote": {ID: "original", Access: "test-access"},
+			"other":  {ID: "keep", Access: "test-access"},
+		},
+	}
+	if err := m.writeStore(storedState{Plugins: map[string]storedPluginEntry{"demo": entry}}); err != nil {
+		t.Fatal(err)
+	}
+	waitOAuth(t, m, "ready")
+	remote := oauthBridge(t, m, "codex", "remote")
+	other := oauthBridge(t, m, "pi", "other")
+	replace := func(token string) bool {
+		m.writeMu.Lock()
+		defer m.writeMu.Unlock()
+		job := &browserAuthorization{grant: m.active["demo"].grant, http: true}
+		return m.saveOAuth(connectorKey{"demo", "remote"}, job, oauthGrant{ID: "replacement", Access: token})
+	}
+	if replace(strings.Repeat("x", maxStoreBytes)) || !strings.Contains(invoke(remote, "lookup", "{}"), "found") {
+		t.Fatal("failed save revoked the current account")
+	}
+	state, err := f.manager(t).readStore()
+	if err != nil || state.Plugins["demo"].OAuth["remote"].ID != "original" {
+		t.Fatal("failed save replaced the persisted account")
+	}
+	if !strings.Contains(invoke(other, "lookup", "{}"), "found") {
+		t.Fatal("failed save revoked a different connector")
+	}
+	if !replace("test-access") {
+		t.Fatal("retry failed")
+	}
+	if !strings.Contains(invoke(remote, "lookup", "{}"), "not_dispatched") || !strings.Contains(invoke(other, "lookup", "{}"), "found") {
+		t.Fatal("account replacement must revoke only the matching binding")
+	}
+}
+
 func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 	f := newOAuthFixture(t)
+	changed := make(chan struct{}, 1)
+	f.opts.OnChanged = func(context.Context) {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	}
+	awaitChange := func() {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(4 * time.Second):
+			t.Fatal("missing grant change")
+		}
+	}
 	m := f.manager(t)
 	fp := consent(t, m, "demo")
 	configure := func(input ConfigureInput) {
@@ -411,20 +504,28 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 		}
 	}
 	configure(ConfigureInput{Enabled: boolPtrForTest(true)})
+	awaitChange()
 	signIn := func() {
 		t.Helper()
 		configure(ConfigureInput{AuthorizeConnector: "remote"})
+		awaitChange()
 		q := f.approval(t)
 		respond(t, q, q.Get("state"), "https://example.com", false, http.StatusOK)
-		waitOAuth(t, m, "ready")
+		awaitChange()
 	}
 	signIn()
-	first := oauthBridge(t, m, "codex")
+	waitOAuth(t, m, "ready")
+	first := oauthBridge(t, m, "codex", "remote")
 	signIn()
+	// A running turn must lose the old account even if the monitor is delayed.
+	if !strings.Contains(invoke(first, "lookup", "{}"), "not_dispatched") || f.calls.Load() != 0 {
+		t.Fatal("dispatched on replaced account before rediscovery")
+	}
+	waitOAuth(t, m, "ready")
 	if !strings.Contains(invoke(first, "lookup", "{}"), "not_dispatched") {
 		t.Fatal("old binding adopted the new account")
 	}
-	second := oauthBridge(t, m, "codex")
+	second := oauthBridge(t, m, "codex", "remote")
 	configure(ConfigureInput{Enabled: boolPtrForTest(false)})
 	if m.HasActiveConnectors() {
 		t.Fatal("disabled connector exposed")
@@ -434,7 +535,7 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 	if !strings.Contains(invoke(second, "lookup", "{}"), "not_dispatched") || f.registered.Load() != 2 {
 		t.Fatal("enable reactivated an old binding or prompted again")
 	}
-	third := oauthBridge(t, m, "codex")
+	third := oauthBridge(t, m, "codex", "remote")
 	if !strings.Contains(invoke(third, "lookup", "{}"), "found") {
 		t.Fatal("saved login lost")
 	}

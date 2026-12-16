@@ -92,14 +92,18 @@ The owner-only `<StateDirectory>/local-plugins.json` atomically stores policy,
 grants and per-plugin AES-GCM envelopes for environment values and OAuth
 credentials (256 KiB plaintext limit). Each envelope binds its plugin ID and
 package fingerprint. A locked or damaged envelope suspends only that plugin.
-Unrelated edits preserve the encrypted bytes. Unlock and retry the affected
-plugin to recover. An unreadable settings file suspends all grants.
+Unrelated edits preserve the encrypted bytes. Unlock and retry an affected
+plugin to refresh all plugins sharing the key on the next inventory scan.
+An unreadable settings file suspends all grants.
 
 The daemon caches the key until shutdown or the last credential is removed.
 System vault operations run in a private child process with a four-second
-deadline. A failed lookup is not retried by background sweeps. On headless
-Linux the owner can provision `<StateDirectory>/local-plugins.key` before
-saving the first credential (32 random bytes encoded in base64, mode `0600`).
+deadline. On macOS the helper checks its parent executable using the kernel's
+process path. Background sweeps never retry a failed lookup. An explicit HTTP
+sign-in retries a blocked lookup before opening the browser, even for a first
+login. On headless Linux the owner can provision
+`<StateDirectory>/local-plugins.key` before saving the first credential
+(32 random bytes encoded in base64, mode `0600`).
 Keep it separate from settings backups. This explicit choice persists in the
 store. Missing vault access never switches to a file key. The owner retains
 that file when credentials are cleared.
@@ -134,10 +138,12 @@ connector, separate from the environment. A refresh keeps the same account
 binding. Concurrent callers share one refresh per connector. The issuer
 request runs outside the writer lock. Before saving, the manager rereads
 the latest state and verifies the fingerprint and original grant. An
-explicit reconnect replaces it. Disconnect forgets just that
-local grant. Disable cancels pending sign-in and stops calls but preserves
-the grant. Uninstall removes local credentials. Provider-side revocation
-is separate. Avoid exposing personal grants to untrusted Agents.
+explicit reconnect suspends the old session before saving the new one.
+A failed write restores the old session. A successful replacement requires
+a fresh tool listing. Disconnect forgets just that local grant. Disable
+cancels pending sign-in and stops calls but preserves the grant. Uninstall
+removes local credentials. Provider-side revocation is separate. Avoid
+exposing personal grants to untrusted Agents.
 
 An enabled remote connector awaiting approval initially offers connection
 tools. The Agent can send a private `linger:connect` action to the owner,
