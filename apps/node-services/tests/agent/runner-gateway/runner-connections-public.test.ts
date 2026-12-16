@@ -1057,6 +1057,7 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       allowed_env: [],
       configured_env_keys: [],
       models: [],
+      authorization_origins: ["https://login.example.org"],
       error: { code: "RUNTIME_DIAGNOSTIC_FAILED", message: "Unavailable" },
     };
     await registry.touch("computer-local", {
@@ -1069,6 +1070,7 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       plugins: [
         {
           id: "notes",
+          authorization_origins: ["https://login.example.org"],
           error_code: "RUNTIME_DIAGNOSTIC_FAILED",
           message: "Unavailable",
         },

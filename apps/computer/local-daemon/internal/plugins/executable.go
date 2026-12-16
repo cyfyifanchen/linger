@@ -3,6 +3,7 @@ package plugins
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,9 +14,13 @@ import (
 )
 
 func (spec Spec) findCommandExecutable(rawCommand string, env map[string]string) (entryPath, resolvedPath string, modUnixNs int64) {
-	if entry, resolved, mod := provider.ResolvePluginExecutable(rawCommand, env); resolved != "" {
+	if entry, resolved, mod := spec.bundledExecutable(rawCommand); resolved != "" {
 		return entry, resolved, mod
 	}
+	return provider.ResolvePluginExecutable(rawCommand, env)
+}
+
+func (spec Spec) bundledExecutable(rawCommand string) (entryPath, resolvedPath string, modUnixNs int64) {
 	// Only a directory manifest covers its adjacent binaries in the fingerprint.
 	pluginDir := spec.sourcePath
 	command := strings.TrimSpace(rawCommand)
@@ -39,7 +44,7 @@ func (spec Spec) findCommandExecutable(rawCommand string, env map[string]string)
 				continue
 			}
 			rel, err := filepath.Rel(root, resolved)
-			if err != nil || !filepath.IsLocal(rel) {
+			if err != nil || !filepath.IsLocal(rel) || dependencyCachePath(filepath.ToSlash(rel)) {
 				continue
 			}
 			info, statErr := os.Stat(resolved)
@@ -56,10 +61,34 @@ func (spec Spec) findCommandExecutable(rawCommand string, env map[string]string)
 }
 
 func augmentPluginRuntimeEnv(baseEnv map[string]string) map[string]string {
-	env := map[string]string{}
+	// Keep generated Python bytecode out of reviewed package directories.
+	env := map[string]string{"PYTHONDONTWRITEBYTECODE": "1"}
 	for _, key := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATHEXT", "WINDIR"} {
 		if value := baseEnv[key]; value != "" {
 			env[key] = value
+		}
+	}
+	// Do not forward proxy credentials or arbitrary host environment variables.
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		raw := baseEnv[key]
+		if raw == "" {
+			continue
+		}
+		proxy, err := url.Parse(raw)
+		if err == nil && proxy.Hostname() != "" && proxy.User == nil && proxy.RawQuery == "" && proxy.Fragment == "" && (proxy.Path == "" || proxy.Path == "/") && slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
+			env[key] = raw
+		}
+	}
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		if value := baseEnv[key]; value != "" {
+			env[key] = value
+		}
+	}
+	if runtime.GOOS == "linux" {
+		for _, key := range []string{"DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"} {
+			if value := baseEnv[key]; value != "" {
+				env[key] = value
+			}
 		}
 	}
 	toolsNode := strings.TrimSpace(baseEnv["LINGER_TOOLS_NODE_PATH"])

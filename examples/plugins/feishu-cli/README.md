@@ -52,7 +52,7 @@ Run the following commands in the copy. The ZIP contains the manifest,
 the bundled MCP server with input validation, and the terminal login helper.
 
 ```sh
-npm install --ignore-scripts
+npm ci --ignore-scripts
 npm run build
 npm test
 zip -X feishu-cli.zip manifest.json bin/linger-feishu-mcp.cjs bin/login.command

@@ -1,6 +1,16 @@
 {
   "id": "feishu-inbox",
   "name": "Feishu Inbox",
-  "plugin_version": "0.2.0",
+  "plugin_version": "0.2.1",
+  "authorization": {
+    "origins": [
+      "https://accounts.feishu.cn",
+      "https://open.feishu.cn",
+      "https://passport.feishu.cn",
+      "https://accounts.larksuite.com",
+      "https://open.larksuite.com",
+      "https://passport.larksuite.com"
+    ]
+  },
   "description": "Check Feishu access and search messages with the local CLI."
 }

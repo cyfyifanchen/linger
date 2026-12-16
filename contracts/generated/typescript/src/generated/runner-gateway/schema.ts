@@ -9558,6 +9558,15 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           maxLength: 240,
         },
+        authorization_origins: {
+          type: "array",
+          maxItems: 8,
+          uniqueItems: true,
+          items: {
+            type: "string",
+            maxLength: 255,
+          },
+        },
         subscription_url: {
           type: "string",
           maxLength: 512,

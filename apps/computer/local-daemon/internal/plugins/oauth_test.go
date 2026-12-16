@@ -69,6 +69,10 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 			default:
 				t.Error("unexpected method")
 			}
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.WriteHeader(http.StatusNotFound)
+		case "/.well-known/oauth-protected-resource":
+			_, _ = io.WriteString(w, `{"resource":"https://example.com","authorization_servers":["https://example.com"]}`)
 		case "/metadata":
 			_, _ = io.WriteString(w, `{"resource":"https://example.com/mcp","authorization_servers":["https://example.com"]}`)
 		case "/.well-known/oauth-authorization-server":
@@ -372,6 +376,13 @@ func TestRemoteOAuthDiscoveryBoundaries(t *testing.T) {
 			t.Errorf("accepted %s", raw)
 		}
 	}
+	root, err := discoverOAuth(t.Context(), m.oauthClient, testResource, oauthChallenge{})
+	if err != nil || root.Resource != "https://example.com" {
+		t.Fatal("root discovery failed", err)
+	}
+	if _, err = discoverOAuth(t.Context(), m.oauthClient, testResource, oauthChallenge{metadata: "https://example.com/.well-known/oauth-protected-resource"}); !errors.Is(err, errOAuth) {
+		t.Fatal("accepted origin for an explicit endpoint challenge")
+	}
 	challenge := oauthChallenge{metadata: "https://example.com/metadata", scope: "read"}
 	if _, err := discoverOAuth(t.Context(), m.oauthClient, "https://example.com/other", challenge); !errors.Is(err, errOAuth) || f.registered.Load() != 0 {
 		t.Fatal("resource mismatch accepted")
@@ -434,5 +445,54 @@ func TestRemoteOAuthAccountChangeAndDisable(t *testing.T) {
 	state, err := m.readStore()
 	if err != nil || len(state.Plugins) != 0 {
 		t.Fatal("uninstalled grant retained")
+	}
+}
+
+type blockedIssuer struct{ entered, release chan struct{} }
+
+func (h blockedIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
+	close(h.entered)
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-h.release:
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"access_token":"rotated","refresh_token":"new","expires_in":3600,"token_type":"Bearer"}`))}, nil
+	}
+}
+
+func TestSlowIssuerDoesNotBlockOwnerOrRestoreDisconnectedGrant(t *testing.T) {
+	f := newOAuthFixture(t)
+	m := f.manager(t)
+	fp := consent(t, m, "demo")
+	grant := oauthGrant{ID: "account", Access: "test-access", Refresh: "refresh", TokenURL: "https://example.com/token", Expires: time.Now().Add(time.Hour)}
+	entry := storedPluginEntry{Fingerprint: fp, Enabled: boolPtrForTest(true), OAuth: map[string]oauthGrant{"remote": grant}}
+	state := storedState{Plugins: map[string]storedPluginEntry{"demo": entry}}
+	if err := m.writeStore(state); err != nil {
+		t.Fatal(err)
+	}
+	m.Discover(t.Context(), nil)
+	grant.Expires = time.Now().Add(-time.Minute)
+	entry.OAuth["remote"] = grant
+	if err := m.writeStore(state); err != nil {
+		t.Fatal(err)
+	}
+	h := blockedIssuer{make(chan struct{}), make(chan struct{})}
+	m.oauthClient = &http.Client{Transport: h, Timeout: 3 * time.Second}
+	done := make(chan Snapshot, 1)
+	go func() { done <- m.Discover(t.Context(), nil) }()
+	select {
+	case <-h.entered:
+	case <-time.After(time.Second):
+		t.Fatal("missing exchange")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, policyErr := m.Configure(ctx, ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)})
+	_, disconnectErr := m.Configure(ctx, ConfigureInput{PluginID: "demo", Fingerprint: fp, DisconnectConnector: "remote"})
+	close(h.release)
+	<-done
+	saved, err := m.readStore()
+	if policyErr != nil || disconnectErr != nil || err != nil || !saved.AllowUnverified || len(saved.Plugins["demo"].OAuth) != 0 {
+		t.Fatalf("lost owner change: %v %v %v", policyErr, disconnectErr, err)
 	}
 }

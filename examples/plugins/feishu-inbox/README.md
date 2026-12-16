@@ -27,8 +27,9 @@ registration requires separate consent. An access check alone never signs in.
 The Skill rechecks permissions before searching, returning at most one match
 as a count. API quota limits can still prevent reads.
 
-For other CLI Skills, send `[App](<https://login.example.org/verify> "linger:authorize")`
-with `teamhub message direct`. Substitute the plain app name and the provider's
+For other CLI Skills, declare `"authorization": {"origins": ["https://login.example.org"]}`
+in the plugin manifest. Send `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`
+with `teamhub message direct`. Substitute the plugin ID, the plain app name and the provider's
 public HTTPS verification URL. Only send links from the expected provider to
 the owner. Keep private device codes and tokens inside the CLI. Older clients
 can display the same Markdown as a regular link.

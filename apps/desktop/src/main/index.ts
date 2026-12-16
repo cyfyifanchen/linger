@@ -1138,6 +1138,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
       }),
       localPluginImporter: new LocalPluginImporter({
+        daemonExecutable: activeDaemonExecutable,
         pickZipFile: async () => {
           const result = await dialog.showOpenDialog({
             properties: ["openFile"],

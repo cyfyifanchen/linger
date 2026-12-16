@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -63,6 +62,10 @@ func discoverPluginSkills(pluginDir string) []SkillSpec {
 	return out
 }
 
+func validSkillSize(size, total int64) bool {
+	return size >= 0 && size <= maxSkillFileBytes && total <= maxSkillTotalBytes
+}
+
 func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 	var totalBytes int64
 	hasScripts := false
@@ -80,12 +83,12 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 			return nil
 		}
 		info, infoErr := d.Info()
-		if infoErr != nil || !info.Mode().IsRegular() || info.Size() > maxSkillFileBytes {
+		if infoErr != nil || !info.Mode().IsRegular() {
 			safe = false
 			return fs.SkipAll
 		}
 		totalBytes += info.Size()
-		if totalBytes > maxSkillTotalBytes {
+		if !validSkillSize(info.Size(), totalBytes) {
 			safe = false
 			return fs.SkipAll
 		}
@@ -126,6 +129,9 @@ func inspectPluginSkillDir(skillDir, expectedName string) (SkillSpec, bool) {
 }
 
 func parsePluginSkillFrontmatter(raw []byte) (name, description string, ok bool) {
+	if len(raw) > maxSkillManifestBytes {
+		return "", "", false
+	}
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		return "", "", false
@@ -216,7 +222,7 @@ func (m *Manager) syncActiveSkills(resolved map[string]resolvedPlugin, allowUnve
 		skill := desired[name]
 		dest := filepath.Join(root, name)
 		id := owners[name]
-		hash, err := digestPluginTree(skill.Directory)
+		hash, err := hashTree(skill.Directory, skillContents)
 		if err == nil {
 			info, statErr := os.Lstat(filepath.Join(dest, "SKILL.md"))
 			if previous[name] != hash || statErr != nil || !info.Mode().IsRegular() {
@@ -264,56 +270,6 @@ func publishSkill(root, source, dest string) error {
 		return err
 	}
 	return os.Rename(stage, dest)
-}
-
-func digestPluginTree(srcRoot string) (string, error) {
-	h := sha256.New()
-	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, relErr := filepath.Rel(srcRoot, path)
-		if relErr != nil || rel == "." {
-			return relErr
-		}
-		slashRel := filepath.ToSlash(rel)
-		if d.Type()&os.ModeSymlink != 0 {
-			// npm builds .bin links. Bind consent to the target without walking it.
-			target, err := os.Readlink(path)
-			if err != nil {
-				return err
-			}
-			_, _ = fmt.Fprintf(h, "L:%s\x00%s\x00", slashRel, target)
-			return nil
-		}
-		if d.IsDir() {
-			_, _ = fmt.Fprintf(h, "D:%s\x00", slashRel)
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil || !info.Mode().IsRegular() {
-			return infoErr
-		}
-		file, readErr := os.Open(path)
-		if readErr != nil {
-			return readErr
-		}
-		defer file.Close()
-		execBit := 0
-		if info.Mode().Perm()&0o111 != 0 {
-			execBit = 1
-		}
-		_, _ = fmt.Fprintf(h, "F:%s:%d:%d\x00", slashRel, execBit, info.Size())
-		if _, err := io.Copy(h, file); err != nil {
-			return err
-		}
-		_, _ = h.Write([]byte{0})
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func copySkillTree(srcRoot, dstRoot string) error {

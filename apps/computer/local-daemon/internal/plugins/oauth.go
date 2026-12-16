@@ -43,6 +43,7 @@ func bearerChallenge(header string) oauthChallenge {
 }
 
 type oauthServer struct {
+	Resource         string   `json:"-"`
 	Issuer           string   `json:"issuer"`
 	Authorize        string   `json:"authorization_endpoint"`
 	Register         string   `json:"registration_endpoint"`
@@ -53,6 +54,7 @@ type oauthServer struct {
 
 // Never project these fields into diagnostics, environment variables or tool results.
 type oauthGrant struct {
+	Resource string    `json:"resource,omitempty"`
 	ID       string    `json:"id"`
 	ClientID string    `json:"client_id"`
 	TokenURL string    `json:"token_url"`
@@ -121,9 +123,9 @@ func discoverOAuth(ctx context.Context, client *http.Client, resource string, ch
 	}
 	u, _ := url.Parse(resource)
 	origin := "https://" + u.Host
+	root := origin + "/.well-known/oauth-protected-resource"
 	urls := []string{challenge.metadata}
 	if challenge.metadata == "" {
-		root := origin + "/.well-known/oauth-protected-resource"
 		urls = slices.Compact([]string{root + u.EscapedPath(), root})
 	}
 	for _, endpoint := range urls {
@@ -134,7 +136,13 @@ func discoverOAuth(ctx context.Context, client *http.Client, resource string, ch
 		if oauthJSON(ctx, client, endpoint, "", nil, &doc) != nil {
 			continue
 		}
-		if doc.Resource != resource || len(doc.Servers) == 0 {
+		// RFC 9728 section 3.3 binds an explicit challenge to the request URL.
+		// Only a root well-known lookup without a challenge identifies the origin.
+		expected := resource
+		if challenge.metadata == "" && endpoint == root {
+			expected = origin
+		}
+		if doc.Resource != expected || len(doc.Servers) == 0 {
 			return oauthServer{}, errOAuth
 		}
 		issuer := doc.Servers[0]
@@ -160,6 +168,7 @@ func discoverOAuth(ctx context.Context, client *http.Client, resource string, ch
 			if server.Issuer != issuer || !publicEndpoint(server.Register) || !publicEndpoint(server.Token) || !publicEndpoint(server.Authorize) || !slices.Contains(server.Methods, "S256") {
 				return oauthServer{}, errOAuth
 			}
+			server.Resource = doc.Resource
 			return server, nil
 		}
 	}
@@ -168,6 +177,9 @@ func discoverOAuth(ctx context.Context, client *http.Client, resource string, ch
 
 func (g oauthGrant) exchange(ctx context.Context, client *http.Client, resource string, form url.Values) (oauthGrant, error) {
 	form.Set("client_id", g.ClientID)
+	if g.Resource != "" {
+		resource = g.Resource
+	}
 	form.Set("resource", resource)
 	var token struct {
 		Access   string `json:"access_token"`
@@ -228,7 +240,7 @@ func (m *Manager) browserLogin(ctx context.Context, resource string, challenge o
 	query.Set("state", state)
 	query.Set("code_challenge", base64.RawURLEncoding.EncodeToString(hash[:]))
 	query.Set("code_challenge_method", "S256")
-	query.Set("resource", resource)
+	query.Set("resource", server.Resource)
 	if challenge.scope != "" {
 		query.Set("scope", challenge.scope)
 	}
@@ -272,7 +284,7 @@ func (m *Manager) browserLogin(ctx context.Context, resource string, challenge o
 		if code == "" {
 			return oauthGrant{}, errOAuth
 		}
-		grant := oauthGrant{ID: rand.Text(), ClientID: registered.ID, TokenURL: server.Token}
+		grant := oauthGrant{ID: rand.Text(), ClientID: registered.ID, TokenURL: server.Token, Resource: server.Resource}
 		return grant.exchange(ctx, m.oauthClient, resource, url.Values{
 			"grant_type":    {"authorization_code"},
 			"code":          {code},

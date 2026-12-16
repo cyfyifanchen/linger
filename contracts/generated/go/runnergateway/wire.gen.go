@@ -3109,29 +3109,30 @@ func (PluginDiagnosticError) RequiredFields() []string { return []string{"code",
 
 // PluginDiagnostic mirrors the PluginDiagnostic schema shape.
 type PluginDiagnostic struct {
-	ID                string                 `json:"id"`
-	Name              string                 `json:"name"`
-	Description       string                 `json:"description,omitempty"`
-	Source            string                 `json:"source"`
-	Enabled           bool                   `json:"enabled"`
-	Installed         bool                   `json:"installed"`
-	Status            string                 `json:"status"`
-	Version           string                 `json:"version,omitempty"`
-	Fingerprint       string                 `json:"fingerprint,omitempty"`
-	PluginVersion     string                 `json:"plugin_version,omitempty"`
-	IconSvg           string                 `json:"icon_svg,omitempty"`
-	Uninstalled       *bool                  `json:"uninstalled,omitempty"`
-	AllowUnverified   *bool                  `json:"allow_unverified,omitempty"`
-	InstallHint       string                 `json:"install_hint,omitempty"`
-	SubscriptionURL   string                 `json:"subscription_url,omitempty"`
-	DocsURL           string                 `json:"docs_url,omitempty"`
-	AllowedEnv        []PluginEnvKeySpec     `json:"allowed_env"`
-	ConfiguredEnvKeys []string               `json:"configured_env_keys"`
-	Models            []RuntimeModel         `json:"models"`
-	Capabilities      []string               `json:"capabilities,omitempty"`
-	Skills            []PluginSkill          `json:"skills,omitempty"`
-	Connectors        []PluginConnector      `json:"connectors,omitempty"`
-	Error             *PluginDiagnosticError `json:"error,omitempty"`
+	ID                   string                 `json:"id"`
+	Name                 string                 `json:"name"`
+	Description          string                 `json:"description,omitempty"`
+	Source               string                 `json:"source"`
+	Enabled              bool                   `json:"enabled"`
+	Installed            bool                   `json:"installed"`
+	Status               string                 `json:"status"`
+	Version              string                 `json:"version,omitempty"`
+	Fingerprint          string                 `json:"fingerprint,omitempty"`
+	PluginVersion        string                 `json:"plugin_version,omitempty"`
+	IconSvg              string                 `json:"icon_svg,omitempty"`
+	Uninstalled          *bool                  `json:"uninstalled,omitempty"`
+	AllowUnverified      *bool                  `json:"allow_unverified,omitempty"`
+	InstallHint          string                 `json:"install_hint,omitempty"`
+	AuthorizationOrigins []string               `json:"authorization_origins,omitempty"`
+	SubscriptionURL      string                 `json:"subscription_url,omitempty"`
+	DocsURL              string                 `json:"docs_url,omitempty"`
+	AllowedEnv           []PluginEnvKeySpec     `json:"allowed_env"`
+	ConfiguredEnvKeys    []string               `json:"configured_env_keys"`
+	Models               []RuntimeModel         `json:"models"`
+	Capabilities         []string               `json:"capabilities,omitempty"`
+	Skills               []PluginSkill          `json:"skills,omitempty"`
+	Connectors           []PluginConnector      `json:"connectors,omitempty"`
+	Error                *PluginDiagnosticError `json:"error,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a PluginDiagnostic.

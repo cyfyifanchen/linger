@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -11,9 +12,12 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+// The Runner Gateway bounds PluginInventory.plugins.
+const maxInstalledPlugins = 32
+
 // publish is the only writer of active grants. The caller holds writeMu.
 // Probe results are immutable once published. Never hold cacheMu across I/O.
-func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) map[string][]SkillSpec {
+func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) {
 	m.mutationSeq++
 	previous := m.active
 	for id, item := range next {
@@ -37,13 +41,29 @@ func (m *Manager) publish(next map[string]resolvedPlugin, allowUnverified bool) 
 			_ = native.StopParkedExternalACPResidents(id, "plugin_revoked")
 		}
 	}
-	return m.syncActiveSkills(next, allowUnverified)
+	mounted := m.syncActiveSkills(next, allowUnverified)
+	m.inventory = m.projectInventory(next, mounted, allowUnverified)
+	m.inventorySeq = m.mutationSeq
+}
+
+// Settings and authorization responses must see exactly the same mounted
+// Skills and permitted origins as a subsequent inventory reload.
+func (m *Manager) ownerDiagnostic(p resolvedPlugin) wire.PluginDiagnostic {
+	diag := p.diagnostic
+	for _, published := range m.inventory.Plugins {
+		if published.ID == p.spec.ID {
+			diag.Skills = published.Skills
+			diag.AuthorizationOrigins = published.AuthorizationOrigins
+			break
+		}
+	}
+	return diag
 }
 
 func (m *Manager) revokePlugin(id string, allowUnverified bool) {
 	next := maps.Clone(m.active)
 	delete(next, id)
-	m.invalidateCacheForPlugin(id)
+	m.probes.forget(id)
 	m.publish(next, allowUnverified)
 }
 
@@ -59,79 +79,113 @@ type Snapshot struct {
 	HasRuntime bool
 }
 
-// Discover reconciles installed packages with their reviewed grants.
-func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) Snapshot {
-	return m.discoverWithRetry(ctx, baseEnv, false)
+// MonitorSnapshot reuses the most recent publication between integrity
+// and probe sweeps. Owner actions always validate the package directly.
+func (m *Manager) MonitorSnapshot(ctx context.Context) Snapshot {
+	m.writeMu.Lock()
+	if m.inventorySeq == m.mutationSeq && time.Since(m.lastScan) < time.Minute {
+		snapshot := m.inventory
+		m.writeMu.Unlock()
+		return snapshot
+	}
+	m.writeMu.Unlock()
+	return m.discover(ctx, nil, true)
 }
 
-func (m *Manager) discoverWithRetry(ctx context.Context, baseEnv map[string]string, serialized bool) Snapshot {
-	snapshot := Snapshot{
-		RuntimeDiagnostic: provider.RuntimeDiagnostic{Type: "acp", Protocol: "acp", CheckedAt: time.Now().UTC(), Models: []provider.RuntimeModel{}},
-	}
+// Discover reconciles installed packages with their reviewed grants.
+func (m *Manager) Discover(ctx context.Context, baseEnv map[string]string) Snapshot {
+	return m.discover(ctx, baseEnv, false)
+}
+
+func (m *Manager) discover(ctx context.Context, baseEnv map[string]string, monitor bool) Snapshot {
 	if m == nil {
-		snapshot.Status = "not_installed"
-		snapshot.Error = &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "No ACP 1.0 CLI plugin is installed"}
-		return snapshot
+		return Snapshot{RuntimeDiagnostic: provider.RuntimeDiagnostic{Type: "acp", Protocol: "acp", Status: "not_installed", CheckedAt: time.Now().UTC(), Models: []provider.RuntimeModel{}, Error: &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "No ACP 1.0 CLI plugin is installed"}}}
 	}
 	if baseEnv == nil {
 		baseEnv = m.baseEnvironment()
 	}
 	m.writeMu.Lock()
-	state, err := m.loadGrants()
-	if err != nil {
+	defer m.writeMu.Unlock()
+	// A later publication wins. Retry a superseded scan once without blocking
+	// owner changes, then return the latest publication under contention.
+	for attempt := range 2 {
+		start := m.mutationSeq
+		var previous map[string]resolvedPlugin
+		if monitor {
+			previous = m.active
+		}
 		m.writeMu.Unlock()
-		snapshot.Status = "error"
-		snapshot.Error = &provider.DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: err.Error()}
-		return snapshot
-	}
-	for id, entry := range state.Plugins {
-		if len(entry.OAuth) == 0 || !entry.enabled() {
+		specs := scanLocalManifests(m.pluginsDir, "", previous)
+		m.writeMu.Lock()
+		if start != m.mutationSeq {
 			continue
 		}
-		for _, g := range entry.OAuth {
-			if !g.expiring() {
-				continue
+		state, err := m.loadGrants()
+		// A successful refresh changes mutationSeq. The retry must not spend
+		// another rotating refresh token, even for a very short-lived grant.
+		if err == nil && attempt == 0 {
+			for _, spec := range specs {
+				if state.Plugins[spec.ID].enabled() && m.refreshExpired(ctx, state, spec) {
+					state, err = m.loadGrants()
+					if err != nil {
+						break
+					}
+				}
 			}
-			if spec := m.lookupSpecForConfigure(id); spec != nil {
-				m.refreshExpired(ctx, state, *spec)
-			}
+		}
+		if err != nil {
+			snapshot := m.inventory
+			snapshot.PluginInventory = nil
+			snapshot.Status = "error"
+			snapshot.Error = &provider.DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: err.Error()}
+			return snapshot
+		}
+		if start != m.mutationSeq {
+			continue
+		}
+		probes := m.probes.snapshot()
+		m.writeMu.Unlock()
+		if len(specs) > maxInstalledPlugins {
+			// Keep matching grants first when manual installs exceed the Desktop limit.
+			enabled := func(spec Spec) bool { return state.Plugins[spec.ID].forSpec(spec).enabled() }
+			sort.SliceStable(specs, func(i, j int) bool { return enabled(specs[i]) && !enabled(specs[j]) })
+			specs = specs[:maxInstalledPlugins]
+		}
+		next := make(map[string]resolvedPlugin, len(specs))
+		for _, spec := range specs {
+			next[spec.ID] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, probes)
+		}
+		m.writeMu.Lock()
+		if start == m.mutationSeq {
+			m.probes = probes
+			m.publish(next, state.AllowUnverified)
+			m.lastScan = time.Now()
 			break
 		}
 	}
-	startSeq := m.mutationSeq
-	// A racing owner update wins. Retry once under the same lock as Configure.
-	if !serialized {
-		m.writeMu.Unlock()
+	return m.inventory
+}
+
+func (m *Manager) projectInventory(next map[string]resolvedPlugin, mounted map[string][]SkillSpec, allow bool) Snapshot {
+	snapshot := Snapshot{
+		RuntimeDiagnostic: provider.RuntimeDiagnostic{Type: "acp", Protocol: "acp", CheckedAt: time.Now().UTC(), Models: []provider.RuntimeModel{}},
+		PluginInventory:   &wire.PluginInventory{AllowUnverified: allow, Plugins: make([]wire.PluginDiagnostic, 0, len(next))},
 	}
-	specs := LoadLocalManifests(m.pluginsDir)
-	if len(specs) > 32 {
-		specs = specs[:32]
-	}
-	next := make(map[string]resolvedPlugin, len(specs))
-	for _, spec := range specs {
-		next[spec.ID] = m.evaluatePlugin(ctx, spec, state.Plugins[spec.ID], state.AllowUnverified, baseEnv, false)
-	}
-	if !serialized {
-		m.writeMu.Lock()
-		if m.mutationSeq != startSeq {
-			m.writeMu.Unlock()
-			return m.discoverWithRetry(ctx, baseEnv, true)
-		}
-	}
-	mounted := m.publish(next, state.AllowUnverified)
-	m.writeMu.Unlock()
-	snapshot.PluginInventory = &wire.PluginInventory{AllowUnverified: state.AllowUnverified, Plugins: make([]wire.PluginDiagnostic, 0, len(specs))}
-	for _, spec := range specs {
-		diag := next[spec.ID].diagnostic
+	ids := slices.Sorted(maps.Keys(next))
+	for _, id := range ids {
+		diag := next[id].diagnostic
 		diag.AllowUnverified = nil
-		diag.Skills = wirePluginSkills(mounted[spec.ID])
+		diag.Skills = wirePluginSkills(mounted[id])
+		if auth := next[id].spec.Authorization; auth != nil && len(diag.Skills) > 0 {
+			diag.AuthorizationOrigins = auth.Origins
+		}
 		snapshot.Plugins = append(snapshot.Plugins, diag)
 	}
-	snapshot.aggregateACP(specs, next, m.disableACP)
+	snapshot.aggregateACP(ids, next, m.disableACP)
 	return snapshot
 }
 
-func (snapshot *Snapshot) aggregateACP(specs []Spec, active map[string]resolvedPlugin, disabled bool) {
+func (snapshot *Snapshot) aggregateACP(ids []string, active map[string]resolvedPlugin, disabled bool) {
 	diag := &snapshot.RuntimeDiagnostic
 	anyReady := false
 	anyAuthRequired := false
@@ -139,8 +193,9 @@ func (snapshot *Snapshot) aggregateACP(specs []Spec, active map[string]resolvedP
 	var firstError *provider.DiagnosticError
 	defaultAssigned := false
 
-	for _, spec := range specs {
-		resolved := active[spec.ID]
+	for _, id := range ids {
+		resolved := active[id]
+		spec := resolved.spec
 		if disabled || spec.Command == "" || !resolved.diagnostic.Enabled {
 			continue
 		}
@@ -162,6 +217,9 @@ func (snapshot *Snapshot) aggregateACP(specs []Spec, active map[string]resolvedP
 				diag.Version = resolved.diagnostic.Version
 			}
 			for _, wm := range resolved.diagnostic.Models {
+				if len(diag.Models) == provider.MaxRuntimeModels {
+					break
+				}
 				rm := provider.RuntimeModel{
 					ID:                     wm.ID,
 					Label:                  wm.Label,
@@ -189,9 +247,6 @@ func (snapshot *Snapshot) aggregateACP(specs []Spec, active map[string]resolvedP
 				firstError = &provider.DiagnosticError{Code: resolved.diagnostic.Error.Code, Message: resolved.diagnostic.Error.Message}
 			}
 		}
-	}
-	if len(diag.Models) > 100 {
-		diag.Models = diag.Models[:100]
 	}
 	if !defaultAssigned && len(diag.Models) > 0 {
 		diag.Models[0].IsDefault = true

@@ -21,10 +21,12 @@ type ConnectorDataFile struct {
 
 var dataFileName = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,62}[a-zA-Z0-9_-])?$`)
 
+var reservedDataName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+
 var legacyPathPart = regexp.MustCompile(`^[a-zA-Z0-9@_-][a-zA-Z0-9@_.~-]*$`)
 
 func (f ConnectorDataFile) valid() bool {
-	if IsForbiddenEnvKey(f.Env) || !dataFileName.MatchString(f.Name) || !filepath.IsLocal(f.Name) || len(f.LegacyFiles) > 8 {
+	if IsForbiddenEnvKey(f.Env) || !dataFileName.MatchString(f.Name) || reservedDataName.MatchString(f.Name) || !filepath.IsLocal(f.Name) || len(f.LegacyFiles) > 8 {
 		return false
 	}
 	for _, file := range f.LegacyFiles {

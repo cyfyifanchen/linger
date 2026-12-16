@@ -2,6 +2,7 @@ import {
   findRuntimeModelMatch,
   managedPiModelSource,
 } from "@linger/service-kit/local-pi-model";
+import { splitPluginModelId } from "@/features/local-computer/local-plugin";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
@@ -111,14 +112,20 @@ export function resolveModelOnRuntime(
     sameRuntime && runtime.type === "pi"
       ? managedPiModelSource(agent.runtime.model)
       : undefined;
-  // Keep explicit managed local/BYOK Pi Agents within their source category on
-  // move; if the target Computer lacks that source category, leave the model
-  // empty so the owner selects explicitly instead of crossing local <-> BYOK.
+  // A move must not silently change the Pi model source or the ACP plugin.
+  const pluginId =
+    sameRuntime && runtime.type === "acp"
+      ? splitPluginModelId(agent.runtime.model)?.pluginId
+      : undefined;
   const matchingSourceModels = requestedSource
     ? runtime.models.filter(
         (item) => managedPiModelSource(item.id) === requestedSource,
       )
-    : undefined;
+    : pluginId
+      ? runtime.models.filter(
+          (item) => splitPluginModelId(item.id)?.pluginId === pluginId,
+        )
+      : undefined;
   const model =
     matched ??
     (matchingSourceModels

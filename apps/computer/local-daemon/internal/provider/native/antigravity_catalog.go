@@ -213,14 +213,18 @@ func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts Antig
 	return result, err
 }
 
-// DiscoverAntigravityModels lists the models of the signed-in account.
+// DiscoverAntigravityModels lists the models of the signed-in account. When
+// tempBase is non-empty, it allocates a lock-tracked private directory via
+// localworkspace.PrivateTempRoot under tempBase; when empty, it falls back to
+// the hardened OS temporary directory. Preparation failures wrap
+// ErrAntigravityProbePrepare.
 func DiscoverAntigravityModels(ctx context.Context, inv Invocation, tempBase string) (ModelList, error) {
 	probe, err := ProbeAntigravity(ctx, inv, tempBase)
+	if probe.AuthenticationRequired {
+		return ModelList{}, errors.Join(errors.New("Antigravity sign-in is required to list models"), err)
+	}
 	if err != nil {
 		return ModelList{}, err
-	}
-	if probe.AuthenticationRequired {
-		return ModelList{}, errors.New("Antigravity sign-in is required to list models")
 	}
 	if len(probe.Models.Models) == 0 {
 		return ModelList{}, errors.New("Antigravity returned no selectable models")

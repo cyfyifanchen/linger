@@ -52,6 +52,7 @@ import type {
 } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubActorRef,
+  TeamHubLocalComputerPlugin,
   TeamHubMessage,
   TeamHubMessageDocumentSegment,
   TeamHubRunStatus,
@@ -135,6 +136,7 @@ interface MessageTimelineProps {
   bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
+  authorizationPlugins?: readonly TeamHubLocalComputerPlugin[];
   directPeerId?: string;
   documentTitles?: Readonly<Record<string, string>>;
   documentMetadata?: Readonly<Record<string, DocumentCardMetadata>>;
@@ -203,6 +205,7 @@ export function MessageTimeline({
   canLoadOlder,
   currentActorId,
   directPeerId,
+  authorizationPlugins,
   documentTitles = EMPTY_LABELS,
   documentMetadata = EMPTY_DOCUMENT_METADATA,
   loadingDocumentIds = EMPTY_DOCUMENT_IDS,
@@ -416,6 +419,11 @@ export function MessageTimeline({
           documentTitles={referenceTitles}
           documentMetadata={documentMetadata}
           loadingDocumentIds={loadingDocumentIds}
+          authorizationPlugins={
+            message.author.id === directPeerId
+              ? authorizationPlugins
+              : undefined
+          }
           message={message}
           openingGreeting={displayAgentOpeningGreeting(
             message,

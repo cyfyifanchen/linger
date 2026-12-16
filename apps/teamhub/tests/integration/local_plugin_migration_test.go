@@ -20,7 +20,7 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 924); err != nil {
+	if _, err := provider.UpTo(ctx, 930); err != nil {
 		t.Fatal(err)
 	}
 	if err := demodata.SeedIdentities(ctx, url); err != nil {
@@ -47,5 +47,33 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE agent_registrations SET local_runtime_type='unregistered' WHERE actor_id=$1`, id); err == nil {
 		t.Fatal("accepted invalid runtime")
+	}
+}
+
+func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
+	ctx := t.Context()
+	url := newEmptyDatabase(t, "plugin_preview")
+	db := openMigrationTestDatabase(t, url)
+	dir := teamHubMigrationDirectory(t)
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = provider.UpTo(ctx, 930); err != nil {
+		t.Fatal(err)
+	}
+	// A local preview could have inventory and the original phone constraint.
+	if _, err = db.ExecContext(ctx, `ALTER TABLE local_computers ADD COLUMN plugin_inventory jsonb`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `ALTER TABLE paired_phones DROP CONSTRAINT paired_phones_session_requires_approval, ADD CONSTRAINT paired_phones_check CHECK ((approved_at IS NULL) = (session_id IS NULL))`); err != nil {
+		t.Fatal(err)
+	}
+	if err = migrations.UpFrom(ctx, url, dir); err != nil {
+		t.Fatal(err)
+	}
+	var restored bool
+	if err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='paired_phones'::regclass AND conname='paired_phones_session_requires_approval')`).Scan(&restored); err != nil || !restored {
+		t.Fatalf("missing phone constraint after upgrade: %v", err)
 	}
 }

@@ -5498,6 +5498,8 @@ export interface components {
       uninstalled?: boolean;
       allow_unverified?: boolean;
       install_hint?: string;
+      /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */
+      authorization_origins?: string[];
       /** @description Optional public HTTPS page for subscribing to or managing a runtime plan. */
       subscription_url?: string;
       docs_url?: string;

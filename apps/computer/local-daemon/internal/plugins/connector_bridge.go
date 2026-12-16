@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,12 +130,11 @@ type connectorBridgeServer struct {
 	ready     chan struct{}
 	readyOnce sync.Once
 
-	mu            sync.Mutex
-	stdioSession  *stdioMCPSession
-	httpClient    *http.Client
-	httpSession   string
-	httpRequestID uint64
-	closeOnce     sync.Once
+	mu           sync.Mutex
+	stdioSession *stdioMCPSession
+	httpClient   *http.Client
+	httpSession  *httpMCPSession
+	closeOnce    sync.Once
 }
 
 func openConnectorBridgeServer(
@@ -375,21 +375,24 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 			current.oauth = renewed
 		}
 		authToken := current.httpToken()
-		sessionID, requestID, err := b.nextHTTPRequest(ctx, authToken)
+		session, requestID, err := b.nextHTTPRequest(ctx, authToken)
 		if err != nil {
 			return nil, b.handleHTTPRefusal(ctx, current, err)
 		}
 		if err := b.checkDispatch(ctx, name); err != nil {
 			return nil, err
 		}
-		res, _, _, err := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, sessionID, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      requestID,
-			"method":  "tools/call",
-			"params":  params,
-		})
+		res, _, err := sendHTTPMCPRequest(ctx, b.httpClient, b.connector.spec.URL, authToken, session.id, mcpRequest{ID: requestID, Method: "tools/call", Params: params})
 		var rejected *mcpAuthError
-		if errors.As(err, &rejected) {
+		if errors.Is(err, errHTTPSessionExpired) || (errors.As(err, &rejected) && rejected.status == http.StatusUnauthorized) {
+			// A late refusal cannot retire the replacement, even if the server reused its ID.
+			b.mu.Lock()
+			if b.httpSession == session {
+				b.httpSession = nil
+			}
+			b.mu.Unlock()
+		}
+		if rejected != nil {
 			return nil, b.handleHTTPRefusal(ctx, current, err)
 		}
 		return toolResult(res, err)
@@ -425,17 +428,24 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 	return toolResult(session.call(ctx, "tools/call", params))
 }
 
-// Concurrent first calls must share the same upstream MCP session.
-func (b *connectorBridgeServer) nextHTTPRequest(ctx context.Context, token string) (string, uint64, error) {
+type httpMCPSession struct {
+	id        string
+	bearer    [32]byte
+	requestID int64
+}
+
+// Concurrent first calls share one handshake per bearer. Never replay a dispatched call.
+func (b *connectorBridgeServer) nextHTTPRequest(ctx context.Context, token string) (*httpMCPSession, int64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.httpRequestID == 0 {
-		session, _, err := initializeHTTPMCP(ctx, b.httpClient, b.connector.spec.URL, token)
+	bearer := sha256.Sum256([]byte(token))
+	if b.httpSession == nil || b.httpSession.bearer != bearer {
+		id, err := initializeHTTPMCP(ctx, b.httpClient, b.connector.spec.URL, token)
 		if err != nil {
-			return "", 0, err
+			return nil, 0, err
 		}
-		b.httpSession, b.httpRequestID = session, 1 // initialize uses ID 1
+		b.httpSession = &httpMCPSession{id: id, bearer: bearer, requestID: 1}
 	}
-	b.httpRequestID++
-	return b.httpSession, b.httpRequestID, nil
+	b.httpSession.requestID++
+	return b.httpSession, b.httpSession.requestID, nil
 }

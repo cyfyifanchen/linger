@@ -3,7 +3,9 @@ package plugins
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -11,42 +13,115 @@ func (g oauthGrant) expiring() bool {
 	return !g.Expires.IsZero() && time.Until(g.Expires) < 30*time.Second
 }
 
-// The caller holds writeMu. Refresh tokens may rotate on first use. Serialize
-// exchange and persistence so concurrent Runtimes cannot spend one twice.
+type tokenRefresh struct {
+	done  chan struct{}
+	grant oauthGrant
+	err   error
+}
+
+// Called with writeMu held. Only one caller can spend a rotating token.
+// Never hold the inventory writer while waiting on the issuer or another caller.
 func (m *Manager) renew(ctx context.Context, state storedState, key connectorKey, c ConnectorSpec) (oauthGrant, error) {
 	entry := state.Plugins[key.plugin]
 	current := entry.OAuth[key.connector]
-	next, err := current, errLoginRequired
+	if job := m.refreshing[key]; job != nil {
+		m.writeMu.Unlock()
+		defer m.writeMu.Lock()
+		select {
+		case <-ctx.Done():
+			return oauthGrant{}, ctx.Err()
+		case <-job.done:
+			if job.grant.ID != current.ID {
+				return oauthGrant{}, errRevoked
+			}
+			return job.grant, job.err
+		}
+	}
+	job := &tokenRefresh{done: make(chan struct{}), grant: current, err: errLoginRequired}
+	m.refreshing[key] = job
+	defer func() { delete(m.refreshing, key); close(job.done) }()
 	if current.Refresh != "" {
-		next, err = current.exchange(ctx, m.oauthClient, c.URL, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {current.Refresh}})
+		m.writeMu.Unlock()
+		next, err := current.exchange(ctx, m.oauthClient, c.URL, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {current.Refresh}})
+		m.writeMu.Lock()
+		job.grant, job.err = next, err
+		if err != nil && !errors.Is(err, errLoginRequired) {
+			return current, err
+		}
+		// A disconnect or new account wins. Preserve unrelated changes, including
+		// disable: its rotated credential must still work if the owner enables it again.
+		fresh, readErr := m.loadGrants()
+		if readErr != nil {
+			job.err = readErr
+			return current, readErr
+		}
+		saved := fresh.Plugins[key.plugin]
+		if saved.Fingerprint != entry.Fingerprint || saved.OAuth[key.connector] != current {
+			job.err = errRevoked
+			return current, job.err
+		}
+		state, entry = fresh, saved
 	}
-	if err != nil && !errors.Is(err, errLoginRequired) {
-		return current, err
-	}
-	if err == nil {
-		entry.OAuth[key.connector] = next
+	if job.err == nil {
+		entry.OAuth[key.connector] = job.grant
 	} else {
 		delete(entry.OAuth, key.connector)
 	}
-	if writeErr := m.writeStore(state); writeErr != nil {
-		entry.OAuth[key.connector] = current
-		return current, writeErr
+	if err := m.writeStore(state); err != nil {
+		job.err = err
+		return current, err
 	}
 	m.mutationSeq++
-	m.invalidateCacheForPlugin(key.plugin)
-	return next, err
-}
-
-func (m *Manager) refreshExpired(ctx context.Context, state storedState, spec Spec) {
-	entry := state.Plugins[spec.ID]
-	if entry.Fingerprint != spec.fingerprint {
-		return
-	}
-	for _, c := range spec.Connectors {
-		if g := entry.OAuth[c.ID]; g.expiring() {
-			_, _ = m.renew(ctx, state, connectorKey{spec.ID, c.ID}, c)
+	m.lastScan = time.Time{}
+	m.probes.forget(key.plugin)
+	// A live bridge must not keep sending an invalid or superseded bearer
+	// while the monitor queues the next tools/list.
+	active := m.active[key.plugin]
+	for i, conn := range active.connectors {
+		if conn.spec.ID == key.connector && conn.oauth.ID == current.ID {
+			active.connectors = slices.Clone(active.connectors)
+			active.connectors[i].oauth = entry.OAuth[key.connector]
+			if job.err != nil {
+				active.connectors[i].diagnostic.Status = "authentication_required"
+			}
+			next := maps.Clone(m.active)
+			next[key.plugin] = active
+			m.publish(next, state.AllowUnverified)
+			break
 		}
 	}
+	return job.grant, job.err
+}
+
+// Any attempted exchange releases the writer. Callers then re-read the store.
+func (m *Manager) refreshExpired(ctx context.Context, state storedState, spec Spec) bool {
+	entry := state.Plugins[spec.ID]
+	if entry.Fingerprint != spec.fingerprint {
+		return false
+	}
+	attempted := false
+	for _, c := range spec.Connectors {
+		if !entry.OAuth[c.ID].expiring() {
+			continue
+		}
+		if attempted {
+			latest, err := m.loadGrants()
+			if err != nil {
+				return true
+			}
+			state = latest
+			entry = state.Plugins[spec.ID]
+			if entry.Fingerprint != spec.fingerprint || !entry.enabled() {
+				return true
+			}
+			if !entry.OAuth[c.ID].expiring() {
+				continue
+			}
+		}
+		_, _ = m.renew(ctx, state, connectorKey{spec.ID, c.ID}, c)
+		attempted = true
+	}
+	return attempted
 }
 
 // Check a long-running binding against the same saved login, including a
@@ -70,7 +145,11 @@ func (m *Manager) renewBinding(ctx context.Context, c resolvedConnector) (oauthG
 	if !current.expiring() && (c.oauth.expiring() || current.Access != c.oauth.Access) {
 		return current, nil
 	}
-	return m.renew(ctx, state, connectorKey{c.pluginID, c.spec.ID}, c.spec)
+	renewed, err := m.renew(ctx, state, connectorKey{c.pluginID, c.spec.ID}, c.spec)
+	if err == nil && !c.authorized() {
+		return oauthGrant{}, errRevoked
+	}
+	return renewed, err
 }
 
 // A browser callback can arrive after disable, replacement or uninstall.

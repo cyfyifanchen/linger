@@ -7,7 +7,7 @@ package plugins
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"maps"
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/browser"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
@@ -74,6 +75,7 @@ type ConfigureInput struct {
 }
 
 type storedState struct {
+	keyFile         bool
 	sealed          bool
 	Schema          string                       `json:"schema"`
 	AllowUnverified bool                         `json:"allow_unverified,omitempty"`
@@ -81,6 +83,7 @@ type storedState struct {
 }
 
 type storedPluginEntry struct {
+	locked      []byte
 	OAuth       map[string]oauthGrant `json:"oauth,omitempty"`
 	Fingerprint string                `json:"fingerprint,omitempty"`
 	Enabled     *bool                 `json:"enabled,omitempty"`
@@ -88,7 +91,7 @@ type storedPluginEntry struct {
 }
 
 func (entry storedPluginEntry) enabled() bool {
-	return entry.Enabled != nil && *entry.Enabled
+	return entry.locked == nil && entry.Enabled != nil && *entry.Enabled
 }
 
 // A different package version cannot inherit credentials or consent.
@@ -164,15 +167,21 @@ type Manager struct {
 	probeTimeout time.Duration
 	onChanged    func(context.Context)
 
+	wrappingKey        cipher.AEAD
+	fileKey            bool
+	vaultUnavailable   bool
 	writeMu            sync.Mutex
+	refreshing         map[connectorKey]*tokenRefresh
 	authorizations     map[connectorKey]*browserAuthorization
 	mutationSeq        uint64
+	lastScan           time.Time
+	inventory          Snapshot
+	inventorySeq       uint64
 	skillIndex         atomic.Pointer[provider.PluginSkills]
 	activeSkillDigests map[string]string
 	cacheMu            sync.Mutex
 	stdioGeneration    uint64
-	cache              map[probeCacheKey]cachedProbe
-	connectorCache     map[connectorProbeKey]cachedConnectorProbe
+	probes             probeCache
 	active             map[string]resolvedPlugin
 }
 
@@ -214,9 +223,8 @@ func NewManager(opts Options) *Manager {
 		probeTimeout:       timeout,
 		onChanged:          opts.OnChanged,
 		activeSkillDigests: map[string]string{},
-		cache:              map[probeCacheKey]cachedProbe{},
-		connectorCache:     map[connectorProbeKey]cachedConnectorProbe{},
 		active:             map[string]resolvedPlugin{},
+		refreshing:         make(map[connectorKey]*tokenRefresh),
 		authorizations:     make(map[connectorKey]*browserAuthorization),
 	}
 	m.openBrowser = func(target string) error { return browser.Open(target, runtime.GOOS, m.baseEnvironment()) }
@@ -235,6 +243,13 @@ func (m *Manager) loadGrants() (storedState, error) {
 	state, err := m.readStore()
 	if err != nil {
 		m.publish(map[string]resolvedPlugin{}, false)
+		m.lastScan = time.Time{}
+	}
+	for id, entry := range state.Plugins {
+		if entry.locked != nil && m.active[id].diagnostic.Enabled {
+			m.revokePlugin(id, state.AllowUnverified)
+			m.lastScan = time.Time{}
+		}
 	}
 	return state, err
 }
@@ -250,43 +265,6 @@ func (m *Manager) readStore() (storedState, error) {
 		}
 	}
 	return storedState{}, &PluginError{Code: CodeProbeFailed, Message: "Cannot read local plugin settings. Check the system credential store and the settings file."}
-}
-
-func (m *Manager) writeStore(state storedState) error {
-	path := m.storePath()
-	if path == "" {
-		return &PluginError{Code: CodeProbeFailed, Message: "Computer state directory is not configured."}
-	}
-	state.Schema = storeSchema
-	if state.Plugins == nil {
-		state.Plugins = map[string]storedPluginEntry{}
-	}
-	encoded, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	if len(encoded) > maxStoreBytes {
-		return &PluginError{Code: CodeInvalidConfig, Message: "Local plugin settings exceed the size limit."}
-	}
-	protect := state.hasCredentials()
-	if protect {
-		aead, keyErr := m.storeCipher(true)
-		if keyErr != nil {
-			return &PluginError{Code: CodeProbeFailed, Message: "Set up or unlock the system credential store before saving plugin settings."}
-		}
-		encoded, err = json.Marshal(sealedStore{Schema: sealedSchema, Ciphertext: aead.Seal(nil, nil, encoded, []byte(sealedSchema))})
-		if err != nil {
-			return err
-		}
-	}
-	if err := privatefs.WriteFile(path, encoded, false); err != nil {
-		return err
-	}
-	if state.sealed && !protect {
-		m.forgetWrappingKey()
-	}
-	return nil
 }
 
 func (m *Manager) lookupSpecForConfigure(pluginID string) *Spec {
@@ -324,13 +302,27 @@ func (m *Manager) unlockAndNotify(ctx context.Context, start uint64) {
 func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.PluginDiagnostic, error) {
 	m.writeMu.Lock()
 	defer m.unlockAndNotify(ctx, m.mutationSeq)
+	return m.configureLocked(ctx, input, true)
+}
+
+func (m *Manager) configureLocked(ctx context.Context, input ConfigureInput, refresh bool) (wire.PluginDiagnostic, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.PluginDiagnostic{}, err
+	}
 
 	pluginID := strings.TrimSpace(input.PluginID)
 	if !pluginIDPattern.MatchString(pluginID) {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin ID is invalid."}
 	}
 
+	// Only retry on an explicit request involving the affected credential.
+	// Sweeps and unrelated edits must not reopen a cancelled system prompt.
+	retryVault := refresh && m.vaultUnavailable && pluginID != LocalPolicyPluginID && !input.Uninstall && (input.Enabled == nil || *input.Enabled)
 	state, err := m.loadGrants()
+	if retryVault && (err != nil || state.Plugins[pluginID].locked != nil || len(input.EnvEntries) > 0) {
+		m.vaultUnavailable = false
+		state, err = m.loadGrants()
+	}
 	if err != nil {
 		return wire.PluginDiagnostic{}, err
 	}
@@ -344,6 +336,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	if pluginID == LocalPolicyPluginID {
 		if input.AllowUnverified == nil || grantChange || input.Uninstall || input.Fingerprint != "" {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin policy only accepts allow_unverified."}
+		}
+		if err := ctx.Err(); err != nil {
+			return wire.PluginDiagnostic{}, err
 		}
 		wasAllowed := state.AllowUnverified
 		state.AllowUnverified = *input.AllowUnverified
@@ -366,6 +361,7 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 				}
 			}
 			m.publish(next, state.AllowUnverified)
+			m.lastScan = time.Time{}
 		}
 		allowVal := state.AllowUnverified
 		return wire.PluginDiagnostic{
@@ -394,6 +390,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeNotFound, Message: fmt.Sprintf("local plugin %q is not registered on this Computer.", pluginID)}
 	}
 
+	if !present && !input.Uninstall && len(m.active) >= maxInstalledPlugins {
+		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Local plugin inventory is full. Uninstall a plugin first."}
+	}
 	refreshOnly := !settingsChange && !authAction
 	if (!refreshOnly || input.Fingerprint != "") && input.Fingerprint != target.fingerprint {
 		return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Plugin contents changed. Refresh and review the installed version."}
@@ -428,6 +427,9 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		if err := m.preserveConnectorData(*target); err != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not preserve connector data. The plugin is still installed.", Retryable: true}
 		}
+		if err := ctx.Err(); err != nil {
+			return wire.PluginDiagnostic{}, err
+		}
 		delete(state.Plugins, pluginID)
 		if err := m.writeStore(state); err != nil {
 			return wire.PluginDiagnostic{}, &PluginError{Code: CodeProbeFailed, Message: "Could not update local plugin store on this Computer."}
@@ -461,17 +463,25 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 		}, nil
 	}
 
-	candidate, err := input.candidate(*target, state.Plugins[pluginID])
+	stored := state.Plugins[pluginID]
+	if stored.locked != nil && !refreshOnly {
+		disableOnly := stored.Fingerprint == target.fingerprint && input.Enabled != nil && !*input.Enabled && len(input.EnvEntries)+len(input.ClearEnvKeys) == 0
+		if !disableOnly {
+			return wire.PluginDiagnostic{}, lockedCredentialsError()
+		}
+	}
+	candidate, err := input.candidate(*target, stored)
 	if err != nil {
 		return wire.PluginDiagnostic{}, err
 	}
 	enabled := candidate.enabled()
-	if enabled {
-		m.refreshExpired(ctx, state, *target)
+	if refresh && enabled && !authAction && m.refreshExpired(ctx, state, *target) {
+		return m.configureLocked(ctx, input, false)
 	}
 	baseEnv := m.baseEnvironment()
-	m.invalidateCacheForPlugin(pluginID)
-	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, true)
+	probes := m.probes.snapshot()
+	probes.forget(pluginID)
+	resolved := m.evaluatePlugin(ctx, *target, candidate, state.AllowUnverified, baseEnv, probes)
 	// A runtime-only grant is useful only after a successful probe. A
 	// composite package can still supply tools or Skills independently.
 	if !refreshOnly && enabled && target.Command != "" && len(target.Connectors) == 0 && len(target.Skills) == 0 {
@@ -505,23 +515,17 @@ func (m *Manager) Configure(ctx context.Context, input ConfigureInput) (wire.Plu
 	}
 	next := maps.Clone(m.active)
 	next[pluginID] = resolved
-	mounted := m.publish(next, state.AllowUnverified)
-	resolved = next[pluginID]
-	resolved.diagnostic.Skills = wirePluginSkills(mounted[pluginID])
-
-	return resolved.diagnostic, nil
-}
-
-func (m *Manager) invalidateCacheForPlugin(pluginID string) {
-	m.cacheMu.Lock()
-	maps.DeleteFunc(m.cache, func(k probeCacheKey, _ cachedProbe) bool { return k.pluginID == pluginID })
-	maps.DeleteFunc(m.connectorCache, func(k connectorProbeKey, _ cachedConnectorProbe) bool { return k.pluginID == pluginID })
-	m.cacheMu.Unlock()
+	m.probes = probes
+	m.publish(next, state.AllowUnverified)
+	return m.ownerDiagnostic(next[pluginID]), nil
 }
 
 func clipString(s string, limit int) string {
 	if len(s) <= limit {
 		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
 	}
 	return strings.TrimSpace(s[:limit])
 }

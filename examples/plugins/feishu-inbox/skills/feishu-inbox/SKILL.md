@@ -54,7 +54,7 @@ cli=$(command -v lark-cli || printf %s "$HOME/.local/bin/lark-cli")
      end) | strings |
     select(test("^https://(accounts|open|passport)\\.(feishu\\.cn|larksuite\\.com)/[^<>[:space:]]+$"))' |
   while IFS= read -r url; do
-    printf '[Feishu](<%s> "linger:authorize")\n' "$url" |
+    printf '[Feishu](<%s> "linger:authorize/feishu-inbox")\n' "$url" |
       teamhub message direct --file - >/dev/null || exit 1
   done
 ```

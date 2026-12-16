@@ -259,12 +259,15 @@ func TestComputerPluginInventoryIsIndependentOfRuntimes(t *testing.T) {
 	if legacy := read(); legacy.LocalPlugins != nil || legacy.AllowUnverifiedPlugins != nil {
 		t.Fatal("legacy Computer advertised a plugin inventory")
 	}
-	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"fingerprint":"abcdef"}]}`)
+	row.PluginInventory = []byte(`{"allow_unverified":false,"plugins":[{"id":"docs","name":"Docs","enabled":true,"source":"local","status":"ready","capabilities":["skill"],"skills":[{"name":"docs","description":"Read docs"}],"authorization_origins":["https://login.example.org"],"fingerprint":"abcdef"}]}`)
 	item := read()
 	if len(item.Runtimes) != 0 || item.LocalPlugins == nil || len(*item.LocalPlugins) != 1 {
 		t.Fatalf("unexpected Skill-only inventory: %+v", item)
 	}
 	skill := (*item.LocalPlugins)[0]
+	if skill.AuthorizationOrigins == nil || len(*skill.AuthorizationOrigins) != 1 || (*skill.AuthorizationOrigins)[0] != "https://login.example.org" {
+		t.Fatal("Computer reload lost the Skill authorization origin")
+	}
 	if skill.Id != "docs" || skill.Skills == nil || len(*skill.Skills) != 1 || skill.Fingerprint == nil || *skill.Fingerprint != "abcdef" {
 		t.Fatalf("plugin=%+v", skill)
 	}

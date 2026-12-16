@@ -1900,22 +1900,17 @@ func acpToolName(update acpUpdate) string {
 // antigravityToolActivities classifies known Antigravity built-in tools when
 // ACP omits or generalizes the kind field.
 var antigravityToolActivities = map[string]string{
-	"view_file":                  ActivityRead,
-	"view_file_outline":          ActivityRead,
-	"view_code_item":             ActivityRead,
-	"read_file":                  ActivityRead,
-	"edit_file":                  ActivityFileChange,
-	"write_file":                 ActivityFileChange,
-	"write_to_file":              ActivityFileChange,
-	"replace_file_content":       ActivityFileChange,
-	"multi_replace_file_content": ActivityFileChange,
-	"grep_search":                ActivitySearch,
-	"find_by_name":               ActivitySearch,
-	"list_dir":                   ActivitySearch,
-	"search_web":                 ActivitySearch,
-	"read_url_content":           ActivityBrowse,
-	"browser_subagent":           ActivityBrowse,
-	"run_command":                ActivityCommand,
+	"view_file":         ActivityRead,
+	"view_file_outline": ActivityRead,
+	"view_code_item":    ActivityRead,
+	"read_file":         ActivityRead,
+	"grep_search":       ActivitySearch,
+	"find_by_name":      ActivitySearch,
+	"list_dir":          ActivitySearch,
+	"search_web":        ActivitySearch,
+	"read_url_content":  ActivityBrowse,
+	"browser_subagent":  ActivityBrowse,
+	"run_command":       ActivityCommand,
 }
 
 // acpActivity maps an ACP tool call to the Runtime-neutral class,
@@ -1940,6 +1935,9 @@ func acpActivity(toolName, kind string, input map[string]any) string {
 		if cmd, _ := input["command"].(string); strings.TrimSpace(cmd) != "" {
 			return ActivityCommand
 		}
+	}
+	if slices.Contains(antigravityFileTools, toolName) {
+		return ActivityFileChange
 	}
 	if namedKind, ok := antigravityToolActivities[toolName]; ok {
 		return namedKind

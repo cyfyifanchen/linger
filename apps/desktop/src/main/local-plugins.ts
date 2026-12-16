@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { MAX_ZIP_BYTES, readPluginZipEntries } from "./plugin-archive.js";
-import { parsePluginBundle } from "./plugin-manifest.js";
+import { parsePluginBundle, PLUGIN_ID_PATTERN } from "./plugin-manifest.js";
 
 import type { DesktopPluginImportResult } from "../shared/api.js";
 import type { Logger } from "./log.js";
@@ -43,6 +43,7 @@ export interface LocalPluginImporterHost {
 }
 
 export interface LocalPluginImporterOptions {
+  readonly daemonExecutable: () => Promise<string>;
   readonly pickZipFile: () => Promise<string | undefined>;
   readonly pluginsDir: string;
   readonly protect?: (directories: readonly string[]) => Promise<void>;
@@ -193,6 +194,22 @@ export function createDefaultNpmPackageProvisioner(options: {
     for (const [key, value] of Object.entries(rawEnv)) {
       if (typeof value !== "string") continue;
       if (
+        ["http_proxy", "https_proxy", "all_proxy"].includes(key.toLowerCase())
+      ) {
+        const proxy = URL.parse(value);
+        if (
+          proxy?.hostname &&
+          !proxy.username &&
+          !proxy.password &&
+          !proxy.search &&
+          !proxy.hash &&
+          (!proxy.pathname || proxy.pathname === "/") &&
+          ["http:", "https:", "socks5:", "socks5h:"].includes(proxy.protocol)
+        )
+          childEnv[key] = value;
+        continue;
+      }
+      if (
         [
           "path",
           "home",
@@ -207,6 +224,7 @@ export function createDefaultNpmPackageProvisioner(options: {
           "pathext",
           "windir",
           "comspec",
+          "no_proxy",
         ].includes(key.toLowerCase())
       )
         childEnv[key] = value;
@@ -223,7 +241,17 @@ export function createDefaultNpmPackageProvisioner(options: {
       childEnv.PATH = pathParts.join(path.delimiter);
     }
 
-    const packageSpecs = missing.map((item) => item.npmPackage);
+    const packageSpecs = [...new Set(missing.map((item) => item.npmPackage))];
+    for (const spec of packageSpecs) {
+      if (
+        !/@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9a-z-]+(?:\.[0-9a-z-]+)*)?$/iu.test(
+          spec,
+        )
+      )
+        throw new Error(
+          "Automatic installation requires an exact npm_package version, such as package@1.2.3.",
+        );
+    }
     const packageLabel = packageSpecs.join(", ");
     const stageDir = path.join(pluginDir, `.runtime.${randomUUID()}.tmp`);
     await mkdir(stageDir, { recursive: true, mode: 0o700 });
@@ -249,6 +277,7 @@ export function createDefaultNpmPackageProvisioner(options: {
           "--dir",
           stageDir,
           "--ignore-scripts",
+          "--save-exact",
           "--",
           ...packageSpecs,
         ];
@@ -279,6 +308,7 @@ export function createDefaultNpmPackageProvisioner(options: {
           "--no-fund",
           "--loglevel=error",
           "--ignore-scripts",
+          "--save-exact",
           "--",
           ...packageSpecs,
         ];
@@ -324,7 +354,26 @@ export function createDefaultNpmPackageProvisioner(options: {
   };
 }
 
-export async function importPluginZipArchive(
+// Count flat manifests and reserved package directories, including concurrent
+// imports. Hidden staging trees are never visible to the Computer.
+const MAX_INSTALLED_PLUGINS = 32;
+
+async function checkPluginCapacity(pluginsDir: string, additional: number) {
+  const entries = await readdir(pluginsDir, { withFileTypes: true });
+  const occupied = entries.filter((entry) =>
+    entry.isDirectory()
+      ? PLUGIN_ID_PATTERN.test(entry.name)
+      : entry.isFile() && /\.(?:json|ya?ml)$/iu.test(entry.name),
+  ).length;
+  if (occupied + additional > MAX_INSTALLED_PLUGINS) {
+    throw new Error(
+      `This computer supports up to ${MAX_INSTALLED_PLUGINS} plugins. Uninstall one before importing another.`,
+    );
+  }
+}
+
+async function importPluginZipArchive(
+  daemon: string,
   zipFilePath: string,
   pluginsDir: string,
   protect?: (directories: readonly string[]) => Promise<void>,
@@ -337,7 +386,10 @@ export async function importPluginZipArchive(
   }
   const archive = await readFile(zipFilePath);
   const entries = readPluginZipEntries(archive);
-  const { manifest, bundledSkills } = parsePluginBundle(entries);
+  const { manifest, bundledSkills, serialized } = await parsePluginBundle(
+    entries,
+    daemon,
+  );
 
   await mkdir(pluginsDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
@@ -359,6 +411,7 @@ export async function importPluginZipArchive(
     )
   )
     throw duplicate();
+  await checkPluginCapacity(pluginsDir, 1);
   const stagePluginDir = path.join(
     pluginsDir,
     `.import-${manifest.id}-${randomUUID()}.tmp`,
@@ -419,7 +472,7 @@ export async function importPluginZipArchive(
             mode: 0o700,
           });
           const fileMode = relPath.startsWith("scripts/") ? 0o700 : 0o600;
-          await writeFile(destFile, content, { mode: fileMode });
+          await writeFile(destFile, content, { mode: fileMode, flag: "wx" });
           if (process.platform !== "win32") {
             await chmod(destFile, fileMode);
           }
@@ -436,12 +489,7 @@ export async function importPluginZipArchive(
         });
       }
       for (const conn of manifest.connectors ?? []) {
-        if (
-          conn.transport === "stdio" &&
-          conn.command &&
-          conn.npm_package &&
-          !packagesToInstall.some((p) => p.npmPackage === conn.npm_package)
-        ) {
+        if (conn.transport === "stdio" && conn.command && conn.npm_package) {
           packagesToInstall.push({
             npmPackage: conn.npm_package,
             command: conn.command,
@@ -463,11 +511,10 @@ export async function importPluginZipArchive(
     }
 
     const stagedManifestPath = path.join(stagePluginDir, "manifest.json");
-    await writeFile(
-      stagedManifestPath,
-      `${JSON.stringify(manifest, null, 2)}\n`,
-      { encoding: "utf8", mode: 0o600 },
-    );
+    await writeFile(stagedManifestPath, serialized, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     if (process.platform !== "win32") {
       await chmod(stagedManifestPath, 0o600);
     }
@@ -480,6 +527,7 @@ export async function importPluginZipArchive(
       throw error;
     }
     try {
+      await checkPluginCapacity(pluginsDir, 0);
       for (const entry of await readdir(stagePluginDir)) {
         if (entry !== "manifest.json")
           await rename(
@@ -508,6 +556,7 @@ export async function importPluginZipArchive(
 }
 
 export class LocalPluginImporter implements LocalPluginImporterHost {
+  readonly #daemonExecutable: () => Promise<string>;
   readonly #pickZipFile: () => Promise<string | undefined>;
   readonly #pluginsDir: string;
   readonly #protect:
@@ -517,6 +566,7 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
   readonly #log: Logger | undefined;
 
   constructor(options: LocalPluginImporterOptions) {
+    this.#daemonExecutable = options.daemonExecutable;
     this.#pickZipFile = options.pickZipFile;
     this.#pluginsDir = options.pluginsDir;
     this.#protect = options.protect;
@@ -535,6 +585,7 @@ export class LocalPluginImporter implements LocalPluginImporterHost {
       }
       checkComputer?.();
       const imported = await importPluginZipArchive(
+        await this.#daemonExecutable(),
         selected,
         this.#pluginsDir,
         this.#protect,

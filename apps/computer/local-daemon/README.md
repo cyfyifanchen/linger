@@ -38,14 +38,30 @@ MCP policy, or Artifact publication. Those remain in TeamHub and Agent Service.
 ## Local plugins
 
 Install an owner-private manifest in `~/.linger/plugins/<id>/manifest.json`
-(or YAML) or use a flat `*.json`, `*.yaml` or `*.yml` file. Discovery hashes the
-package tree, including bundled executables and npm links. A new package starts
+(or YAML) or use a flat `*.json`, `*.yaml` or `*.yml` file. The offline
+`plugin-manifest` command validates Desktop import metadata on stdin with
+the same rules as discovery and returns the installable JSON. It does not
+launch plugins or access the credential store.
+
+The full package hash binds consent to the manifest, Skills, binaries,
+lockfiles, dependency contents and npm links. Startup, explicit discovery and
+owner actions verify the full package. The one-minute monitor checks package
+files and npm launchers, reusing the last full digest for at most 15 minutes
+when those inputs match. Deep dependency edits may take that long to surface.
+Only `.cache` data under `runtime/node_modules/` outside `.bin/` is excluded.
+Bundled commands cannot resolve into these caches. Keep mutable application
+data outside the package. Owner actions notify the monitor without scanning
+unrelated packages. A new package starts
 disabled. Enabling, editing credentials and uninstalling require the fingerprint
 that the owner reviewed. Discovery can omit the fingerprint. A request that
 supplies one must match the current package, even on refresh. Changing the
-package invalidates its previous grant and credentials on rediscovery.
-Programs resolved through the system PATH
-remain managed by the host. Uninstall removes the registered source and local
+package suspends its previous grant and credentials on rediscovery. A
+byte-for-byte restoration can reuse the original grant until replaced.
+The inventory holds 32 packages. Desktop refuses imports beyond that limit.
+If manual installs exceed it, matching enabled grants have priority, then ID order.
+A canceled request waiting for the writer cannot change execution policy.
+The reviewed package's `bin/` and `runtime/node_modules/.bin/` take priority
+over the system PATH. Programs on PATH remain managed by the host. Uninstall removes the registered source and local
 settings, leaving host installations alone.
 
 A stdio connector may declare `"data_file": {"env": "LEDGER_PATH", "name": "entries.db"}`.
@@ -65,21 +81,35 @@ inside their installation before uninstalling them.
 Runtime programs, arguments, dependency names and configuration fields
 come from the installed manifest. Required fields must be configured. A CLI
 that handles login itself can omit required fields and report authentication
-through ACP. Runtime models come from ACP discovery. No ID grants a package
+through ACP. Runtime models come from ACP discovery. Apply the shared catalog
+limits after prefixing each route with the plugin ID. Skip oversized IDs and
+clip only display labels. If no route fits, the runtime is unavailable.
+No ID grants a package
 permission to execute. A historical grant without a matching manifest and
 fingerprint cannot launch code or supply credentials to a newly imported ZIP.
 
-The owner-only store `<StateDirectory>/local-plugins.json` has a 256 KiB
-plaintext limit. With configured environment values it is encrypted with
-AES-GCM under a per-Computer key in Keychain, Credential Manager or Secret
-Service. The first read migrates plaintext settings atomically. A locked
-or missing vault prevents credential use or saving. Set it up or unlock it
-before retrying. Clearing the last credential also retires the wrapping key.
-Older daemons cannot read sealed settings. Clear the credentials before
-downgrading and enter them again on the prior version.
-Read errors suspend grants. Restore a valid private file before editing.
-Only required system variables and the configured allowlisted values reach
-child processes. The Computer-wide unverified plugin switch controls community
+The owner-only `<StateDirectory>/local-plugins.json` atomically stores policy,
+grants and per-plugin AES-GCM envelopes for environment values and OAuth
+credentials (256 KiB plaintext limit). Each envelope binds its plugin ID and
+package fingerprint. A locked or damaged envelope suspends only that plugin.
+Unrelated edits preserve the encrypted bytes. Unlock and retry the affected
+plugin to recover. An unreadable settings file suspends all grants.
+
+The daemon caches the key until shutdown or the last credential is removed.
+System vault operations run in a private child process with a four-second
+deadline. A failed lookup is not retried by background sweeps. On headless
+Linux the owner can provision `<StateDirectory>/local-plugins.key` before
+saving the first credential (32 random bytes encoded in base64, mode `0600`).
+Keep it separate from settings backups. This explicit choice persists in the
+store. Missing vault access never switches to a file key. The owner retains
+that file when credentials are cleared.
+
+The first successful read migrates plaintext and whole-file sealed v1 settings
+atomically. A locked v1 vault must be unlocked once before migration. To
+downgrade, clear credentials on the new daemon first, then re-enter them on
+the old version.
+Child processes receive required system variables, credential-free proxy
+settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
 ACP and stdio processes and Skills containing scripts. It does not disable
 HTTP connectors or plain Markdown Skills. Enabling a plugin shares its active
 capabilities across Agents on this Computer. A runtime-only plugin must pass
@@ -91,14 +121,20 @@ An HTTP connector with `auth_env` uses the declared static bearer token.
 For public HTTPS connectors without it, a 401 challenge can offer owner
 sign-in. The Computer discovers protected resource and authorization server
 metadata and uses public-client dynamic registration, S256 PKCE, state and
-a loopback callback. Servers without the required metadata, dynamic
+a loopback callback. An explicit metadata challenge must identify the
+requested resource. Without a challenge the root well-known fallback must
+identify the origin. The same resource is used for login and token renewal.
+Servers without the required metadata, dynamic
 registration or public client support cannot use this flow. The browser
 runs on this Computer. Installation, enable and discovery never open it.
 A successful token exchange still requires a live tool listing.
 
 OAuth grants are sealed in the plugin store per package fingerprint and
 connector, separate from the environment. A refresh keeps the same account
-binding. An explicit reconnect replaces it. Disconnect forgets just that
+binding. Concurrent callers share one refresh per connector. The issuer
+request runs outside the writer lock. Before saving, the manager rereads
+the latest state and verifies the fingerprint and original grant. An
+explicit reconnect replaces it. Disconnect forgets just that
 local grant. Disable cancels pending sign-in and stops calls but preserves
 the grant. Uninstall removes local credentials. Provider-side revocation
 is separate. Avoid exposing personal grants to untrusted Agents.
@@ -115,7 +151,15 @@ A stdio server that needs an external login can reject `initialize` or
 `tools/list` with JSON-RPC `error.data.code = "authentication_required"`.
 This projects the same status as HTTP 401 and advertises no tools. Other
 failures stay errors. A settings check probes immediately. Discovery rechecks
-stdio results aged one minute or more to notice external login and logout.
+ACP and MCP results aged one minute or more to notice external sign-in,
+sign-out and catalog changes. Publish cached probes with their inventory.
+Discard both together if a concurrent owner change wins.
+
+HTTP and stdio follow opaque tool cursors up to 128 unique tools or 128 pages
+within one probe deadline. Invalid or repeated cursors and failed pages grant
+no partial list. HTTP accepts only the matching JSON-RPC response, including
+on an SSE stream that stays open after the reply.
+
 An optional runtime `subscription_url` is a public HTTPS link without
 credentials, query or fragment. It has no effect on readiness or grants.
 
@@ -123,13 +167,16 @@ Each Operation gets loopback MCP endpoints. A bound tool list can shrink
 when discovery removes tools. Adding a tool requires a new binding except
 for the explicit post-login call described above. Both transports recheck
 the connection, grant and tool after initialization, immediately before
-dispatch. Concurrent HTTP calls share one session. A refused request
+dispatch. Concurrent HTTP calls share one session per bearer. A changed
+bearer, HTTP 401 or session-specific 404 requires a fresh handshake on the
+next request. The bridge never replays a dispatched call. A refused request
 reports `not_dispatched`. A transport failure after dispatch may leave the
 external result `unknown`. Check that result before retrying. Revocation
 cannot undo an already dispatched operation.
 
 Discovery publishes usable Skills under `~/.linger/active-skills/<name>/`.
-ACP and Pi use a cached index when preparing turns. Resumed external ACP
+Claude discovery uses the Computer user's home for this path even when its
+configuration directory is customized. ACP and Pi use a cached index when preparing turns. Resumed external ACP
 sessions receive the current Skill index and configured MCP server names,
 including empty lists after revocation. This adds no network request or
 package scan to their message path. Local slash entries
@@ -137,8 +184,17 @@ insert a hint for the model. They do not pin or force a particular execution.
 
 The plugin manager publishes one effective grant set for configuration,
 discovery, revocation and unreadable settings. Unchanged grants survive a
-refresh. Discovery retries under the writer lock if another publication won
-during a probe. Never run filesystem or process cleanup under the cache lock.
+refresh. If a newer publication wins during discovery, retry once outside
+the writer lock, then use the latest publication. Never run filesystem or
+process cleanup under the cache lock.
+
+A bundled CLI Skill may declare `"authorization": {"origins": ["https://login.example.org"]}`
+in its plugin manifest. Use one to eight public HTTPS origins without ports,
+paths, wildcards or credentials. A direct message can reference the plugin
+with `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
+Only a matching active plugin and exact origin on the Agent's Computer qualify
+for a native connection card. The CLI owns sign-in and permission checks.
+Deploy the updated Gateway before Computers send `authorization_origins`.
 
 Local stdio servers can opt into browser login in the MCP initialize result.
 Set `capabilities.experimental["io.linger/authorization"].state` to `required`,

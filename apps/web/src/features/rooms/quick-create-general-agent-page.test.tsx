@@ -667,6 +667,64 @@ describe("quick Local Agent creation", () => {
     });
   });
 
+  it("creates an Agent with the selected plugin's own default model and effort", async () => {
+    const runtime = await testRuntime();
+    const { items } =
+      await runtime.client.listTenantLocalComputers("tenant-northstar");
+    const computer = items[0]!;
+    const first = { id: "first/current", label: "Current", is_default: true };
+    const basic = { id: "second/basic", label: "Basic" };
+    const pro = {
+      id: "second/pro",
+      label: "Pro",
+      allowed_reasoning_effort: ["high"],
+      default_reasoning_effort: "high",
+    };
+    const plugin = {
+      enabled: true,
+      installed: true,
+      source: "local" as const,
+      status: "ready" as const,
+      allowed_env: [],
+      configured_env_keys: [],
+    };
+    vi.spyOn(runtime.client, "listTenantLocalComputers").mockResolvedValue({
+      items: [
+        {
+          ...computer,
+          runtimes: [
+            { type: "acp", status: "ready", models: [first, basic, pro] },
+          ],
+          local_plugins: [
+            { ...plugin, id: "first", name: "First", models: [first] },
+            {
+              ...plugin,
+              id: "second",
+              name: "Second",
+              models: [basic, { ...pro, is_default: true }],
+            },
+          ],
+        },
+      ],
+    });
+    const create = agentCreations(runtime);
+    renderCreation(runtime, "local");
+    await choose("Runtime", "Second", "Ready");
+    expect(setting("Model")).toHaveTextContent("Pro");
+    expect(setting("Thinking effort")).toHaveTextContent("High");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText("Agent chat ready");
+    expect(await create.call(0)).toMatchObject({
+      body: {
+        runtime: {
+          model: "second/pro",
+          reasoning_effort: "high",
+          placement: { runtime_type: "acp" },
+        },
+      },
+    });
+  });
+
   it("preselects the model the Runtime marks as its default", async () => {
     const runtime = await testRuntime();
     const inventory =

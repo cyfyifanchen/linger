@@ -138,25 +138,30 @@ Gateway and runs Agents. The daemon exits with the app.
   is never written over.
 - `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
   a native `.zip` file picker in the main process. `plugin-archive.ts` validates
-  and extracts ZIP entries. `plugin-manifest.ts` validates the capabilities
-  and stdio data declarations. A package cannot claim trust or specify a host
+  and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
+  24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
+  Computer's `plugin-manifest` command before provisioning. This uses
+  discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
+  allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
+  Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
   credential file. Repackage metadata-only legacy YAML archives with an explicit
   command and configuration fields in JSON. Desktop accepts composite
   `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
-  standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter),
-  validates archive limits, forbidden environment keys, `npm_package`
-  specifiers, HTTP connector URLs (HTTPS, or plain HTTP for localhost and
-  private network endpoints, blocking cloud metadata hosts), and static SVG
-  icons, extracts bundled `bin/` executables and
+  standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
+  Desktop extracts bundled `bin/` executables and
   `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
   `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
-  (`--ignore-scripts`). Ignore ancestor pnpm workspaces so dependencies stay
+  (`--ignore-scripts`). Automatic downloads require an exact package
+  version. The installer accepts proxy URLs without embedded credentials.
+  Ignore ancestor pnpm workspaces so dependencies stay
   inside the reviewed plugin directory. Write owner-only
   `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
   Windows private ACLs) without sending archive bytes or executable commands
   over TeamHub. Check the selected Computer before and after file selection and
   again before publishing the manifest. Reserve the ID exclusively and publish
-  the manifest last. Imported packages start disabled. Replacing one requires
+  the manifest last. Count flat manifests and reserved package directories
+  against the 32-plugin inventory before provisioning and before publication.
+  Imported packages start disabled. Replacing one requires
   explicit uninstall followed by a fresh import and owner approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks

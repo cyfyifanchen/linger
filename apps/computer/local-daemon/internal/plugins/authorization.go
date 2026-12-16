@@ -43,6 +43,7 @@ type browserAuthorization struct {
 func (m *Manager) Close() {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	m.wrappingKey = nil
 	m.oauthClient.CloseIdleConnections()
 	for key, job := range m.authorizations {
 		job.cancel()
@@ -66,7 +67,7 @@ func (m *Manager) authorizeConnector(p resolvedPlugin, id string, allow bool) (w
 				go m.runAuthorization(ctx, key, job, c)
 			}
 			m.projectAuthorization(&p)
-			return p.diagnostic, nil
+			return m.ownerDiagnostic(p), nil
 		}
 	}
 	return wire.PluginDiagnostic{}, &PluginError{Code: CodeInvalidConfig, Message: "Enable a connector that supports browser authorization first."}
@@ -108,7 +109,8 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 	}
 	// Only a fresh tools/list can grant tools. Discard probes racing completion.
 	m.mutationSeq++
-	m.invalidateCacheForPlugin(key.plugin)
+	m.probes.forget(key.plugin)
+	m.lastScan = time.Time{}
 	m.writeMu.Unlock()
 	if m.onChanged != nil {
 		refresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)

@@ -4648,17 +4648,20 @@ type ListRecentlyUsedAgentRuntimeContextsResult struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
-	AllowUnverified   *bool                            `json:"allow_unverified,omitempty"`
-	AllowedEnv        []PluginEnvKeySpec               `json:"allowed_env"`
-	Capabilities      *[]PluginCapability              `json:"capabilities,omitempty"`
-	ConfiguredEnvKeys []string                         `json:"configured_env_keys"`
-	Connectors        *[]PluginConnector               `json:"connectors,omitempty"`
-	Description       *string                          `json:"description,omitempty"`
-	DocsUrl           *string                          `json:"docs_url,omitempty"`
-	Enabled           bool                             `json:"enabled"`
-	ErrorCode         *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
-	Fingerprint       *string                          `json:"fingerprint,omitempty"`
-	IconSvg           *string                          `json:"icon_svg,omitempty"`
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
+
+	// AuthorizationOrigins Exact HTTPS origins declared for the plugin's CLI sign-in links.
+	AuthorizationOrigins *[]string                        `json:"authorization_origins,omitempty"`
+	Capabilities         *[]PluginCapability              `json:"capabilities,omitempty"`
+	ConfiguredEnvKeys    []string                         `json:"configured_env_keys"`
+	Connectors           *[]PluginConnector               `json:"connectors,omitempty"`
+	Description          *string                          `json:"description,omitempty"`
+	DocsUrl              *string                          `json:"docs_url,omitempty"`
+	Enabled              bool                             `json:"enabled"`
+	ErrorCode            *LocalRuntimeDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint          *string                          `json:"fingerprint,omitempty"`
+	IconSvg              *string                          `json:"icon_svg,omitempty"`
 
 	// Id Stable identifier of a curated or locally registered plugin.
 	Id            PluginId       `json:"id"`

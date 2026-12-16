@@ -172,7 +172,7 @@ func (c *Catalog) scan(ctx context.Context, command Command) (scannedOutcome, er
 			}
 		}
 	case "claude":
-		if native, err := workspace.DiscoverClaudeSkills(filepath.Join(c.home, ".claude")); err == nil {
+		if native, err := workspace.DiscoverClaudeSkills(filepath.Join(c.home, ".claude"), c.home); err == nil {
 			for _, skill := range native {
 				nativeByPath[filepath.Dir(skill.Path)] = nativeSkill{
 					Name: skill.Name, Description: skill.Description,

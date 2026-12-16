@@ -3,11 +3,41 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
+	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
+
+// Each evaluation writes to its own snapshot. A discarded discovery must not
+// repopulate the next one's cache after a newer grant or login wins.
+type probeCache struct {
+	runtimes   map[probeCacheKey]cachedProbe
+	connectors map[connectorProbeKey]cachedConnectorProbe
+}
+
+func (c probeCache) snapshot() probeCache {
+	cutoff := time.Now().Add(-time.Minute)
+	next := probeCache{runtimes: make(map[probeCacheKey]cachedProbe), connectors: make(map[connectorProbeKey]cachedConnectorProbe)}
+	for key, probe := range c.runtimes {
+		if probe.checkedAt.After(cutoff) {
+			next.runtimes[key] = probe
+		}
+	}
+	for key, probe := range c.connectors {
+		if probe.checkedAt.After(cutoff) {
+			next.connectors[key] = probe
+		}
+	}
+	return next
+}
+
+func (c probeCache) forget(id string) {
+	maps.DeleteFunc(c.runtimes, func(k probeCacheKey, _ cachedProbe) bool { return k.pluginID == id })
+	maps.DeleteFunc(c.connectors, func(k connectorProbeKey, _ cachedConnectorProbe) bool { return k.pluginID == id })
+}
 
 func specCapabilities(spec Spec) []string {
 	caps := make([]string, 0, 3)
@@ -49,7 +79,7 @@ func (m *Manager) evaluatePlugin(
 	stored storedPluginEntry,
 	allowUnverified bool,
 	baseEnv map[string]string,
-	forceLive bool,
+	probes probeCache,
 ) resolvedPlugin {
 	stored = stored.forSpec(spec)
 	enabled := stored.enabled()
@@ -86,7 +116,7 @@ func (m *Manager) evaluatePlugin(
 		mergedEnv[k] = v
 	}
 	envDigest := spec.fingerprint + digestEnvForPlugin(spec, filteredEnv)
-	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, stored.OAuth, envDigest, forceLive)
+	resolvedConns := m.evaluateConnectors(ctx, spec, enabled, allowUnverified, filteredEnv, mergedEnv, stored.OAuth, envDigest, probes)
 	var wireConns []wire.PluginConnector
 	if len(resolvedConns) > 0 {
 		wireConns = make([]wire.PluginConnector, 0, len(resolvedConns))
@@ -142,6 +172,11 @@ func (m *Manager) evaluatePlugin(
 		},
 	}
 
+	if stored.locked != nil && stored.Enabled != nil && *stored.Enabled {
+		out.diagnostic.Status = "error"
+		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: lockedCredentialsError().Message}
+		return out
+	}
 	if !enabled {
 		out.diagnostic.Status = "not_installed"
 		out.diagnostic.Error = &wire.PluginDiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: fmt.Sprintf("%s is disabled on this Computer", spec.Name)}
@@ -185,23 +220,15 @@ func (m *Manager) evaluatePlugin(
 		modUnixNs:  modUnixNs,
 		envDigest:  envDigest,
 	}
-	if !forceLive {
-		m.cacheMu.Lock()
-		cached, ok := m.cache[key]
-		m.cacheMu.Unlock()
-		if ok {
-			applyProbeToDiagnostic(&out.diagnostic, spec, cached)
-			return out
+	probed, ok := probes.runtimes[key]
+	if !ok {
+		probed = m.runProbe(ctx, spec, execPath, mergedEnv)
+		if probed.status == "ready" {
+			probed.checkedAt = time.Now()
+			probes.runtimes[key] = probed
 		}
 	}
-
-	probed := m.runProbe(ctx, spec, execPath, mergedEnv)
-	if probed.status == "ready" {
-		m.cacheMu.Lock()
-		m.cache[key] = probed
-		m.cacheMu.Unlock()
-	}
-	applyProbeToDiagnostic(&out.diagnostic, spec, probed)
+	applyProbeToDiagnostic(&out.diagnostic, probed)
 	return out
 }
 

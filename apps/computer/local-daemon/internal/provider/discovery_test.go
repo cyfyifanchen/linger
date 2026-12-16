@@ -549,7 +549,7 @@ func TestNormalizeRuntimeModelsRetainsDefaultBeyondWireCap(t *testing.T) {
 	}
 	snapshot := append([]native.ModelOption(nil), catalog...)
 
-	models := normalizeRuntimeModels(catalog)
+	models := NormalizeRuntimeModels(catalog)
 	if !reflect.DeepEqual(catalog, snapshot) {
 		t.Fatal("input catalog was mutated")
 	}
@@ -583,7 +583,7 @@ func TestNormalizeRuntimeModelsPreservesOrderWithoutDefault(t *testing.T) {
 	}
 	snapshot := append([]native.ModelOption(nil), catalog...)
 
-	models := normalizeRuntimeModels(catalog)
+	models := NormalizeRuntimeModels(catalog)
 	if !reflect.DeepEqual(catalog, snapshot) {
 		t.Fatal("input catalog was mutated")
 	}
@@ -612,7 +612,7 @@ func TestNormalizeRuntimeModelsSkipsInvalidAndDuplicateDefaults(t *testing.T) {
 	}
 	snapshot := append([]native.ModelOption(nil), catalog...)
 
-	models := normalizeRuntimeModels(catalog)
+	models := NormalizeRuntimeModels(catalog)
 	if !reflect.DeepEqual(catalog, snapshot) {
 		t.Fatal("input catalog was mutated")
 	}
@@ -984,7 +984,7 @@ func TestNormalizeRuntimeModelsCapsReasoningEffortsAt32(t *testing.T) {
 	for i := range 40 {
 		options = append(options, native.EffortOption{Value: fmt.Sprintf("tier_%02d", i)})
 	}
-	models := normalizeRuntimeModels([]native.ModelOption{{
+	models := NormalizeRuntimeModels([]native.ModelOption{{
 		ID:      "gpt-many-efforts",
 		Label:   "GPT Many Efforts",
 		Default: true,

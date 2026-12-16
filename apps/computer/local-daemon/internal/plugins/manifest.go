@@ -13,16 +13,18 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"gopkg.in/yaml.v3"
 )
 
 var (
-	pluginIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	envKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	npmPackagePattern = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
-	reservedIDs       = map[string]bool{
+	authorizationOrigin = regexp.MustCompile(`^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+	pluginIDPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	envKeyPattern       = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	npmPackagePattern   = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*(?:@[a-zA-Z0-9.+_-]{1,64})?$`)
+	reservedIDs         = map[string]bool{
 		"codex":             true,
 		"claude":            true,
 		"pi":                true,
@@ -30,6 +32,8 @@ var (
 		"acp":               true,
 		LocalPolicyPluginID: true,
 	}
+	paintURL       = regexp.MustCompile(`(?i)url\s*\(`)
+	localPaint     = regexp.MustCompile(`(?i)^url\(\s*#[a-z_][a-z0-9_.:-]*\s*\)$`)
 	allowedSVGTags = map[string]bool{
 		"svg":            true,
 		"title":          true,
@@ -52,6 +56,23 @@ var (
 		"use":            true,
 	}
 	forbiddenExactEnvKeys = map[string]bool{
+		"GLIBC_TUNABLES":           true,
+		"GCONV_PATH":               true,
+		"HOSTALIASES":              true,
+		"RES_OPTIONS":              true,
+		"DOTNET_STARTUP_HOOKS":     true,
+		"JAVA_TOOL_OPTIONS":        true,
+		"JDK_JAVA_OPTIONS":         true,
+		"HTTP_PROXY":               true,
+		"HTTPS_PROXY":              true,
+		"NO_PROXY":                 true,
+		"ALL_PROXY":                true,
+		"DBUS_SESSION_BUS_ADDRESS": true,
+		"DISPLAY":                  true,
+		"WAYLAND_DISPLAY":          true,
+		"XDG_RUNTIME_DIR":          true,
+		"XAUTHORITY":               true,
+
 		"PATH":                   true,
 		"HOME":                   true,
 		"USERPROFILE":            true,
@@ -115,9 +136,16 @@ type RuntimeManifestSpec struct {
 	InstallHint string   `json:"install_hint,omitempty" yaml:"install_hint,omitempty"`
 }
 
+// CLIAuthorization lists the browser origins a bundled Skill can use in chat.
+type CLIAuthorization struct {
+	Origins []string `json:"origins" yaml:"origins"`
+}
+
 // Spec is a locally trusted plugin definition providing an ACP 1.0 runtime,
 // MCP connectors, and/or Agent Skills.
 type Spec struct {
+	surfaceDigest   string
+	verifiedAt      time.Time
 	fingerprint     string
 	sourcePath      string
 	ID              string               `json:"id" yaml:"id"`
@@ -132,6 +160,7 @@ type Spec struct {
 	Runtime         *RuntimeManifestSpec `json:"runtime,omitempty" yaml:"runtime,omitempty"`
 	Connectors      []ConnectorSpec      `json:"connectors,omitempty" yaml:"connectors,omitempty"`
 	Skills          []SkillSpec          `json:"-" yaml:"-"`
+	Authorization   *CLIAuthorization    `json:"authorization,omitempty" yaml:"authorization,omitempty"`
 	SubscriptionURL string               `json:"subscription_url,omitempty" yaml:"subscription_url,omitempty"`
 	DocsURL         string               `json:"docs_url,omitempty" yaml:"docs_url,omitempty"`
 
@@ -206,12 +235,11 @@ func SanitizeIconSVG(raw string) string {
 						return ""
 					}
 				}
-				if attrName == "style" {
-					if strings.Contains(lowerVal, "url(") ||
-						strings.Contains(lowerVal, "@import") ||
-						strings.Contains(lowerVal, "expression") {
-						return ""
-					}
+				if (paintURL.MatchString(val) && !localPaint.MatchString(val)) || strings.Contains(val, "\\") || strings.Contains(lowerVal, "/*") || strings.Contains(lowerVal, "@import") {
+					return ""
+				}
+				if attrName == "style" && strings.Contains(lowerVal, "expression") {
+					return ""
 				}
 			}
 		case xml.EndElement:
@@ -234,6 +262,10 @@ func LoadLocalManifests(dir string) []Spec {
 // A targeted change must hash the reviewed package, but never walk unrelated
 // dependency trees. Flat manifests have arbitrary names, so still check their IDs.
 func loadLocalManifests(dir, targetID string) []Spec {
+	return scanLocalManifests(dir, targetID, nil)
+}
+
+func scanLocalManifests(dir, targetID string, previous map[string]resolvedPlugin) []Spec {
 	if strings.TrimSpace(dir) == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
@@ -265,9 +297,9 @@ func loadLocalManifests(dir, targetID string) []Spec {
 		if pluginSubDir != "" {
 			spec.Skills = discoverPluginSkills(pluginSubDir)
 		}
-		normalized, valid := normalizeLocalSpec(spec, seen)
-		if !valid {
-			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "id", spec.ID, "reason", "invalid_fields")
+		normalized, validationErr := normalizeLocalSpec(spec, seen)
+		if validationErr != nil {
+			slog.Warn("local_plugin.manifest_rejected", "path", manifestPath, "id", spec.ID, "reason", validationErr.Error())
 			return
 		}
 		// A manifest cannot opt itself into execution or inherit a prior grant.
@@ -277,11 +309,10 @@ func loadLocalManifests(dir, targetID string) []Spec {
 			if filepath.Base(pluginSubDir) != normalized.ID {
 				return
 			}
-			digest, err := digestPluginTree(pluginSubDir)
-			if err != nil {
+			normalized.sourcePath = pluginSubDir
+			if err := normalized.verifyPackage(previous[normalized.ID].spec); err != nil {
 				return
 			}
-			normalized.sourcePath, normalized.fingerprint = pluginSubDir, digest
 		}
 		seen[normalized.ID] = true
 		out = append(out, normalized)
@@ -311,7 +342,7 @@ func loadLocalManifests(dir, targetID string) []Spec {
 	return out
 }
 
-func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
+func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, error) {
 	if spec.Runtime != nil && strings.TrimSpace(spec.Command) == "" {
 		spec.Command = spec.Runtime.Command
 		if len(spec.Args) == 0 {
@@ -333,57 +364,70 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
 	spec.Command = strings.TrimSpace(spec.Command)
 	spec.NPMPackage = strings.TrimSpace(spec.NPMPackage)
 	spec.InstallHint = clipString(strings.TrimSpace(spec.InstallHint), 240)
-	spec.DocsURL = clipString(strings.TrimSpace(spec.DocsURL), 512)
+	spec.DocsURL = strings.TrimSpace(spec.DocsURL)
 	if !pluginIDPattern.MatchString(spec.ID) || reservedIDs[spec.ID] || seen[spec.ID] {
-		return Spec{}, false
+		return Spec{}, errors.New("invalid, reserved or duplicate plugin id")
 	}
 	if spec.NPMPackage != "" && !npmPackagePattern.MatchString(spec.NPMPackage) {
-		return Spec{}, false
+		return Spec{}, errors.New("invalid npm_package")
 	}
 	cleanedConnectors, connOK := normalizeConnectorSpecs(spec.Connectors)
 	if !connOK {
-		return Spec{}, false
+		return Spec{}, errors.New("invalid connector definition or data_file")
 	}
 	spec.Connectors = cleanedConnectors
 
 	if spec.Name == "" || len(spec.Name) > 120 {
-		return Spec{}, false
+		return Spec{}, errors.New("a plugin name of up to 120 bytes is required")
 	}
 	if spec.Command == "" && len(spec.Skills) == 0 && len(spec.Connectors) == 0 {
-		return Spec{}, false
+		return Spec{}, errors.New("declare a runtime command, a connector or a Skill")
 	}
 	if spec.Command != "" {
 		if strings.ContainsRune(spec.Command, '\x00') {
-			return Spec{}, false
+			return Spec{}, errors.New("invalid runtime command")
 		}
 		// Command must be either a bare executable name (resolved on PATH) or an
 		// explicit absolute path; relative paths with directory traversal are refused.
 		if !filepath.IsAbs(spec.Command) && (strings.ContainsRune(spec.Command, '/') || strings.ContainsRune(spec.Command, '\\')) {
-			return Spec{}, false
+			return Spec{}, errors.New("use a command name or an absolute path")
 		}
 		if len(spec.Args) > 16 {
-			return Spec{}, false
+			return Spec{}, errors.New("runtime args must have at most 16 entries")
 		}
 		for _, arg := range spec.Args {
 			if strings.ContainsRune(arg, '\x00') || len(arg) > 512 {
-				return Spec{}, false
+				return Spec{}, errors.New("invalid runtime argument or argument exceeds 512 bytes")
 			}
 		}
 	} else if len(spec.Args) > 0 || spec.NPMPackage != "" {
-		return Spec{}, false
+		return Spec{}, errors.New("runtime args and npm_package require a command")
 	}
 	if len(spec.AllowedEnv) > 16 {
-		return Spec{}, false
+		return Spec{}, errors.New("at most 16 allowed_env entries are supported")
+	}
+	if auth := spec.Authorization; auth != nil {
+		if len(spec.Skills) == 0 || len(auth.Origins) == 0 || len(auth.Origins) > 8 {
+			return Spec{}, errors.New("authorization requires a bundled Skill and 1 to 8 origins")
+		}
+		origins := make(map[string]bool)
+		for i, raw := range auth.Origins {
+			origin := strings.ToLower(strings.TrimSuffix(raw, "/"))
+			if len(origin) > 255 || !authorizationOrigin.MatchString(origin) || !publicEndpoint(origin) || origins[origin] {
+				return Spec{}, errors.New("authorization.origins must be distinct public HTTPS origins without paths or ports")
+			}
+			auth.Origins[i], origins[origin] = origin, true
+		}
 	}
 	spec.SubscriptionURL = strings.TrimSpace(spec.SubscriptionURL)
 	if link := spec.SubscriptionURL; link != "" {
 		if _, err := validateHTTPURL(link); err != nil || spec.Command == "" || len(link) > 512 || !strings.HasPrefix(strings.ToLower(link), "https://") || strings.ContainsAny(link, "?\\") {
-			return Spec{}, false
+			return Spec{}, errors.New("runtime subscription_url must be an HTTPS link without credentials, query or fragment")
 		}
 	}
 	if spec.DocsURL != "" {
-		if _, err := validateHTTPURL(spec.DocsURL); err != nil {
-			return Spec{}, false
+		if _, err := validateHTTPURL(spec.DocsURL); err != nil || len(spec.DocsURL) > 512 || strings.ContainsAny(spec.DocsURL, "?\\") {
+			return Spec{}, errors.New("invalid docs_url")
 		}
 	}
 	envSeen := map[string]bool{}
@@ -393,19 +437,19 @@ func normalizeLocalSpec(spec Spec, seen map[string]bool) (Spec, bool) {
 		item.Label = strings.TrimSpace(item.Label)
 		item.Placeholder = clipString(strings.TrimSpace(item.Placeholder), 160)
 		if IsForbiddenEnvKey(item.Key) || envSeen[item.Key] || item.Label == "" || len(item.Label) > 120 {
-			return Spec{}, false
+			return Spec{}, errors.New("invalid or duplicate allowed_env key or label")
 		}
 		envSeen[item.Key] = true
 		cleanedEnv = append(cleanedEnv, item)
 	}
 	for _, conn := range spec.Connectors {
 		if (conn.AuthEnv != "" && !envSeen[conn.AuthEnv]) || (conn.DataFile != nil && envSeen[conn.DataFile.Env]) {
-			return Spec{}, false
+			return Spec{}, errors.New("connector auth_env must be in allowed_env and data_file.env must be separate")
 		}
 	}
 	spec.IconSVG = SanitizeIconSVG(spec.IconSVG)
 	spec.AllowedEnv = cleanedEnv
-	return spec, true
+	return spec, nil
 }
 
 func validateHTTPURL(raw string) (string, error) {

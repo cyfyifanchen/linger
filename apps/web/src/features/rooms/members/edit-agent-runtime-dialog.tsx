@@ -1,6 +1,6 @@
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useId } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,6 @@ import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
   pluginChoice,
   pluginModelName,
-  pluginRuntimeSelection,
   stripPluginPrefixFromModelLabel,
 } from "@/features/local-computer/local-plugin";
 import {
@@ -103,7 +102,6 @@ export function EditAgentRuntimeDialog({
 }) {
   const t = useT();
   const formId = useId();
-  const [selectedPluginId, setSelectedPluginId] = useState("");
   const computers = useQuery({
     queryFn: () => client.listTenantLocalComputers(tenantId),
     queryKey: localComputersQueryKey(tenantId),
@@ -113,35 +111,8 @@ export function EditAgentRuntimeDialog({
   const selection = useAgentMoveTarget(registration, computers.data?.items);
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
-  const {
-    enabledPlugins,
-    activePlugin,
-    modelOptions: filteredModelOptions,
-    matchesModel,
-    pluginForChoice,
-  } = pluginRuntimeSelection({
-    computer,
-    runtimeType: selection.runtimeType,
-    pluginId: selectedPluginId,
-    modelId: model,
-    models: selection.modelOptions,
-  });
-  const effectiveRuntime =
-    runtime?.type === "acp" && activePlugin
-      ? {
-          ...runtime,
-          status: activePlugin.status,
-          message: activePlugin.message ?? runtime.message,
-        }
-      : runtime;
-  const effectiveLocalReady =
-    selection.runtimeType === "acp" && activePlugin
-      ? localReady && activePlugin.status === "ready"
-      : localReady;
-  const effectiveModelValue = matchesModel(model) ? model : "";
-  const modelIsAvailable = Boolean(
-    selection.selectedModel && matchesModel(selection.selectedModel.id),
-  );
+  const { enabledPlugins, activePlugin, modelOptions } = selection;
+  const modelIsAvailable = Boolean(selection.selectedModel);
   const piAuthRequiredOnComputer = Boolean(
     computer?.runtimes.some(
       (item) => item.type === "pi" && item.status === "authentication_required",
@@ -183,7 +154,7 @@ export function EditAgentRuntimeDialog({
   const noWritableGrant = Boolean(computer) && !grant;
   const unavailable =
     (computers.isError && !computers.data) || (!loading && !computer);
-  const canSave = Boolean(modelIsAvailable && effectiveLocalReady && target);
+  const canSave = Boolean(modelIsAvailable && localReady && target);
 
   const modelsLink = (text: string) =>
     selection.computerId ? (
@@ -266,10 +237,7 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.computer)}
-            onValueChange={(nextComputerId) => {
-              setSelectedPluginId("");
-              selection.selectComputer(nextComputerId);
-            }}
+            onValueChange={selection.selectComputer}
             placeholder={t(agentRuntimeMessages.chooseComputer)}
             value={selection.computerId}
           >
@@ -296,18 +264,7 @@ export function EditAgentRuntimeDialog({
             aria-label={t(agentRuntimeMessages.runtimeLabel)}
             disabled={placementLocked}
             label={t(agentRuntimeMessages.runtime)}
-            onValueChange={(value) => {
-              const nextHarness = pluginForChoice(value);
-              if (nextHarness) {
-                selection.selectRuntime("acp");
-                if (nextHarness.models[0]?.id) {
-                  selection.selectModel(nextHarness.models[0].id);
-                }
-                return;
-              }
-              setSelectedPluginId("");
-              selection.selectRuntime(value as TeamHubLocalRuntimeType);
-            }}
+            onValueChange={selection.selectRuntime}
             placeholder={t(agentRuntimeMessages.chooseRuntime)}
             value={
               selection.runtimeType === "acp" && activePlugin
@@ -386,19 +343,18 @@ export function EditAgentRuntimeDialog({
           <SettingSelect
             aria-label={t(agentRuntimeMessages.modelLabel)}
             disabled={
-              field === "reasoning" ||
-              (filteredModelOptions.length === 0 && !model)
+              field === "reasoning" || (modelOptions.length === 0 && !model)
             }
             label={t(agentRuntimeMessages.model)}
             onValueChange={selection.selectModel}
             placeholder={t(agentRuntimeMessages.noModels)}
             popupClassName="runtime-model-select-popup"
-            value={effectiveModelValue}
+            value={model}
           >
             {/* Until the computers load, the saved model is shown as it is;
                 only a loaded catalog that lacks it marks it unavailable. */}
-            {effectiveModelValue && !modelIsAvailable ? (
-              <SelectItem disabled value={effectiveModelValue}>
+            {model && !modelIsAvailable ? (
+              <SelectItem disabled value={model}>
                 {loading
                   ? unavailableModelLabel
                   : t(agentRuntimeMessages.unavailableOption, {
@@ -406,7 +362,7 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {filteredModelOptions.map((item) => {
+            {modelOptions.map((item) => {
               const displayLabel = activePlugin
                 ? stripPluginPrefixFromModelLabel(item.label, activePlugin.name)
                 : item.label;
@@ -444,7 +400,7 @@ export function EditAgentRuntimeDialog({
           !loading &&
           !unavailable &&
           localReady &&
-          filteredModelOptions.length > 0 ? (
+          modelOptions.length > 0 ? (
             <p className="pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs text-muted-foreground">
               <RichMessage
                 message={createAgentMessages.manageModels}
@@ -466,11 +422,11 @@ export function EditAgentRuntimeDialog({
               computer={computer}
               computersLink={computersLink}
               error={error}
-              hasModelOptions={filteredModelOptions.length > 0}
+              hasModelOptions={modelOptions.length > 0}
               isLoadingLocalModels={localModels.isLoading}
               loading={loading}
               localModelsAvailable={localModels.data?.available}
-              localReady={effectiveLocalReady}
+              localReady={localReady}
               modelIsAvailable={modelIsAvailable}
               modelsLink={modelsLink}
               moving={moving}
@@ -482,7 +438,7 @@ export function EditAgentRuntimeDialog({
               pluginsLink={pluginsLink}
               reboundGrant={reboundGrant}
               registration={registration}
-              runtime={effectiveRuntime}
+              runtime={runtime}
               runtimeType={selection.runtimeType}
               unavailable={unavailable}
             />

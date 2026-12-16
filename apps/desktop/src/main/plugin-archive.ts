@@ -104,11 +104,11 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
       continue;
     }
     if (uncompressedSize > MAX_ENTRY_BYTES) {
-      throw new Error(`File "${entryName}" exceeds the 1 MiB entry limit.`);
+      throw new Error(`File "${entryName}" exceeds the 8 MiB entry limit.`);
     }
     totalUncompressed += uncompressedSize;
     if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-      throw new Error("Plugin archive exceeds the 4 MiB uncompressed limit.");
+      throw new Error("Plugin archive exceeds the 24 MiB uncompressed limit.");
     }
 
     if (
@@ -144,6 +144,8 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
     if (zlib.crc32(content) >>> 0 !== expectedCrc) {
       throw new Error(`CRC mismatch in "${entryName}".`);
     }
+    if (rawEntries.has(segments.join("/")))
+      throw new Error("Duplicate plugin file.");
     rawEntries.set(segments.join("/"), content);
   }
 
@@ -151,7 +153,10 @@ export function readPluginZipEntries(archive: Buffer): Map<string, Buffer> {
   const keys = [...rawEntries.keys()];
   if (keys.length > 0 && keys.every((key) => key.includes("/"))) {
     const firstRoot = keys[0]!.split("/")[0]!;
-    if (keys.every((key) => key.startsWith(`${firstRoot}/`))) {
+    if (
+      firstRoot !== "skills" &&
+      keys.every((key) => key.startsWith(`${firstRoot}/`))
+    ) {
       const stripped = new Map<string, Buffer>();
       for (const [key, buf] of rawEntries) {
         stripped.set(key.slice(firstRoot.length + 1), buf);

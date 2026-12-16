@@ -1,4 +1,5 @@
 import type {
+  TeamHubAgentReasoningEffort,
   TeamHubPluginCapability,
   TeamHubLocalComputer,
   TeamHubLocalComputerPlugin,
@@ -122,38 +123,70 @@ export function pluginChoice(
   return `acp:${plugin.id}`;
 }
 
-export function pluginRuntimeSelection<Model extends { readonly id: string }>({
+type Runtime = TeamHubLocalComputer["runtimes"][number];
+
+export interface LocalRuntimeChoice {
+  computerId: string;
+  runtimeType?: Runtime["type"];
+  pluginId?: string;
+  modelId?: string;
+  effort?: TeamHubAgentReasoningEffort;
+}
+
+export function pluginRuntimeSelection({
   computer,
-  runtimeType,
+  runtime,
   pluginId,
   modelId,
   models,
 }: {
   computer: Pick<TeamHubLocalComputer, "local_plugins"> | undefined;
-  runtimeType: string | undefined;
-  pluginId: string;
-  modelId: string | undefined;
-  models: readonly Model[];
+  runtime: Runtime | undefined;
+  pluginId?: string;
+  modelId?: string;
+  models: readonly Runtime["models"][number][];
 }) {
   const enabledPlugins = (computer?.local_plugins ?? []).filter(
     (plugin) => plugin.enabled && hasAcpRuntimeCapability(plugin),
   );
-  const activePlugin =
-    runtimeType === "acp"
-      ? (enabledPlugins.find((plugin) => plugin.id === pluginId) ??
-        resolveAgentPlugin(computer, runtimeType, modelId) ??
-        enabledPlugins[0])
-      : undefined;
-  const matchesModel = (id: string) =>
-    !activePlugin || splitPluginModelId(id)?.pluginId === activePlugin.id;
+  // The aggregate ACP catalog may belong to another plugin while this one signs in.
+  const activePlugin = pluginId
+    ? enabledPlugins.find((plugin) => plugin.id === pluginId)
+    : resolveAgentPlugin(computer, runtime?.type, modelId);
+  const modelOptions =
+    activePlugin?.enabled &&
+    activePlugin.status === "ready" &&
+    runtime?.type === "acp"
+      ? models.filter(
+          (item) => splitPluginModelId(item.id)?.pluginId === activePlugin.id,
+        )
+      : pluginId || (runtime?.type === "acp" && computer?.local_plugins)
+        ? []
+        : models;
+  const preferredId = activePlugin?.models.find((item) => item.is_default)?.id;
   return {
     enabledPlugins,
     activePlugin,
-    matchesModel,
-    modelOptions: activePlugin
-      ? models.filter((item) => matchesModel(item.id))
-      : models,
-    pluginForChoice: (value: string) =>
-      enabledPlugins.find((plugin) => pluginChoice(plugin) === value),
+    runtime:
+      runtime?.type === "acp" && activePlugin
+        ? {
+            ...runtime,
+            status: activePlugin.status,
+            message: activePlugin.message,
+          }
+        : runtime,
+    modelOptions,
+    defaultModel:
+      modelOptions.find((item) => item.id === preferredId) ??
+      modelOptions.find((item) => item.is_default) ??
+      modelOptions[0],
+    runtimeChoice(value: string) {
+      const plugin = enabledPlugins.find(
+        (item) => pluginChoice(item) === value,
+      );
+      return plugin
+        ? { runtimeType: "acp" as const, pluginId: plugin.id }
+        : { runtimeType: value as Runtime["type"] };
+    },
   };
 }

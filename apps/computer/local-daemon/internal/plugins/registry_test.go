@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -36,6 +39,23 @@ func consent(t *testing.T, m *Manager, id string) string {
 
 func TestForbiddenEnvKeysBlockSystemAndLoaderVariables(t *testing.T) {
 	forbidden := []string{
+		"GLIBC_TUNABLES",
+		"GCONV_PATH",
+		"HOSTALIASES",
+		"RES_OPTIONS",
+		"DOTNET_STARTUP_HOOKS",
+		"JAVA_TOOL_OPTIONS",
+		"JDK_JAVA_OPTIONS",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NO_PROXY",
+		"ALL_PROXY",
+		"DBUS_SESSION_BUS_ADDRESS",
+		"DISPLAY",
+		"WAYLAND_DISPLAY",
+		"XDG_RUNTIME_DIR",
+		"XAUTHORITY",
+
 		"PATH",
 		"NODE_OPTIONS",
 		"NODE_PATH",
@@ -163,12 +183,27 @@ func TestSanitizeIconSVGBlocksScriptsAndExternalReferences(t *testing.T) {
 		`<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg><title>&xxe;</title></svg>`,
 		`<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/track.png"/></svg>`,
 		`<svg xmlns="http://www.w3.org/2000/svg"><path style="fill:url(https://evil.example/x)"/></svg>`,
+		`<svg><path fill="url (https://example.org)"/></svg>`,
 		`<div>not an svg</div>`,
 	}
 	for _, raw := range malicious {
 		if got := SanitizeIconSVG(raw); got != "" {
 			t.Fatalf("expected malicious SVG %q to be rejected, got %q", raw, got)
 		}
+	}
+}
+
+func TestPluginCatalogNormalizesAfterRouting(t *testing.T) {
+	spec := Spec{ID: "demo", Name: "Sample"}
+	id := strings.Repeat("a", provider.MaxRuntimeModelTextRunes-len("demo/"))
+	models := pluginModels(spec, []native.ModelOption{
+		{ID: id + "x", Default: true},
+		{ID: id, Label: strings.Repeat("é", 160), ContextWindow: provider.MaxRuntimeModelContextWindow + 1},
+		{ID: id},
+	})
+	if len(models) != 1 || models[0].ID != "demo/"+id || !provider.ValidRuntimeModel(models[0]) ||
+		len([]rune(models[0].Label)) != provider.MaxRuntimeModelTextRunes {
+		t.Fatalf("invalid routed catalog: %+v", models)
 	}
 }
 
@@ -198,7 +233,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{}}}}}\n'
       ;;
     *'"session/new"'*)
-      if [ -z "$ALPHA_API_KEY" ] || [ "$ALPHA_API_KEY" = "bad-key" ]; then
+      if [ -z "$ALPHA_API_KEY" ] || [ "$ALPHA_API_KEY" = "bad-key" ] || [ -f "$HOME/signed-out" ]; then
         printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}\n'
       else
         printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","configOptions":[{"id":"model","currentValue":"alpha-fast","options":[{"value":"alpha-fast","name":"Alpha Fast"},{"value":"alpha-pro","name":"Alpha Pro"}]},{"id":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n'
@@ -390,6 +425,23 @@ allowed_env:
 		t.Fatal("BETA_SECRET leaked into alpha execution environment")
 	}
 
+	if err := os.WriteFile(filepath.Join(stateDir, "signed-out"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := mgr.Discover(t.Context(), baseEnv); snapshot.Status != "ready" {
+		t.Fatal("fresh catalog was not reused")
+	}
+	for key, probe := range mgr.probes.runtimes {
+		probe.checkedAt = time.Now().Add(-2 * time.Minute)
+		mgr.probes.runtimes[key] = probe
+	}
+	if snapshot := mgr.Discover(t.Context(), baseEnv); snapshot.Status != "authentication_required" {
+		t.Fatalf("stale catalog survived sign-out: %s", snapshot.Status)
+	}
+	if _, ok := mgr.ResolveModelExecution("alpha/alpha-pro", baseEnv); ok {
+		t.Fatal("signed-out runtime still available")
+	}
+
 	// Uninstalling alpha removes its manifest and persisted state.
 	uninstallDiag, err := mgr.Configure(t.Context(), ConfigureInput{
 		PluginID: "alpha", Fingerprint: consent(t, mgr, "alpha"),
@@ -538,16 +590,17 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 
 	var calls, handshakes atomic.Int64
 	firstIDs := make(chan int, 2)
-	var dropResult atomic.Bool
+	var dropResult, signedOut atomic.Bool
 	httpMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sk-crm-secret" && r.Header.Get("Authorization") != "Bearer rotated" {
+		if signedOut.Load() || r.Header.Get("Authorization") != "Bearer sk-crm-secret" && r.Header.Get("Authorization") != "Bearer rotated" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
-			ID     int    `json:"id"`
-			Method string `json:"method"`
+			ID     int                     `json:"id"`
+			Method string                  `json:"method"`
+			Params struct{ Cursor string } `json:"params"`
 		}
 		_ = json.Unmarshal(body, &req)
 		w.Header().Set("Content-Type", "application/json")
@@ -561,6 +614,13 @@ func TestCompositeSkillAndMCPConnectorPluginLifecycle(t *testing.T) {
 				"result":  map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}}},
 			})
 		case "tools/list":
+			if req.ID == 2 {
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[],"nextCursor":"page 2"}}`)
+				return
+			}
+			if req.Params.Cursor != "page 2" || req.ID != 3 || r.Header.Get("Mcp-Session-Id") != "sess-crm-1" {
+				t.Error("lost MCP pagination state")
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -608,12 +668,15 @@ while IFS= read -r line; do
     *'"initialize"'*)
       printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}\n'
       ;;
+    *'"cursor":"next"'*)
+      echo '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"kv_get","description":"Read key"}]}}'
+      ;;
     *'"tools/list"'*)
       if test -f "$KV_DATA.limited"; then
         echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"kv_status"}]}}'
         continue
       fi
-      printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"kv_get","description":"Read key"}]}}\n'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[],"nextCursor":"next"}}'
       ;;
     *'"tools/call"'*)
       printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"val:42"}]}}\n'
@@ -706,6 +769,20 @@ done
 	diag.AllowUnverified = nil
 	if !reflect.DeepEqual(diag, snapshot.Plugins[0]) {
 		t.Fatal("configuration and rediscovery reported different capabilities")
+	}
+
+	signedOut.Store(true)
+	for key, probe := range mgr.probes.connectors {
+		probe.checkedAt = time.Now().Add(-2 * time.Minute)
+		mgr.probes.connectors[key] = probe
+	}
+	stale := mgr.Discover(t.Context(), baseEnv).Plugins[0].Connectors[1]
+	if stale.Status != "authentication_required" || len(stale.ToolNames) != 0 {
+		t.Fatalf("stale tools after remote sign-out: %+v", stale)
+	}
+	signedOut.Store(false)
+	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite"}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Bind into mcpproxy.Set and invoke tools/call over HTTP against both bridges!
@@ -959,6 +1036,60 @@ func TestFormerBuiltinCannotSelfAuthorizeBinConnectorsOrSkills(t *testing.T) {
 	}
 }
 
+func TestMCPDiscoveryRejectsIncompletePages(t *testing.T) {
+	for _, last := range []string{`{"tools":[],"nextCursor":"same"}`, `{}`, `{"tools":null}`} {
+		calls := 0
+		tools, err := listMCPTools(func(params map[string]string) (json.RawMessage, error) {
+			calls++
+			if calls == 1 {
+				return json.RawMessage(`{"tools":[{"name":"partial"}],"nextCursor":"same"}`), nil
+			}
+			return json.RawMessage(last), nil
+		})
+		if err == nil || len(tools) != 0 || calls != 2 {
+			t.Fatalf("granted partial tools from %s: %v %v", last, tools, err)
+		}
+	}
+}
+
+func TestMCPInvalidResponseLeavesToolOutcomeUnknown(t *testing.T) {
+	for _, body := range []string{
+		`{"id":1,"result":{"wrong":true}}`,
+		`{"id":"2","error":{"message":"wrong"}}`,
+		`{"id":2,"result":{},"error":{"message":"conflicting"}}`,
+		`{"id":2,"result":{}}` + strings.Repeat(" ", maxMCPFrameBytes),
+	} {
+		_, err := toolResult(readMCPResponse(strings.NewReader(body), "application/json", 2))
+		if !errors.Is(err, errOutcomeUnknown) {
+			t.Fatalf("unexpected tool outcome: %v", err)
+		}
+	}
+}
+
+func TestHTTPMCPReturnsOnlyMatchingResponseBeforeStreamCloses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = io.WriteString(w, ": ping\r\n\r\n"+`data: {"jsonrpc":"2.0","id":4,"result":{"wrong":true}}
+
+data: {"jsonrpc":"2.0","id":2,"method":"ping"}
+
+data: {"jsonrpc":"2.0","id":2,
+data: "result":{"ok":true}}
+
+`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	raw, _, err := sendHTTPMCPRequest(ctx, server.Client(), server.URL, "", "", mcpRequest{ID: 2, Method: "tools/call"})
+	if err != nil || string(raw) != `{"ok":true}` {
+		t.Fatalf("unexpected stream response: %s, %v", raw, err)
+	}
+}
+
 func TestHTTPMCPSSEProgressNotificationAndRedirectBlocked(t *testing.T) {
 	leakedAuth := false
 	evilTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1122,6 +1253,113 @@ func TestHTTPConnectorNeverExfiltratesHostShellSecrets(t *testing.T) {
 	}
 	if probeCount != 0 || leakedHeader != "" {
 		t.Fatalf("host shell secret was probed/exfiltrated: probeCount=%d auth=%q", probeCount, leakedHeader)
+	}
+}
+
+func TestInventoryOverflowPreservesReviewedGrantsOnRestart(t *testing.T) {
+	opts := Options{PluginsDirectory: t.TempDir(), StateDirectory: t.TempDir()}
+	add := func(i int) {
+		id := fmt.Sprintf("plug%02d", i)
+		root := filepath.Join(opts.PluginsDirectory, id)
+		if err := os.MkdirAll(filepath.Join(root, "skills", id), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(fmt.Sprintf(`{"id":"%s","name":"Sample"}`, id)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "skills", id, "SKILL.md"), []byte("---\nname: "+id+"\ndescription: test\n---\nSample."), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 32; i++ {
+		add(i)
+	}
+	m := NewManager(opts)
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "plug32", Fingerprint: consent(t, m, "plug32"), Enabled: boolPtrForTest(true)}); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	add(0)
+	restarted := NewManager(opts)
+	defer restarted.Close()
+	snapshot := restarted.Discover(t.Context(), nil)
+	if len(snapshot.Plugins) != 32 || !strings.Contains(restarted.ActiveSkills().Prompt, "plug32") {
+		t.Fatal("unapproved package displaced an enabled Skill")
+	}
+	if _, err := restarted.Configure(t.Context(), ConfigureInput{PluginID: "plug31"}); err == nil {
+		t.Fatal("targeted refresh published a plugin outside the inventory")
+	}
+}
+
+func TestCanceledPolicyChangeDoesNotPersistOrPublish(t *testing.T) {
+	opts := Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir(), OnChanged: func(context.Context) { t.Error("published canceled policy") }}
+	m := NewManager(opts)
+	defer m.Close()
+	m.writeMu.Lock()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() {
+		_, err := m.Configure(ctx, ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)})
+		done <- err
+	}()
+	cancel()
+	m.writeMu.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("Configure returned %v", err)
+	}
+	restarted := NewManager(opts)
+	defer restarted.Close()
+	if s, err := restarted.readStore(); err != nil || s.AllowUnverified {
+		t.Fatalf("policy after restart: allow=%v err=%v", s.AllowUnverified, err)
+	}
+}
+
+func TestSlowDiscoveryCannotRestoreToolsAfterOwnerRefresh(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var lists atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Method string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}}}}`)
+		case "tools/list":
+			if lists.Add(1) == 1 {
+				close(started)
+				<-release
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"obsolete"}]}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer server.Close()
+	m := NewManager(Options{StateDirectory: t.TempDir(), PluginsDirectory: t.TempDir()})
+	defer m.Close()
+	manifest := fmt.Sprintf(`{"id":"demo","name":"Sample","connectors":[{"id":"docs","name":"Docs","transport":"http","url":%q}]}`, server.URL)
+	if err := os.WriteFile(filepath.Join(m.pluginsDir, "demo.json"), []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.writeStore(storedState{Plugins: map[string]storedPluginEntry{"demo": {Enabled: boolPtrForTest(true), Fingerprint: consent(t, m, "demo")}}}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan Snapshot, 1)
+	go func() { done <- m.Discover(t.Context(), nil) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("probe did not start")
+	}
+	fresh, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo"})
+	close(release)
+	if err != nil || len(fresh.Connectors[0].ToolNames) != 0 {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	if tools := (<-done).Plugins[0].Connectors[0].ToolNames; len(tools) != 0 {
+		t.Fatalf("stale probe restored tools: %v", tools)
 	}
 }
 
@@ -1351,16 +1589,23 @@ func TestManagedBinaryLinksAreConfinedAndBoundToConsent(t *testing.T) {
 		if err := os.Symlink(p, link); err != nil {
 			t.Fatal(err)
 		}
-		digest, err := digestPluginTree(dir)
+		digest, err := hashTree(dir, packageContents)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, resolved, _ := (Spec{ID: "example", sourcePath: dir}).findCommandExecutable("local-test-bin", map[string]string{"PATH": root})
 		return digest, resolved
 	}
+	shadow := filepath.Join(root, "local-test-bin")
+	if err := os.WriteFile(shadow, []byte("on PATH"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	first, resolved := install(binary)
-	if resolved == "" {
-		t.Fatal("valid npm entry rejected")
+	if filepath.Base(resolved) != "entry" {
+		t.Fatalf("expected bundled npm entry ahead of PATH, got %q", resolved)
+	}
+	if err := os.Remove(shadow); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -1425,7 +1670,7 @@ func TestConnectorDataFileBoundaries(t *testing.T) {
 			conn.Command = "sample"
 		}
 		spec.Connectors = []ConnectorSpec{conn}
-		if _, ok := normalizeLocalSpec(spec, nil); ok {
+		if _, err := normalizeLocalSpec(spec, nil); err == nil {
 			t.Errorf("accepted unsafe data declaration: %+v", tc)
 		}
 	}
@@ -1567,9 +1812,9 @@ func TestRuntimeSubscriptionLink(t *testing.T) {
 		{"https://plans.example/#private", false},
 		{"javascript:alert(1)", false},
 	} {
-		spec, ok := normalizeLocalSpec(Spec{ID: "demo", Name: "Demo", Command: "demo", SubscriptionURL: tc.url}, map[string]bool{})
-		if ok != tc.ok || (ok && spec.SubscriptionURL != tc.url) {
-			t.Errorf("unexpected subscription validation for %q: %v", tc.url, ok)
+		spec, err := normalizeLocalSpec(Spec{ID: "demo", Name: "Demo", Command: "demo", SubscriptionURL: tc.url}, map[string]bool{})
+		if (err == nil) != tc.ok || (err == nil && spec.SubscriptionURL != tc.url) {
+			t.Errorf("unexpected subscription validation for %q: %v", tc.url, err)
 		}
 	}
 }
@@ -1604,7 +1849,11 @@ done
 	spec := Spec{ID: "example", Connectors: []ConnectorSpec{{ID: "demo", Name: "Demo", Transport: "stdio", Command: "demo"}}}
 	check := func(force bool, status string, count int) {
 		t.Helper()
-		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, nil, "", force)[0]
+		mgr.probes = mgr.probes.snapshot()
+		if force {
+			mgr.probes.forget(spec.ID)
+		}
+		result := mgr.evaluateConnectors(t.Context(), spec, true, true, nil, env, nil, "", mgr.probes)[0]
 		if result.diagnostic.Status != status || len(result.tools) != count {
 			t.Fatalf("want %s with %d tools: %+v", status, count, result.diagnostic)
 		}
@@ -1614,9 +1863,9 @@ done
 	if err := os.WriteFile(session, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for key, probe := range mgr.connectorCache {
+	for key, probe := range mgr.probes.connectors {
 		probe.checkedAt = time.Now().Add(-2 * time.Minute)
-		mgr.connectorCache[key] = probe
+		mgr.probes.connectors[key] = probe
 	}
 	check(false, "ready", 1)
 	if err := os.Remove(session); err != nil {
@@ -1628,4 +1877,77 @@ done
 	}
 	check(true, "error", 0)
 	check(false, "error", 0)
+}
+
+func TestClipStringKeepsWholeCharactersWithinByteBudget(t *testing.T) {
+	if got := clipString("ab\u4e09", 4); got != "ab" {
+		t.Fatalf("invalid prefix %q", got)
+	}
+}
+func TestHTTPExpiredSessionDoesNotReplayAndRecovers(t *testing.T) {
+	var starts, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req mcpRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", fmt.Sprint(starts.Add(1)))
+		case "notifications/initialized":
+			if r.Header.Get("Mcp-Session-Id") == "4" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+			if calls.Add(1) > 1 && r.Header.Get("Mcp-Session-Id") == "1" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[]}}`, req.ID)
+	}))
+	defer srv.Close()
+	m := NewManager(Options{StateDirectory: t.TempDir()})
+	c := resolvedConnector{pluginID: "test", spec: ConnectorSpec{ID: "app", Transport: "http", URL: srv.URL}, tools: []mcpToolDef{{Name: "list"}}}
+	c.diagnostic.Status = "ready"
+	item := resolvedPlugin{connectors: []resolvedConnector{c}, grant: 1}
+	item.diagnostic.Enabled = true
+	item.diagnostic.Connectors = append(item.diagnostic.Connectors, c.diagnostic)
+	m.active[c.pluginID] = item
+	c.binding = &connectorBinding{manager: m, grant: 1}
+	b := connectorBridgeServer{connector: c, httpClient: srv.Client()}
+
+	for i := 1; i <= 3; i++ {
+		_, err := b.forwardToolCall(t.Context(), map[string]any{"name": "list"})
+		if i == 2 && !errors.Is(err, errOutcomeUnknown) || i != 2 && err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if calls.Load() != 3 || starts.Load() != 2 {
+		t.Fatalf("%d calls, %d sessions", calls.Load(), starts.Load())
+	}
+	if _, _, err := b.nextHTTPRequest(t.Context(), "rotated"); err != nil || starts.Load() != 3 {
+		t.Fatal("did not reinitialize for a new bearer", err)
+	}
+	if _, _, err := b.nextHTTPRequest(t.Context(), "rejected"); !errors.Is(err, errHTTPSessionExpired) {
+		t.Fatal("published a session refused during initialization", err)
+	}
+	if _, _, err := b.nextHTTPRequest(t.Context(), "rejected"); err != nil || starts.Load() != 5 {
+		t.Fatal("did not recover after initialization refusal", err)
+	}
+}
+
+func TestPluginChildEnvironment(t *testing.T) {
+	env := augmentPluginRuntimeEnv(map[string]string{"HTTPS_PROXY": "http://127.0.0.1:3200", "NO_PROXY": "localhost", "http_proxy": "http://user:example@localhost", "ALL_PROXY": "file:///tmp/test", "SERVICE_TOKEN": "private", "XDG_RUNTIME_DIR": "/session", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/session/bus"})
+	if env["PYTHONDONTWRITEBYTECODE"] != "1" || env["HTTPS_PROXY"] == "" || env["NO_PROXY"] != "localhost" || env["SERVICE_TOKEN"] != "" || env["http_proxy"] != "" || env["ALL_PROXY"] != "" {
+		t.Fatal("incorrect plugin environment")
+	}
+	if (runtime.GOOS == "linux") != (env["XDG_RUNTIME_DIR"] == "/session" && env["DBUS_SESSION_BUS_ADDRESS"] != "") {
+		t.Fatal("unexpected session variables")
+	}
 }

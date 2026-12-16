@@ -395,6 +395,37 @@ func primeTestExecutable(t *testing.T, path string, env ...string) {
 	_ = command.Run()
 }
 
+func TestRuntimeMonitorReshapesWithoutRediscoveringRuntimes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	changes := make(chan struct{}, 1)
+	changes <- struct{}{}
+	initial := DiscoveryResult{}
+	var publications int
+	err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+		InitialPublished: &initial, RefreshInterval: time.Hour, FullRefreshEveryTicks: 1, Reshape: changes,
+		Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+			t.Fatal("plugin changes must not trigger full discovery")
+			return DiscoveryResult{}, nil
+		},
+		Shape: func(result DiscoveryResult) DiscoveryResult {
+			result.Diagnostics = []RuntimeDiagnostic{{Type: "acp", Status: "ready"}}
+			return result
+		},
+		OnChanged: func(next DiscoveryResult) error {
+			publications++
+			if len(next.Diagnostics) != 1 || next.Diagnostics[0].Type != "acp" {
+				t.Fatalf("unexpected overlay: %+v", next)
+			}
+			cancel()
+			return nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) || publications != 1 {
+		t.Fatalf("publications = %d, err = %v", publications, err)
+	}
+}
+
 func TestRuntimeMonitorRunsARequestedFullRefreshBeforeItsSchedule(t *testing.T) {
 	initial := DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
 		Type: "pi", Status: "ready", Protocol: "rpc", Version: "pi-test", Models: []RuntimeModel{},

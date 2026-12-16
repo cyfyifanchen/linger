@@ -27,6 +27,10 @@ func ConfigureClaudeContextHome(home, workspace string, environment map[string]s
 	// Read the Computer's own configuration directory before seeding, which
 	// repoints CLAUDE_CONFIG_DIR at the isolated one.
 	configHome := ClaudeSourceHome(environment)
+	userHome := strings.TrimSpace(environment["HOME"])
+	if userHome == "" {
+		userHome = strings.TrimSpace(environment["USERPROFILE"])
+	}
 	if err := configureClaudeCredentials(configRoot, environment, retireResident); err != nil {
 		return nil, err
 	}
@@ -44,7 +48,7 @@ func ConfigureClaudeContextHome(home, workspace string, environment map[string]s
 	if err := ensureClaudeProjectSkills(root); err != nil {
 		return nil, err
 	}
-	return SyncClaudeSkills(configRoot, configHome, filepath.Join(workspace, ".agents", "skills"))
+	return SyncClaudeSkills(configRoot, configHome, userHome, filepath.Join(workspace, ".agents", "skills"))
 }
 
 // ClaudeSourceHome resolves the Computer user's own Claude configuration

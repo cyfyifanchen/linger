@@ -25,8 +25,8 @@ const runtime: TeamHubLocalComputerPlugin = {
 it("keeps provider routes opaque and filters each harness by its full ID", () => {
   const other = { ...runtime, id: "sample-2" };
   const models = [
-    { id: "sample/host/model" },
-    { id: 'sample-2/["host","model"]' },
+    { id: "sample/host/model", label: "Host" },
+    { id: 'sample-2/["host","model"]', label: "Other" },
   ];
   const selection = pluginRuntimeSelection({
     computer: {
@@ -37,15 +37,27 @@ it("keeps provider routes opaque and filters each harness by its full ID", () =>
         { ...runtime, id: "docs", capabilities: ["skill"] },
       ],
     },
-    runtimeType: "acp",
+    runtime: { type: "acp", status: "ready", models },
     pluginId: other.id,
     modelId: models[0]!.id,
     models,
   });
   expect(selection.enabledPlugins).toEqual([runtime, other]);
   expect(selection.modelOptions).toEqual([models[1]]);
-  expect(selection.pluginForChoice(pluginChoice(other))).toBe(other);
-  expect(selection.matchesModel("sample/host/model")).toBe(false);
+  expect(selection.runtimeChoice(pluginChoice(other))).toEqual({
+    runtimeType: "acp",
+    pluginId: other.id,
+  });
+  expect(selection.defaultModel).toBe(models[1]);
+  const removed = pluginRuntimeSelection({
+    computer: { local_plugins: [runtime] },
+    runtime: { type: "acp", status: "ready", models },
+    pluginId: other.id,
+    modelId: models[0]!.id,
+    models,
+  });
+  expect(removed.activePlugin).toBeUndefined();
+  expect(removed.modelOptions).toEqual([]);
   expect(splitPluginModelId("sample/host/model")?.rawModel).toBe("host/model");
   expect(splitPluginModelId(models[1]!.id)?.rawModel).toBe('["host","model"]');
 });

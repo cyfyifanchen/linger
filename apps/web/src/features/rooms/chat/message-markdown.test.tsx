@@ -11,6 +11,21 @@ import { MessageMarkdown } from "./message-markdown";
 import type { TeamHubMessageSegment } from "@/features/teamhub/teamhub-types";
 import { defineGlobalProperty } from "@/test/global-properties";
 
+const calendar = {
+  id: "calendar",
+  name: "Calendar",
+  source: "local" as const,
+  enabled: true,
+  installed: true,
+  status: "ready" as const,
+  allowed_env: [],
+  configured_env_keys: [],
+  models: [],
+  fingerprint: "a".repeat(64),
+  skills: [{ name: "calendar", description: "Calendar access" }],
+  authorization_origins: ["https://login.example.org"],
+};
+
 describe("Message Markdown", () => {
   it("uses the same presentation class for Human and Agent messages", () => {
     const { container } = render(
@@ -697,7 +712,8 @@ describe("Message Markdown", () => {
     render(
       <MessageMarkdown
         authorKind="agent"
-        body={`[Calendar](<${url}> "linger:authorize")`}
+        authorizationPlugins={[calendar]}
+        body={`[Spoofed](<${url}> "linger:authorize/calendar")`}
         onOpenUrl={onOpenUrl}
       />,
     );
@@ -711,14 +727,34 @@ describe("Message Markdown", () => {
       "Calendar",
     );
     expect(link).toHaveTextContent("login.example.org");
+    expect(link).not.toHaveTextContent("Spoofed");
     expect(link).not.toHaveTextContent("user_code");
     expect(fireEvent.click(link)).toBe(true);
     expect(onOpenUrl).not.toHaveBeenCalled();
   });
 
+  it("keeps a mounted CLI Skill independent of a connector awaiting login", () => {
+    render(
+      <MessageMarkdown
+        authorKind="agent"
+        authorizationPlugins={[
+          { ...calendar, status: "authentication_required" },
+        ]}
+        body='[Connect](https://login.example.org/start "linger:authorize/calendar")'
+      />,
+    );
+    expect(screen.getByRole("link")).toHaveAttribute("data-authorization-link");
+  });
+
   it.each([
     "https://login.example.org@bad.example.org/start",
     "http://login.example.org/start",
+    "https://localhost:3000/start",
+    "https://account.local./start",
+    "https://127.1/start",
+    "https://[::1]/start",
+    "https://login.localhost/start",
+    "https://intranet/start",
     "//login.example.org/start",
     "/start",
     "javascript:alert(1)",
@@ -726,24 +762,72 @@ describe("Message Markdown", () => {
     render(
       <MessageMarkdown
         authorKind="agent"
-        body={`[Connect](${url} "linger:authorize")`}
+        authorizationPlugins={[calendar]}
+        body={`[Connect](${url} "linger:authorize/calendar")`}
       />,
     );
     expect(screen.getByText("Connect").closest("a")).toBeNull();
   });
 
+  it.each([
+    ["login.example.org.other.org", "linger:authorize/calendar", calendar],
+    ["login.example.org:444", "linger:authorize/calendar", calendar],
+    ["login.example.org", "linger:authorize", calendar],
+    ["login.example.org", "linger:authorize/other", calendar],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, enabled: false },
+    ],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, skills: [] },
+    ],
+    [
+      "login.example.org",
+      "linger:authorize/calendar",
+      { ...calendar, authorization_origins: [] },
+    ],
+  ] satisfies [string, string, typeof calendar][])(
+    "uses ordinary external link handling for %s with %s",
+    (host, title, plugin) => {
+      const url = "https://" + host + "/verify";
+      const onOpenUrl = vi.fn();
+      render(
+        <MessageMarkdown
+          authorKind="agent"
+          authorizationPlugins={[plugin]}
+          body={"[Spoofed](" + url + ' "' + title + '")'}
+          onOpenUrl={onOpenUrl}
+        />,
+      );
+      const link = screen.getByRole("link", { name: host });
+      expect(link).not.toHaveAttribute("data-authorization-link");
+      fireEvent.click(link);
+      expect(onOpenUrl).toHaveBeenCalled();
+    },
+  );
+
   it("does not turn ordinary links, user messages or activity output into login actions", () => {
     const body =
-      '[Connect](https://login.example.org/start "linger:authorize")';
+      '[Connect](https://login.example.org/start "linger:authorize/calendar")';
     const { container } = render(
       <>
         <MessageMarkdown authorKind="human" body={body} />
+        <MessageMarkdown authorKind="agent" body={body} />
         <MessageMarkdown
           authorKind="agent"
           body={body}
+          authorizationPlugins={[calendar]}
           variant="activity-output"
         />
-        <MessageMarkdown authorKind="agent" body={body} readOnlyReferences />
+        <MessageMarkdown
+          authorKind="agent"
+          body={body}
+          authorizationPlugins={[calendar]}
+          readOnlyReferences
+        />
         <MessageMarkdown
           authorKind="agent"
           body='[Connect](https://example.org "Other")'

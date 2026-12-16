@@ -835,6 +835,9 @@ export function projectPluginDiagnostic(plugin: PluginDiagnostic) {
       ? { connectors: plugin.connectors }
       : {}),
     ...(plugin.install_hint ? { install_hint: plugin.install_hint } : {}),
+    ...(plugin.authorization_origins?.length
+      ? { authorization_origins: plugin.authorization_origins }
+      : {}),
     ...(plugin.subscription_url
       ? { subscription_url: plugin.subscription_url }
       : {}),

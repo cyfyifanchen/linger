@@ -103,49 +103,33 @@ func (s *stdioMCPSession) readLoop(stdout io.Reader) {
 		if len(line) == 0 || line[0] != '{' {
 			continue
 		}
-		var frame struct {
-			ID     *int64          `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int             `json:"code"`
-				Message string          `json:"message"`
-				Data    json.RawMessage `json:"data"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(line, &frame) != nil || frame.ID == nil {
+		frame, ok := decodeMCPResponse(line)
+		if !ok {
 			continue
 		}
 		s.pendMu.Lock()
-		ch, ok := s.pending[*frame.ID]
+		ch, ok := s.pending[frame.ID]
 		if ok {
-			delete(s.pending, *frame.ID)
+			delete(s.pending, frame.ID)
 		}
 		s.pendMu.Unlock()
 		if !ok {
 			continue
 		}
+		result, err := frame.result()
 		if frame.Error != nil {
 			// Stdio has no HTTP 401. Do not infer login state from error prose.
-			var detail struct {
-				Code string `json:"code"`
-			}
-			var err error = rpcRefusal(frame.Error.Message)
+			var detail struct{ Code string }
 			if json.Unmarshal(frame.Error.Data, &detail) == nil && detail.Code == "authentication_required" {
 				err = errors.Join(errConnectorSignIn, err)
 			}
-			ch <- stdioRPCResult{err: err}
-		} else {
-			ch <- stdioRPCResult{result: append(json.RawMessage(nil), frame.Result...)}
 		}
+		ch <- stdioRPCResult{result: result, err: err}
 	}
 }
 
 func (s *stdioMCPSession) notify(method string, params any) error {
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-		"params":  params,
-	})
+	payload, err := (mcpRequest{Method: method, Params: params}).encode()
 	if err != nil {
 		return err
 	}
@@ -169,12 +153,7 @@ func (s *stdioMCPSession) call(ctx context.Context, method string, params any) (
 	s.pending[id] = ch
 	s.pendMu.Unlock()
 
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	})
+	payload, err := (mcpRequest{ID: id, Method: method, Params: params}).encode()
 	if err != nil {
 		s.pendMu.Lock()
 		delete(s.pending, id)

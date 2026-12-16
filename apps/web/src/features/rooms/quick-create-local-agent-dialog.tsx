@@ -11,6 +11,7 @@ import { SelectItem } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import {
+  type LocalRuntimeChoice,
   pluginChoice,
   pluginRuntimeSelection,
   stripPluginPrefixFromModelLabel,
@@ -41,7 +42,6 @@ import { ServerConnection } from "@/features/local-computer/server-connection";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
-  TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
   TeamHubLocalRuntimeType,
 } from "@/features/teamhub/teamhub-types";
@@ -53,6 +53,7 @@ import {
 } from "./quick-create-general-agent-page";
 import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
+import { resolveReasoningEffort } from "./members/agent-move-target";
 import { formatRuntimeModel } from "./members/runtime-model-label";
 import {
   ChoiceLabel,
@@ -86,11 +87,8 @@ export function QuickCreateLocalAgentDialog({
 }) {
   const { client } = useTeamHubRuntime();
   const t = useT();
-  const [computerId, setComputerId] = useState("");
-  const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType>();
-  const [localPluginId, setPluginId] = useState("");
-  const [modelId, setModelId] = useState("");
-  const [effort, setEffort] = useState<TeamHubAgentReasoningEffort>();
+  const [choice, setChoice] = useState<LocalRuntimeChoice>({ computerId: "" });
+  const { computerId, runtimeType, pluginId, modelId, effort } = choice;
   const [target, setTarget] = useState<LocalAgentTarget>();
   const desktop = useDesktopComputer();
   const cliInstallAvailable = useCliInstallAvailable();
@@ -123,6 +121,7 @@ export function QuickCreateLocalAgentDialog({
           query.state.data,
           computerId || desktopComputerId || "",
           runtimeType,
+          pluginId,
         ))
         ? false
         : 2_000,
@@ -133,42 +132,32 @@ export function QuickCreateLocalAgentDialog({
     computers.isFetchedAfterMount && !computers.error
       ? (computers.data?.items ?? [])
       : [],
-    {
-      computerId,
-      preferredComputerId: desktopComputerId,
-      runtimeType,
-      modelId,
-      effort,
-    },
+    { ...choice, preferredComputerId: desktopComputerId },
   );
   const selectableComputers = placement.computers;
   const desktopComputer = selectableComputers.find(
     (computer) => computer.computer_id === desktopComputerId,
   );
   const selectedComputer = placement.computer;
-  const selectedRuntime = placement.runtime;
-  const { enabledPlugins, activePlugin, modelOptions, pluginForChoice } =
-    pluginRuntimeSelection({
-      computer: selectedComputer,
-      runtimeType: selectedRuntime?.type,
-      pluginId: localPluginId,
-      modelId: placement.model?.id,
-      models: placement.models,
-    });
-  const effectiveSelectedRuntime =
-    selectedRuntime?.type === "acp" && activePlugin
-      ? {
-          ...selectedRuntime,
-          status: activePlugin.status,
-          message: activePlugin.message ?? selectedRuntime.message,
-        }
-      : selectedRuntime;
+  const {
+    runtime: selectedRuntime,
+    enabledPlugins,
+    activePlugin,
+    modelOptions,
+    runtimeChoice,
+    defaultModel,
+  } = pluginRuntimeSelection({
+    computer: selectedComputer,
+    runtime: placement.runtime,
+    pluginId,
+    modelId: placement.model?.id,
+    models: placement.models,
+  });
   const selectedModel =
-    selectedRuntime?.type === "acp" && activePlugin
-      ? (modelOptions.find((item) => item.id === placement.model?.id) ??
-        modelOptions[0])
-      : placement.model;
-  const selectedEffort = placement.effort;
+    modelOptions.find(
+      (item) => item.id === (pluginId ? modelId : placement.model?.id),
+    ) ?? defaultModel;
+  const selectedEffort = resolveReasoningEffort(selectedModel, effort);
   const selectedComputerId = selectedComputer?.computer_id ?? "";
   const allowedEfforts = selectedModel?.allowed_reasoning_effort ?? [];
   const pending =
@@ -201,8 +190,8 @@ export function QuickCreateLocalAgentDialog({
     ? loginComputer?.runtimes.find(
         (runtime) => runtime.status === "authentication_required",
       )
-    : effectiveSelectedRuntime?.status === "authentication_required"
-      ? effectiveSelectedRuntime
+    : selectedRuntime?.status === "authentication_required"
+      ? selectedRuntime
       : undefined;
   const piModelsComputerId = loginComputer?.computer_id ?? "";
   const localModels = useQuery({
@@ -230,11 +219,7 @@ export function QuickCreateLocalAgentDialog({
   const showStandardEngine = hasMultipleLocalPiEngines(localPiModels);
 
   function selectComputer(value: string) {
-    setComputerId(value);
-    setRuntimeType(undefined);
-    setPluginId("");
-    setModelId("");
-    setEffort(undefined);
+    setChoice({ computerId: value });
   }
 
   // Where the downloaded models of the active Computer are managed.
@@ -438,18 +423,10 @@ export function QuickCreateLocalAgentDialog({
                   disabled={!selectedComputer.runtimes.length}
                   label={t(createAgentMessages.runtime)}
                   onValueChange={(value) => {
-                    const nextHarness = pluginForChoice(value);
-                    if (nextHarness) {
-                      setRuntimeType("acp");
-                      setPluginId(nextHarness.id);
-                      setModelId(nextHarness.models[0]?.id ?? "");
-                      setEffort(undefined);
-                      return;
-                    }
-                    setRuntimeType(value as TeamHubLocalRuntimeType);
-                    setPluginId("");
-                    setModelId("");
-                    setEffort(undefined);
+                    setChoice({
+                      computerId: selectedComputerId,
+                      ...runtimeChoice(value),
+                    });
                   }}
                   placeholder={t(createAgentMessages.noRuntimes)}
                   value={
@@ -537,8 +514,7 @@ export function QuickCreateLocalAgentDialog({
                   disabled={!modelOptions.length}
                   label={t(createAgentMessages.model)}
                   onValueChange={(value) => {
-                    setModelId(value);
-                    setEffort(undefined);
+                    setChoice({ ...choice, modelId: value, effort: undefined });
                   }}
                   placeholder={t(createAgentMessages.noModels)}
                   popupClassName="runtime-model-select-popup"
@@ -594,7 +570,9 @@ export function QuickCreateLocalAgentDialog({
                   aria-label={t(createAgentMessages.thinkingEffort)}
                   disabled={!allowedEfforts.length}
                   label={t(createAgentMessages.thinkingEffort)}
-                  onValueChange={(value) => setEffort(value)}
+                  onValueChange={(value) =>
+                    setChoice({ ...choice, effort: value })
+                  }
                   placeholder={t(createAgentMessages.effortNotSupported)}
                   value={selectedEffort ?? ""}
                 >
@@ -606,15 +584,15 @@ export function QuickCreateLocalAgentDialog({
                 </SettingSelect>
                 {!selectedModel && !loginRuntime ? (
                   selectedComputer &&
-                  effectiveSelectedRuntime?.status === "incompatible" ? (
+                  selectedRuntime?.status === "incompatible" ? (
                     <LocalRuntimeUpdateGuidance
                       computerName={selectedComputer.display_name}
-                      diagnosticMessage={effectiveSelectedRuntime.message}
+                      diagnosticMessage={selectedRuntime.message}
                       platform={selectedComputer.platform}
-                      runtimeType={effectiveSelectedRuntime.type}
+                      runtimeType={selectedRuntime.type}
                     />
                   ) : selectedComputer &&
-                    effectiveSelectedRuntime?.status === "unknown" ? (
+                    selectedRuntime?.status === "unknown" ? (
                     <div
                       className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground"
                       role="status"
@@ -623,16 +601,15 @@ export function QuickCreateLocalAgentDialog({
                       <span>
                         {t(computerSetupMessages.checkingRuntimeBody, {
                           app:
-                            effectiveSelectedRuntime.type === "acp" &&
-                            activePlugin
+                            selectedRuntime.type === "acp" && activePlugin
                               ? activePlugin.name
-                              : appNames[effectiveSelectedRuntime.type],
+                              : appNames[selectedRuntime.type],
                           computer: selectedComputer.display_name,
                         })}
                       </span>
                     </div>
                   ) : selectedComputer &&
-                    effectiveSelectedRuntime?.status === "error" ? (
+                    selectedRuntime?.status === "error" ? (
                     <div
                       className="rounded-lg border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] p-3 text-xs text-app-body"
                       role="alert"
@@ -640,19 +617,18 @@ export function QuickCreateLocalAgentDialog({
                       <p className="font-medium text-foreground">
                         {t(computerSetupMessages.runtimeCheckFailedTitle, {
                           app:
-                            effectiveSelectedRuntime.type === "acp" &&
-                            activePlugin
+                            selectedRuntime.type === "acp" && activePlugin
                               ? activePlugin.name
-                              : appNames[effectiveSelectedRuntime.type],
+                              : appNames[selectedRuntime.type],
                         })}
                       </p>
-                      {effectiveSelectedRuntime.message ? (
+                      {selectedRuntime.message ? (
                         <p className="mt-1 font-mono text-muted-foreground">
-                          {effectiveSelectedRuntime.message}
+                          {selectedRuntime.message}
                         </p>
                       ) : null}
                     </div>
-                  ) : effectiveSelectedRuntime?.type === "pi" ? (
+                  ) : selectedRuntime?.type === "pi" ? (
                     <p className="text-xs text-muted-foreground" role="status">
                       <RichMessage
                         message={createAgentMessages.downloadModel}
@@ -660,14 +636,14 @@ export function QuickCreateLocalAgentDialog({
                       />
                     </p>
                   ) : selectedComputer &&
-                    effectiveSelectedRuntime?.status === "not_installed" ? (
+                    selectedRuntime?.status === "not_installed" ? (
                     <div role="status">
                       <LocalRuntimeInstallGuidance
                         acpAppName={activePlugin?.name}
                         acpInstallCommand={activePlugin?.install_hint}
                         computerName={selectedComputer.display_name}
                         platform={selectedComputer.platform}
-                        runtimeTypes={[effectiveSelectedRuntime.type]}
+                        runtimeTypes={[selectedRuntime.type]}
                       />
                     </div>
                   ) : (
@@ -711,6 +687,7 @@ function hasReadyLocalModel(
   page: TeamHubLocalComputerPage | undefined,
   computerId: string,
   runtimeType?: TeamHubLocalRuntimeType,
+  pluginId?: string,
 ) {
   return (
     page?.items.some(
@@ -722,7 +699,14 @@ function hasReadyLocalModel(
           (runtime) =>
             (!runtimeType || runtime.type === runtimeType) &&
             runtime.status === "ready" &&
-            runtime.models.length > 0,
+            (pluginId
+              ? pluginRuntimeSelection({
+                  computer,
+                  runtime,
+                  pluginId,
+                  models: runtime.models,
+                }).modelOptions.length > 0
+              : runtime.models.length > 0),
         ),
     ) ?? false
   );

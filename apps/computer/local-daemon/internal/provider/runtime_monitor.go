@@ -54,6 +54,8 @@ type RuntimeMonitorOptions struct {
 	// example after a local model load changed Pi's model list. The request
 	// waits while FullRefreshAllowed is false.
 	Refresh <-chan struct{}
+	// Reshape publishes a changed overlay without rediscovering unrelated runtimes.
+	Reshape <-chan struct{}
 	// InitialPublished is what the caller already published for Initial,
 	// such as the hello's diagnostics; nil publishes Shape(Initial).
 	InitialPublished *DiscoveryResult
@@ -92,9 +94,11 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 		return options.Shape(result)
 	}
 	current := options.Initial
-	published := shape(current)
+	var published DiscoveryResult
 	if options.InitialPublished != nil {
 		published = *options.InitialPublished
+	} else {
+		published = shape(current)
 	}
 	activeDiscovery := resolveDiscovery()
 	prevEnv := maps.Clone(activeDiscovery.Environment)
@@ -136,6 +140,19 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 		resolved.Environment = termCache.Resolve(ctx, discoverOptions.Environment, forceTerminalCapture)
 		return discoverResolved(ctx, resolved), nil
 	}
+	publish := func(next DiscoveryResult, force bool) error {
+		shaped := shape(next)
+		if force || !sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) || !reflect.DeepEqual(published.PluginInventory, shaped.PluginInventory) {
+			if err := options.OnChanged(shaped); err != nil {
+				return err
+			}
+			published = shaped
+		}
+		// Internal probe provenance can change without a visible status change.
+		// Retain it for authentication recovery, but never start from the overlay.
+		current = next
+		return nil
+	}
 	requested := false
 	if len(options.BackfillRuntimes) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -147,32 +164,20 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			backfillAntigravityFP := localworkspace.AntigravityAuthFingerprint(activeDiscovery.Environment)
 			notifyAntigravityCredentialsIfChanged(backfillAntigravityFP)
 			found, err := discover(ctx, targeted, false)
+			if err == nil {
+				err = publish(MergeRuntimeDiagnostics(current.Diagnostics, found.Diagnostics), true)
+			}
 			if err != nil {
 				if ctx.Err() != nil {
 					return context.Cause(ctx)
 				}
-				if options.OnError != nil {
-					options.OnError(err)
-					requested = true
-				} else {
+				if options.OnError == nil {
 					return err
 				}
-			} else {
-				merged := MergeRuntimeDiagnostics(current.Diagnostics, found.Diagnostics)
-				shaped := shape(merged)
-				if err := options.OnChanged(shaped); err != nil {
-					if options.OnError != nil {
-						options.OnError(err)
-						requested = true
-					} else {
-						return err
-					}
-				} else {
-					current, published = merged, shaped
-					if slices.Contains(options.BackfillRuntimes, "antigravity") && antigravityResultConclusive(found) {
-						lastAntigravityAuthFingerprint = backfillAntigravityFP
-					}
-				}
+				options.OnError(err)
+				requested = true
+			} else if slices.Contains(options.BackfillRuntimes, "antigravity") && antigravityResultConclusive(found) {
+				lastAntigravityAuthFingerprint = backfillAntigravityFP
 			}
 		} else {
 			requested = true
@@ -186,6 +191,17 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 			return context.Cause(ctx)
 		case <-ticker.C:
 			tick++
+		case <-options.Reshape:
+			if options.RefreshAllowed != nil && !options.RefreshAllowed() {
+				continue
+			}
+			if err := publish(current, false); err != nil {
+				if options.OnError == nil {
+					return err
+				}
+				options.OnError(err)
+			}
+			continue
 		case <-options.Refresh:
 			requested = true
 		}
@@ -292,32 +308,15 @@ func MonitorRuntimeDiagnostics(ctx context.Context, options RuntimeMonitorOption
 				}
 			}
 		}
+		if err == nil {
+			err = publish(next, envChanged)
+		}
 		if err != nil {
-			if options.OnError != nil {
-				options.OnError(err)
-				continue
+			if options.OnError == nil {
+				return err
 			}
-			return err
-		}
-		shaped := shape(next)
-		if !envChanged && sameRuntimeDiagnostics(published.Diagnostics, shaped.Diagnostics) && reflect.DeepEqual(published.PluginInventory, shaped.PluginInventory) {
-			// Retain internal probe provenance even when the public status did not
-			// change; only this provenance permits a safe auth-only recovery.
-			current = next
-			if antigravityProbed && antigravityConclusive {
-				lastAntigravityAuthFingerprint = sampledAntigravityFP
-			}
-			continue
-		}
-		if err := options.OnChanged(shaped); err != nil {
-			if options.OnError != nil {
-				options.OnError(err)
-				continue
-			}
-			return err
-		}
-		current, published = next, shaped
-		if antigravityProbed && antigravityConclusive {
+			options.OnError(err)
+		} else if antigravityProbed && antigravityConclusive {
 			lastAntigravityAuthFingerprint = sampledAntigravityFP
 		}
 	}

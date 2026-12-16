@@ -64,7 +64,7 @@ exit 1`);
   assert.equal(f.run(login), "");
   assert.equal(
     f.messages(),
-    '[Feishu](<https://accounts.feishu.cn/verify?user_code=example> "linger:authorize")\n',
+    '[Feishu](<https://accounts.feishu.cn/verify?user_code=example> "linger:authorize/feishu-inbox")\n',
   );
 });
 

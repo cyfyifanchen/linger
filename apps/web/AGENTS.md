@@ -168,7 +168,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   Owner changes carry the reviewed fingerprint. Credentials pass through
   TeamHub and Agent Service to the Computer. Refresh inventory after changes.
   Create and edit Agent use `local-computer/local-plugin.ts` for harness
-  selection and model routes. Use the plugin's own installation hint or
+  selection and model routes. Keep explicit choices scoped to that plugin
+  during sign-in, inventory reload and moves. Never select a different ACP
+  plugin from the aggregate model list. Use the plugin's own installation hint or
   direct the owner to Plugins when the hint is absent.
   Search and capability filters use the selected Computer's inventory. A
   composite package counts once in each of its categories. Open a row to
@@ -771,10 +773,14 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
 - An Agent can offer browser authorization in Chat with a Markdown link
-  such as `[App](<https://login.example.org/verify> "linger:authorize")`.
-  Use a plain app name for the label and only the provider's
-  public HTTPS verification URL in a private conversation with the account
-  owner. Never put a device code, token, or secret in messages. Show the
+  such as `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
+  Render this card only in an active direct conversation with the owner's
+  own Agent on an online local Computer. Use the enabled plugin's name and
+  icon only when its mounted Skill and exact declared origin are present.
+  Unmatched external destinations use normal link handling. Other contexts show plain text.
+  Use a plain app name and the provider's external HTTPS verification URL.
+  Reject credentials in the authority, local domains, same-host URLs and IP
+  literals. Never put a device code, token, or secret in messages. Show the
   destination host and open it externally on click, skipping the preview.
   The CLI owns login and credential storage. Verify the result and required
   permissions before resuming work. Following a link never proves access.

@@ -2302,6 +2302,19 @@ export interface PluginDiagnostic {
   uninstalled?: boolean;
   allow_unverified?: boolean;
   install_hint?: string;
+  /**
+   * @maxItems 8
+   */
+  authorization_origins?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string];
   subscription_url?: string;
   docs_url?: string;
   /**

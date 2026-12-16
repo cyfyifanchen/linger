@@ -616,7 +616,7 @@ func discoverRuntimeModels(ctx context.Context, kind, executable string, environ
 
 func catalogModels(catalog native.ModelList, err error) ([]RuntimeModel, string) {
 	if err == nil {
-		models := normalizeRuntimeModels(catalog.Models)
+		models := NormalizeRuntimeModels(catalog.Models)
 		if len(models) > 0 || len(catalog.Models) == 0 {
 			return models, ""
 		}
@@ -625,7 +625,8 @@ func catalogModels(catalog native.ModelList, err error) ([]RuntimeModel, string)
 	return []RuntimeModel{}, boundedModelCatalogError(err)
 }
 
-func normalizeRuntimeModels(catalog []native.ModelOption) []RuntimeModel {
+// NormalizeRuntimeModels bounds a catalog after any routing prefixes have been applied.
+func NormalizeRuntimeModels(catalog []native.ModelOption) []RuntimeModel {
 	// Retain default entries before applying the 100-model wire limit so a
 	// configured gateway or local default near the end of a large catalog is
 	// not dropped before overlay shaping runs.
@@ -694,7 +695,7 @@ const MaxRuntimeModelContextWindow = maxModelContextWindow
 // bounds it.
 const MaxRuntimeModelConcurrency = 32
 
-// ValidRuntimeModel reports whether model has the shape normalizeRuntimeModels
+// ValidRuntimeModel reports whether model has the shape NormalizeRuntimeModels
 // gives every catalog entry, which the Runner Gateway schema accepts: an ID
 // and a label within the bound, known and distinct reasoning efforts with
 // the default among them, a context window within the bound, and a known

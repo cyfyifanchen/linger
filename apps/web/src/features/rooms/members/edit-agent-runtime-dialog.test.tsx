@@ -578,6 +578,74 @@ describe("EditAgentRuntimeDialog", () => {
     expect(screen.getByRole("button", { name: "Save Runtime" })).toBeDisabled();
   });
 
+  it("keeps the selected ACP plugin through sign-in and only submits its model", async () => {
+    const onSave = vi.fn();
+    const queryClient = new QueryClient();
+    const first = [{ id: "first/ready", label: "First · Ready" }];
+    const second = [
+      { id: "second/basic", label: "Basic" },
+      { id: "second/pro", label: "Pro", is_default: true },
+    ];
+    function inventory(ready: boolean): TeamHubLocalComputerPage {
+      const pc = localComputer("computer-old", "Old Mac", "online");
+      const runtime = {
+        enabled: true,
+        installed: true,
+        source: "local" as const,
+        allowed_env: [],
+        configured_env_keys: [],
+      };
+      return {
+        items: [
+          {
+            ...pc,
+            runtimes: [
+              ...pc.runtimes,
+              {
+                type: "acp",
+                status: "ready",
+                models: ready ? [...first, ...second] : first,
+              },
+            ],
+            local_plugins: [
+              {
+                ...runtime,
+                id: "first",
+                name: "First",
+                status: "ready",
+                models: first,
+              },
+              {
+                ...runtime,
+                id: "second",
+                name: "Second",
+                status: ready ? "ready" : "authentication_required",
+                models: ready ? second : [],
+              },
+            ],
+          },
+        ],
+      };
+    }
+    renderDialog({ computersOverride: inventory(false), onSave, queryClient });
+    await choose("Runtime", "Second", "Sign-in required");
+    expect(setting("Runtime")).toHaveTextContent("Second");
+    expect(setting("Model")).toBeDisabled();
+    const save = screen.getByRole("button", { name: "Save Runtime" });
+    expect(save).toBeDisabled();
+    await act(async () => {
+      queryClient.setQueryData(
+        localComputersQueryKey("tenant-northstar"),
+        inventory(true),
+      );
+    });
+    await waitFor(() => expect(setting("Model")).toHaveTextContent("Pro"));
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledWith({
+      runtime: expect.objectContaining({ model: "second/pro" }),
+    });
+  });
+
   it("ignores stale model entries on a non-ready runtime until it turns ready", async () => {
     const onSave = vi.fn<(input: AgentRuntimeUpdateInput) => void>();
     const computer = localComputer("computer-old", "Old Mac", "online");

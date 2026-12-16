@@ -18,8 +18,9 @@ type ClaudeSkill struct {
 }
 
 // DiscoverClaudeSkills reads the Computer user's own Claude Skill trees without
-// importing their files. Two sources qualify, and only two:
+// importing their files. The sources are:
 //
+//   - active Linger plugin Skills under the Computer user home;
 //   - personal Skills the user wrote or installed under `<configHome>/skills`;
 //   - Skills carried by a plugin the user actually installed, as recorded in
 //     `plugins/installed_plugins.json`.
@@ -30,7 +31,7 @@ type ClaudeSkill struct {
 // another route would quietly reverse that decision. The second is a
 // marketplace checkout, so a Skill living there has been fetched, not
 // installed.
-func DiscoverClaudeSkills(configHome string) ([]ClaudeSkill, error) {
+func DiscoverClaudeSkills(configHome, userHome string) ([]ClaudeSkill, error) {
 	if strings.TrimSpace(configHome) == "" {
 		return nil, nil
 	}
@@ -88,8 +89,8 @@ func DiscoverClaudeSkills(configHome string) ([]ClaudeSkill, error) {
 	if err := scan(filepath.Join(configHome, "skills"), "user"); err != nil {
 		return nil, err
 	}
-	if filepath.Base(configHome) == ".claude" {
-		if err := scan(filepath.Join(filepath.Dir(configHome), ".linger", "active-skills"), "plugin"); err != nil {
+	if filepath.IsAbs(userHome) {
+		if err := scan(filepath.Join(userHome, ".linger", "active-skills"), "plugin"); err != nil {
 			return nil, err
 		}
 	}
@@ -186,12 +187,12 @@ func parseSkillFrontmatter(raw []byte) (skillFrontmatter, bool) {
 // host Skill that shares a name with one is skipped rather than renamed: two
 // entries answering to one name would let the model reach the wrong one.
 // Returned names are exactly the Skills that were linked.
-func SyncClaudeSkills(configRoot, configHome, platformSkillRoot string) ([]string, error) {
+func SyncClaudeSkills(configRoot, configHome, userHome, platformSkillRoot string) ([]string, error) {
 	root := filepath.Join(configRoot, "skills")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	skills, err := DiscoverClaudeSkills(configHome)
+	skills, err := DiscoverClaudeSkills(configHome, userHome)
 	if err != nil {
 		// Inheritance is additive. An unreadable host tree leaves the Context's
 		// own authorized Skills intact rather than failing the Operation.

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -38,11 +39,12 @@ type probeCacheKey struct {
 }
 
 type cachedProbe struct {
-	version string
-	status  string
-	models  []provider.RuntimeModel
-	errCode string
-	errMsg  string
+	checkedAt time.Time
+	version   string
+	status    string
+	models    []provider.RuntimeModel
+	errCode   string
+	errMsg    string
 }
 
 func specHasConfiguredCredential(spec Spec, env map[string]string) bool {
@@ -138,7 +140,7 @@ func (m *Manager) ResolveModelExecution(model string, baseEnv map[string]string)
 	}, true
 }
 
-func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, spec Spec, probed cachedProbe) {
+func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, probed cachedProbe) {
 	diag.Version = probed.version
 	diag.Status = probed.status
 	if probed.errCode != "" && probed.errMsg != "" {
@@ -151,12 +153,8 @@ func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, spec Spec, probed cache
 		diag.Models = []wire.RuntimeModel{}
 		return
 	}
-	cappedModels := probed.models
-	if len(cappedModels) > 100 {
-		cappedModels = cappedModels[:100]
-	}
-	models := make([]wire.RuntimeModel, 0, len(cappedModels))
-	for _, rm := range cappedModels {
+	models := make([]wire.RuntimeModel, 0, len(probed.models))
+	for _, rm := range probed.models {
 		var winPtr *uint64
 		if rm.ContextWindow > 0 {
 			w := uint64(rm.ContextWindow)
@@ -167,14 +165,10 @@ func applyProbeToDiagnostic(diag *wire.PluginDiagnostic, spec Spec, probed cache
 			d := true
 			defPtr = &d
 		}
-		efforts := rm.AllowedReasoningEffort
-		if efforts == nil {
-			efforts = []string{}
-		}
 		models = append(models, wire.RuntimeModel{
-			ID:                     spec.ID + "/" + rm.ID,
-			Label:                  spec.Name + " · " + rm.Label,
-			AllowedReasoningEffort: efforts,
+			ID:                     rm.ID,
+			Label:                  rm.Label,
+			AllowedReasoningEffort: rm.AllowedReasoningEffort,
 			DefaultReasoningEffort: rm.DefaultReasoningEffort,
 			ContextWindow:          winPtr,
 			Link:                   "api",
@@ -225,37 +219,34 @@ func (m *Manager) runProbe(ctx context.Context, spec Spec, execPath string, env 
 			errMsg:  fmt.Sprintf("%s returned no authorized models. Check your sign-in or configuration.", spec.Name),
 		}
 	}
-	models := make([]provider.RuntimeModel, 0, len(probe.Models.Models))
-	for _, m := range probe.Models.Models {
-		var allowed []string
-		var defEffort string
-		if m.Effort != nil {
-			for _, opt := range m.Effort.Options {
-				if opt.Value != "" && !slices.Contains(allowed, opt.Value) {
-					allowed = append(allowed, opt.Value)
-				}
-			}
-			defEffort = m.Effort.Default
-		}
-		label := strings.TrimSpace(m.Label)
-		if label == "" {
-			label = m.ID
-		}
-		models = append(models, provider.RuntimeModel{
-			ID:                     m.ID,
-			Label:                  label,
-			AllowedReasoningEffort: allowed,
-			DefaultReasoningEffort: defEffort,
-			ContextWindow:          m.ContextWindow,
-			Link:                   "api",
-			IsDefault:              m.Default,
-		})
+	models := pluginModels(spec, probe.Models.Models)
+	if len(models) == 0 {
+		return cachedProbe{version: version, status: "error", errCode: "RUNTIME_DIAGNOSTIC_FAILED", errMsg: "No model ID fits the runtime catalog."}
 	}
 	return cachedProbe{
 		version: version,
 		status:  "ready",
 		models:  models,
 	}
+}
+
+func pluginModels(spec Spec, catalog []native.ModelOption) []provider.RuntimeModel {
+	// Never shorten an opaque routing ID. The shared normalizer drops invalid routes.
+	routed := make([]native.ModelOption, 0, len(catalog))
+	for _, model := range catalog {
+		id := strings.TrimSpace(model.ID)
+		if id == "" {
+			continue
+		}
+		label := strings.TrimSpace(model.Label)
+		if label == "" {
+			label = id
+		}
+		model.ID = spec.ID + "/" + id
+		model.Label = spec.Name + " · " + label
+		routed = append(routed, model)
+	}
+	return provider.NormalizeRuntimeModels(routed)
 }
 
 func probeExecutableVersion(parent context.Context, execPath string, env map[string]string) string {

@@ -27,6 +27,7 @@ import remarkGfm from "remark-gfm";
 
 import "./message-markdown.css";
 
+import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Icon } from "@/components/ui/icon";
 import { buttonClassName } from "@/components/ui/button";
 import { connectorMessages } from "@/features/apps/connectors.messages";
@@ -37,6 +38,7 @@ import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 
 import type {
   TeamHubActorRef,
+  TeamHubLocalComputerPlugin,
   TeamHubMessageDocumentSegment,
   TeamHubMessageSegment,
 } from "@/features/teamhub/teamhub-types";
@@ -97,6 +99,7 @@ const agentElements = [
 ];
 
 interface MessageMarkdownProps {
+  authorizationPlugins?: readonly TeamHubLocalComputerPlugin[];
   variant?: "activity-thought" | "activity-output";
   readOnlyReferences?: boolean;
   authorKind: "agent" | "human";
@@ -117,6 +120,7 @@ const MarkdownActionsContext = createContext<
     | "onOpenActor"
     | "onOpenDocument"
     | "onOpenUrl"
+    | "authorizationPlugins"
     | "readOnlyReferences"
   >
 >({});
@@ -129,6 +133,7 @@ export function MessageMarkdown({
   onOpenDocument,
   onOpenUrl,
   readOnlyReferences,
+  authorizationPlugins,
   ...content
 }: MessageMarkdownProps) {
   const actions = useMemo(
@@ -138,6 +143,7 @@ export function MessageMarkdown({
       onOpenDocument,
       onOpenUrl,
       readOnlyReferences,
+      authorizationPlugins,
     }),
     [
       documentTitles,
@@ -145,6 +151,7 @@ export function MessageMarkdown({
       onOpenDocument,
       onOpenUrl,
       readOnlyReferences,
+      authorizationPlugins,
     ],
   );
   return (
@@ -334,6 +341,7 @@ function MarkdownLink({
     onOpenActor,
     onOpenDocument,
     readOnlyReferences,
+    authorizationPlugins,
   } = useContext(MarkdownActionsContext);
   const t = useT();
 
@@ -426,8 +434,12 @@ function MarkdownLink({
     return <span>{children}</span>;
   }
 
-  if (authorKind === "agent" && title === "linger:authorize") {
+  if (
+    authorKind === "agent" &&
+    (title === "linger:authorize" || title?.startsWith("linger:authorize/"))
+  ) {
     if (
+      !authorizationPlugins ||
       readOnlyReferences ||
       inActivity ||
       typeof children !== "string" ||
@@ -435,25 +447,58 @@ function MarkdownLink({
     ) {
       return <span>{children}</span>;
     }
-    return <AuthorizationLink href={href} app={children} />;
+    const id = title.slice("linger:authorize/".length);
+    const plugin = authorizationPlugins.find(
+      (item) =>
+        item.id === id &&
+        item.enabled &&
+        item.installed &&
+        item.fingerprint &&
+        item.skills?.length,
+    );
+    return <AuthorizationLink href={href} label={children} plugin={plugin} />;
   }
 
   return <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>;
 }
 
-// Keep the provider in the system browser. The label comes from the Agent,
-// so always show the actual destination independently of that label.
-function AuthorizationLink({ href, app }: { href: string; app: string }) {
+// The message supplies a destination, never the identity on a native card.
+function AuthorizationLink({
+  href,
+  label,
+  plugin,
+}: {
+  href: string;
+  label: string;
+  plugin?: TeamHubLocalComputerPlugin;
+}) {
   const t = useT();
   let target: URL;
   try {
     target = new URL(href);
   } catch {
-    return <span>{app}</span>;
+    return <span>{label}</span>;
   }
-  if (target.protocol !== "https:" || target.username || target.password) {
-    return <span>{app}</span>;
+  // URL normalizes alternate IPv4 forms. Only external DNS names qualify.
+  const host = target.hostname.replace(/\.+$/u, "");
+  if (
+    target.protocol !== "https:" ||
+    target.username ||
+    target.password ||
+    target.origin === window.location.origin ||
+    host === window.location.hostname.replace(/\.+$/u, "") ||
+    !host.includes(".") ||
+    !/^[a-z0-9.-]+\.[a-z][a-z0-9-]+$/u.test(host) ||
+    /\.(?:local|localhost|internal|localdomain)$/u.test(host)
+  ) {
+    return <span>{label}</span>;
   }
+  if (!plugin?.authorization_origins?.includes(target.origin)) {
+    return (
+      <MarkdownExternalLink href={href}>{target.host}</MarkdownExternalLink>
+    );
+  }
+  const app = plugin.name;
   return (
     <a
       aria-label={`${t(chatMessages.connectApp, { app })} · ${target.host}`}
@@ -465,11 +510,15 @@ function AuthorizationLink({ href, app }: { href: string; app: string }) {
     >
       <ConnectionCard
         icon={
-          <Icon
-            className="text-muted-foreground"
-            icon={LinkSquare02Icon}
-            size={26}
-          />
+          plugin.icon_svg ? (
+            <PluginLogo iconSvg={plugin.icon_svg} size={32} />
+          ) : (
+            <Icon
+              className="text-muted-foreground"
+              icon={LinkSquare02Icon}
+              size={26}
+            />
+          )
         }
         name={app}
         description={

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -182,7 +183,7 @@ func (m *Manager) evaluateConnectors(
 	mergedEnv map[string]string,
 	grants map[string]oauthGrant,
 	envDigest string,
-	forceLive bool,
+	probes probeCache,
 ) []resolvedConnector {
 	if len(pluginSpec.Connectors) == 0 {
 		return nil
@@ -265,24 +266,13 @@ func (m *Manager) evaluateConnectors(
 			envDigest:    envDigest,
 			accessDigest: sha256.Sum256([]byte(rc.oauth.Access)),
 		}
-		var probed cachedConnectorProbe
-		cachedOK := false
-		if !forceLive {
-			m.cacheMu.Lock()
-			probed, cachedOK = m.connectorCache[cacheKey]
-			m.cacheMu.Unlock()
-		}
-		// A local CLI may sign in or out without changing its executable or grant.
-		if !cachedOK || ((conn.Transport == "stdio" || probed.authorization != "") && time.Since(probed.checkedAt) >= time.Minute) {
+		probed, ok := probes.connectors[cacheKey]
+		if !ok {
 			probed = probeMCPConnector(ctx, rc)
-			probed.checkedAt = time.Now()
-			m.cacheMu.Lock()
 			if probed.status == "ready" || probed.status == "authentication_required" {
-				m.connectorCache[cacheKey] = probed
-			} else {
-				delete(m.connectorCache, cacheKey)
+				probed.checkedAt = time.Now()
+				probes.connectors[cacheKey] = probed
 			}
-			m.cacheMu.Unlock()
 		}
 		rc.challenge = probed.challenge
 		rc.tools = slices.Clone(probed.tools)
@@ -317,12 +307,11 @@ func (c resolvedConnector) httpToken() string {
 
 func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConnectorProbe {
 	conn := rc.spec
+	if conn.Transport == "http" {
+		return probeHTTPMCP(parent, conn, rc.httpToken())
+	}
 	ctx, cancel := context.WithTimeout(parent, defaultConnectorTimeout)
 	defer cancel()
-
-	if conn.Transport == "http" {
-		return probeHTTPMCP(ctx, conn, rc.httpToken())
-	}
 	session, err := startStdioMCPSession(ctx, rc.executablePath, conn.Args, rc.env)
 	if errors.Is(err, errConnectorSignIn) {
 		return cachedConnectorProbe{status: "authentication_required", message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
@@ -333,14 +322,16 @@ func probeMCPConnector(parent context.Context, rc resolvedConnector) cachedConne
 	}
 	defer func() { _ = session.close() }()
 
-	rawTools, err := session.call(ctx, "tools/list", map[string]any{})
+	tools, err := listMCPTools(func(params map[string]string) (json.RawMessage, error) {
+		return session.call(ctx, "tools/list", params)
+	})
 	if errors.Is(err, errConnectorSignIn) {
 		return cachedConnectorProbe{status: "authentication_required", authorization: session.authorization, message: fmt.Sprintf("Sign in to %s on this Computer.", conn.Name)}
 	}
 	if err != nil {
 		return cachedConnectorProbe{status: "error", message: fmt.Sprintf("%s tools/list failed: %s", conn.Name, clipString(redact.Text(err.Error()), 180))}
 	}
-	return cachedConnectorProbe{status: "ready", authorization: session.authorization, tools: parseMCPToolList(rawTools)}
+	return cachedConnectorProbe{status: "ready", authorization: session.authorization, tools: tools}
 }
 
 func newConnectorHTTPClient(rawURL string, timeout time.Duration) (*http.Client, error) {
@@ -359,33 +350,27 @@ func mcpInitializeParams() map[string]any {
 	}
 }
 
-func initializeHTTPMCP(ctx context.Context, client *http.Client, endpoint, authToken string) (string, int, error) {
-	initBody := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params":  mcpInitializeParams(),
-	}
-	_, sessionID, statusCode, err := sendHTTPMCPRequest(ctx, client, endpoint, authToken, "", initBody)
+func initializeHTTPMCP(ctx context.Context, client *http.Client, endpoint, authToken string) (string, error) {
+	_, sessionID, err := sendHTTPMCPRequest(ctx, client, endpoint, authToken, "", mcpRequest{ID: 1, Method: "initialize", Params: mcpInitializeParams()})
 	if err != nil {
-		return "", statusCode, err
+		return "", err
 	}
-	// Best-effort notifications/initialized.
-	_, _, _, _ = sendHTTPMCPRequest(ctx, client, endpoint, authToken, sessionID, map[string]any{
-		"jsonrpc": "2.0",
-		"method":  "notifications/initialized",
-	})
-	return sessionID, statusCode, nil
+	// Do not dispatch a tool if the server already refused this session.
+	_, _, err = sendHTTPMCPRequest(ctx, client, endpoint, authToken, sessionID, mcpRequest{Method: "notifications/initialized"})
+	return sessionID, err
 }
 
-func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, authToken string) cachedConnectorProbe {
-	fail := func(stage string, status int, err error) cachedConnectorProbe {
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			var challenge *mcpAuthError
+func probeHTTPMCP(parent context.Context, conn ConnectorSpec, authToken string) cachedConnectorProbe {
+	ctx, cancel := context.WithTimeout(parent, defaultConnectorTimeout)
+	defer cancel()
+	fail := func(stage string, err error) cachedConnectorProbe {
+		var challenge *mcpAuthError
+		if errors.As(err, &challenge) {
+			status := challenge.status
 			if conn.AuthEnv == "" && authToken != "" && status == http.StatusForbidden {
 				return cachedConnectorProbe{status: "authentication_required", authorization: "required", message: "This account lacks access to the MCP server."}
 			}
-			if conn.AuthEnv == "" && publicEndpoint(conn.URL) && errors.As(err, &challenge) && (status == http.StatusUnauthorized || challenge.bearer) {
+			if conn.AuthEnv == "" && publicEndpoint(conn.URL) && (status == http.StatusUnauthorized || challenge.bearer) {
 				return cachedConnectorProbe{status: "authentication_required", authorization: "required", challenge: challenge.challenge, message: "Connect this account to use its tools."}
 			}
 			if conn.AuthEnv == "" {
@@ -397,28 +382,30 @@ func probeHTTPMCP(ctx context.Context, conn ConnectorSpec, authToken string) cac
 	}
 	client, err := newConnectorHTTPClient(conn.URL, defaultConnectorTimeout)
 	if err != nil {
-		return fail("endpoint validation", 0, err)
+		return fail("endpoint validation", err)
 	}
 	defer client.CloseIdleConnections()
-	sessionID, statusCode, err := initializeHTTPMCP(ctx, client, conn.URL, authToken)
+	sessionID, err := initializeHTTPMCP(ctx, client, conn.URL, authToken)
 	if err != nil {
-		return fail("handshake", statusCode, err)
+		return fail("handshake", err)
 	}
-	listRes, _, listStatus, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/list",
-		"params":  map[string]any{},
+	id := int64(1)
+	tools, err := listMCPTools(func(params map[string]string) (json.RawMessage, error) {
+		id++
+		raw, _, err := sendHTTPMCPRequest(ctx, client, conn.URL, authToken, sessionID, mcpRequest{ID: id, Method: "tools/list", Params: params})
+		return raw, err
 	})
 	if err != nil {
-		return fail("tools/list", listStatus, err)
+		return fail("tools/list", err)
 	}
-	result := cachedConnectorProbe{status: "ready", tools: parseMCPToolList(listRes)}
+	result := cachedConnectorProbe{status: "ready", tools: tools}
 	if conn.AuthEnv == "" && authToken != "" {
 		result.authorization = "ready"
 	}
 	return result
 }
+
+var errHTTPSessionExpired = errors.New("MCP session expired")
 
 type mcpAuthError struct {
 	status    int
@@ -434,15 +421,15 @@ func sendHTTPMCPRequest(
 	endpoint string,
 	bearerToken string,
 	sessionID string,
-	payload map[string]any,
-) (json.RawMessage, string, int, error) {
-	encoded, err := json.Marshal(payload)
+	payload mcpRequest,
+) (json.RawMessage, string, error) {
+	encoded, err := payload.encode()
 	if err != nil {
-		return nil, "", 0, err
+		return nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
 	if err != nil {
-		return nil, "", 0, err
+		return nil, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -454,13 +441,16 @@ func sendHTTPMCPRequest(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 
 	nextSession := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id"))
 	if nextSession == "" {
 		nextSession = sessionID
+	}
+	if sessionID != "" && resp.StatusCode == http.StatusNotFound {
+		return nil, "", errHTTPSessionExpired
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		auth := &mcpAuthError{status: resp.StatusCode}
@@ -471,93 +461,61 @@ func sendHTTPMCPRequest(
 				break
 			}
 		}
-		return nil, nextSession, resp.StatusCode, auth
-	}
-	if _, hasID := payload["id"]; !hasID && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil, nextSession, resp.StatusCode, nil
-	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPFrameBytes))
-	if readErr != nil {
-		return nil, nextSession, resp.StatusCode, readErr
+		return nil, nextSession, auth
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nextSession, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, nextSession, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	jsonPayload := extractJSONRPCFromHTTPBody(body, resp.Header.Get("Content-Type"))
-	var rpcResp struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+	if payload.ID == 0 {
+		return nil, nextSession, nil
 	}
-	if err := json.Unmarshal(jsonPayload, &rpcResp); err != nil {
-		return nil, nextSession, resp.StatusCode, err
-	}
-	if rpcResp.Error != nil {
-		return nil, nextSession, resp.StatusCode, rpcRefusal(rpcResp.Error.Message)
-	}
-	return rpcResp.Result, nextSession, resp.StatusCode, nil
+	result, err := readMCPResponse(resp.Body, resp.Header.Get("Content-Type"), payload.ID)
+	return result, nextSession, err
 }
 
-func extractJSONRPCFromHTTPBody(body []byte, contentType string) []byte {
-	trimmed := bytes.TrimSpace(body)
-	if strings.Contains(strings.ToLower(contentType), "text/event-stream") || bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:")) {
-		var fallback []byte
-		for _, line := range strings.Split(string(trimmed), "\n") {
-			line = strings.TrimSpace(line)
-			if after, ok := strings.CutPrefix(line, "data:"); ok {
-				candidate := strings.TrimSpace(after)
-				if strings.HasPrefix(candidate, "{") {
-					raw := []byte(candidate)
-					if fallback == nil {
-						fallback = raw
-					}
-					var probe struct {
-						ID     json.RawMessage `json:"id"`
-						Result json.RawMessage `json:"result"`
-						Error  json.RawMessage `json:"error"`
-					}
-					if json.Unmarshal(raw, &probe) == nil && (len(probe.ID) > 0 || len(probe.Result) > 0 || len(probe.Error) > 0) {
-						return raw
-					}
-				}
+// A Streamable HTTP server can keep the stream open after the matching response.
+func readMCPResponse(body io.Reader, contentType string, id int64) (json.RawMessage, error) {
+	limit := &io.LimitedReader{R: body, N: maxMCPFrameBytes + 1}
+	reader := bufio.NewReader(limit)
+	first, _ := reader.Peek(1)
+	stream := strings.Contains(strings.ToLower(contentType), "text/event-stream") ||
+		len(first) > 0 && (first[0] == 'd' || first[0] == 'e' || first[0] == ':')
+	if !stream {
+		raw, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		if limit.N == 0 {
+			return nil, errors.New("MCP response too large")
+		}
+		if frame, ok := decodeMCPResponse(raw); ok && frame.ID == id {
+			return frame.result()
+		}
+		return nil, errors.New("invalid or mismatched MCP response")
+	}
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 4096), maxMCPFrameBytes)
+	var data bytes.Buffer
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			data.Write(value)
+			data.WriteByte('\n')
+		} else if len(line) == 0 && data.Len() > 0 {
+			if frame, ok := decodeMCPResponse(data.Bytes()); ok && frame.ID == id {
+				return frame.result()
 			}
-		}
-		if fallback != nil {
-			return fallback
+			data.Reset()
 		}
 	}
-	return trimmed
-}
-
-func parseMCPToolList(raw json.RawMessage) []mcpToolDef {
-	var parsed struct {
-		Tools []mcpToolDef `json:"tools"`
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(raw, &parsed) != nil {
-		return nil
+	if limit.N == 0 {
+		return nil, errors.New("MCP response too large")
 	}
-	out := make([]mcpToolDef, 0, min(len(parsed.Tools), maxConnectorTools))
-	seen := map[string]bool{}
-	for _, item := range parsed.Tools {
-		if len(out) >= maxConnectorTools {
-			break
-		}
-		name := strings.TrimSpace(item.Name)
-		if name == "" || len(name) > 128 || seen[name] {
-			continue
-		}
-		seen[name] = true
-		schema := item.InputSchema
-		if len(bytes.TrimSpace(schema)) == 0 {
-			schema = json.RawMessage(`{"type":"object","properties":{}}`)
-		}
-		out = append(out, mcpToolDef{
-			Name:        name,
-			Description: clipString(strings.TrimSpace(item.Description), 512),
-			InputSchema: schema,
-		})
+	if frame, ok := decodeMCPResponse(data.Bytes()); ok && frame.ID == id {
+		return frame.result()
 	}
-	return out
+	return nil, errors.New("MCP stream ended without a matching response")
 }

@@ -178,6 +178,14 @@ components:
         install_hint:
           type: string
           maxLength: 240
+        authorization_origins:
+          description: Exact HTTPS origins declared for the plugin's CLI sign-in links.
+          type: array
+          maxItems: 8
+          uniqueItems: true
+          items:
+            type: string
+            maxLength: 255
         subscription_url:
           description: Optional public HTTPS page for subscribing to or managing a runtime plan.
           type: string

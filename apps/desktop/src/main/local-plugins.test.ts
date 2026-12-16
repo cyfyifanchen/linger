@@ -1,16 +1,54 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import yazl from "yazl";
 
-import { parsePluginBundle } from "./plugin-manifest.js";
+import { parsePluginBundle as parseWithDaemon } from "./plugin-manifest.js";
 import {
   createDefaultNpmPackageProvisioner,
   LocalPluginImporter,
 } from "./local-plugins.js";
+
+let daemon: string;
+beforeAll(async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-validation-"));
+  daemon = path.join(
+    dir,
+    process.platform === "win32" ? "daemon.exe" : "daemon",
+  );
+  try {
+    await promisify(execFile)(
+      "go",
+      ["build", "-o", daemon, "./cmd/linger-computer-daemon"],
+      {
+        cwd: path.resolve(
+          import.meta.dirname,
+          "../../../computer/local-daemon",
+        ),
+      },
+    );
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return () => rm(dir, { recursive: true, force: true });
+}, 180000);
+const daemonExecutable = async () => daemon;
+const parsePluginBundle = (entries: Map<string, Buffer>) =>
+  parseWithDaemon(entries, daemon);
 
 async function writeZip(
   zipPath: string,
@@ -39,6 +77,49 @@ async function writeZip(
 }
 
 describe("LocalPluginImporter", () => {
+  it("rejects an overflow import without displacing another plugin", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "plugin-limit-"));
+    try {
+      const pluginsDir = path.join(root, "plugins");
+      await mkdir(pluginsDir);
+      for (let i = 1; i <= 31; i++) {
+        await writeFile(
+          path.join(pluginsDir, `item${i}.yaml`),
+          `id: item${i}\nname: Sample\ncommand: sample\n`,
+        );
+      }
+      const zip = path.join(root, "new.zip");
+      const importer = new LocalPluginImporter({
+        daemonExecutable,
+        pluginsDir,
+        pickZipFile: async () => zip,
+      });
+      const install = async (id: string) => {
+        await writeZip(zip, [
+          {
+            name: "manifest.json",
+            content: JSON.stringify({ id, name: id, command: "sample" }),
+          },
+        ]);
+        return importer.importZip();
+      };
+      expect(await install("zulu")).toMatchObject({ ok: true });
+      const before = await readdir(pluginsDir);
+      expect(await install("alpha")).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("32"),
+      });
+      expect(await readdir(pluginsDir)).toEqual(before);
+      expect(
+        JSON.parse(
+          await readFile(path.join(pluginsDir, "zulu/manifest.json"), "utf8"),
+        ).id,
+      ).toBe("zulu");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("checks the selected Computer and preserves the picked runtime plan", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-pick-"));
     try {
@@ -56,6 +137,7 @@ describe("LocalPluginImporter", () => {
       ]);
       const pluginsDir = path.join(dir, "plugins");
       const importer = new LocalPluginImporter({
+        daemonExecutable,
         pluginsDir,
         pickZipFile: async () => zip,
       });
@@ -90,8 +172,8 @@ describe("LocalPluginImporter", () => {
     "https://example.org?a=1",
     "https://example.org/#id",
     "https://example.org/" + "z".repeat(500),
-  ])("rejects unsafe subscription links %s", (subscription_url) => {
-    expect(() =>
+  ])("rejects unsafe subscription links %s", async (subscription_url) => {
+    await expect(
       parsePluginBundle(
         new Map([
           [
@@ -107,7 +189,7 @@ describe("LocalPluginImporter", () => {
           ],
         ]),
       ),
-    ).toThrow(/subscription_url/);
+    ).rejects.toThrow(/subscription_url/);
   });
 
   it.skipIf(process.platform === "win32")(
@@ -125,19 +207,35 @@ for arg; do
   shift
 done
 test "$isolated" = yes
+test "$HTTPS_PROXY" = "http://127.0.0.1:3200"
+test -z "\${ALL_PROXY:-}"
+test -z "\${SERVICE_TOKEN:-}"
 /bin/mkdir -p "$stage/node_modules/.bin"
 : > "$stage/node_modules/.bin/sample"
 `,
           { mode: 0o700 },
         );
         const install = createDefaultNpmPackageProvisioner({
-          resolveEnv: () => ({ PATH: dir }),
+          resolveEnv: () => ({
+            PATH: dir,
+            HTTPS_PROXY: "http://127.0.0.1:3200",
+            ALL_PROXY: "http://user:example@localhost",
+            SERVICE_TOKEN: "private",
+          }),
         });
+        await expect(
+          install({
+            pluginId: "sample",
+            pluginDir: dir,
+            command: "sample",
+            npmPackage: "sample@latest",
+          }),
+        ).rejects.toThrow(/exact npm_package/);
         await install({
           pluginId: "sample",
           pluginDir: dir,
           command: "sample",
-          npmPackage: "sample",
+          npmPackage: "sample@1.2.3",
         });
         expect(
           (
@@ -170,6 +268,7 @@ test "$isolated" = yes
         let changed = phase === "before selection";
         let picked = false;
         const importer = new LocalPluginImporter({
+          daemonExecutable,
           pickZipFile: async () => {
             picked = true;
             changed = phase === "during selection";
@@ -228,6 +327,7 @@ test "$isolated" = yes
       ]);
 
       const importer = new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => zipPath,
         pluginsDir,
       });
@@ -281,6 +381,7 @@ test "$isolated" = yes
       ]);
 
       const importer = new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => zipPath,
         pluginsDir,
       });
@@ -310,6 +411,7 @@ test "$isolated" = yes
         },
       ]);
       const hijackRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => hijackZip,
         pluginsDir,
       }).importZip();
@@ -330,6 +432,7 @@ test "$isolated" = yes
         },
       ]);
       const badEnvRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => badEnvZip,
         pluginsDir,
       }).importZip();
@@ -349,6 +452,7 @@ test "$isolated" = yes
         },
       ]);
       const xssRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => xssSvgZip,
         pluginsDir,
       }).importZip();
@@ -369,6 +473,7 @@ test "$isolated" = yes
         },
       ]);
       const badNpmRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => badNpmPkgZip,
         pluginsDir,
       }).importZip();
@@ -400,6 +505,7 @@ test "$isolated" = yes
           },
         ]);
         const flagRes = await new LocalPluginImporter({
+          daemonExecutable,
           pickZipFile: async () => flagZip,
           pluginsDir,
         }).importZip();
@@ -433,6 +539,7 @@ test "$isolated" = yes
         },
       ]);
       const bundledRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => bundledZip,
         pluginsDir,
         installNpmPackage: async ({ pluginId, npmPackage }) => {
@@ -462,6 +569,7 @@ test "$isolated" = yes
         },
       ]);
       const dshRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => dshZip,
         pluginsDir,
         installNpmPackage: async ({ pluginId, npmPackage }) => {
@@ -493,6 +601,7 @@ test "$isolated" = yes
         },
       ]);
       const pureRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => pureSkillZip,
         pluginsDir,
       }).importZip();
@@ -544,6 +653,7 @@ test "$isolated" = yes
         },
       ]);
       const compositeRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => compositeZip,
         pluginsDir,
         installNpmPackage: async ({ pluginId, npmPackage }) => {
@@ -582,6 +692,7 @@ test "$isolated" = yes
         },
       ]);
       const ssrfRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => ssrfZip,
         pluginsDir,
       }).importZip();
@@ -618,6 +729,7 @@ test "$isolated" = yes
           },
         ]);
         const badRes = await new LocalPluginImporter({
+          daemonExecutable,
           pickZipFile: async () => badZip,
           pluginsDir,
         }).importZip();
@@ -645,6 +757,7 @@ test "$isolated" = yes
         },
       ]);
       const undeclaredRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => undeclaredAuthZip,
         pluginsDir,
       }).importZip();
@@ -680,6 +793,7 @@ test "$isolated" = yes
         },
       ]);
       const spoofRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => dshSpoofZip,
         pluginsDir,
       }).importZip();
@@ -720,6 +834,7 @@ test "$isolated" = yes
         },
       ]);
       const multiRes = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => multiZip,
         pluginsDir,
         installNpmPackage: async (ctx) => {
@@ -750,6 +865,7 @@ test "$isolated" = yes
         },
       ]);
       const failedUpgrade = await new LocalPluginImporter({
+        daemonExecutable,
         pickZipFile: async () => brokenUpgradeZip,
         pluginsDir,
         installNpmPackage: async () => {
@@ -776,7 +892,7 @@ test "$isolated" = yes
 });
 
 describe("plugin data declarations", () => {
-  function parse(env: string, name: string, transport = "stdio") {
+  async function parse(env: string, name: string, transport = "stdio") {
     const endpoint =
       transport === "stdio"
         ? { command: "ledger" }
@@ -795,14 +911,16 @@ describe("plugin data declarations", () => {
         },
       ],
     };
-    return parsePluginBundle(
-      new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+    return (
+      await parsePluginBundle(
+        new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+      )
     ).manifest;
   }
-  it("passes a connector file descriptor through without a package dependency", () => {
-    expect(parse("LEDGER_DB", "entries.db").connectors?.[0]?.data_file).toEqual(
-      { env: "LEDGER_DB", name: "entries.db" },
-    );
+  it("passes a connector file descriptor through without a package dependency", async () => {
+    expect(
+      (await parse("LEDGER_DB", "entries.db")).connectors?.[0]?.data_file,
+    ).toEqual({ env: "LEDGER_DB", name: "entries.db" });
   });
   it.each([
     ["HOME", "db"],
@@ -814,13 +932,13 @@ describe("plugin data declarations", () => {
     ["DB_PATH", "db", "http"],
   ])(
     "rejects an invalid connector file %s %s",
-    (env, name, transport = "stdio") => {
-      expect(() => parse(env, name, transport)).toThrow(/data[_ ]file/);
+    async (env, name, transport = "stdio") => {
+      await expect(parse(env, name, transport)).rejects.toThrow(/data[_ ]file/);
     },
   );
 });
 
-it("uses the declared runtime and storage even for unfamiliar packages", () => {
+it("uses the declared runtime and storage even for unfamiliar packages", async () => {
   const manifest = {
     id: "lumen",
     name: "Lumen",
@@ -839,11 +957,13 @@ it("uses the declared runtime and storage even for unfamiliar packages", () => {
       },
     ],
   };
-  const parse = () =>
-    parsePluginBundle(
-      new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+  const parse = async () =>
+    (
+      await parsePluginBundle(
+        new Map([["manifest.json", Buffer.from(JSON.stringify(manifest))]]),
+      )
     ).manifest;
-  expect(parse()).toMatchObject({
+  expect(await parse()).toMatchObject({
     command: "launch-lumen",
     args: ["--acp"],
     connectors: manifest.connectors,
@@ -858,6 +978,53 @@ it("uses the declared runtime and storage even for unfamiliar packages", () => {
     "",
   ]) {
     manifest.connectors[0]!.data_file.legacy_files = [file];
-    expect(parse).toThrow(/data_file/);
+    await expect(parse()).rejects.toThrow(/data_file/);
+  }
+});
+
+it("uses the Computer parser for nested YAML, gradients and Skill limits before publishing", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "plugin-boundary-"));
+  try {
+    const zip = path.join(root, "skill.zip"),
+      pluginsDir = path.join(root, "plugins");
+    const importer = new LocalPluginImporter({
+      daemonExecutable,
+      pickZipFile: async () => zip,
+      pluginsDir,
+    });
+    const skill = {
+      name: "SKILL.md",
+      content:
+        "---\nname: demo\ndescription: >\n  folded\n  description\nmetadata:\n  name: wrong\n---\nBody",
+    };
+    const icon = {
+      name: "icon.svg",
+      content:
+        '<svg><defs><linearGradient id="a"/></defs><path fill="url(#a)"/></svg>',
+    };
+    await writeZip(zip, [
+      skill,
+      icon,
+      { name: "assets/large", content: "x".repeat(4 * 1024 * 1024 + 1) },
+    ]);
+    expect(await importer.importZip()).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("4 MiB"),
+    });
+    await writeZip(zip, [skill, icon]);
+    expect(await importer.importZip()).toMatchObject({
+      ok: true,
+      pluginId: "demo",
+    });
+    expect(
+      JSON.parse(
+        await readFile(path.join(pluginsDir, "demo", "manifest.json"), "utf8"),
+      ),
+    ).toMatchObject({
+      description: "folded description",
+      icon_svg: icon.content,
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
