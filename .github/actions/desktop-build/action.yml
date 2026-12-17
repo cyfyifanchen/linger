@@ -29,6 +29,9 @@ inputs:
   macos-window-share-bin:
     description: Precompiled macOS linger-window-share Mach-O helper to bundle beside linger-computer-daemon.
     default: ""
+  macos-skydive-bin:
+    description: Precompiled macOS linger-skydive Mach-O helper to bundle inside LingerSkydive.app.
+    default: ""
   windows-signing-p12-base64:
     description: Base64-encoded Windows Authenticode .p12 certificate.
     default: ""
@@ -231,6 +234,7 @@ runs:
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
+        LINGER_MACOS_SKYDIVE_BIN: ${{ inputs.macos-skydive-bin }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}
     - name: Prune unused Go build cache entries
       if: success() && steps.gobuild.outputs.cache-hit != 'true'

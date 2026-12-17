@@ -1,0 +1,1881 @@
+import AppKit
+import Carbon
+import Foundation
+import QuartzCore
+
+public enum VirtualComposerAction: Equatable, Sendable {
+    case updated(String)
+    case submit(String)
+    case close
+    case copy(String)
+    case cut(String)
+    case ignored
+}
+
+/// Pure text buffer for Reverse Virtual Focus Routing so physical keystrokes
+/// swallowed by `CGEventTap` can edit and submit the overlay composer without
+/// ever making `OverlayPanel` the OS key window.
+public struct VirtualComposerBuffer: Equatable, Sendable {
+    public private(set) var text: String
+    public private(set) var allSelected: Bool
+
+    public init(text: String = "") {
+        self.text = text
+        self.allSelected = false
+    }
+
+    public mutating func setText(_ value: String) {
+        text = value
+        allSelected = false
+    }
+
+    public mutating func clear() {
+        text = ""
+        allSelected = false
+    }
+
+    public mutating func handleKey(
+        keyCode: CGKeyCode,
+        characters: String?,
+        flags: CGEventFlags,
+        clipboardText: String? = nil
+    ) -> VirtualComposerAction {
+        let hasCmd = flags.contains(.maskCommand)
+        let hasCtrl = flags.contains(.maskControl)
+
+        if keyCode == CGKeyCode(kVK_Escape) {
+            allSelected = false
+            return .close
+        }
+        if keyCode == CGKeyCode(kVK_Return) || keyCode == CGKeyCode(kVK_ANSI_KeypadEnter) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                allSelected = false
+                return .ignored
+            }
+            text = ""
+            allSelected = false
+            return .submit(trimmed)
+        }
+        if keyCode == CGKeyCode(kVK_Delete) || keyCode == CGKeyCode(kVK_ForwardDelete) {
+            if allSelected {
+                text = ""
+                allSelected = false
+            } else if !text.isEmpty {
+                text.removeLast()
+            }
+            return .updated(text)
+        }
+
+        if hasCmd && !hasCtrl {
+            let lower = characters?.lowercased()
+            if keyCode == CGKeyCode(kVK_ANSI_A) || lower == "a" {
+                allSelected = !text.isEmpty
+                return .updated(text)
+            }
+            if keyCode == CGKeyCode(kVK_ANSI_C) || lower == "c" {
+                return .copy(text)
+            }
+            if keyCode == CGKeyCode(kVK_ANSI_X) || lower == "x" {
+                let prev = text
+                text = ""
+                allSelected = false
+                return .cut(prev)
+            }
+            if keyCode == CGKeyCode(kVK_ANSI_V) || lower == "v" {
+                let pasted = (clipboardText ?? "")
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                if allSelected {
+                    text = pasted
+                    allSelected = false
+                } else {
+                    text.append(pasted)
+                }
+                return .updated(text)
+            }
+            return .ignored
+        }
+
+        guard !hasCtrl, let chars = characters, !chars.isEmpty else {
+            return .ignored
+        }
+        let printable = chars.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }
+        guard !printable.isEmpty else {
+            return .ignored
+        }
+        let clean = String(String.UnicodeScalarView(printable))
+        if allSelected {
+            text = clean
+            allSelected = false
+        } else {
+            text.append(clean)
+        }
+        return .updated(text)
+    }
+}
+
+public enum OverlayCoordinateHelper {
+    public static func cgPointToAppKitScreen(_ cgPoint: CGPoint, primaryScreenHeight: CGFloat) -> CGPoint {
+        CGPoint(x: cgPoint.x, y: primaryScreenHeight - cgPoint.y)
+    }
+
+    public static func cgRectToAppKitScreen(_ cgRect: CGRect, primaryScreenHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: cgRect.origin.x,
+            y: primaryScreenHeight - (cgRect.origin.y + cgRect.size.height),
+            width: cgRect.size.width,
+            height: cgRect.size.height
+        )
+    }
+}
+
+@available(macOS 14.0, *)
+public final class OverlayPanel: NSPanel {
+    public var allowsKeyWindow: Bool = false
+
+    public override var canBecomeKey: Bool { allowsKeyWindow }
+    public override var canBecomeMain: Bool { false }
+}
+
+@available(macOS 14.0, *)
+public final class AgentCursorView: NSView {
+    private let cursorLayer = CAShapeLayer()
+    private let rippleLayer = CAShapeLayer()
+    private var trailLayers: [CAShapeLayer] = []
+    private var trailPoints: [CGPoint] = []
+
+    private var currentPos: CGPoint = CGPoint(x: 200, y: 200)
+    private var startPos: CGPoint = CGPoint(x: 200, y: 200)
+    private var targetPos: CGPoint = CGPoint(x: 200, y: 200)
+    private var animStart: CFTimeInterval = 0
+    private var animDuration: CFTimeInterval = 0
+    private var timer: Timer?
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+
+        for i in 0..<5 {
+            let t = CAShapeLayer()
+            let r = CGFloat(6 - i)
+            t.path = CGPath(ellipseIn: CGRect(x: -r / 2, y: -r / 2, width: r, height: r), transform: nil)
+            t.fillColor = NSColor.systemPurple.withAlphaComponent(0.28 - CGFloat(i) * 0.045).cgColor
+            t.opacity = 0
+            layer?.addSublayer(t)
+            trailLayers.append(t)
+        }
+
+        rippleLayer.fillColor = NSColor.clear.cgColor
+        rippleLayer.strokeColor = NSColor.systemPurple.withAlphaComponent(0.9).cgColor
+        rippleLayer.lineWidth = 2.5
+        rippleLayer.opacity = 0
+        layer?.addSublayer(rippleLayer)
+
+        // Angled pointer arrow shape
+        let arrow = CGMutablePath()
+        arrow.move(to: CGPoint(x: 0, y: 0))
+        arrow.addLine(to: CGPoint(x: 0, y: -18))
+        arrow.addLine(to: CGPoint(x: 5, y: -13.5))
+        arrow.addLine(to: CGPoint(x: 9, y: -21))
+        arrow.addLine(to: CGPoint(x: 12, y: -19.5))
+        arrow.addLine(to: CGPoint(x: 8, y: -12))
+        arrow.addLine(to: CGPoint(x: 14, y: -12))
+        arrow.closeSubpath()
+
+        cursorLayer.path = arrow
+        cursorLayer.fillColor = NSColor.systemPurple.cgColor
+        cursorLayer.strokeColor = NSColor.white.cgColor
+        cursorLayer.lineWidth = 1.4
+        cursorLayer.shadowColor = NSColor.black.cgColor
+        cursorLayer.shadowOpacity = 0.35
+        cursorLayer.shadowOffset = CGSize(width: 0, height: -1)
+        cursorLayer.shadowRadius = 3
+        cursorLayer.opacity = 0
+        layer?.addSublayer(cursorLayer)
+    }
+
+    public required init?(coder: NSCoder) { nil }
+
+    public func move(to viewPoint: CGPoint, duration: TimeInterval) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion || duration <= 0.01 {
+            timer?.invalidate()
+            timer = nil
+            currentPos = viewPoint
+            targetPos = viewPoint
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cursorLayer.position = viewPoint
+            cursorLayer.opacity = 1
+            for t in trailLayers { t.opacity = 0 }
+            CATransaction.commit()
+            return
+        }
+
+        startPos = currentPos
+        targetPos = viewPoint
+        animStart = CACurrentMediaTime()
+        animDuration = max(0.08, duration)
+        cursorLayer.opacity = 1
+
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                self?.tick()
+            }
+        }
+    }
+
+    public func showClickRipple(at viewPoint: CGPoint) {
+        currentPos = viewPoint
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.position = viewPoint
+        cursorLayer.opacity = 1
+        rippleLayer.position = viewPoint
+        rippleLayer.bounds = CGRect(x: -24, y: -24, width: 48, height: 48)
+        rippleLayer.path = CGPath(ellipseIn: CGRect(x: -20, y: -20, width: 40, height: 40), transform: nil)
+        rippleLayer.opacity = 1
+        CATransaction.commit()
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.25
+        scale.toValue = 1.45
+        scale.duration = 0.6
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.95
+        fade.toValue = 0.0
+        fade.duration = 0.6
+
+        let group = CAAnimationGroup()
+        group.animations = [scale, fade]
+        group.duration = 0.6
+        group.isRemovedOnCompletion = true
+        rippleLayer.removeAllAnimations()
+        rippleLayer.add(group, forKey: "skydiveClickRipple")
+        rippleLayer.opacity = 0
+    }
+
+    public func hideCursor() {
+        timer?.invalidate()
+        timer = nil
+        trailPoints.removeAll()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.opacity = 0
+        for t in trailLayers { t.opacity = 0 }
+        CATransaction.commit()
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        let rawT = min(1.0, max(0.0, (now - animStart) / animDuration))
+        // Smooth ease-in-out with gentle arc
+        let eased = rawT < 0.5
+            ? 4 * rawT * rawT * rawT
+            : 1 - pow(-2 * rawT + 2, 3) / 2
+        let arcOffset = sin(rawT * .pi) * min(24.0, hypot(targetPos.x - startPos.x, targetPos.y - startPos.y) * 0.12)
+        let nx = startPos.x + (targetPos.x - startPos.x) * eased
+        let ny = startPos.y + (targetPos.y - startPos.y) * eased + arcOffset
+        currentPos = CGPoint(x: nx, y: ny)
+
+        trailPoints.insert(currentPos, at: 0)
+        if trailPoints.count > trailLayers.count {
+            trailPoints.removeLast()
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cursorLayer.position = currentPos
+        for (idx, layer) in trailLayers.enumerated() {
+            if idx < trailPoints.count && rawT < 1.0 {
+                layer.position = trailPoints[idx]
+                layer.opacity = 1
+            } else {
+                layer.opacity = 0
+            }
+        }
+        CATransaction.commit()
+
+        if rawT >= 1.0 {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+}
+
+@available(macOS 14.0, *)
+public final class InkLayerView: NSView {
+    private struct ActiveAnnotation {
+        let id: UUID
+        let container: CALayer
+    }
+
+    private struct StreamingAnnotation {
+        let container: CALayer
+        let shapeLayer: CAShapeLayer
+        let textLayer: CATextLayer
+        var points: [CGPoint]
+        var text: String
+    }
+
+    private var active: [ActiveAnnotation] = []
+    private var streaming: [String: StreamingAnnotation] = [:]
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+    }
+
+    public required init?(coder: NSCoder) { nil }
+
+    public func addAnnotation(payload: InkDrawPayload, viewRect: CGRect, endPoint: CGPoint?, clipRect: CGRect?) {
+        let id = UUID()
+        let container = CALayer()
+        container.frame = bounds
+        if let clipRect {
+            let mask = CAShapeLayer()
+            mask.path = CGPath(rect: clipRect, transform: nil)
+            container.mask = mask
+        }
+
+        let strokeColor = parseHexColor(payload.color) ?? NSColor.systemPurple
+        let shapeLayer = CAShapeLayer()
+        shapeLayer.strokeColor = strokeColor.cgColor
+        shapeLayer.lineWidth = 3.0
+        shapeLayer.lineCap = .round
+        shapeLayer.lineJoin = .round
+
+        switch payload.shape.lowercased() {
+        case "highlight":
+            shapeLayer.fillColor = strokeColor.withAlphaComponent(0.20).cgColor
+            shapeLayer.path = CGPath(roundedRect: viewRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        case "rect":
+            shapeLayer.fillColor = NSColor.clear.cgColor
+            shapeLayer.path = CGPath(roundedRect: viewRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        case "arrow":
+            let start = CGPoint(x: viewRect.origin.x, y: viewRect.origin.y + viewRect.height)
+            let end = endPoint ?? CGPoint(x: viewRect.maxX, y: viewRect.minY)
+            shapeLayer.fillColor = NSColor.clear.cgColor
+            shapeLayer.path = makeArrowPath(from: start, to: end)
+        case "step":
+            let badgeRect = CGRect(x: viewRect.midX - 14, y: viewRect.midY - 14, width: 28, height: 28)
+            shapeLayer.fillColor = strokeColor.withAlphaComponent(0.92).cgColor
+            shapeLayer.path = CGPath(ellipseIn: badgeRect, transform: nil)
+        case "answer":
+            let cardW = min(420, max(200, bounds.width * 0.35))
+            let cardH: CGFloat = 96
+            let cardRect = CGRect(x: (bounds.width - cardW) / 2, y: bounds.height - cardH - 72, width: cardW, height: cardH)
+            shapeLayer.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.92).cgColor
+            shapeLayer.path = CGPath(roundedRect: cardRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+        default: // circle / label / point
+            shapeLayer.fillColor = strokeColor.withAlphaComponent(0.10).cgColor
+            shapeLayer.path = CGPath(ellipseIn: viewRect, transform: nil)
+        }
+
+        container.addSublayer(shapeLayer)
+
+        if let text = payload.text, !text.isEmpty {
+            let textLayer = CATextLayer()
+            textLayer.string = text
+            textLayer.fontSize = 12
+            textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            textLayer.foregroundColor = NSColor.white.cgColor
+            textLayer.backgroundColor = strokeColor.withAlphaComponent(0.92).cgColor
+            textLayer.cornerRadius = 6
+            textLayer.alignmentMode = .center
+            let labelW = min(280, max(64, CGFloat(text.count) * 7.5 + 16))
+            let lx = max(8, min(bounds.width - labelW - 8, viewRect.midX - labelW / 2))
+            let ly = max(8, min(bounds.height - 28, viewRect.maxY + 6))
+            textLayer.frame = CGRect(x: lx, y: ly, width: labelW, height: 22)
+            container.addSublayer(textLayer)
+        }
+
+        layer?.addSublayer(container)
+        active.append(ActiveAnnotation(id: id, container: container))
+
+        let ttl = max(0.3, Double(payload.ttlMs) / 1000.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + ttl) { [weak self] in
+            self?.removeAnnotation(id: id)
+        }
+    }
+
+    public func clearAll() {
+        for item in active {
+            item.container.removeFromSuperlayer()
+        }
+        active.removeAll()
+        clearPreviews()
+    }
+
+    fileprivate func clearPreviews() {
+        for item in streaming.values {
+            item.container.removeFromSuperlayer()
+        }
+        streaming.removeAll()
+    }
+
+    public func upsertStreamingAnnotation(
+        commandId: String,
+        commandType: String,
+        append: String?,
+        viewPoints: [CGPoint]?
+    ) {
+        var entry = streaming[commandId]
+        if entry == nil {
+            let container = CALayer()
+            container.frame = bounds
+            let shape = CAShapeLayer()
+            shape.strokeColor = NSColor.systemPurple.cgColor
+            shape.fillColor = NSColor.clear.cgColor
+            shape.lineWidth = 3.0
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            container.addSublayer(shape)
+
+            let textLayer = CATextLayer()
+            textLayer.fontSize = 12
+            textLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
+            textLayer.foregroundColor = NSColor.white.cgColor
+            textLayer.backgroundColor = NSColor.systemPurple.withAlphaComponent(0.92).cgColor
+            textLayer.cornerRadius = 6
+            textLayer.alignmentMode = .center
+            textLayer.isHidden = true
+            container.addSublayer(textLayer)
+
+            layer?.addSublayer(container)
+            entry = StreamingAnnotation(
+                container: container,
+                shapeLayer: shape,
+                textLayer: textLayer,
+                points: [],
+                text: ""
+            )
+        }
+        guard var current = entry else { return }
+
+        if let pts = viewPoints, !pts.isEmpty {
+            current.points.append(contentsOf: pts)
+            let path = CGMutablePath()
+            if current.points.count == 1 {
+                let p = current.points[0]
+                path.addEllipse(in: CGRect(x: p.x - 14, y: p.y - 14, width: 28, height: 28))
+            } else {
+                path.move(to: current.points[0])
+                for p in current.points.dropFirst() {
+                    path.addLine(to: p)
+                }
+            }
+            current.shapeLayer.path = path
+        }
+
+        if let delta = append, !delta.isEmpty {
+            current.text.append(delta)
+            current.textLayer.string = current.text
+            current.textLayer.isHidden = false
+            let anchor = current.points.last ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let labelW = min(300, max(72, CGFloat(current.text.count) * 7.5 + 16))
+            let lx = max(8, min(bounds.width - labelW - 8, anchor.x - labelW / 2))
+            let ly = max(8, min(bounds.height - 28, anchor.y + 10))
+            current.textLayer.frame = CGRect(x: lx, y: ly, width: labelW, height: 22)
+        } else if commandType == "label" && !current.text.isEmpty {
+            current.textLayer.isHidden = false
+        }
+
+        streaming[commandId] = current
+    }
+
+    public func cancelStreamingAnnotation(commandId: String) {
+        if let entry = streaming.removeValue(forKey: commandId) {
+            entry.container.removeFromSuperlayer()
+        }
+    }
+
+    public func finalizeStreamingAnnotation(commandId: String, ttlSeconds: TimeInterval = 3.5) {
+        guard let entry = streaming.removeValue(forKey: commandId) else { return }
+        let id = UUID()
+        active.append(ActiveAnnotation(id: id, container: entry.container))
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.3, ttlSeconds)) { [weak self] in
+            self?.removeAnnotation(id: id)
+        }
+    }
+
+    private func removeAnnotation(id: UUID) {
+        if let idx = active.firstIndex(where: { $0.id == id }) {
+            active[idx].container.removeFromSuperlayer()
+            active.remove(at: idx)
+        }
+    }
+
+    private func makeArrowPath(from start: CGPoint, to end: CGPoint) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: start)
+        path.addLine(to: end)
+        let angle = atan2(end.y - start.y, end.x - start.x)
+        let headLen: CGFloat = 14
+        let spread: CGFloat = .pi / 6
+        let p1 = CGPoint(x: end.x - headLen * cos(angle - spread), y: end.y - headLen * sin(angle - spread))
+        let p2 = CGPoint(x: end.x - headLen * cos(angle + spread), y: end.y - headLen * sin(angle + spread))
+        path.move(to: end)
+        path.addLine(to: p1)
+        path.move(to: end)
+        path.addLine(to: p2)
+        return path
+    }
+
+    private func parseHexColor(_ hex: String?) -> NSColor? {
+        guard var s = hex?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+            return nil
+        }
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let val = UInt32(s, radix: 16) else { return nil }
+        let r = CGFloat((val >> 16) & 0xFF) / 255.0
+        let g = CGFloat((val >> 8) & 0xFF) / 255.0
+        let b = CGFloat(val & 0xFF) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+@available(macOS 14.0, *)
+private final class DraggableCapsuleView: NSVisualEffectView {
+    var onDragBegan: ((CGPoint) -> Void)?
+    var onDragMoved: ((CGPoint) -> Void)?
+    var onDragEnded: ((CGPoint, Bool) -> Void)?
+    var isInteractiveSubview: ((NSView) -> Bool)?
+
+    private var dragStartScreen: CGPoint?
+    private var didDrag = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(point) else { return nil }
+        if let hit = super.hitTest(point), hit !== self {
+            var cursor: NSView? = hit
+            while let view = cursor, view !== self {
+                if isInteractiveSubview?(view) == true {
+                    return hit
+                }
+                cursor = view.superview
+            }
+        }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = NSEvent.mouseLocation
+        dragStartScreen = pt
+        didDrag = false
+        onDragBegan?(pt)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStartScreen else { return }
+        let current = NSEvent.mouseLocation
+        if !didDrag && OverlayWindowController.isDragDistance(start: start, current: current) {
+            didDrag = true
+        }
+        if didDrag {
+            onDragMoved?(current)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let current = NSEvent.mouseLocation
+        let dragged = didDrag
+        dragStartScreen = nil
+        didDrag = false
+        onDragEnded?(current, dragged)
+    }
+}
+
+@available(macOS 14.0, *)
+public final class OverlayWindowController: NSObject, NSTextFieldDelegate, OverlayCommandVisuals {
+    public var onSubmitText: ((String) -> Void)?
+    public var onToggleMic: (() -> Void)?
+    public var onToggleMode: (() -> Void)?
+    public var onOpenSettings: (() -> Void)?
+    public var onStop: (() -> Void)?
+    public var onConfirmResponse: ((String, Bool) -> Void)?
+    public var onSpeakText: ((String) -> Void)?
+    public var onComposerCaptureStateChanged: ((Bool) -> Void)?
+    public var onRequestDismissCapsule: (() -> Void)?
+    public var canUseVirtualComposerInput: (() -> Bool)?
+
+    private var panel: OverlayPanel?
+    private var rootView: NSView?
+    private var cursorView: AgentCursorView?
+    private var inkView: InkLayerView?
+
+    // Unified Minimal Floating Capsule HUD
+    private var capsuleShadowView: NSView?
+    private var capsuleView: DraggableCapsuleView?
+    private var dotContainerView: NSView?
+    private var statusDot: NSView?
+    private var audioRingLayer: CAShapeLayer?
+    private var stateLabel: NSTextField?
+    private var composerField: NSTextField?
+    private var sendButton: NSButton?
+    private var micButton: NSButton?
+    private var stopButton: NSButton?
+    private var isComposerOpen = false
+    private var isComposerVirtualMode = false
+    private var virtualComposerBuffer = VirtualComposerBuffer()
+    private var lastRawLabel: String = ""
+    private var lastRawDetail: String?
+    private var customCapsuleScreenOrigin: CGPoint?
+    private var customCapsuleAnchorMidX: CGFloat?
+    private var dragStartCapsuleScreenOrigin: CGPoint?
+    private var dragStartMouseScreenPoint: CGPoint?
+    private var isDraggingCapsule = false
+
+    // Confirm Pill
+    private var confirmShadowView: NSView?
+    private var confirmView: NSVisualEffectView?
+    private var confirmTitleLabel: NSTextField?
+    private var confirmCountdownLabel: NSTextField?
+    private var activeConfirmId: String?
+    private var confirmRemainingSeconds: Int = 0
+    private var confirmTimer: Timer?
+    private var isConfirmHovered = false
+
+    // Shared control status banner
+    private var bannerView: NSVisualEffectView?
+    private var bannerLabel: NSTextField?
+    private var bannerHideWorkItem: DispatchWorkItem?
+
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var currentState: BuddyState = .idle
+    private var currentMode: SkydiveMode = .dryRun
+    private var currentAnchor: SkydiveAnchor?
+    private var isVisible = false
+    // Keep the displaced position through pause and completion. The user may be
+    // reaching for Stop or taking over at the last target.
+    private var capsuleAvoidanceY: CGFloat?
+    private var isMicActive = false
+    private let allowDemoCapture: Bool
+
+    public static let capsuleHeight: CGFloat = 42.0
+    public static let compactIdleWidth: CGFloat = 220.0
+    public static let compactActiveWidth: CGFloat = 264.0
+    public static let expandedComposerWidth: CGFloat = 396.0
+    public static let showsModeChip: Bool = false
+    public static let dragThresholdPt: CGFloat = 3.5
+
+    public static func resolveSharingType(allowDemoCapture: Bool) -> NSWindow.SharingType {
+        allowDemoCapture ? .readOnly : .none
+    }
+
+    /// Distinguishes a capsule drag gesture from a tap-to-open click.
+    public static func isDragDistance(
+        start: CGPoint,
+        current: CGPoint,
+        threshold: CGFloat = dragThresholdPt
+    ) -> Bool {
+        hypot(current.x - start.x, current.y - start.y) > threshold
+    }
+
+    /// Clamps a capsule origin so the entire floating pill remains inside the
+    /// visible desktop frame with consistent edge padding.
+    public static func clampedCapsuleOrigin(
+        origin: CGPoint,
+        capsuleSize: CGSize,
+        visibleBounds: CGRect,
+        margin: CGFloat = 16.0
+    ) -> CGPoint {
+        let minX = visibleBounds.minX + margin
+        let maxX = max(minX, visibleBounds.maxX - capsuleSize.width - margin)
+        let minY = visibleBounds.minY + margin
+        let maxY = max(minY, visibleBounds.maxY - capsuleSize.height - margin)
+        return CGPoint(
+            x: max(minX, min(maxX, origin.x)),
+            y: max(minY, min(maxY, origin.y))
+        )
+    }
+
+    /// Computes the next clamped capsule origin during a mouse drag.
+    public static func draggedCapsuleOrigin(
+        startOrigin: CGPoint,
+        dragStart: CGPoint,
+        currentPoint: CGPoint,
+        capsuleSize: CGSize,
+        visibleBounds: CGRect,
+        margin: CGFloat = 16.0
+    ) -> CGPoint {
+        let raw = CGPoint(
+            x: startOrigin.x + (currentPoint.x - dragStart.x),
+            y: startOrigin.y + (currentPoint.y - dragStart.y)
+        )
+        return clampedCapsuleOrigin(
+            origin: raw,
+            capsuleSize: capsuleSize,
+            visibleBounds: visibleBounds,
+            margin: margin
+        )
+    }
+
+    /// Stop icon is shown ONLY while an operation or mic turn is active/paused;
+    /// hidden completely when idle, done, or error.
+    public static func shouldShowStopButton(for state: BuddyState) -> Bool {
+        switch state {
+        case .listening, .thinking, .working, .waiting, .paused:
+            return true
+        case .idle, .done, .error:
+            return false
+        }
+    }
+
+    public static func capsuleWidth(isComposerOpen: Bool, state: BuddyState) -> CGFloat {
+        if isComposerOpen {
+            return expandedComposerWidth
+        }
+        return shouldShowStopButton(for: state) ? compactActiveWidth : compactIdleWidth
+    }
+
+    /// Computes a clamped panel-local origin for the Confirm Pill so it never clips
+    /// past horizontal screen edges (e.g. lower-left sidebar anchor) and flips below
+    /// the capsule when anchored near the top edge of the screen.
+    public static func clampedConfirmOrigin(
+        capsuleFrame: CGRect,
+        confirmSize: CGSize,
+        visibleBounds: CGRect,
+        margin: CGFloat = 16.0,
+        gap: CGFloat = 10.0
+    ) -> CGPoint {
+        let minX = visibleBounds.minX + margin
+        let maxX = max(minX, visibleBounds.maxX - confirmSize.width - margin)
+        let centeredX = capsuleFrame.midX - confirmSize.width / 2.0
+        let clampedX = max(minX, min(maxX, centeredX))
+
+        let minY = visibleBounds.minY + margin
+        let maxY = max(minY, visibleBounds.maxY - confirmSize.height - margin)
+        let aboveY = capsuleFrame.maxY + gap
+        let chosenY: CGFloat
+        if aboveY + confirmSize.height <= visibleBounds.maxY - margin {
+            chosenY = aboveY
+        } else {
+            chosenY = capsuleFrame.minY - confirmSize.height - gap
+        }
+        let clampedY = max(minY, min(maxY, chosenY))
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
+    public static func shouldShowSendButton(composerOpen: Bool, text: String) -> Bool {
+        composerOpen && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func modeChipTitle(for mode: SkydiveMode) -> String {
+        switch mode {
+        case .drive: return "Drive"
+        case .guide: return "Guide"
+        case .background: return "BG"
+        case .dryRun: return "Dry-run"
+        }
+    }
+
+    public static func compactStatusDisplay(
+        for state: BuddyState,
+        label: String,
+        detail: String?
+    ) -> (text: String, isPlaceholder: Bool) {
+        if state == .idle {
+            return ("Ask Skydive…", true)
+        }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanLabel.isEmpty {
+            if !cleanDetail.isEmpty && cleanLabel.count <= 14 {
+                return ("\(cleanLabel) · \(cleanDetail)", false)
+            }
+            return (cleanLabel, false)
+        }
+        switch state {
+        case .listening: return ("Listening…", false)
+        case .thinking: return ("Thinking…", false)
+        case .working: return ("Working…", false)
+        case .waiting: return ("Waiting…", false)
+        case .paused: return ("Paused", false)
+        case .error: return ("Error", false)
+        case .done: return ("Done", false)
+        case .idle: return ("Ask Skydive…", true)
+        }
+    }
+
+    public init(allowDemoCapture: Bool = false) {
+        self.allowDemoCapture = allowDemoCapture
+        super.init()
+    }
+
+    deinit {
+        if let g = globalMouseMonitor { NSEvent.removeMonitor(g) }
+        if let l = localMouseMonitor { NSEvent.removeMonitor(l) }
+    }
+
+    public func ensureCreated() {
+        DispatchQueue.main.async { [weak self] in
+            self?.buildPanelIfNeeded()
+        }
+    }
+
+    public func setVisibility(visible: Bool, openComposer: Bool = false, anchor: SkydiveAnchor? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            if let anchor {
+                self.currentAnchor = anchor
+                self.capsuleAvoidanceY = nil
+            }
+            self.isVisible = visible
+            if visible {
+                self.capsuleShadowView?.isHidden = false
+                if openComposer {
+                    self.setComposerOpen(true)
+                } else {
+                    self.layoutCapsuleContents(animated: false)
+                }
+                self.panel?.orderFrontRegardless()
+            } else {
+                self.capsuleAvoidanceY = nil
+                self.isDraggingCapsule = false
+                self.dragStartCapsuleScreenOrigin = nil
+                self.dragStartMouseScreenPoint = nil
+                self.setComposerOpen(false)
+                self.capsuleShadowView?.isHidden = true
+                self.inkView?.clearAll()
+                self.cursorView?.hideCursor()
+                self.dismissConfirmPill(sendResponse: false)
+                self.panel?.orderOut(nil)
+            }
+            self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        }
+    }
+
+    public func toggleComposer() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            if !self.isVisible {
+                self.isVisible = true
+                self.capsuleShadowView?.isHidden = false
+                self.setComposerOpen(true)
+                self.panel?.orderFrontRegardless()
+            } else {
+                self.capsuleAvoidanceY = nil
+                self.setComposerOpen(false)
+                self.isVisible = false
+                self.capsuleShadowView?.isHidden = true
+                self.inkView?.clearAll()
+                self.cursorView?.hideCursor()
+                self.dismissConfirmPill(sendResponse: false)
+                self.panel?.orderOut(nil)
+            }
+            self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        }
+    }
+
+    public func updateState(_ state: BuddyState, label: String, detail: String?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            self.currentState = state
+            // A stale display fence can drop the last preview cancellation.
+            if state == .paused || SkydiveCoordinator.isTerminalTurnState(state) {
+                self.inkView?.clearPreviews()
+            }
+            self.lastRawLabel = label
+            self.lastRawDetail = detail
+            if state == .thinking || state == .working {
+                if self.isComposerOpen {
+                    self.setComposerOpen(false)
+                } else {
+                    let confirmVisible = (self.confirmShadowView?.isHidden == false)
+                    self.panel?.allowsKeyWindow = confirmVisible
+                    if !confirmVisible {
+                        self.panel?.makeFirstResponder(nil)
+                        self.panel?.resignKey()
+                    }
+                    self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+                }
+            }
+            self.refreshStatusAppearance()
+            self.layoutCapsuleContents(animated: self.isVisible)
+        }
+    }
+
+    public func updateMode(_ mode: SkydiveMode) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            self.currentMode = mode
+        }
+    }
+
+    public func updateAudioLevel(_ level: Double, micActive: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isMicActive = micActive
+            self.micButton?.contentTintColor = micActive ? .systemRed : .secondaryLabelColor
+            self.micButton?.layer?.backgroundColor = micActive
+                ? NSColor.systemRed.withAlphaComponent(0.18).cgColor
+                : NSColor.clear.cgColor
+            let clamped = CGFloat(max(0.0, min(1.0, level)))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.audioRingLayer?.strokeColor = (micActive ? NSColor.systemRed : self.colorForState(self.currentState)).cgColor
+            self.audioRingLayer?.transform = CATransform3DMakeScale(1.0 + clamped * 0.65, 1.0 + clamped * 0.65, 1.0)
+            self.audioRingLayer?.opacity = micActive ? Float(0.35 + clamped * 0.65) : 0.0
+            CATransaction.commit()
+        }
+    }
+
+    public func showConfirmRequest(_ payload: ConfirmRequestPayload) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            self.confirmTimer?.invalidate()
+            self.activeConfirmId = payload.confirmId
+            self.confirmRemainingSeconds = max(1, Int(payload.countdownS.rounded()))
+            self.isConfirmHovered = false
+            self.confirmTitleLabel?.stringValue = payload.summary
+            self.confirmCountdownLabel?.stringValue = "\(self.confirmRemainingSeconds)s"
+            self.repositionConfirmPill()
+            self.confirmShadowView?.isHidden = false
+            self.panel?.allowsKeyWindow = true
+            self.panel?.orderFrontRegardless()
+            self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+
+            self.confirmTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                self?.tickConfirmCountdown()
+            }
+        }
+    }
+
+    public func cancelPendingConfirm(approved: Bool = false) {
+        DispatchQueue.main.async { [weak self] in
+            self?.dismissConfirmPill(sendResponse: true, approved: approved)
+        }
+    }
+
+    public func showBanner(_ text: String, duration: TimeInterval = 2.8) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            self.bannerHideWorkItem?.cancel()
+            self.bannerLabel?.stringValue = text
+            self.repositionBanner()
+            self.bannerView?.isHidden = false
+            self.panel?.orderFrontRegardless()
+
+            let item = DispatchWorkItem { [weak self] in
+                self?.bannerView?.isHidden = true
+            }
+            self.bannerHideWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+        }
+    }
+
+    // MARK: - OverlayCommandVisuals
+
+    public func prepareForPointerInput(at point: CGPoint) -> Bool {
+        // The move event and the next mouse down can arrive before AppKit's hover monitor.
+        // Finish hit testing on the main thread before posting either event.
+        if !Thread.isMainThread {
+            return DispatchQueue.main.sync { self.prepareForPointerInput(at: point) }
+        }
+        guard !isDraggingCapsule, !isComposerOpen, activeConfirmId == nil else { return false }
+        guard let panel, panel.isVisible else { return true }
+        guard let height = NSScreen.screens.first?.frame.height else { return false }
+        let target = OverlayCoordinateHelper.cgPointToAppKitScreen(point, primaryScreenHeight: height)
+        if let capsule = capsuleShadowView, !capsule.isHidden,
+           panel.convertToScreen(capsule.frame).insetBy(dx: -4, dy: -4).contains(target) {
+            capsuleAvoidanceY = target.y
+            layoutCapsuleContents(animated: false)
+        }
+        refreshMousePassthrough(screenPoint: target)
+        return panel.ignoresMouseEvents
+    }
+
+    public func animateCursorMove(to point: CGPoint, duration: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            guard let viewPt = self.cgPointToOverlayView(point) else { return }
+            self.panel?.orderFrontRegardless()
+            self.cursorView?.move(to: viewPt, duration: duration)
+        }
+    }
+
+    public func animateCursorClick(at point: CGPoint) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            guard let viewPt = self.cgPointToOverlayView(point) else { return }
+            self.panel?.orderFrontRegardless()
+            self.cursorView?.showClickRipple(at: viewPt)
+        }
+    }
+
+    public func drawInk(payload: InkDrawPayload) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            guard payload.rect.count >= 4,
+                  let panel = self.panel,
+                  let primaryH = NSScreen.screens.first?.frame.height else { return }
+
+            let cgRect = CGRect(x: payload.rect[0], y: payload.rect[1], width: payload.rect[2], height: payload.rect[3])
+            let appRect = OverlayCoordinateHelper.cgRectToAppKitScreen(cgRect, primaryScreenHeight: primaryH)
+            let viewRect = CGRect(
+                x: appRect.origin.x - panel.frame.origin.x,
+                y: appRect.origin.y - panel.frame.origin.y,
+                width: appRect.width,
+                height: appRect.height
+            )
+
+            var endPt: CGPoint?
+            if let endArr = payload.end, endArr.count >= 2 {
+                let appEnd = OverlayCoordinateHelper.cgPointToAppKitScreen(
+                    CGPoint(x: endArr[0], y: endArr[1]),
+                    primaryScreenHeight: primaryH
+                )
+                endPt = CGPoint(x: appEnd.x - panel.frame.origin.x, y: appEnd.y - panel.frame.origin.y)
+            }
+
+            var clipViewRect: CGRect?
+            if let clip = payload.clip, clip.count >= 4 {
+                let cgClip = CGRect(x: clip[0], y: clip[1], width: clip[2], height: clip[3])
+                let appClip = OverlayCoordinateHelper.cgRectToAppKitScreen(cgClip, primaryScreenHeight: primaryH)
+                clipViewRect = CGRect(
+                    x: appClip.origin.x - panel.frame.origin.x,
+                    y: appClip.origin.y - panel.frame.origin.y,
+                    width: appClip.width,
+                    height: appClip.height
+                )
+            }
+
+            panel.orderFrontRegardless()
+            if payload.shape.lowercased() == "label" || payload.shape.lowercased() == "step" {
+                self.cursorView?.move(to: CGPoint(x: viewRect.midX, y: viewRect.midY), duration: 0.22)
+            }
+            self.inkView?.addAnnotation(payload: payload, viewRect: viewRect, endPoint: endPt, clipRect: clipViewRect)
+        }
+    }
+
+    public func clearInk() {
+        DispatchQueue.main.async { [weak self] in
+            self?.inkView?.clearAll()
+        }
+    }
+
+    public func speakText(_ text: String) {
+        onSpeakText?(text)
+    }
+
+    public func applyStreamingDelta(
+        commandId: String,
+        commandType: String,
+        append: String?,
+        points: [[Double]]?
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            guard self.currentState != .paused,
+                  !SkydiveCoordinator.isTerminalTurnState(self.currentState) else { return }
+            let viewPoints: [CGPoint]? = points?.compactMap { pair -> CGPoint? in
+                guard pair.count >= 2 else { return nil }
+                return self.cgPointToOverlayView(CGPoint(x: pair[0], y: pair[1]))
+            }
+            self.panel?.orderFrontRegardless()
+            self.inkView?.upsertStreamingAnnotation(
+                commandId: commandId,
+                commandType: commandType,
+                append: append,
+                viewPoints: viewPoints
+            )
+        }
+    }
+
+    public func cancelStreamingAnnotation(commandId: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.inkView?.cancelStreamingAnnotation(commandId: commandId)
+        }
+    }
+
+    public func finalizeStreamingAnnotation(commandId: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.inkView?.finalizeStreamingAnnotation(commandId: commandId)
+        }
+    }
+
+    /// Receives a physical keystroke swallowed by `UserInputTap` under Reverse Virtual Focus Routing
+    /// and applies it directly to the non-activating inline overlay composer without stealing OS focus.
+    public func receiveVirtualKey(keyCode: CGKeyCode, characters: String?, flags: CGEventFlags) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isComposerOpen else { return }
+            let pasteboardStr = NSPasteboard.general.string(forType: .string)
+            let action = self.virtualComposerBuffer.handleKey(
+                keyCode: keyCode,
+                characters: characters,
+                flags: flags,
+                clipboardText: pasteboardStr
+            )
+            switch action {
+            case .updated(let text):
+                self.composerField?.stringValue = text
+                self.updateSendButtonVisibility()
+            case .submit(let text):
+                self.composerField?.stringValue = ""
+                self.capsuleAvoidanceY = nil
+                self.setComposerOpen(false)
+                self.onSubmitText?(text)
+            case .close:
+                if !Self.shouldShowStopButton(for: self.currentState), let dismiss = self.onRequestDismissCapsule {
+                    dismiss()
+                } else {
+                    self.setComposerOpen(false)
+                }
+            case .copy(let text):
+                if !text.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+            case .cut(let text):
+                if !text.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                self.composerField?.stringValue = ""
+                self.updateSendButtonVisibility()
+            case .ignored:
+                break
+            }
+        }
+    }
+
+    public func closeComposerFromVirtualEscape() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isComposerOpen else { return }
+            self.setComposerOpen(false)
+        }
+    }
+
+    // MARK: - Private Construction
+
+    private func buildPanelIfNeeded() {
+        if panel != nil { return }
+
+        let unionFrame = NSScreen.screens.reduce(CGRect.zero) { acc, screen in
+            acc.isEmpty ? screen.frame : acc.union(screen.frame)
+        }
+        let targetFrame = unionFrame.isEmpty ? NSRect(x: 0, y: 0, width: 1440, height: 900) : unionFrame
+
+        let p = OverlayPanel(
+            contentRect: targetFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .screenSaver
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        p.sharingType = Self.resolveSharingType(allowDemoCapture: allowDemoCapture)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = true
+
+        let root = NSView(frame: NSRect(origin: .zero, size: targetFrame.size))
+        root.autoresizingMask = [.width, .height]
+
+        let ink = InkLayerView(frame: root.bounds)
+        ink.autoresizingMask = [.width, .height]
+
+        let cursor = AgentCursorView(frame: root.bounds)
+        cursor.autoresizingMask = [.width, .height]
+
+        root.addSubview(ink)
+        root.addSubview(cursor)
+
+        let capsuleContainer = buildUnifiedCapsuleHUD()
+        capsuleContainer.isHidden = true
+        root.addSubview(capsuleContainer)
+
+        let confirmContainer = buildConfirmPill()
+        confirmContainer.isHidden = true
+        root.addSubview(confirmContainer)
+
+        let banner = buildBannerView()
+        banner.isHidden = true
+        root.addSubview(banner)
+
+        p.contentView = root
+        self.panel = p
+        self.rootView = root
+        self.inkView = ink
+        self.cursorView = cursor
+        self.capsuleShadowView = capsuleContainer
+        self.confirmShadowView = confirmContainer
+        self.bannerView = banner
+
+        installMouseMonitors()
+        refreshStatusAppearance()
+        layoutCapsuleContents(animated: false)
+    }
+
+    private func buildUnifiedCapsuleHUD() -> NSView {
+        let initialWidth = Self.compactIdleWidth
+        let height = Self.capsuleHeight
+
+        let shadowWrapper = NSView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: height))
+        shadowWrapper.wantsLayer = true
+        shadowWrapper.layer?.masksToBounds = false
+        shadowWrapper.layer?.shadowColor = NSColor.black.cgColor
+        shadowWrapper.layer?.shadowOpacity = 0.28
+        shadowWrapper.layer?.shadowRadius = 18
+        shadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        let capsule = DraggableCapsuleView(frame: shadowWrapper.bounds)
+        capsule.autoresizingMask = [.width, .height]
+        capsule.blendingMode = .behindWindow
+        capsule.material = .hudWindow
+        capsule.state = .active
+        capsule.wantsLayer = true
+        capsule.layer?.cornerRadius = height / 2.0
+        capsule.layer?.masksToBounds = true
+        capsule.layer?.borderWidth = 1.0
+        capsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        let dotContainer = NSView(frame: NSRect(x: 13, y: 12, width: 18, height: 18))
+        dotContainer.wantsLayer = true
+        let ring = CAShapeLayer()
+        ring.path = CGPath(ellipseIn: CGRect(x: 1, y: 1, width: 16, height: 16), transform: nil)
+        ring.fillColor = NSColor.clear.cgColor
+        ring.strokeColor = NSColor.systemPurple.cgColor
+        ring.lineWidth = 1.75
+        ring.opacity = 0
+        ring.frame = dotContainer.bounds
+        dotContainer.layer?.addSublayer(ring)
+
+        let dot = NSView(frame: NSRect(x: 4.5, y: 4.5, width: 9, height: 9))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4.5
+        dot.layer?.backgroundColor = colorForState(.idle).cgColor
+        dot.layer?.shadowColor = colorForState(.idle).cgColor
+        dot.layer?.shadowOpacity = 0.55
+        dot.layer?.shadowRadius = 4.0
+        dot.layer?.shadowOffset = .zero
+        dotContainer.addSubview(dot)
+
+        // Compact center status slot (tap opens inline composer; drag moves capsule anywhere on screen)
+        let label = NSTextField(labelWithString: "Ask Skydive…")
+        label.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        label.textColor = .tertiaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+
+        // Borderless inline composer field (shares the exact same center slot when expanded)
+        let field = NSTextField(frame: .zero)
+        field.placeholderString = "Ask Skydive…"
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = NSFont.systemFont(ofSize: 13, weight: .regular)
+        field.textColor = .labelColor
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.delegate = self
+        field.isHidden = true
+
+        // Subtle arrow.up.circle.fill send icon (visible ONLY when inline text is non-empty)
+        let sendBtn = makeSymbolIconButton(
+            symbolName: "arrow.up.circle.fill",
+            accessibilityTitle: "Send",
+            pointSize: 17,
+            weight: .medium,
+            tint: .systemPurple,
+            action: #selector(onComposerSubmitClicked)
+        )
+        sendBtn.isHidden = true
+
+        // Minimal icon-only mic button
+        let micBtn = makeSymbolIconButton(
+            symbolName: "mic.fill",
+            accessibilityTitle: "Microphone",
+            pointSize: 13,
+            weight: .medium,
+            tint: .secondaryLabelColor,
+            action: #selector(onMicClicked)
+        )
+        micBtn.wantsLayer = true
+        micBtn.layer?.cornerRadius = 13
+
+        // Crisp icon-only stop button (ONLY visible while working/thinking/listening/paused)
+        let stopBtn = makeSymbolIconButton(
+            symbolName: "stop.fill",
+            accessibilityTitle: "Stop",
+            pointSize: 10,
+            weight: .semibold,
+            tint: .systemRed,
+            action: #selector(onStopClicked)
+        )
+        stopBtn.wantsLayer = true
+        stopBtn.layer?.cornerRadius = 13
+        stopBtn.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.16).cgColor
+        stopBtn.isHidden = true
+
+        capsule.isInteractiveSubview = { [weak self] view in
+            guard let self else { return false }
+            if view === self.micButton || view === self.stopButton || view === self.sendButton {
+                return !view.isHidden
+            }
+            if view === self.composerField {
+                return self.isComposerOpen && !self.isComposerVirtualMode && !view.isHidden
+            }
+            return false
+        }
+        capsule.onDragBegan = { [weak self] mouseScreenPt in
+            guard let self, let panel = self.panel, let shadow = self.capsuleShadowView else { return }
+            self.isDraggingCapsule = true
+            self.dragStartMouseScreenPoint = mouseScreenPt
+            self.dragStartCapsuleScreenOrigin = CGPoint(
+                x: panel.frame.origin.x + shadow.frame.origin.x,
+                y: panel.frame.origin.y + shadow.frame.origin.y
+            )
+            panel.ignoresMouseEvents = false
+        }
+        capsule.onDragMoved = { [weak self] currentScreenPt in
+            guard let self,
+                  let panel = self.panel,
+                  let shadow = self.capsuleShadowView,
+                  let startOrigin = self.dragStartCapsuleScreenOrigin,
+                  let dragStart = self.dragStartMouseScreenPoint else { return }
+            let visibleBounds = self.screenVisibleFrame(for: currentScreenPt)
+            let clamped = Self.draggedCapsuleOrigin(
+                startOrigin: startOrigin,
+                dragStart: dragStart,
+                currentPoint: currentScreenPt,
+                capsuleSize: shadow.frame.size,
+                visibleBounds: visibleBounds
+            )
+            self.capsuleAvoidanceY = nil
+            self.customCapsuleScreenOrigin = clamped
+            self.customCapsuleAnchorMidX = clamped.x + shadow.frame.width / 2.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadow.setFrameOrigin(NSPoint(
+                x: clamped.x - panel.frame.origin.x,
+                y: clamped.y - panel.frame.origin.y
+            ))
+            CATransaction.commit()
+            self.repositionConfirmPill()
+        }
+        capsule.onDragEnded = { [weak self] _, didDrag in
+            guard let self else { return }
+            self.isDraggingCapsule = false
+            self.dragStartCapsuleScreenOrigin = nil
+            self.dragStartMouseScreenPoint = nil
+            if !didDrag && !self.isComposerOpen {
+                self.setComposerOpen(true)
+            }
+            self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        }
+
+        capsule.addSubview(dotContainer)
+        capsule.addSubview(label)
+        capsule.addSubview(field)
+        capsule.addSubview(sendBtn)
+        capsule.addSubview(micBtn)
+        capsule.addSubview(stopBtn)
+        shadowWrapper.addSubview(capsule)
+
+        self.capsuleView = capsule
+        self.dotContainerView = dotContainer
+        self.statusDot = dot
+        self.audioRingLayer = ring
+        self.stateLabel = label
+        self.composerField = field
+        self.sendButton = sendBtn
+        self.micButton = micBtn
+        self.stopButton = stopBtn
+
+        return shadowWrapper
+    }
+
+    private func makeSymbolIconButton(
+        symbolName: String,
+        accessibilityTitle: String,
+        pointSize: CGFloat,
+        weight: NSFont.Weight,
+        tint: NSColor,
+        action: Selector
+    ) -> NSButton {
+        let btn = NSButton(title: "", target: self, action: action)
+        btn.isBordered = false
+        btn.imagePosition = .imageOnly
+        btn.setAccessibilityLabel(accessibilityTitle)
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityTitle)?
+            .withSymbolConfiguration(cfg) {
+            btn.image = img
+        } else {
+            btn.title = accessibilityTitle
+        }
+        btn.contentTintColor = tint
+        return btn
+    }
+
+    private func buildConfirmPill() -> NSView {
+        let shadowWrapper = NSView(frame: NSRect(x: 0, y: 0, width: 372, height: 72))
+        shadowWrapper.wantsLayer = true
+        shadowWrapper.layer?.masksToBounds = false
+        shadowWrapper.layer?.shadowColor = NSColor.black.cgColor
+        shadowWrapper.layer?.shadowOpacity = 0.28
+        shadowWrapper.layer?.shadowRadius = 16
+        shadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        let pill = NSVisualEffectView(frame: shadowWrapper.bounds)
+        pill.autoresizingMask = [.width, .height]
+        pill.blendingMode = .behindWindow
+        pill.material = .hudWindow
+        pill.state = .active
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 16
+        pill.layer?.masksToBounds = true
+        pill.layer?.borderWidth = 1.0
+        pill.layer?.borderColor = NSColor.systemOrange.withAlphaComponent(0.55).cgColor
+
+        let title = NSTextField(labelWithString: "Confirm action")
+        title.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
+        title.frame = NSRect(x: 16, y: 42, width: 288, height: 18)
+
+        let countdown = NSTextField(labelWithString: "30s")
+        countdown.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        countdown.textColor = .systemOrange
+        countdown.alignment = .right
+        countdown.frame = NSRect(x: 310, y: 42, width: 46, height: 18)
+
+        let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(onConfirmCancel))
+        cancelBtn.isBordered = false
+        cancelBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        cancelBtn.contentTintColor = .secondaryLabelColor
+        cancelBtn.wantsLayer = true
+        cancelBtn.layer?.cornerRadius = 12
+        cancelBtn.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        cancelBtn.frame = NSRect(x: 204, y: 10, width: 72, height: 24)
+
+        let nowBtn = NSButton(title: "Allow", target: self, action: #selector(onConfirmNow))
+        nowBtn.isBordered = false
+        nowBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        nowBtn.contentTintColor = .white
+        nowBtn.keyEquivalent = "\r"
+        nowBtn.wantsLayer = true
+        nowBtn.layer?.cornerRadius = 12
+        nowBtn.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.88).cgColor
+        nowBtn.frame = NSRect(x: 284, y: 10, width: 72, height: 24)
+
+        pill.addSubview(title)
+        pill.addSubview(countdown)
+        pill.addSubview(cancelBtn)
+        pill.addSubview(nowBtn)
+        shadowWrapper.addSubview(pill)
+
+        self.confirmView = pill
+        self.confirmTitleLabel = title
+        self.confirmCountdownLabel = countdown
+        return shadowWrapper
+    }
+
+    private func buildBannerView() -> NSVisualEffectView {
+        let banner = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 280, height: 30))
+        banner.blendingMode = .behindWindow
+        banner.material = .hudWindow
+        banner.state = .active
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 15
+        banner.layer?.masksToBounds = true
+        banner.layer?.borderWidth = 1.0
+        banner.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        let label = NSTextField(labelWithString: "")
+        label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        label.frame = NSRect(x: 14, y: 6, width: 252, height: 18)
+
+        banner.addSubview(label)
+        self.bannerLabel = label
+        return banner
+    }
+
+    private func setComposerOpen(_ open: Bool) {
+        isComposerOpen = open
+        composerField?.isHidden = !open
+        stateLabel?.isHidden = open
+
+        let confirmVisible = (confirmShadowView?.isHidden == false)
+        if open {
+            virtualComposerBuffer.setText(composerField?.stringValue ?? "")
+            let useVirtual = canUseVirtualComposerInput?() ?? false
+            isComposerVirtualMode = useVirtual
+            // Subtle frosted-glass focus brightening (no harsh bright magenta border).
+            capsuleView?.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
+            if useVirtual {
+                // Reverse Virtual Focus Routing: keep OverlayPanel non-activating so OS focus
+                // remains permanently on the foreground target application.
+                panel?.allowsKeyWindow = confirmVisible
+                if !confirmVisible {
+                    panel?.makeFirstResponder(nil)
+                    panel?.resignKey()
+                }
+                panel?.orderFrontRegardless()
+                onComposerCaptureStateChanged?(true)
+            } else {
+                // SecureInput or listen-only fallback: borrow key window cleanly until submit/cancel.
+                panel?.allowsKeyWindow = true
+                panel?.makeKeyAndOrderFront(nil)
+                if let field = composerField {
+                    panel?.makeFirstResponder(field)
+                }
+                onComposerCaptureStateChanged?(false)
+            }
+        } else {
+            isComposerVirtualMode = false
+            onComposerCaptureStateChanged?(false)
+            capsuleView?.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            panel?.allowsKeyWindow = confirmVisible
+            panel?.makeFirstResponder(nil)
+            if !confirmVisible {
+                panel?.resignKey()
+            }
+        }
+        updateSendButtonVisibility()
+        layoutCapsuleContents(animated: isVisible)
+        refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+    }
+
+    private func refreshStatusAppearance() {
+        let display = Self.compactStatusDisplay(for: currentState, label: lastRawLabel, detail: lastRawDetail)
+        stateLabel?.stringValue = display.text
+        stateLabel?.font = NSFont.systemFont(ofSize: display.isPlaceholder ? 13 : 12.5, weight: display.isPlaceholder ? .regular : .medium)
+        stateLabel?.textColor = display.isPlaceholder ? .tertiaryLabelColor : .labelColor
+
+        let dotColor = colorForState(currentState)
+        statusDot?.layer?.backgroundColor = dotColor.cgColor
+        statusDot?.layer?.shadowColor = dotColor.cgColor
+
+        let shouldPulse = (currentState == .thinking || currentState == .working || currentState == .listening)
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldPulse {
+            if statusDot?.layer?.animation(forKey: "skydiveOrbPulse") == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1.0
+                pulse.toValue = 0.42
+                pulse.duration = 0.85
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                statusDot?.layer?.add(pulse, forKey: "skydiveOrbPulse")
+            }
+        } else {
+            statusDot?.layer?.removeAnimation(forKey: "skydiveOrbPulse")
+            statusDot?.layer?.opacity = 1.0
+        }
+
+        let showStop = Self.shouldShowStopButton(for: currentState)
+        stopButton?.isHidden = !showStop
+    }
+
+    private func updateSendButtonVisibility() {
+        let text = composerField?.stringValue ?? ""
+        let showSend = Self.shouldShowSendButton(composerOpen: isComposerOpen, text: text)
+        let wasHidden = sendButton?.isHidden ?? true
+        sendButton?.isHidden = !showSend
+        if wasHidden != !showSend {
+            layoutCapsuleContents(animated: false)
+        }
+    }
+
+    private func screenVisibleFrame(for screenPoint: CGPoint?) -> CGRect {
+        if let pt = screenPoint,
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(pt) }) {
+            return screen.visibleFrame
+        }
+        return (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    // Keep the user's anchor intact. On a later click at the displaced position,
+    // the original position is available again.
+    static func capsuleFrame(_ original: CGRect, avoidingY y: CGFloat, in visible: CGRect) -> CGRect {
+        guard y >= original.minY - 4, y <= original.maxY + 4 else { return original }
+        let step = original.height + 16
+        for offset in [step, -step] {
+            let candidate = original.offsetBy(dx: 0, dy: offset)
+            if visible.contains(candidate) { return candidate }
+        }
+        return original
+    }
+
+    private func layoutCapsuleContents(animated: Bool) {
+        guard let panel, let shadowWrapper = capsuleShadowView else { return }
+
+        let targetWidth = Self.capsuleWidth(isComposerOpen: isComposerOpen, state: currentState)
+        let height = Self.capsuleHeight
+        let capsuleSize = CGSize(width: targetWidth, height: height)
+
+        let screenOrigin: CGPoint
+        if let customOrigin = customCapsuleScreenOrigin {
+            let anchorMidX = customCapsuleAnchorMidX ?? (customOrigin.x + targetWidth / 2.0)
+            let targetVisible = screenVisibleFrame(for: CGPoint(x: anchorMidX, y: customOrigin.y + height / 2.0))
+            screenOrigin = Self.clampedCapsuleOrigin(
+                origin: CGPoint(x: anchorMidX - targetWidth / 2.0, y: customOrigin.y),
+                capsuleSize: capsuleSize,
+                visibleBounds: targetVisible
+            )
+            customCapsuleScreenOrigin = screenOrigin
+        } else if let anchor = currentAnchor, let primaryH = NSScreen.screens.first?.frame.height {
+            let appAnchor = OverlayCoordinateHelper.cgPointToAppKitScreen(
+                CGPoint(x: anchor.x, y: anchor.y),
+                primaryScreenHeight: primaryH
+            )
+            let targetVisible = screenVisibleFrame(for: appAnchor)
+            screenOrigin = Self.clampedCapsuleOrigin(
+                origin: CGPoint(x: appAnchor.x - targetWidth / 2.0, y: appAnchor.y + 12.0),
+                capsuleSize: capsuleSize,
+                visibleBounds: targetVisible
+            )
+        } else {
+            let screenVisible = screenVisibleFrame(for: nil)
+            screenOrigin = CGPoint(
+                x: screenVisible.midX - targetWidth / 2.0,
+                y: screenVisible.minY + 24.0
+            )
+        }
+
+        var frame = CGRect(origin: screenOrigin, size: capsuleSize)
+        if let y = capsuleAvoidanceY {
+            frame = Self.capsuleFrame(frame, avoidingY: y, in: screenVisibleFrame(for: screenOrigin))
+        }
+        let targetFrame = panel.convertFromScreen(frame)
+
+        let applyFrames = {
+            shadowWrapper.frame = targetFrame
+            self.capsuleView?.frame = shadowWrapper.bounds
+
+            // Right-to-left cluster inside the single 42pt Codex-style capsule (no mode chip)
+            var rightCursor = targetWidth - 9.0
+            let showStop = Self.shouldShowStopButton(for: self.currentState)
+            self.stopButton?.isHidden = !showStop
+            if showStop {
+                rightCursor -= 26.0
+                self.stopButton?.frame = NSRect(x: rightCursor, y: 8.0, width: 26.0, height: 26.0)
+                rightCursor -= 6.0
+            }
+
+            rightCursor -= 26.0
+            self.micButton?.frame = NSRect(x: rightCursor, y: 8.0, width: 26.0, height: 26.0)
+            rightCursor -= 5.0
+
+            let showSend = Self.shouldShowSendButton(
+                composerOpen: self.isComposerOpen,
+                text: self.composerField?.stringValue ?? ""
+            )
+            self.sendButton?.isHidden = !showSend
+            if showSend {
+                rightCursor -= 22.0
+                self.sendButton?.frame = NSRect(x: rightCursor, y: 10.0, width: 22.0, height: 22.0)
+                rightCursor -= 6.0
+            }
+
+            let centerX: CGFloat = 36.0
+            let centerWidth = max(60.0, rightCursor - centerX)
+            self.stateLabel?.frame = NSRect(x: centerX, y: 12.0, width: centerWidth, height: 18.0)
+            self.composerField?.frame = NSRect(x: centerX, y: 11.0, width: centerWidth, height: 20.0)
+        }
+
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                applyFrames()
+            }
+        } else {
+            applyFrames()
+        }
+
+        repositionConfirmPill()
+        repositionBanner()
+        refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+    }
+
+    private func repositionConfirmPill() {
+        guard let panel, let capsule = capsuleShadowView, let confirm = confirmShadowView else { return }
+        let capsuleMidScreen = CGPoint(
+            x: panel.frame.origin.x + capsule.frame.midX,
+            y: panel.frame.origin.y + capsule.frame.midY
+        )
+        let screenVisible = screenVisibleFrame(for: capsuleMidScreen)
+        let localVisible = CGRect(
+            x: screenVisible.origin.x - panel.frame.origin.x,
+            y: screenVisible.origin.y - panel.frame.origin.y,
+            width: screenVisible.width,
+            height: screenVisible.height
+        )
+        let origin = Self.clampedConfirmOrigin(
+            capsuleFrame: capsule.frame,
+            confirmSize: confirm.frame.size,
+            visibleBounds: localVisible
+        )
+        confirm.setFrameOrigin(origin)
+    }
+
+    private func repositionBanner() {
+        guard let panel, let banner = bannerView else { return }
+        let screenVisible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let sx = screenVisible.midX - banner.frame.width / 2
+        let sy = screenVisible.maxY - banner.frame.height - 18
+        banner.setFrameOrigin(NSPoint(x: sx - panel.frame.origin.x, y: sy - panel.frame.origin.y))
+    }
+
+    private func cgPointToOverlayView(_ cgPoint: CGPoint) -> CGPoint? {
+        guard let panel, let primaryH = NSScreen.screens.first?.frame.height else { return nil }
+        let appPt = OverlayCoordinateHelper.cgPointToAppKitScreen(cgPoint, primaryScreenHeight: primaryH)
+        return CGPoint(x: appPt.x - panel.frame.origin.x, y: appPt.y - panel.frame.origin.y)
+    }
+
+    private func installMouseMonitors() {
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            self?.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown]) { [weak self] event in
+            self?.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+            return event
+        }
+    }
+
+    private func refreshMousePassthrough(screenPoint: NSPoint) {
+        guard let panel else { return }
+        if isDraggingCapsule {
+            panel.ignoresMouseEvents = false
+            return
+        }
+        let localPt = NSPoint(
+            x: screenPoint.x - panel.frame.origin.x,
+            y: screenPoint.y - panel.frame.origin.y
+        )
+        var interactive = false
+        for view in [capsuleShadowView, confirmShadowView] {
+            if let view, !view.isHidden, view.frame.contains(localPt) {
+                interactive = true
+                break
+            }
+        }
+        if let confirmShadowView, !confirmShadowView.isHidden {
+            isConfirmHovered = confirmShadowView.frame.contains(localPt)
+        }
+        panel.ignoresMouseEvents = !interactive
+    }
+
+    private func tickConfirmCountdown() {
+        guard !isConfirmHovered else { return }
+        confirmRemainingSeconds -= 1
+        if confirmRemainingSeconds <= 0 {
+            dismissConfirmPill(sendResponse: true, approved: false)
+        } else {
+            confirmCountdownLabel?.stringValue = "\(confirmRemainingSeconds)s"
+        }
+    }
+
+    private func dismissConfirmPill(sendResponse: Bool, approved: Bool = false) {
+        confirmTimer?.invalidate()
+        confirmTimer = nil
+        confirmShadowView?.isHidden = true
+        let id = activeConfirmId
+        activeConfirmId = nil
+        panel?.allowsKeyWindow = (isComposerOpen && !isComposerVirtualMode)
+        if !isComposerOpen || isComposerVirtualMode {
+            panel?.makeFirstResponder(nil)
+            panel?.resignKey()
+        }
+        refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        if sendResponse, let id {
+            onConfirmResponse?(id, approved)
+        }
+    }
+
+    private func colorForState(_ state: BuddyState) -> NSColor {
+        switch state {
+        case .idle: return NSColor.systemPurple.withAlphaComponent(0.75)
+        case .listening: return .systemBlue
+        case .thinking: return .systemPurple
+        case .working: return .systemGreen
+        case .waiting, .paused: return .systemOrange
+        case .error: return .systemRed
+        case .done: return .systemTeal
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func onMicClicked() {
+        onToggleMic?()
+    }
+
+    @objc private func onStopClicked() {
+        onStop?()
+    }
+
+    @objc private func onComposerSubmitClicked() {
+        submitComposerText()
+    }
+
+    @objc private func onConfirmCancel() {
+        dismissConfirmPill(sendResponse: true, approved: false)
+    }
+
+    @objc private func onConfirmNow() {
+        dismissConfirmPill(sendResponse: true, approved: true)
+    }
+
+    public func controlTextDidChange(_ obj: Notification) {
+        updateSendButtonVisibility()
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            submitComposerText()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            if !Self.shouldShowStopButton(for: currentState), let dismiss = onRequestDismissCapsule {
+                dismiss()
+            } else {
+                setComposerOpen(false)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func submitComposerText() {
+        guard let field = composerField else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        field.stringValue = ""
+        virtualComposerBuffer.clear()
+        capsuleAvoidanceY = nil
+        setComposerOpen(false)
+        onSubmitText?(text)
+    }
+}

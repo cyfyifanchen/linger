@@ -1215,6 +1215,109 @@ Gateway and runs Agents. The daemon exits with the app.
   session's cookie, read fresh each time; logs carry no message text,
   cookies or full handles. Turning iMessage on on two Macs signed in to the
   same Apple ID makes both reply to every text; this is not detected.
+- `src/main/skydive.ts` & `src/main/skydive-model-bridge.ts`: `SkydiveModule`
+  (`dependsOn = ["Config", "PowerGuard"]`, macOS 14+ companion lifecycle) hosts
+  `@open-skydive/core` (`packages/open-skydive`, synced from
+  `simplexai-labs/open-skydive` via `scripts/sync-open-skydive.mjs`) and
+  supervises the native `LingerSkydive.app` (`com.heylinger.skydive`,
+  `Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive`
+  when packaged, `dist/skydive/<platform>-<arch>/LingerSkydive.app/...` from
+  source) over an `lstat`-verified `0700` Unix Domain Socket (`control.sock`,
+  `< 104` bytes) with RFC6455 WebSocket + `>BdI` binary media framing,
+  `protocol_version` handshake negotiation, an ephemeral `0600` `control.token`
+  file unlinked on read (or inherited FD), single-client enforcement, and
+  `< 2,000 ms` bounded teardown in `stop()` (`session.stop` -> `SIGTERM` ->
+  `SIGKILL`). `packaging/mac/skydive/` holds flat zero-dependency Swift
+  sources compiled directly by `swiftc` in `scripts/build-daemon.mjs` on macOS
+  (or staged from `LINGER_MACOS_SKYDIVE_BIN` in CI) and signed with Hardened
+  Runtime + `packaging/mac/skydive-entitlements.plist` (`audio-input` and
+  `automation.apple-events`) by `packaging/mac/package.py`. Because
+  `LingerSkydive.app` is a separate `.app` bundle, Screen Recording,
+  Accessibility, and Microphone TCC grants for `com.heylinger.skydive` are
+  queried and prompted over `control.sock` (`permissions.status` /
+  `permissions.request`), independently of `Linger.app`. `SkydiveModule` is
+  Desktop-Shell-owned (outside the V2 `backend` bundle in
+  `scripts/compute-bundle-inputs.mjs`), persists its fault-tolerant `skydive`
+  config block via `.catch(undefined)` in `src/main/config.ts`, enforces
+  `ProtectedMacAppBundleIDs` parity (`LINGER_PROTECTED_MAC_BUNDLE_IDS`), emits
+  `skydive.changed` for `TrayModule` (`open-skydive`, `hide-skydive`,
+  `stop-skydive`, plus `stop-all-computer-use` aborting active Skydive
+  sessions), and exposes `window.lingerDesktop.skydive` through
+  `DesktopIpcModule`'s main-frame-only `handleMainFrame` + Zod handlers.
+  `SkydiveModelBridge` supports both pure-local Desktop mode (read-only
+  fail-closed loopback discovery of `<home>/runtime/localmodels/state/{model-source,runtime-index,byok}.json`
+  and `<stateDir>/{speech,tts}/runtime.json` for `local-live` on-device ASR/TTS
+  with zero cloud fallback) and remote-Server / Cloud Live (`xai-live` Grok
+  Voice Realtime over `resolveHttpsProxyUrl`) via Electron `safeStorage`-encrypted
+  provider API keys (`openai`, `anthropic`, `gemini`, `openai-compatible`,
+  `xai`, `soniox`) stored in `<userData>/skydive-secrets.enc` (`0600`, listed in
+  `EXCLUDED_NAMES` and scrubbed via `extraSecrets` in `src/main/diagnostics.ts`,
+  never returned to the SPA).
+  For Codex CLI, the bridge resolves an executable from the configured
+  `LINGER_CODEX_PATH`, runtime search path or macOS application bundle.
+  The configured Codex profile follows its executable for probes and
+  inference. Separate profiles never reuse an app-server process.
+  Select `gpt-6.3-astra` or `gpt-6.2-sol` explicitly for streamed commands.
+  Both require the server to select that model and default to low effort.
+  The engine prepares an empty ephemeral thread before submission and
+  keeps context within a task. An enabled, explicitly selected stream
+  with no custom instructions can prepare at engine startup. Preparation
+  uses the same reasoning effort as the task and omits skill instructions.
+  No task or screen is sent before submission. Changing the model or
+  cancelling releases the thread.
+  Drive and background tasks with vision need a post-action observation
+  before completion. These streams allow 16 observations by default
+  within the same 60-second deadline. Explicit turn limits still apply.
+  In drive mode, the model can use the measured row spacing to plan scrolls.
+  With command receipts it may issue a bounded `follow` for repeated,
+  explicitly requested matches between a changing label and a set of
+  choices. With the companion's `can_verify_choice` capability, a
+  `path` can also resolve up to five exact user-named destinations in
+  order. Require a unique menu, the previous selection as the new heading
+  and a newly visible destination. Return to the model on ambiguous or
+  sensitive content. A partial browser update permits a bounded rescan.
+  Older companions use ordinary actions. Each local decision consumes
+  one observation. Reserve a final
+  model check and cap the sequence at 12 presses. Verify the fresh cue,
+  button, owner and hit target before acting. On a drawing surface without
+  exposed controls, Apple Vision reads the selected region locally. Hide
+  cursor pixels only during the read sequence. Keep label text out of model
+  prompts and logs. Ambiguity ends local execution. An explicit refusal
+  before mouse-down permits one same-choice recheck on a newer image.
+  On the first planning frame, optional `prepare_labels` allows a local
+  speculative read. Require a fresh capture with the same owner, display,
+  geometry, format and full crop hash before reusing it. Clear prepared
+  results on planning, privacy and foreground changes.
+  A sparse, separated contrast change on this canvas can invalidate
+  `replaced_surface_seq`. Before the first output, allow one image-only
+  `turn/steer` on the same canvas when there is room for recovery and
+  verification. Check the exact image echo, a new final item, the turn,
+  the canvas owner and a single in-bounds coordinate click. An RPC
+  acknowledgement alone cannot authorize a click. For a rejected update
+  or unsuitable answer, replan from current pixels within the same limit.
+  Missing image evidence and conflicting identities fail closed.
+  Drop queued foreground frames across app switches. In `skydive.turn_finished`
+  distinguish `model`, `instant` and `follow` steps when measuring latency.
+  Before foreground pointer input, the macOS companion moves a covering
+  capsule aside without changing its anchor. Keep its position through
+  takeover and completion until the next submission, drag, new anchor or
+  dismissal. An open composer, confirmation or user drag takes priority.
+  Background input leaves the capsule in place.
+  The optional `ax_table_id` in a thinking label keeps the observed
+  controls in the bounded native cache. The accompanying optional
+  `frame_seq` retains a small brightness grid in memory for the current
+  observation. A large visual change near a coordinate click, a replaced
+  control or a new owner requires a fresh observation before further input.
+  Before first output, the adapter can discard a changed set of visible buttons and
+  refresh the observation once per task. A counter alone does not qualify.
+  Native receipts use monotonic timestamps. Single-line accessibility
+  value edits require readback. A missing receipt or an unknown effect
+  stops the batch without replay. A mode change interrupts old commands.
+  A missing frame or lost background target stops execution. Restore the
+  target and resubmit. Screen or access changes may require reopening the
+  launcher. The native session applies the saved launcher shortcut on
+  connection. Keep the core and Swift sources in sync with open-skydive
+  using `scripts/sync-open-skydive.mjs --source <checkout>`.
 - `src/main/computer-credential.ts`: the Gateway credential in
   `<userData>/computer/credential.json` (0600).
 - Installs from before the product was renamed Linger move once on start.
@@ -1546,6 +1649,20 @@ building a package.
   edits apply on the next call. `LOCALMODELS_DEBUG` (`simulate` or `tiny`) or
   `~/.config/localmodels/debug.json` enables fast local-model testing in both
   source and packaged builds.
+- `LINGER_SKYDIVE_BIN` and `LINGER_MACOS_SKYDIVE_BIN`: `LINGER_SKYDIVE_BIN`
+  overrides the `linger-skydive` executable path at Desktop runtime
+  (`skydiveBinaryOverride` in `src/main/config.ts`). `LINGER_MACOS_SKYDIVE_BIN`
+  provides a prebuilt macOS `linger-skydive` Mach-O binary to
+  `scripts/build-daemon.mjs` and `packaging/mac/package.py` during Linux DMG
+  packaging.
+- `../../scripts/smoke-skydive.sh`: end-to-end macOS acceptance runner for
+  Linger Skydive (sync parity, `LingerSkydive.app` Mach-O/plist/codesign
+  verification, `src/main/skydive.integration.test.ts`, fail-fast TCC
+  preflight, and live `FixtureApp` + `LingerSkydive.app` + `@open-skydive/core`
+  assertions for `SCStream`, `AXUIElement`, `dry-run`, `guide`, `confirm.request`,
+  protected apps, and `Esc x 2` / `session.stop`). Pass `--remote-m5` when
+  local TCC or capacity is unavailable to run inside the logged-in Aqua GUI
+  session on `linger@lingerdeMacBook-Pro.local` via `launchctl asuser`.
 - Without a display, run with `--ozone-platform=headless --disable-gpu`. The
   tray and native menus are skipped in that mode; use Xvfb to check them.
 

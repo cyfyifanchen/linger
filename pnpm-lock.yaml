@@ -163,6 +163,9 @@ importers:
       '@linger/wire-contracts':
         specifier: workspace:*
         version: link:../../contracts/generated/typescript
+      '@open-skydive/core':
+        specifier: workspace:*
+        version: link:../../packages/open-skydive
       proxy-chain:
         specifier: 3.0.4
         version: 3.0.4(patch_hash=4fce2a4b0da62e2176f030a2256340dda95905d66201978a00d951d25598088b)
@@ -740,6 +743,18 @@ importers:
       tar:
         specifier: 7.5.22
         version: 7.5.22
+
+  packages/open-skydive:
+    devDependencies:
+      '@types/node':
+        specifier: 26.0.1
+        version: 26.0.1
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: 4.1.9
+        version: 4.1.9(@opentelemetry/api@1.9.1)(@types/node@26.0.1)(esbuild@0.28.1)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@2.2.0))(tsx@4.22.4)(yaml@2.9.0)
 
   packages/service-kit:
     devDependencies:

@@ -10,6 +10,8 @@ import {
   normalizeIMessageHandle,
   normalizeIMessageHandles,
   openConfig,
+  skydiveCodexBinaryPath,
+  skydiveCodexRuntime,
 } from "./config.js";
 import { tempDirectory } from "./test-support.js";
 
@@ -43,6 +45,75 @@ afterEach(() => {
   for (const dir of roots.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("skydiveCodexBinaryPath", () => {
+  it("keeps absolute Codex profiles paired with their selected installation", () => {
+    const env = { LINGER_CODEX_PATH: process.execPath, CODEX_HOME: "/user" };
+    function select(runtimeEnvironment: Record<string, string>) {
+      const runtime = skydiveCodexRuntime(
+        { runtimeEnvironment },
+        env,
+        "darwin",
+      );
+      expect(JSON.stringify(runtime)).toBe(
+        JSON.stringify({ binaryPath: process.execPath }),
+      );
+      return {
+        binaryPath: runtime.binaryPath,
+        codexHome: runtime.codexEnv?.().CODEX_HOME,
+      };
+    }
+    expect(
+      select({ LINGER_CODEX_PATH: process.execPath, CODEX_HOME: "/managed" }),
+    ).toEqual({ binaryPath: process.execPath, codexHome: "/managed" });
+    expect(select({ CODEX_HOME: "/profile-only" }).codexHome).toBe(
+      "/profile-only",
+    );
+    expect(select({ CODEX_HOME: "relative" }).codexHome).toBe("/user");
+    expect(
+      select({
+        LINGER_CODEX_PATH: path.join(tempDirectory(), "missing"),
+        CODEX_HOME: "/managed",
+      }),
+    ).toEqual({ binaryPath: process.execPath, codexHome: "/user" });
+  });
+
+  it("prefers the installed runtime, overrides and PATH before Mac app bundles", () => {
+    const chatGPT =
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+    const codex = "/Applications/Codex.app/Contents/Resources/codex";
+    const executables = new Set([
+      "/installed/codex",
+      "/custom/codex",
+      "/bin/codex",
+      chatGPT,
+      codex,
+    ]);
+    const stat = fs.statSync(process.execPath);
+    vi.mocked(fs.accessSync).mockImplementation((file, mode) => {
+      if (mode !== fs.constants.X_OK || !executables.has(String(file))) {
+        throw new Error("Not executable");
+      }
+    });
+    vi.mocked(fs.statSync).mockReturnValue(stat);
+    const resolve = () =>
+      skydiveCodexBinaryPath(
+        { runtimeEnvironment: { LINGER_CODEX_PATH: "/installed/codex" } },
+        { LINGER_CODEX_PATH: "/custom/codex", PATH: "./local:/bin" },
+        "darwin",
+      );
+    try {
+      for (const candidate of [...executables]) {
+        expect(resolve()).toBe(candidate);
+        executables.delete(candidate);
+      }
+      expect(resolve()).toBeUndefined();
+    } finally {
+      vi.mocked(fs.statSync).mockReset();
+      vi.mocked(fs.accessSync).mockReset();
+    }
+  });
 });
 
 describe("ConfigStore", () => {
@@ -365,6 +436,22 @@ describe("ConfigStore iMessage settings", () => {
     const config = new ConfigStore(file).get();
     expect(config.computerId).toBe("c1");
     expect(config.imessage.enabled).toBe(false);
+  });
+
+  it("resets only a damaged skydive block without losing enrollment", () => {
+    const file = path.join(tempDirectory(), "config.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        serverUrl: "http://localhost:3000",
+        computerId: "c1",
+        skydive: { mode: "invalid-mode", displayFrameRate: 999 },
+      }),
+    );
+    const store = new ConfigStore(file);
+    expect(store.unreadable()).toBeUndefined();
+    expect(store.get().computerId).toBe("c1");
+    expect(store.get().skydive).toBeUndefined();
   });
 });
 

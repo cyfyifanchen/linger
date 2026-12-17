@@ -24,6 +24,7 @@ import {
   DesktopUpdateEntry,
   hasDesktopUpdateBridge,
 } from "@/features/desktop-update/desktop-update-entry";
+import { SkydiveLauncherEntry } from "@/features/skydive/skydive-launcher-entry";
 import { authMessages } from "@/features/auth/auth.messages";
 import { useLogout } from "@/features/auth/use-logout";
 
@@ -392,6 +393,7 @@ function RoomShellContent({
             accountMenu={
               <>
                 <DesktopUpdateEntry />
+                <SkydiveLauncherEntry tenantId={tenantId} />
                 <AccountMenu
                   hideUpdateDot={hasDesktopUpdateBridge()}
                   identity={identity}

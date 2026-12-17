@@ -11,6 +11,7 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydiveStatus,
 } from "../shared/api.js";
 
 // Sandboxed preload: exposes only window.lingerDesktop, never ipcRenderer.
@@ -195,6 +196,34 @@ const api: LingerDesktopApi = {
           },
           set: (patch) => ipcRenderer.invoke(IPC.imessageSet, patch),
           act: (action) => ipcRenderer.invoke(IPC.imessageAct, action),
+        },
+        skydive: {
+          getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
+          onStatus: (callback) => {
+            const listener = (_event: unknown, status: SkydiveStatus): void =>
+              callback(status);
+            ipcRenderer.on(IPC.skydiveStatusEvent, listener);
+            return () => {
+              ipcRenderer.off(IPC.skydiveStatusEvent, listener);
+            };
+          },
+          open: (anchor) => ipcRenderer.invoke(IPC.skydiveOpen, anchor),
+          hide: () => ipcRenderer.invoke(IPC.skydiveHide),
+          stop: () => ipcRenderer.invoke(IPC.skydiveStop),
+          getSettings: () => ipcRenderer.invoke(IPC.skydiveSettingsGet),
+          updateSetting: (id, value) =>
+            ipcRenderer.invoke(IPC.skydiveSettingsUpdate, id, value),
+          setSecret: (provider, apiKey) =>
+            ipcRenderer.invoke(IPC.skydiveSecretSet, provider, apiKey),
+          getPermissions: () => ipcRenderer.invoke(IPC.skydivePermissionsGet),
+          requestPermission: (permission, action) =>
+            ipcRenderer.invoke(
+              IPC.skydivePermissionsRequest,
+              permission,
+              action,
+            ),
+          runDryRunCheck: (prompt) =>
+            ipcRenderer.invoke(IPC.skydiveDryRunCheck, prompt),
         },
       }
     : {}),
