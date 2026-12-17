@@ -16,9 +16,17 @@ import {
 import type { LocalmodelsToolSource } from "./localmodels-tool.js";
 
 export const KIT_MANIFEST_SCHEMA_VERSION = 2;
+export const APP_MANIFEST_SCHEMA_VERSION = 3;
+export const ACTIVE_KIT_MANIFEST_KIND_KIT_V2 = "kit-v2";
+export const ACTIVE_KIT_MANIFEST_KIND_APP_V3 = "app-v3";
+export type ActiveKitManifestKind =
+  | typeof ACTIVE_KIT_MANIFEST_KIND_KIT_V2
+  | typeof ACTIVE_KIT_MANIFEST_KIND_APP_V3;
 export const DEFAULT_KIT_PUBLIC_KEY_ID = "localmodels-ed25519-2026-01";
 export const DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64 =
   "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0=";
+export const DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64 =
+  "MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4=";
 export const MAX_KIT_MANIFEST_BYTES = 256 * 1024;
 export const MAX_ACTIVE_KIT_FILE_BYTES = 640 * 1024;
 export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -186,6 +194,8 @@ export interface KitManifestV2 {
 export interface VerifyLocalmodelsManifestOptions {
   /** Override pinned production Ed25519 keys for tests or key rotation. */
   publicKeys?: Readonly<Record<string, KeyObject | string>>;
+  /** Override pinned Desktop Schema 3 Ed25519 key for unified app-v3 records. */
+  desktopPublicKey?: KeyObject | string;
   /** Platform target key in kits (defaults to `${process.platform}-${process.arch}`). */
   target?: string;
   /** Effective Linger app version checked against min/maxLingerVersion when set. */
@@ -199,6 +209,7 @@ export interface VerifyLocalmodelsManifestOptions {
 }
 
 export interface ActiveKitSnapshot {
+  manifestKind?: ActiveKitManifestKind;
   manifestRaw: string;
   signature: string;
   target: string;
@@ -1387,6 +1398,344 @@ export function verifyAndValidateLocalmodelsManifest(
   return { manifest, kit };
 }
 
+function validateDesktopManifestArtifactUrl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw || raw.trim() !== raw) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "artifact url must be a non-empty trimmed string",
+    );
+  }
+  if (raw.startsWith("bundles/")) {
+    if (
+      raw.includes("..") ||
+      raw.includes("//") ||
+      raw.includes("\\") ||
+      raw.endsWith("/")
+    ) {
+      throw new KitManifestError(
+        "invalid_kit",
+        `relative bundle path "${raw}" is invalid`,
+      );
+    }
+    return raw;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new KitManifestError("invalid_kit", "malformed artifact url");
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "artifact url must use https without embedded credentials",
+    );
+  }
+  return raw;
+}
+
+export function verifyDesktopAppManifestLocalmodels(
+  rawInput: Uint8Array | string,
+  signature: string,
+  options: VerifyLocalmodelsManifestOptions = {},
+): { manifest: KitManifestV2; kit: KitManifestTarget; appVersion: string } {
+  const rawBytes =
+    typeof rawInput === "string"
+      ? Buffer.from(rawInput, "utf8")
+      : Buffer.from(rawInput);
+  if (rawBytes.length === 0 || rawBytes.length > MAX_KIT_MANIFEST_BYTES) {
+    throw new KitManifestError(
+      "manifest_too_large",
+      `app manifest size must be between 1 and ${MAX_KIT_MANIFEST_BYTES} bytes`,
+    );
+  }
+  const keySpec =
+    options.desktopPublicKey ?? DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64;
+  let pubKey: KeyObject;
+  try {
+    pubKey =
+      typeof keySpec === "string" ? parseEd25519SpkiBase64(keySpec) : keySpec;
+  } catch {
+    throw new KitManifestError(
+      "unknown_key_id",
+      "desktop update Ed25519 public key is invalid",
+    );
+  }
+  const sigBytes = decodeEd25519Signature(signature);
+  if (!verify(null, rawBytes, pubKey, sigBytes)) {
+    throw new KitManifestError(
+      "invalid_signature",
+      "app manifest Ed25519 signature verification failed",
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBytes.toString("utf8"));
+  } catch {
+    throw new KitManifestError(
+      "invalid_json",
+      "app manifest is not valid JSON",
+    );
+  }
+  if (!isPlainRecord(parsed)) {
+    throw new KitManifestError(
+      "invalid_json",
+      "app manifest must be a JSON object",
+    );
+  }
+  if (parsed.schema !== APP_MANIFEST_SCHEMA_VERSION) {
+    throw new KitManifestError(
+      "unsupported_schema",
+      `unsupported app manifest schema "${String(parsed.schema)}"`,
+    );
+  }
+  const appVersion =
+    typeof parsed.appVersion === "string" ? parsed.appVersion : "";
+  if (!isValidSemver(appVersion)) {
+    throw new KitManifestError(
+      "invalid_manifest",
+      `invalid appVersion "${appVersion}"`,
+    );
+  }
+  let mappedChannel: KitChannel;
+  if (parsed.channel === "stable") {
+    mappedChannel = "stable";
+  } else if (parsed.channel === "beta" || parsed.channel === "canary") {
+    mappedChannel = "next";
+  } else {
+    throw new KitManifestError(
+      "invalid_manifest",
+      `unsupported app manifest channel "${String(parsed.channel)}"`,
+    );
+  }
+
+  const compat = isPlainRecord(parsed.compat) ? parsed.compat : undefined;
+  const minShellVersion =
+    typeof compat?.minShellVersion === "string" ? compat.minShellVersion : "";
+  if (
+    options.lingerVersion &&
+    isValidSemver(options.lingerVersion) &&
+    minShellVersion &&
+    isValidSemver(minShellVersion) &&
+    compareSemver(options.lingerVersion, minShellVersion) < 0
+  ) {
+    throw new KitManifestError(
+      "incompatible_linger_version",
+      `Linger ${options.lingerVersion} is below app manifest minShellVersion ${minShellVersion}`,
+    );
+  }
+
+  const target = options.target?.trim() || currentKitTarget();
+  const bundles = isPlainRecord(parsed.bundles) ? parsed.bundles : undefined;
+  const lmBundle = isPlainRecord(bundles?.localmodels)
+    ? bundles.localmodels
+    : undefined;
+  const lmTargets = isPlainRecord(lmBundle?.targets)
+    ? lmBundle.targets
+    : undefined;
+  const rawKit = lmTargets ? lmTargets[target] : undefined;
+  if (!lmBundle || lmBundle.arch !== "per-target" || !isPlainRecord(rawKit)) {
+    throw new KitManifestError(
+      "unsupported_target",
+      `app manifest has no localmodels target for "${target}"`,
+    );
+  }
+
+  const kitVersion =
+    typeof rawKit.version === "string" && rawKit.version.trim()
+      ? rawKit.version.trim()
+      : typeof lmBundle.version === "string"
+        ? lmBundle.version.trim()
+        : "";
+  const npmVersion = toNpmSemver(kitVersion);
+  if (!kitVersion || !npmVersion) {
+    throw new KitManifestError(
+      "invalid_kit",
+      `invalid localmodels version "${kitVersion}"`,
+    );
+  }
+  const sha256 = typeof rawKit.sha256 === "string" ? rawKit.sha256 : "";
+  const manifestSha256 =
+    typeof rawKit.manifestSha256 === "string" ? rawKit.manifestSha256 : "";
+  const sourceCommit =
+    typeof rawKit.sourceCommit === "string" ? rawKit.sourceCommit : "";
+  const size = typeof rawKit.size === "number" ? rawKit.size : -1;
+  if (
+    !HEX64_PATTERN.test(sha256) ||
+    !HEX64_PATTERN.test(manifestSha256) ||
+    !HEX40_PATTERN.test(sourceCommit) ||
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > MAX_KIT_ARCHIVE_BYTES
+  ) {
+    throw new KitManifestError(
+      "invalid_kit",
+      "localmodels target metadata has invalid sha256, manifestSha256, sourceCommit, or size",
+    );
+  }
+  const kitUrl = validateDesktopManifestArtifactUrl(rawKit.url);
+  let kitMirrors: string[] | undefined;
+  if (rawKit.mirrors !== undefined) {
+    if (
+      !Array.isArray(rawKit.mirrors) ||
+      rawKit.mirrors.length > MAX_KIT_MIRRORS
+    ) {
+      throw new KitManifestError(
+        "invalid_kit",
+        "localmodels mirrors must be an array within limit",
+      );
+    }
+    kitMirrors = rawKit.mirrors.map(validateDesktopManifestArtifactUrl);
+  }
+
+  const cliContract =
+    typeof rawKit.cliContract === "string" && rawKit.cliContract.trim()
+      ? rawKit.cliContract.trim()
+      : typeof lmBundle.cliContract === "string"
+        ? lmBundle.cliContract.trim()
+        : "";
+  if (cliContract) {
+    const major = Number.parseInt(cliContract.split(".")[0] ?? "", 10);
+    if (!Number.isInteger(major) || !isSupportedCliContractMajor(major)) {
+      throw new KitManifestError(
+        "incompatible_cli_contract",
+        `unsupported localmodels cliContract "${cliContract}"`,
+      );
+    }
+  }
+
+  const runtimeBaselines: Record<string, string> = {};
+  if (isPlainRecord(rawKit.runtimeBaselines)) {
+    const minBaselines =
+      options.minimumRuntimeBaselines ?? MINIMUM_RUNTIME_BASELINES;
+    for (const [key, val] of Object.entries(rawKit.runtimeBaselines)) {
+      if (typeof val === "string" && val.trim()) {
+        runtimeBaselines[key] = val.trim();
+      }
+    }
+    for (const rt of MANAGED_HARNESS_RUNTIMES) {
+      const minVer = minBaselines[rt]?.trim();
+      const gotVer = runtimeBaselines[rt];
+      if (minVer && gotVer) {
+        if (!isValidSemver(gotVer) || compareSemver(gotVer, minVer) < 0) {
+          throw new KitManifestError(
+            "incompatible_runtime_baseline",
+            `runtime baseline ${rt}="${gotVer}" is below minimum ${minVer}`,
+          );
+        }
+      }
+    }
+  }
+
+  const runtimeVersions: Record<string, string> = {};
+  if (isPlainRecord(rawKit.runtimeVersions)) {
+    for (const [key, val] of Object.entries(rawKit.runtimeVersions)) {
+      if (typeof val === "string" && val.trim()) {
+        runtimeVersions[key] = val.trim();
+      }
+    }
+  }
+
+  let archiveLayout = SUPPORTED_ARCHIVE_LAYOUT;
+  let pythonRuntime: KitManifestPythonRuntime | undefined;
+  const pyBundle = isPlainRecord(bundles?.["localmodels-python"])
+    ? bundles["localmodels-python"]
+    : undefined;
+  const pyTargets = isPlainRecord(pyBundle?.targets)
+    ? pyBundle.targets
+    : undefined;
+  const rawPy = pyTargets ? pyTargets[target] : undefined;
+  if (isPlainRecord(rawPy)) {
+    const expectedPkg = `@simplexai/localmodels-python-${target}`;
+    const pyPkg = typeof rawPy.package === "string" ? rawPy.package : "";
+    const pyVer = typeof rawPy.version === "string" ? rawPy.version : "";
+    const pySha = typeof rawPy.sha256 === "string" ? rawPy.sha256 : "";
+    const pyManifestSha =
+      typeof rawPy.manifestSha256 === "string" ? rawPy.manifestSha256 : "";
+    const pySize = typeof rawPy.size === "number" ? rawPy.size : -1;
+    const pyExec = typeof rawPy.python === "string" ? rawPy.python : "";
+    if (
+      pyPkg !== expectedPkg ||
+      !isValidSemver(pyVer) ||
+      !HEX64_PATTERN.test(pySha) ||
+      !HEX64_PATTERN.test(pyManifestSha) ||
+      !Number.isSafeInteger(pySize) ||
+      pySize <= 0 ||
+      pySize > MAX_KIT_ARCHIVE_BYTES ||
+      !safeRelativeKitPath(pyExec)
+    ) {
+      throw new KitManifestError(
+        "invalid_kit",
+        "localmodels-python target metadata is invalid",
+      );
+    }
+    const pyUrl = validateDesktopManifestArtifactUrl(rawPy.url);
+    let pyMirrors: string[] | undefined;
+    if (rawPy.mirrors !== undefined) {
+      if (
+        !Array.isArray(rawPy.mirrors) ||
+        rawPy.mirrors.length > MAX_KIT_MIRRORS
+      ) {
+        throw new KitManifestError(
+          "invalid_kit",
+          "localmodels-python mirrors must be an array within limit",
+        );
+      }
+      pyMirrors = rawPy.mirrors.map(validateDesktopManifestArtifactUrl);
+    }
+    archiveLayout = SUPPORTED_ARCHIVE_LAYOUT_V2;
+    pythonRuntime = {
+      package: pyPkg,
+      version: pyVer,
+      url: pyUrl,
+      ...(pyMirrors && pyMirrors.length > 0 ? { mirrors: pyMirrors } : {}),
+      sha256: pySha,
+      bytes: pySize,
+      manifestSha256: pyManifestSha,
+      python: pyExec,
+    };
+  }
+
+  const kit: KitManifestTarget = {
+    url: kitUrl,
+    ...(kitMirrors && kitMirrors.length > 0 ? { mirrors: kitMirrors } : {}),
+    sha256,
+    bytes: size,
+    sourceCommit,
+    manifestSha256,
+    ...(pythonRuntime ? { pythonRuntime } : {}),
+  };
+
+  const manifest: KitManifestV2 = {
+    schema: 2,
+    keyId: "desktop-update-ed25519",
+    channel: mappedChannel,
+    sequence: 0,
+    publishedAt:
+      typeof parsed.publishedAt === "string" ? parsed.publishedAt : "",
+    version: kitVersion,
+    npmVersion,
+    sourceCommit,
+    compatibility: {
+      cliContract: cliContract || "4.0",
+      archiveLayout,
+      minLingerVersion: minShellVersion || "0.0.0",
+      maxLingerVersion: null,
+      minDaemonVersion: "0.0.0",
+      kitPythonMinor: "3.12",
+      maxCatalogModels: DEFAULT_MAX_CATALOG_MODELS,
+      diskSchemas: { ...REQUIRED_DISK_SCHEMAS },
+      httpContracts: { ...REQUIRED_HTTP_CONTRACTS },
+    },
+    rollout: { percent: 100, salt: appVersion },
+    runtimeVersions,
+    runtimeBaselines,
+    kits: { [target]: kit },
+  };
+  return { manifest, kit, appVersion };
+}
+
 export function toNpmSemver(raw: string): string | undefined {
   let trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -1635,6 +1984,15 @@ async function validateActiveKitSnapshot(
   snapshot: ActiveKitSnapshot,
 ): Promise<void> {
   if (
+    snapshot.manifestKind !== undefined &&
+    snapshot.manifestKind !== ACTIVE_KIT_MANIFEST_KIND_KIT_V2 &&
+    snapshot.manifestKind !== ACTIVE_KIT_MANIFEST_KIND_APP_V3
+  ) {
+    throw new Error(
+      `active kit manifestKind "${String(snapshot.manifestKind)}" is unsupported`,
+    );
+  }
+  if (
     !snapshot.manifestRaw ||
     Buffer.byteLength(snapshot.manifestRaw, "utf8") > MAX_KIT_MANIFEST_BYTES
   ) {
@@ -1800,11 +2158,33 @@ export async function readVerifiedActiveKit(
     );
   }
 
-  const { manifest, kit } = verifyAndValidateLocalmodelsManifest(
-    parsed.manifestRaw,
-    parsed.signature,
-    { ...options, target: expectedTarget },
-  );
+  const rawManifestKind = parsed.manifestKind;
+  let manifestKind: ActiveKitManifestKind | undefined;
+  if (rawManifestKind !== undefined) {
+    if (
+      rawManifestKind !== ACTIVE_KIT_MANIFEST_KIND_KIT_V2 &&
+      rawManifestKind !== ACTIVE_KIT_MANIFEST_KIND_APP_V3
+    ) {
+      throw new KitManifestError(
+        "unsupported_schema",
+        `unsupported active.json manifestKind "${typeof rawManifestKind === "string" ? rawManifestKind : typeof rawManifestKind}"`,
+      );
+    }
+    manifestKind = rawManifestKind;
+  }
+
+  const { manifest, kit } =
+    manifestKind === ACTIVE_KIT_MANIFEST_KIND_APP_V3
+      ? verifyDesktopAppManifestLocalmodels(
+          parsed.manifestRaw,
+          parsed.signature,
+          { ...options, target: expectedTarget },
+        )
+      : verifyAndValidateLocalmodelsManifest(
+          parsed.manifestRaw,
+          parsed.signature,
+          { ...options, target: expectedTarget },
+        );
 
   const rawKitDir = parsed.kitDir.trim();
   if (!path.isAbsolute(rawKitDir) || hasDotDotSegment(rawKitDir)) {
@@ -1995,7 +2375,13 @@ export async function readVerifiedActiveKit(
       typeof prev.kitDir === "string" &&
       isValidRfc3339(prev.updatedAt)
     ) {
+      const prevKind =
+        prev.manifestKind === ACTIVE_KIT_MANIFEST_KIND_KIT_V2 ||
+        prev.manifestKind === ACTIVE_KIT_MANIFEST_KIND_APP_V3
+          ? prev.manifestKind
+          : undefined;
       previous = {
+        ...(prevKind ? { manifestKind: prevKind } : {}),
         manifestRaw: prev.manifestRaw,
         signature: prev.signature,
         target: prev.target,
@@ -2008,6 +2394,7 @@ export async function readVerifiedActiveKit(
   return {
     record: {
       schema: ACTIVE_KIT_RECORD_SCHEMA,
+      ...(manifestKind ? { manifestKind } : {}),
       manifestRaw: parsed.manifestRaw,
       signature: parsed.signature,
       target: parsed.target,
@@ -2089,6 +2476,7 @@ export async function resolveEffectiveToolSource(
   const bundledVersion = bundled?.version?.trim() ?? "";
   if (bundledVersion) {
     if (
+      active.record.manifestKind !== ACTIVE_KIT_MANIFEST_KIND_APP_V3 &&
       !isChannelAllowedForBaseline(
         active.manifest.channel,
         active.manifest.version,

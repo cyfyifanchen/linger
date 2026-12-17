@@ -879,6 +879,49 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         verifyLocalIdentity: () => localServer.verifyLocalIdentity(),
       });
     },
+    applyLocalmodels: async (release) => {
+      const lmEntry = release.modules.localmodels;
+      if (!lmEntry || lmEntry.source === "shell") {
+        return { ok: true, noOp: true };
+      }
+      const signed = await bundleStore.readSignedManifestSnapshot(
+        release.appVersion,
+      );
+      if (!signed) {
+        return {
+          ok: false,
+          errorCode: "missing_manifest_snapshot",
+          error: `Signed app-manifest.json snapshot missing for ${release.appVersion}`,
+        };
+      }
+      const kitArchivePath = bundleStore.localmodelsArchivePath(
+        "localmodels",
+        lmEntry.artifactId,
+      );
+      const pyEntry = release.modules["localmodels-python"];
+      const pythonArchivePath =
+        pyEntry && pyEntry.source !== "shell"
+          ? bundleStore.localmodelsArchivePath(
+              "localmodels-python",
+              pyEntry.artifactId,
+            )
+          : undefined;
+      const ready = await computerDaemon.waitUntilReady(15_000);
+      if (!ready) {
+        return {
+          ok: false,
+          errorCode: "daemon_unavailable",
+          error: "Local computer daemon did not become ready in time",
+        };
+      }
+      return await computerDaemon.applyUnifiedLocalmodels({
+        appManifestRaw: signed.rawBytes.toString("utf8"),
+        appManifestSignature: signed.signature,
+        target: bundleTarget,
+        kitArchivePath,
+        ...(pythonArchivePath ? { pythonArchivePath } : {}),
+      });
+    },
     suspendAutoRecovery: (reason) => localServer.suspendRecovery(reason),
   });
   releaseOrchestratorRef.current = releaseOrchestrator;

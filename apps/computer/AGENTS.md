@@ -11,8 +11,17 @@
   Computer tools, and the bundled Pi runtime.
 - The Desktop app (`apps/desktop`) ships the same Daemon and runs it as its
   child. A `desktop` config section selects Desktop mode: no
-  self-update, shutdown when stdin closes, status lines on stdout, and the
-  app's TeamHub CLI directory.
+  self-update, shutdown when stdin closes, status lines on stdout, the
+  `localmodels.apply_unified` / `localmodels.apply_unified_result` stdio RPC
+  for unified 3+1 `localmodels` hot-swaps (`KitUpdater.ApplyUnified` verifies
+  signed Schema 3 `app-manifest.json` records persisted as `manifestKind: "app-v3"`
+  in `<toolsRoot>/active.json`, drains active CLI jobs and inference calls,
+  runs isolated smoke tests + live `kit migrate` + `library status` verification,
+  rolls back and records `rejected.json` on failure, and asynchronously triggers
+  sequential idle `--stage-only` engine pre-warming), and the app's TeamHub CLI
+  directory. Independent periodic `v4/stable` `KitUpdater` polling is disabled
+  in daemon mode while preserving zero-upload HTTP hardening, isolated smoke
+  checks, and manual CLI commands.
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.

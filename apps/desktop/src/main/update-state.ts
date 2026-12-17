@@ -47,6 +47,18 @@ export interface MergeUpdateStateInput {
   readonly hasCustomV2Feed: boolean;
 }
 
+const LOCALMODELS_MODULE_IDS = new Set<string>([
+  "localmodels",
+  "localmodels-python",
+]);
+
+function isLocalmodelsOnlyModules(modules: readonly string[]): boolean {
+  return (
+    modules.length > 0 &&
+    modules.every((mod) => LOCALMODELS_MODULE_IDS.has(mod))
+  );
+}
+
 /**
  * Merges Shell updater, V2 BundleUpdater, and V2 ReleaseOrchestrator states
  * into one canonical `DesktopUpdateState` used by both IPC and the Tray menu.
@@ -61,6 +73,9 @@ export function mergeDesktopUpdateState({
   if (ACTIVE_SHELL_UPDATE_KINDS.has(shellState.kind)) return shellState;
 
   if (orchestratorState?.kind === "ready") {
+    if (orchestratorState.diff.scope === "localmodels") {
+      return { kind: "idle" };
+    }
     return {
       kind: "ready",
       version: orchestratorState.version,
@@ -69,6 +84,9 @@ export function mergeDesktopUpdateState({
     };
   }
   if (orchestratorState?.kind === "waiting") {
+    if (orchestratorState.diff.scope === "localmodels") {
+      return { kind: "idle" };
+    }
     return {
       kind: "waiting",
       version: orchestratorState.version,
@@ -77,6 +95,9 @@ export function mergeDesktopUpdateState({
     };
   }
   if (orchestratorState?.kind === "applying") {
+    if (orchestratorState.diff.scope === "localmodels") {
+      return { kind: "idle" };
+    }
     return {
       kind: "installing",
       version: orchestratorState.version,
@@ -86,9 +107,14 @@ export function mergeDesktopUpdateState({
   }
 
   if (bundleState?.kind === "downloading") {
+    if (isLocalmodelsOnlyModules(bundleState.changedModules)) {
+      return { kind: "idle" };
+    }
+    const appModules = bundleState.changedModules.filter(
+      (m) => !LOCALMODELS_MODULE_IDS.has(m),
+    );
     const onlyWeb =
-      bundleState.changedModules.length > 0 &&
-      bundleState.changedModules.every((m) => m === "web");
+      appModules.length > 0 && appModules.every((m) => m === "web");
     return {
       kind: "downloading",
       version: bundleState.version,
@@ -101,10 +127,15 @@ export function mergeDesktopUpdateState({
     };
   }
   if (bundleState?.kind === "staged") {
+    if (isLocalmodelsOnlyModules(bundleState.changedModules)) {
+      return { kind: "idle" };
+    }
     if (!orchestratorState) {
+      const appModules = bundleState.changedModules.filter(
+        (m) => !LOCALMODELS_MODULE_IDS.has(m),
+      );
       const onlyWeb =
-        bundleState.changedModules.length > 0 &&
-        bundleState.changedModules.every((m) => m === "web");
+        appModules.length > 0 && appModules.every((m) => m === "web");
       return {
         kind: "ready",
         version: bundleState.version,

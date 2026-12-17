@@ -742,6 +742,7 @@ func run(args []string) (resultErr error) {
 		localTts,
 	)
 	defer kitUpdater.Close()
+	kitUpdater.SetActiveInferenceCount(localDaemon.ActiveModelInvokeCount)
 	localDaemon.SetLocalModelsKitUpdater(kitUpdater)
 	// The Desktop app ships and updates its Daemon; an upgrade request only
 	// shows as the upgrade-required Gateway state.
@@ -792,6 +793,9 @@ func run(args []string) (resultErr error) {
 	if desktop != nil {
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
+		desktop.onApplyUnifiedLocalmodels = func(reqCtx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult {
+			return kitUpdater.ApplyUnified(reqCtx, req)
+		}
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
@@ -1170,20 +1174,27 @@ func buildDaemonKitUpdaterOptions(
 		}
 	}
 	return localmodels.KitUpdaterOptions{
-		ToolHandle:            toolHandle,
-		BundledTool:           bundledTool,
-		ToolsRoot:             toolsRoot,
-		StateDirectory:        localModelsStateDir,
-		BaseDirectory:         baseDir,
-		ComputerID:            computer.ComputerID,
-		LingerVersion:         lingerVersion,
-		DaemonVersion:         daemonVersion,
-		Environment:           environment,
-		Library:               library,
-		Speech:                speech,
-		Tts:                   tts,
-		UpdateComputerConfig:  updateConfig,
-		FeedBaseURL:           strings.TrimSpace(feedBaseURL),
+		ToolHandle:           toolHandle,
+		BundledTool:          bundledTool,
+		ToolsRoot:            toolsRoot,
+		StateDirectory:       localModelsStateDir,
+		BaseDirectory:        baseDir,
+		ComputerID:           computer.ComputerID,
+		LingerVersion:        lingerVersion,
+		DaemonVersion:        daemonVersion,
+		Environment:          environment,
+		Library:              library,
+		Speech:               speech,
+		Tts:                  tts,
+		UpdateComputerConfig: updateConfig,
+		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
+		// Unified 3+1 update convergence: Desktop's BundleUpdater is the sole
+		// update decision source via signed Schema 3 app-manifest.json. Disable
+		// KitUpdater's independent periodic v4/stable polling and background
+		// auto-apply while preserving zero-upload HTTP hardening, isolated
+		// smoke/migrate checks, manual CLI commands, and ApplyUnified hot-swaps.
+		DisableAutoCheck:      true,
+		DisableAutoUpdate:     true,
 		AutoUpdateEnvOverride: autoUpdateOverride,
 		Logger:                slog.Default(),
 	}
