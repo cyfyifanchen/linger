@@ -1224,6 +1224,7 @@ func (a *App) readyz(c *gin.Context) {
 }
 
 func (a *App) healthz(c *gin.Context) {
+	c.Header("X-Linger-Canary-Backend-Marker", "0.2.5-canary.10")
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 	defer cancel()
 	if err := a.pool.Ping(ctx); err != nil {
