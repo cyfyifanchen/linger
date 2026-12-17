@@ -22,6 +22,7 @@ export type SkydiveVoiceMode =
   | "local-live"
   | "xai-live"
   | "push-to-talk";
+export type SkydiveVoiceSttMode = "native" | "server";
 export type SkydiveMicState =
   | "off"
   | "starting"
@@ -223,6 +224,8 @@ export interface SessionCreatedData {
   readonly capabilities: readonly string[];
   readonly protected_bundle_ids: readonly string[];
   readonly protocol_version?: number;
+  readonly visible?: boolean;
+  readonly voice_stt_mode?: SkydiveVoiceSttMode;
   readonly anchor?: SkydiveAnchor;
   readonly frame_rate?: number;
   readonly shows_cursor?: boolean;
@@ -358,6 +361,7 @@ export interface SettingsResponseData {
   readonly request_id: string;
   readonly sections?: readonly SkydiveSettingsSection[];
   readonly error?: string;
+  readonly voice_stt_mode?: SkydiveVoiceSttMode;
   readonly quiet_periods?: SkydiveQuietPeriods;
   readonly pointer_speed_mode?: SkydivePointerSpeedMode;
 }

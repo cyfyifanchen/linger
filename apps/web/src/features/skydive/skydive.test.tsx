@@ -424,7 +424,7 @@ describe("SkydiveSettingsPage", () => {
       expect(mock.updateSetting).toHaveBeenCalledWith("enabled", "false"),
     );
 
-    // Permissions section (incomplete state: Grant on not_determined, Open Settings only on denied)
+    // Permissions section (incomplete state: Grant on not_determined and denied screen/ax, Open Settings on denied)
     const permSection = screen.getByRole("region", {
       name: "Permissions",
     });
@@ -435,7 +435,14 @@ describe("SkydiveSettingsPage", () => {
       within(permSection).getAllByRole("button", { name: "Open Settings" }),
     ).toHaveLength(1);
 
-    fireEvent.click(within(permSection).getByRole("button", { name: "Grant" }));
+    const screenRow = permSection.querySelector(
+      '[data-skydive-permission="screen_recording"]',
+    ) as HTMLElement;
+    const axRow = permSection.querySelector(
+      '[data-skydive-permission="accessibility"]',
+    ) as HTMLElement;
+
+    fireEvent.click(within(screenRow).getByRole("button", { name: "Grant" }));
     await waitFor(() =>
       expect(mock.requestPermission).toHaveBeenCalledWith(
         "screen_recording",
@@ -444,12 +451,20 @@ describe("SkydiveSettingsPage", () => {
     );
 
     fireEvent.click(
-      within(permSection).getByRole("button", { name: "Open Settings" }),
+      within(axRow).getByRole("button", { name: "Open Settings" }),
     );
     await waitFor(() =>
       expect(mock.requestPermission).toHaveBeenCalledWith(
         "accessibility",
         "open_settings",
+      ),
+    );
+
+    fireEvent.click(within(axRow).getByRole("button", { name: "Grant" }));
+    await waitFor(() =>
+      expect(mock.requestPermission).toHaveBeenCalledWith(
+        "accessibility",
+        "prompt",
       ),
     );
 
@@ -678,7 +693,50 @@ describe("SkydiveSettingsPage", () => {
     expect(await screen.findByText("Dry-run check failed.")).toBeVisible();
   });
 
-  it("renders Voice Mode in Essentials, surfaces hybrid Local Live + cloud planner data-flow notice, and saves encrypted xAI key (P1-01)", async () => {
+  it("shows Relaunch and Grant when Screen Recording is denied even if relaunch_required is false", async () => {
+    const mock = installMockSkydive({
+      permissions: {
+        screen_recording: "denied",
+        accessibility: "denied",
+        microphone: "denied",
+        relaunch_required: false,
+      },
+    });
+    render(<SkydiveSettingsPage />);
+
+    const permSection = await screen.findByRole("region", {
+      name: "Permissions",
+    });
+    // Screen Recording and Accessibility get Grant + Open Settings; denied Microphone gets Open Settings only.
+    const screenRow = permSection.querySelector(
+      '[data-skydive-permission="screen_recording"]',
+    ) as HTMLElement;
+    const micRow = permSection.querySelector(
+      '[data-skydive-permission="microphone"]',
+    ) as HTMLElement;
+    expect(
+      within(screenRow).getByRole("button", { name: "Grant" }),
+    ).toBeVisible();
+    expect(
+      within(screenRow).getByRole("button", { name: "Open Settings" }),
+    ).toBeVisible();
+    expect(within(micRow).queryByRole("button", { name: "Grant" })).toBeNull();
+    expect(
+      within(micRow).getByRole("button", { name: "Open Settings" }),
+    ).toBeVisible();
+
+    fireEvent.click(
+      within(permSection).getByRole("button", { name: "Relaunch" }),
+    );
+    await waitFor(() =>
+      expect(mock.requestPermission).toHaveBeenCalledWith(
+        "screen_recording",
+        "relaunch",
+      ),
+    );
+  });
+
+  it("keeps Voice Mode in Advanced, surfaces hybrid Local Live + cloud planner data-flow notice upfront, and saves encrypted xAI key (P1-01)", async () => {
     const mock = installMockSkydive({
       sections: [
         {
@@ -734,18 +792,18 @@ describe("SkydiveSettingsPage", () => {
       await screen.findByRole("heading", { level: 1, name: "Skydive" }),
     ).toBeVisible();
 
-    // Hybrid Local Live + Cloud Planner warning is visible upfront
+    // Voice mode stays tucked in Advanced so the main card remains 3 Codex-minimal rows,
+    // while the hybrid Local Live + Cloud Planner warning is still visible upfront.
+    expect(screen.queryByRole("tab", { name: "Cloud Live (xAI)" })).toBeNull();
     expect(
       screen.getByText(
         /Local Live keeps microphone audio and speech synthesis on this computer/,
       ),
     ).toBeVisible();
 
-    // Switching Voice mode to Cloud Live (xAI) updates setting and clears the hybrid warning
-    fireEvent.click(screen.getByRole("combobox", { name: "Voice mode" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Cloud Live (xAI)" }),
-    );
+    // Expand Advanced to switch Voice mode to Cloud Live (xAI) and save xAI key
+    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cloud Live (xAI)" }));
     await waitFor(() =>
       expect(mock.updateSetting).toHaveBeenCalledWith("voiceMode", "xai-live"),
     );
@@ -756,7 +814,6 @@ describe("SkydiveSettingsPage", () => {
     ).toBeNull();
 
     // Saving xAI (Grok Live Voice) secret in Advanced
-    fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
     fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
     fireEvent.click(
       await screen.findByRole("option", { name: "xAI (Grok Live Voice)" }),

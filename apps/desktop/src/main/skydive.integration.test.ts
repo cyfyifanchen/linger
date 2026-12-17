@@ -756,7 +756,7 @@ describe("Skydive End-to-End Integration", () => {
       expect(stopAllComputerUse).toHaveBeenCalledOnce();
       await vi.waitFor(
         () => {
-          expect(skydive.getStatus().companionConnected).toBe(false);
+          expect(skydive.getStatus().companionConnected).toBe(true);
           expect(skydive.getStatus().state).toBe("closed");
         },
         { timeout: 3_000 },

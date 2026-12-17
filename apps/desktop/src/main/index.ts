@@ -1030,8 +1030,19 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
               systemPreferences.getMediaAccessStatus("screen"),
             isAccessibilityTrusted: () =>
               systemPreferences.isTrustedAccessibilityClient(false),
+            promptScreenRecording: async () => {
+              await desktopCapturer
+                .getSources(screenCaptureRegistrationOptions())
+                .catch(() => undefined);
+            },
+            promptAccessibility: () => {
+              systemPreferences.isTrustedAccessibilityClient(true);
+            },
             openSystemSettings: (permission) =>
               shell.openExternal(SYSTEM_SETTINGS_URL[permission]),
+            relaunchApp: () => {
+              lifecycle.requestRestart();
+            },
           }
         : undefined,
     onOpenSettings: () => {

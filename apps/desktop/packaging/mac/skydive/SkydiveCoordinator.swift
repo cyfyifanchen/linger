@@ -33,6 +33,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private let inputTap: UserInputTap
     private let commandExecutor: CommandExecutor
     private let micCapture: MicAudioCapture
+    private let nativeTranscriber: NativeSpeechTranscriber
     private let speechManager: SpeechManager
     private let hotKeyManager: HotKeyManager
     private let permissionsManager: PermissionsManager
@@ -52,6 +53,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private var stoppedByKillswitch = false
     private var isVisible = false
     private var isMicStreaming = false
+    private var micPausedForTTS = false
+    private var voiceSttMode: VoiceSttMode = .native
+    private var vadDetector = VoiceActivityEndpointDetector()
+    private var captureEnabledFromSession = false
     private var pendingConfirmId: String?
     private var pendingConfirmFrontmost: String?
     private var pendingConfirmFrameGen: UInt64 = 0
@@ -100,6 +105,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             }
         )
         self.micCapture = MicAudioCapture()
+        self.nativeTranscriber = NativeSpeechTranscriber()
         self.speechManager = SpeechManager()
         self.hotKeyManager = HotKeyManager()
         self.permissionsManager = PermissionsManager()
@@ -117,6 +123,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         KeyboardLayout.shared.warmUp()
         overlayController.ensureCreated()
         _ = inputTap.start()
+        _ = hotKeyManager.register(spec: .defaultLauncher)
         observeWorkspaceActivation()
         socketClient.connect()
     }
@@ -242,8 +249,30 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             self?.invalidateObservation(reason: "background_target_unavailable")
         }
 
+        micCapture.onRawAudioBuffer = { [weak self] buffer in
+            guard let self else { return }
+            let useNative = self.stateLock.withLock { self.voiceSttMode == .native && self.isMicStreaming && !self.micPausedForTTS }
+            if useNative {
+                self.nativeTranscriber.appendAudioBuffer(buffer)
+            }
+        }
+
         micCapture.onAudioChunk = { [weak self] pcmData in
             guard let self else { return }
+            let (sttMode, streaming) = self.stateLock.withLock { (self.voiceSttMode, self.isMicStreaming) }
+            guard streaming else { return }
+            if sttMode == .native {
+                let level = PCMChunker.normalizedRmsLevel(pcm16: pcmData)
+                let event = self.stateLock.withLock { self.vadDetector.processLevel(level) }
+                switch event {
+                case .utteranceEnded, .idleReset:
+                    let stillActive = self.stateLock.withLock { self.isMicStreaming && !self.micPausedForTTS }
+                    self.nativeTranscriber.finishCurrentUtterance(restartAfter: stillActive)
+                case .speechStarted, .none:
+                    break
+                }
+                return
+            }
             let seq = self.stateLock.withLock { () -> UInt32 in
                 self.audioSeq &+= 1
                 if self.audioSeq == 0 { self.audioSeq = 1 }
@@ -257,6 +286,30 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                     payload: pcmData
                 )
             )
+        }
+
+        nativeTranscriber.onPartialTranscript = { [weak self] partial in
+            guard let self else { return }
+            let showPartial = self.stateLock.withLock {
+                self.isMicStreaming && (self.currentState == .idle || self.currentState == .listening || self.currentState == .done)
+            }
+            if showPartial {
+                self.overlayController.updateState(.listening, label: partial, detail: nil)
+            }
+        }
+
+        nativeTranscriber.onFinalTranscript = { [weak self] transcript in
+            guard let self else { return }
+            let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            self.submitUserText(trimmed, source: "voice")
+        }
+
+        nativeTranscriber.onUnavailable = { [weak self] reason in
+            guard let self else { return }
+            if reason == "speech_recognition_denied" {
+                self.overlayController.showBanner("Enable Speech Recognition in System Settings to use voice")
+            }
         }
 
         micCapture.onLevelChanged = { [weak self] level in
@@ -273,7 +326,29 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
 
         speechManager.onSpeakingStateChanged = { [weak self] speaking in
-            self?.inputTap.setTTSSpeaking(speaking)
+            guard let self else { return }
+            self.inputTap.setTTSSpeaking(speaking)
+            let action = self.stateLock.withLock { () -> Int in
+                guard self.voiceSttMode == .native else { return 0 }
+                if speaking && self.isMicStreaming && !self.micPausedForTTS {
+                    self.micPausedForTTS = true
+                    self.vadDetector.reset()
+                    return 1 // pause
+                }
+                if !speaking && self.micPausedForTTS {
+                    self.micPausedForTTS = false
+                    self.vadDetector.reset()
+                    return self.isMicStreaming ? 2 : 0 // resume
+                }
+                return 0
+            }
+            if action == 1 {
+                self.micCapture.setPaused(true)
+                self.nativeTranscriber.pauseForTTS()
+            } else if action == 2 {
+                self.micCapture.setPaused(false)
+                self.nativeTranscriber.resumeAfterTTS()
+            }
         }
 
         speechManager.onPlaybackProgressChanged = { [weak self] speaking, playedMs, gen in
@@ -334,32 +409,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
 
         overlayController.onSubmitText = { [weak self] text in
-            guard let self else { return }
-            let mode = self.stateLock.withLock { self.currentMode }
-            let front = NSWorkspace.shared.frontmostApplication
-            if mode == .background && !self.bindFrontmost(front) {
-                self.overlayController.showBanner("Activate the target window and try again")
-                return
-            }
-            var data: [String: JSONValue] = [
-                "text": .string(text),
-                "mode": .string(mode.rawValue),
-            ]
-            if let bundle = front?.bundleIdentifier {
-                data["target_bundle_id"] = .string(bundle)
-            }
-            // The display may be stationary after a stop or a switch to another
-            // process with the same bundle. Require a new image of this target.
-            if mode != .dryRun, let front, front.processIdentifier != getpid(),
-               front.bundleIdentifier != nil, CGPreflightScreenCaptureAccess() {
-                let submitted = SkydiveProtocolConstants.monotonicNowMs()
-                self.stateLock.withLock { self.axObservations.reset(after: submitted) }
-                data["target_pid"] = .int(Int64(front.processIdentifier))
-                data["submitted_monotonic_ms"] = .double(submitted)
-                self.captureManager.setReadingLabels(false)
-                self.captureManager.requestPostActionFrame(after: submitted)
-            }
-            self.socketClient.sendText(type: "input.text", data: data)
+            self?.submitUserText(text, source: nil)
         }
 
         overlayController.onToggleMic = { [weak self] in
@@ -438,6 +488,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
 
     private func pushPermissionsIfChanged() {
         let current = permissionsManager.currentStatus()
+        activateCapabilitiesForGrantedPermissions(current)
         let changed = stateLock.withLock { () -> Bool in
             guard lastSentPermissions != current else { return false }
             lastSentPermissions = current
@@ -446,6 +497,46 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         if changed {
             socketClient.sendText(type: "permissions.status", data: current.toJSONObject())
         }
+    }
+
+    private func activateCapabilitiesForGrantedPermissions(_ status: PermissionsSnapshot) {
+        if status.screenRecording == "granted" && stateLock.withLock({ captureEnabledFromSession }) {
+            captureManager.start()
+        }
+        if status.accessibility == "granted" && !inputTap.isActiveTap {
+            _ = inputTap.start()
+        }
+    }
+
+    private func submitUserText(_ text: String, source: String?) {
+        let mode = stateLock.withLock { currentMode }
+        let front = NSWorkspace.shared.frontmostApplication
+        if mode == .background && !bindFrontmost(front) {
+            overlayController.showBanner("Activate the target window and try again")
+            return
+        }
+        var data: [String: JSONValue] = [
+            "text": .string(text),
+            "mode": .string(mode.rawValue),
+        ]
+        if let source {
+            data["source"] = .string(source)
+        }
+        if let bundle = front?.bundleIdentifier {
+            data["target_bundle_id"] = .string(bundle)
+        }
+        // The display may be stationary after a stop or a switch to another
+        // process with the same bundle. Require a new image of this target.
+        if mode != .dryRun, let front, front.processIdentifier != getpid(),
+           front.bundleIdentifier != nil, CGPreflightScreenCaptureAccess() {
+            let submitted = SkydiveProtocolConstants.monotonicNowMs()
+            stateLock.withLock { axObservations.reset(after: submitted) }
+            data["target_pid"] = .int(Int64(front.processIdentifier))
+            data["submitted_monotonic_ms"] = .double(submitted)
+            captureManager.setReadingLabels(false)
+            captureManager.requestPostActionFrame(after: submitted)
+        }
+        socketClient.sendText(type: "input.text", data: data)
     }
 
     private func handleEnvelope(_ envelope: WireEnvelope) {
@@ -601,6 +692,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                             if let mode = PointerSpeedMode(rawValue: valStr.lowercased()) {
                                 commandExecutor.setPointerSpeedMode(mode)
                             }
+                        case "voiceSttMode", "skydive.voiceSttMode":
+                            if let mode = VoiceSttMode(rawValue: valStr.lowercased()) {
+                                applyVoiceSttMode(mode)
+                            }
                         default:
                             break
                         }
@@ -610,6 +705,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
 
         case "permissions.get":
             let status = permissionsManager.currentStatus()
+            activateCapabilitiesForGrantedPermissions(status)
             stateLock.withLock { lastSentPermissions = status }
             socketClient.sendText(type: "permissions.status", id: envelope.id, data: status.toJSONObject())
 
@@ -620,6 +716,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             let action = SkydivePermissionAction(rawValue: rawAction) ?? .prompt
             permissionsManager.handlePrompt(permission: perm, action: action) { [weak self] status in
                 guard let self else { return }
+                self.activateCapabilitiesForGrantedPermissions(status)
                 self.stateLock.withLock { self.lastSentPermissions = status }
                 self.socketClient.sendText(type: "permissions.status", id: envelope.id, data: status.toJSONObject())
             }
@@ -689,21 +786,23 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             captureManager.setCaptureTarget(mode: mode, bundleID: targetBundle, pid: nil)
         }
         captureManager.forceNextKeyframe()
+        let initialVisible = data["visible"]?.boolValue ?? (anchor != nil)
         stateLock.withLock {
             sessionId = sid
             sessionMode = mode
             currentMode = mode
+            captureEnabledFromSession = captureEnabled
+            isVisible = initialVisible
             axObservations.reset()
         }
         inputTap.setMode(mode)
         overlayController.updateMode(mode)
-        if anchor != nil {
-            stateLock.withLock { isVisible = true }
+        if initialVisible {
             overlayController.setVisibility(visible: true, openComposer: false, anchor: anchor)
+        } else {
+            overlayController.setVisibility(visible: false, openComposer: false, anchor: nil)
         }
-        if captureEnabled && CGPreflightScreenCaptureAccess() {
-            captureManager.start()
-        }
+        activateCapabilitiesForGrantedPermissions(permissionsManager.currentStatus())
         emitLauncherState()
     }
 
@@ -964,6 +1063,42 @@ public final class SkydiveCoordinator: @unchecked Sendable {
            let mode = PointerSpeedMode(rawValue: rawSpeed.lowercased()) {
             commandExecutor.setPointerSpeedMode(mode)
         }
+        if let rawStt = data["voice_stt_mode"]?.stringValue,
+           let mode = VoiceSttMode(rawValue: rawStt.lowercased()) {
+            applyVoiceSttMode(mode)
+        }
+    }
+
+    private func applyVoiceSttMode(_ newMode: VoiceSttMode) {
+        let (changed, streaming) = stateLock.withLock { () -> (Bool, Bool) in
+            let didChange = voiceSttMode != newMode
+            voiceSttMode = newMode
+            if didChange {
+                vadDetector.reset()
+                micPausedForTTS = false
+            }
+            return (didChange, isMicStreaming)
+        }
+        guard changed, streaming else { return }
+        if newMode == .native {
+            nativeTranscriber.startListening()
+            socketClient.sendText(
+                type: "input.audio.end",
+                data: [
+                    "sample_rate": .int(24_000),
+                    "commit": .bool(false),
+                ]
+            )
+        } else {
+            nativeTranscriber.stopListening(commitPending: false)
+            socketClient.sendText(
+                type: "input.audio.start",
+                data: [
+                    "sample_rate": .int(24_000),
+                    "commit": .bool(true),
+                ]
+            )
+        }
     }
 
     private func emitAudioClear(reason: AudioClearReason) {
@@ -1004,6 +1139,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
 
     func currentModesForTesting() -> (session: SkydiveMode, current: SkydiveMode) {
         stateLock.withLock { (sessionMode, currentMode) }
+    }
+
+    func currentVoiceSttModeForTesting() -> VoiceSttMode {
+        stateLock.withLock { voiceSttMode }
     }
 
     func connectSocketOnlyForTesting() {
@@ -1066,28 +1205,39 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         let action = data["action"]?.stringValue ?? ""
         switch action {
         case "start":
-            let alreadyStreaming = stateLock.withLock { isMicStreaming }
+            let (alreadyStreaming, sttMode) = stateLock.withLock { (isMicStreaming, voiceSttMode) }
             guard !alreadyStreaming else {
-                socketClient.sendText(
-                    type: "input.audio.start",
-                    data: [
-                        "sample_rate": .int(24_000),
-                        "commit": .bool(true),
-                    ]
-                )
+                if sttMode == .server {
+                    socketClient.sendText(
+                        type: "input.audio.start",
+                        data: [
+                            "sample_rate": .int(24_000),
+                            "commit": .bool(true),
+                        ]
+                    )
+                }
                 socketClient.sendText(type: "mic.state", data: ["state": .string(micCapture.state.rawValue)])
                 return
             }
             if micCapture.start() {
-                stateLock.withLock { isMicStreaming = true }
+                stateLock.withLock {
+                    isMicStreaming = true
+                    micPausedForTTS = false
+                    vadDetector.reset()
+                }
                 overlayController.updateAudioLevel(0.1, micActive: true)
-                socketClient.sendText(
-                    type: "input.audio.start",
-                    data: [
-                        "sample_rate": .int(24_000),
-                        "commit": .bool(true),
-                    ]
-                )
+                if sttMode == .native {
+                    nativeTranscriber.startListening()
+                    overlayController.updateState(.listening, label: "Listening…", detail: nil)
+                } else {
+                    socketClient.sendText(
+                        type: "input.audio.start",
+                        data: [
+                            "sample_rate": .int(24_000),
+                            "commit": .bool(true),
+                        ]
+                    )
+                }
             } else {
                 socketClient.sendText(
                     type: "mic.state",
@@ -1110,7 +1260,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     }
 
     private func toggleMic() {
-        let currentlyStreaming = stateLock.withLock { isMicStreaming }
+        let (currentlyStreaming, sttMode) = stateLock.withLock { (isMicStreaming, voiceSttMode) }
         if currentlyStreaming {
             stopMicIfNeeded(commit: true)
         } else {
@@ -1120,15 +1270,24 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                 return
             }
             if micCapture.start() {
-                stateLock.withLock { isMicStreaming = true }
+                stateLock.withLock {
+                    isMicStreaming = true
+                    micPausedForTTS = false
+                    vadDetector.reset()
+                }
                 overlayController.updateAudioLevel(0.1, micActive: true)
-                socketClient.sendText(
-                    type: "input.audio.start",
-                    data: [
-                        "sample_rate": .int(24_000),
-                        "commit": .bool(true),
-                    ]
-                )
+                if sttMode == .native {
+                    nativeTranscriber.startListening()
+                    overlayController.updateState(.listening, label: "Listening…", detail: nil)
+                } else {
+                    socketClient.sendText(
+                        type: "input.audio.start",
+                        data: [
+                            "sample_rate": .int(24_000),
+                            "commit": .bool(true),
+                        ]
+                    )
+                }
             } else {
                 overlayController.showBanner("Microphone permission required")
                 permissionsManager.handlePrompt(permission: .microphone, action: .prompt) { [weak self] status in
@@ -1141,12 +1300,32 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     }
 
     private func stopMicIfNeeded(commit: Bool) {
-        let wasStreaming = stateLock.withLock { () -> Bool in
+        let (wasStreaming, sttMode) = stateLock.withLock { () -> (Bool, VoiceSttMode) in
             let prev = isMicStreaming
             isMicStreaming = false
-            return prev
+            micPausedForTTS = false
+            vadDetector.reset()
+            return (prev, voiceSttMode)
         }
         guard wasStreaming else { return }
+        if sttMode == .native {
+            nativeTranscriber.stopListening(commitPending: commit)
+            micCapture.stop(flushRemainder: false)
+            overlayController.updateAudioLevel(0.0, micActive: false)
+            let wasListening = stateLock.withLock { currentState == .listening }
+            if wasListening {
+                stateLock.withLock { currentState = .idle }
+                overlayController.updateState(.idle, label: "", detail: nil)
+            }
+            socketClient.sendText(
+                type: "input.audio.end",
+                data: [
+                    "sample_rate": .int(24_000),
+                    "commit": .bool(false),
+                ]
+            )
+            return
+        }
         micCapture.stop(flushRemainder: commit)
         overlayController.updateAudioLevel(0.0, micActive: false)
         socketClient.sendText(

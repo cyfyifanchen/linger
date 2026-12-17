@@ -561,7 +561,11 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
         isNonEmptyString(d.session_id) &&
           VALID_MODES.has(d.mode as SkydiveMode) &&
           Array.isArray(d.capabilities) &&
-          Array.isArray(d.protected_bundle_ids),
+          Array.isArray(d.protected_bundle_ids) &&
+          (d.visible === undefined || isBoolean(d.visible)) &&
+          (d.voice_stt_mode === undefined ||
+            d.voice_stt_mode === "native" ||
+            d.voice_stt_mode === "server"),
         env.type,
         "requires session_id, mode, capabilities, protected_bundle_ids",
       );
@@ -681,7 +685,10 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
 
     case "settings.response":
       assertFields(
-        isNonEmptyString(d.request_id),
+        isNonEmptyString(d.request_id) &&
+          (d.voice_stt_mode === undefined ||
+            d.voice_stt_mode === "native" ||
+            d.voice_stt_mode === "server"),
         env.type,
         "requires request_id",
       );

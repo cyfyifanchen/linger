@@ -30,5 +30,7 @@
   <string>Linger Skydive uses the microphone for push-to-talk voice commands you start.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>Linger Skydive captures your screen when you ask it to observe or guide actions.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Linger Skydive uses speech recognition to transcribe your voice requests.</string>
 </dict>
 </plist>

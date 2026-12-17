@@ -38,6 +38,7 @@ import {
   type SkydiveSettingsSection,
   type SkydiveStatus,
   type SkydiveStopReason,
+  type SkydiveVoiceSttMode,
 } from "../protocol/index.js";
 import {
   HeuristicFastDecider,
@@ -397,6 +398,12 @@ export class SkydiveEngine extends EventEmitter {
       this.#lastError = undefined;
     }
     await this.#voice.reconfigure(resolved);
+    if (this.#server.isClientConnected) {
+      this.#server.sendJson("settings.response", {
+        request_id: randomUUID(),
+        voice_stt_mode: this.#resolvedVoiceSttMode(),
+      });
+    }
     if (resolved.voiceMode === "off" || resolved.configError) {
       this.controlCompanionMic("stop", false);
     } else if (wasMicActive) {
@@ -407,6 +414,16 @@ export class SkydiveEngine extends EventEmitter {
       }
     }
     this.#emitStatus();
+  }
+
+  #resolvedVoiceSttMode(): SkydiveVoiceSttMode {
+    if (
+      this.#voice.voiceMode === "xai-live" ||
+      (this.#voice.voiceMode !== "off" && this.#voice.hasSttAdapter)
+    ) {
+      return "server";
+    }
+    return "native";
   }
 
   controlCompanionMic(
@@ -508,7 +525,6 @@ export class SkydiveEngine extends EventEmitter {
     });
     if (
       this.#settings.opensWithVoice &&
-      this.#settings.voiceMode !== "off" &&
       this.#companionCapabilities.has("mic_control")
     ) {
       this.#server.sendJson("mic.control", { action: "start" });
@@ -529,14 +545,19 @@ export class SkydiveEngine extends EventEmitter {
     this.#planner.getModelAdapter().release?.();
     this.#frameRing.clearSensitive();
     this.#buddyState = "idle";
-    this.#launcherState = this.#companionConnected ? "visible" : "closed";
+    this.#launcherState =
+      this.#companionConnected && this.#launcherState !== "closed"
+        ? "visible"
+        : "closed";
     if (this.#companionCapabilities.has("mic_control")) {
       this.#server.sendJson("mic.control", { action: "stop", commit: false });
     }
     this.#server.sendJson("audio.clear", {
       reason: reason === "escape_killswitch" ? "escape" : "stop",
     });
-    this.#server.sendJson("session.stop", { reason });
+    if (reason === "shutdown") {
+      this.#server.sendJson("session.stop", { reason });
+    }
     this.#emitStatus();
   }
 
@@ -741,16 +762,33 @@ export class SkydiveEngine extends EventEmitter {
       instant = this.#instantMatcher.prepare(prompt, effectiveSpace);
     }
 
+    const screenPermissionDenied =
+      this.#permissions.screen_recording !== "granted" &&
+      this.#frameRing.latestComplete() === undefined;
+    const textOnlyFallback =
+      options.requiresVision === undefined &&
+      screenPermissionDenied &&
+      !instant;
+    const fallbackNotice =
+      "Screen Recording permission is currently not granted, so no screenshot is attached. Answer conversational questions naturally using say and done. If the user asks to see or control the screen, briefly ask them to grant Screen Recording in Linger Settings -> Skydive and relaunch Linger, using say and done without issuing acting commands.";
+    const effectiveSystemPrompt = textOnlyFallback
+      ? [this.#settings.systemPrompt.trim(), fallbackNotice]
+          .filter((part) => part.length > 0)
+          .join("\n\n")
+      : this.#settings.systemPrompt || undefined;
+
     const result = await this.#planner.runTurn({
       userText: prompt,
       mode: effectiveMode,
       coordinateSpace: this.#settings.coordinateSpace,
-      requiresVision: options.requiresVision,
-      systemPrompt: this.#settings.systemPrompt || undefined,
-      targetBundleId: options.targetBundleId,
-      targetPid: options.targetPid,
-      submittedMonotonicMs: options.submittedMonotonicMs,
-      maxTurns: options.maxTurns,
+      requiresVision: textOnlyFallback ? false : options.requiresVision,
+      systemPrompt: effectiveSystemPrompt,
+      targetBundleId: textOnlyFallback ? undefined : options.targetBundleId,
+      targetPid: textOnlyFallback ? undefined : options.targetPid,
+      submittedMonotonicMs: textOnlyFallback
+        ? undefined
+        : options.submittedMonotonicMs,
+      maxTurns: textOnlyFallback ? 1 : options.maxTurns,
       settleTimeoutMs: options.settleTimeoutMs,
       enableLiveTyping: options.enableLiveTyping ?? this.#enableLiveTyping,
       ...instant,
@@ -911,13 +949,15 @@ export class SkydiveEngine extends EventEmitter {
       this.#companionSpeaking = false;
       this.#companionPlayedMs = 0;
       this.#sessionId = randomUUID();
-      this.#launcherState = "visible";
+      this.#launcherState = "closed";
       this.#lastError = undefined;
       this.#server.sendJson("session.created", {
         session_id: this.#sessionId,
         mode: this.#settings.mode,
         launcher_shortcut: this.#settings.launcherShortcut,
         protocol_version: SKYDIVE_PROTOCOL_VERSION,
+        visible: false,
+        voice_stt_mode: this.#resolvedVoiceSttMode(),
         capabilities: [
           "vision",
           "ax",
@@ -938,6 +978,8 @@ export class SkydiveEngine extends EventEmitter {
       this.#server.sendJson("permissions.get", {});
       if (
         this.#settings.opensWithVoice &&
+        (this.#settings.voiceMode === "local-live" ||
+          this.#settings.voiceMode === "xai-live") &&
         this.#companionCapabilities.has("mic_control")
       ) {
         this.#server.sendJson("mic.control", { action: "start" });
@@ -1330,7 +1372,7 @@ export class SkydiveEngine extends EventEmitter {
   #updateLauncherFromBuddy(state: SkydiveBuddyState): void {
     if (state === "thinking" || state === "working" || state === "listening") {
       this.#launcherState = "working";
-    } else if (this.#companionConnected) {
+    } else if (this.#companionConnected && this.#launcherState !== "closed") {
       this.#launcherState = "visible";
     }
   }

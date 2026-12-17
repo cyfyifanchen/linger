@@ -275,6 +275,7 @@ class MacSigningTest(unittest.TestCase):
         self.assertIs(info["LSUIElement"], True)
         self.assertIn("microphone", info["NSMicrophoneUsageDescription"].lower())
         self.assertIn("screen", info["NSScreenCaptureUsageDescription"].lower())
+        self.assertIn("speech", info["NSSpeechRecognitionUsageDescription"].lower())
 
         args = self.mac.Signing("rcodesign", "id.p12", "id.password").app_args(app)
         flags = [args[i + 1] for i, arg in enumerate(args) if arg == "--code-signature-flags"]
@@ -450,6 +451,8 @@ class MacSigningTest(unittest.TestCase):
         usage = self.mac.PRIVACY_USAGE["NSMicrophoneUsageDescription"]
         self.assertIn("Linger", usage)
         self.assertNotEqual(usage, "This app needs access to the microphone")
+        speech_usage = self.mac.PRIVACY_USAGE["NSSpeechRecognitionUsageDescription"]
+        self.assertIn("speech", speech_usage.lower())
 
     @staticmethod
     def signed_macho(flags, cms):

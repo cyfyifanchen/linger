@@ -851,6 +851,90 @@ describe("SkydiveModule", () => {
     await host.stop("quit");
   });
 
+  it("prompts host Screen Recording / Accessibility TCC and relaunches Linger.app on relaunch action", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+
+    let screenStatus = "denied";
+    let axTrusted = false;
+    let promptScreenCalls = 0;
+    let promptAxCalls = 0;
+    let relaunchCalls = 0;
+    const openedSettings: string[] = [];
+
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+      spawnCompanion: () => new FakeChildProcess() as unknown as ChildProcess,
+      hostPermissions: {
+        getMicrophoneStatus: () => "granted",
+        askForMicrophoneAccess: async () => true,
+        getScreenStatus: () => screenStatus,
+        isAccessibilityTrusted: () => axTrusted,
+        promptScreenRecording: async () => {
+          promptScreenCalls += 1;
+        },
+        promptAccessibility: () => {
+          promptAxCalls += 1;
+        },
+        openSystemSettings: async (permission) => {
+          openedSettings.push(permission);
+        },
+        relaunchApp: () => {
+          relaunchCalls += 1;
+        },
+      },
+    });
+
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+
+    // Prompting Screen Recording triggers host TCC registration + opens settings when still denied.
+    const screenRes = await skydive.requestPermission(
+      "screen_recording",
+      "prompt",
+    );
+    expect(promptScreenCalls).toBe(1);
+    expect(openedSettings).toEqual(["screen_recording"]);
+    expect(screenRes.screen_recording).toBe("denied");
+
+    // Prompting Accessibility triggers host TCC prompt + opens settings when still untrusted.
+    const axRes = await skydive.requestPermission("accessibility", "prompt");
+    expect(promptAxCalls).toBe(1);
+    expect(openedSettings).toEqual(["screen_recording", "accessibility"]);
+    expect(axRes.accessibility).toBe("denied");
+
+    // Once granted, prompting does not open System Settings again.
+    screenStatus = "granted";
+    axTrusted = true;
+    const grantedScreen = await skydive.requestPermission(
+      "screen_recording",
+      "prompt",
+    );
+    const grantedAx = await skydive.requestPermission(
+      "accessibility",
+      "prompt",
+    );
+    expect(grantedScreen.screen_recording).toBe("granted");
+    expect(grantedAx.accessibility).toBe("granted");
+    expect(openedSettings).toEqual(["screen_recording", "accessibility"]);
+
+    // Relaunch invokes host app restart (Linger.app) instead of only restarting the child.
+    await skydive.requestPermission("screen_recording", "relaunch");
+    expect(relaunchCalls).toBe(1);
+
+    await host.stop("quit");
+  });
+
   it("enforces loopback-only localEndpoint + sidecars, blocks BYOK key leak and key_file escape, and fails closed in local-live (P0-04, P0-05, A07)", () => {
     const home = tempDirectory();
     const stateDir = path.join(home, "runtime", "localmodels", "state");

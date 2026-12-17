@@ -346,14 +346,21 @@ export class TrayModule implements Module {
             .get<ComputerDaemonModule>("ComputerDaemon")
             .stopComputerUseApp(app);
         break;
-      case "stop-all-computer-use":
+      case "stop-all-computer-use": {
         ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
-        void this.#optional<SkydiveModule>("Skydive")
-          ?.stopSession("user_stop")
-          .catch((error: unknown) =>
-            ctx.log.warn("tray.skydive_stop_failed", { error: String(error) }),
-          );
+        const skydive = this.#optional<SkydiveModule>("Skydive");
+        if (skydive) {
+          void skydive
+            .stopSession("user_stop")
+            .then(() => skydive.hide())
+            .catch((error: unknown) =>
+              ctx.log.warn("tray.skydive_stop_failed", {
+                error: String(error),
+              }),
+            );
+        }
         break;
+      }
       case "open-skydive":
         void this.#optional<SkydiveModule>("Skydive")
           ?.open()

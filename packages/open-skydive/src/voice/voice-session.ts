@@ -140,6 +140,7 @@ export class VoiceSessionController {
   #voicedSamplesInCurrentRecording = 0;
   #echoConsecutiveSpeechFrames = 0;
   #lastAudioSeq = 0;
+  #maxTalkCapLogged = false;
   #watchdogTimer?: ReturnType<typeof setTimeout>;
   #inFlightStt?: AbortController;
 
@@ -192,6 +193,10 @@ export class VoiceSessionController {
     return this.#ttsAdapter;
   }
 
+  get hasSttAdapter(): boolean {
+    return this.#sttAdapter !== undefined;
+  }
+
   get xaiSession(): XaiRealtimeVoiceSession | undefined {
     return this.#xaiSession;
   }
@@ -238,6 +243,7 @@ export class VoiceSessionController {
     if (this.#disposed) return;
     this.#sampleRate = sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE;
     this.#recording = true;
+    this.#maxTalkCapLogged = false;
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
@@ -245,7 +251,11 @@ export class VoiceSessionController {
 
     if (this.#voiceMode === "xai-live") {
       void this.#ensureXaiSessionConnected();
-    } else if (!this.#handsFree) {
+    } else if (
+      this.#voiceMode !== "off" &&
+      this.#sttAdapter &&
+      !this.#handsFree
+    ) {
       this.#armWatchdog();
     }
   }
@@ -288,6 +298,10 @@ export class VoiceSessionController {
       return;
     }
 
+    if (this.#voiceMode === "off") {
+      return;
+    }
+
     const events = this.#vad.push(pcm);
     for (const evt of events) {
       if (this.#disposed || this.#generation !== captureGen) return;
@@ -300,22 +314,36 @@ export class VoiceSessionController {
           this.#onSendAudioClear("user_barge_in", seq);
           this.#onBargeIn?.();
         }
-      } else if (evt.kind === "end" && this.#handsFree && this.#recording) {
-        // In handsFree mode, ONLY VAD segment completion owns submission (P1-03, A12).
-        void this.#transcribeAndDispatch(evt.pcm, captureGen);
+      } else if (evt.kind === "end" && this.#recording && this.#sttAdapter) {
+        if (this.#handsFree) {
+          // In handsFree mode, ONLY VAD segment completion owns submission (P1-03, A12).
+          void this.#transcribeAndDispatch(evt.pcm, captureGen);
+        } else {
+          const minVoicedSamples = Math.floor(
+            (this.#sampleRate * this.#minVoicedMs) / 1000,
+          );
+          if (this.#voicedSamplesInCurrentRecording >= minVoicedSamples) {
+            void this.handleAudioEnd(true);
+            return;
+          }
+        }
       }
     }
 
-    if (!this.#recording || this.#handsFree) {
+    if (!this.#recording || this.#handsFree || !this.#sttAdapter) {
       return;
     }
 
     const maxBytes = this.#sampleRate * 2 * MAX_TALK_SECONDS;
     if (this.#manualBufferedBytes + pcm.byteLength > maxBytes) {
-      this.#logger.warn("skydive.voice.max_talk_cap_exceeded", {
-        buffered_bytes: this.#manualBufferedBytes,
-        max_bytes: maxBytes,
-      });
+      if (!this.#maxTalkCapLogged) {
+        this.#maxTalkCapLogged = true;
+        this.#logger.warn("skydive.voice.max_talk_cap_exceeded", {
+          buffered_bytes: this.#manualBufferedBytes,
+          max_bytes: maxBytes,
+        });
+        void this.handleAudioEnd(true);
+      }
       return;
     }
 
@@ -329,6 +357,7 @@ export class VoiceSessionController {
   handleAudioClear(reason: SkydiveAudioClearReason): void {
     this.#clearWatchdog();
     this.#recording = false;
+    this.#maxTalkCapLogged = false;
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
@@ -351,6 +380,7 @@ export class VoiceSessionController {
     const captureGen = this.#generation;
     this.#clearWatchdog();
     this.#recording = false;
+    this.#maxTalkCapLogged = false;
     this.#echoConsecutiveSpeechFrames = 0;
 
     if (this.#voiceMode === "xai-live") {

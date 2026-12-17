@@ -62,9 +62,12 @@ export interface SkydiveHostPermissions {
   readonly askForMicrophoneAccess: () => Promise<boolean>;
   readonly getScreenStatus?: () => string;
   readonly isAccessibilityTrusted?: () => boolean;
+  readonly promptScreenRecording?: () => Promise<void>;
+  readonly promptAccessibility?: () => void;
   readonly openSystemSettings?: (
     permission: SkydivePermissionName,
   ) => Promise<void>;
+  readonly relaunchApp?: () => void;
 }
 
 export interface SkydiveModuleOptions {
@@ -432,12 +435,16 @@ export class SkydiveModule implements Module {
     if (!this.isAvailable()) {
       return this.#reconcilePermissions(engine.getPermissions());
     }
+    const hostPermissions = this.#options.hostPermissions;
     if (action === "relaunch") {
+      if (hostPermissions?.relaunchApp) {
+        hostPermissions.relaunchApp();
+        return this.#reconcilePermissions(engine.getPermissions());
+      }
       await this.#restartCompanion();
       return this.getPermissions();
     }
 
-    const hostPermissions = this.#options.hostPermissions;
     // Under child_process.spawn, macOS TCC attributes microphone access to the
     // responsible parent app (Linger.app), so prompt via Electron's main process
     // and await the user's real Allow/Deny response instead of timing out.
@@ -461,6 +468,52 @@ export class SkydiveModule implements Module {
       if (engine.server.isClientConnected) {
         this.#lastPermissionsQueryAt = Date.now();
         await this.#queryLivePermissions(engine);
+      }
+      return this.#reconcilePermissions(engine.getPermissions());
+    }
+
+    // Prompt Screen Recording and Accessibility directly on Linger.app (the
+    // responsible TCC parent) so macOS registers the live app signature even if
+    // a stale Developer-ID TCC entry exists.
+    if (
+      action === "prompt" &&
+      permission === "screen_recording" &&
+      hostPermissions?.promptScreenRecording
+    ) {
+      try {
+        await hostPermissions.promptScreenRecording();
+      } catch {
+        // Fallback below opens System Settings if still not granted.
+      }
+      if (engine.server.isClientConnected) {
+        const updated = await engine.requestPermission(permission, action);
+        return this.#reconcilePermissions(updated);
+      }
+      const hostScreen = hostPermissions.getScreenStatus
+        ? mapMediaAccessState(hostPermissions.getScreenStatus())
+        : undefined;
+      if (hostScreen !== "granted") {
+        await hostPermissions.openSystemSettings?.("screen_recording");
+      }
+      return this.#reconcilePermissions(engine.getPermissions());
+    }
+
+    if (
+      action === "prompt" &&
+      permission === "accessibility" &&
+      hostPermissions?.promptAccessibility
+    ) {
+      try {
+        hostPermissions.promptAccessibility();
+      } catch {
+        // Fallback below opens System Settings if still untrusted.
+      }
+      if (engine.server.isClientConnected) {
+        const updated = await engine.requestPermission(permission, action);
+        return this.#reconcilePermissions(updated);
+      }
+      if (!hostPermissions.isAccessibilityTrusted?.()) {
+        await hostPermissions.openSystemSettings?.("accessibility");
       }
       return this.#reconcilePermissions(engine.getPermissions());
     }

@@ -48,7 +48,6 @@ import { skydiveMessages as m } from "./skydive.messages";
 const ESSENTIAL_CONTROL_IDS = new Set([
   "launcherShortcut",
   "opensWithVoice",
-  "voiceMode",
   "provider",
 ]);
 
@@ -472,7 +471,6 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
                 providerControl={providerControl}
                 savingControlId={savingControlId}
                 shortcutControl={shortcutControl}
-                voiceModeControl={voiceModeControl}
               />
               {showLocalVoiceCloudPlannerNotice ? (
                 <FormFeedback tone="warning">
@@ -582,16 +580,19 @@ function SkydivePermissionsCard({
     },
   ];
 
+  const showRelaunch =
+    permissions.relaunch_required || permissions.screen_recording === "denied";
+
   return (
     <SettingsSection
       actions={
         <>
-          {permissions.relaunch_required ? (
+          {showRelaunch ? (
             <Button
               disabled={busy}
               onClick={() => onRequest("screen_recording", "relaunch")}
               size="compact"
-              tone="primary"
+              tone={permissions.relaunch_required ? "primary" : "subtle"}
             >
               {t(m.permissionRelaunch)}
             </Button>
@@ -631,14 +632,27 @@ function SkydivePermissionsCard({
                 {t(m.permissionGrant)}
               </Button>
             ) : row.state === "denied" ? (
-              <Button
-                disabled={busy}
-                onClick={() => onRequest(row.id, "open_settings")}
-                size="compact"
-                tone="ghost"
-              >
-                {t(m.permissionOpenSettings)}
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {row.id !== "microphone" ? (
+                  <Button
+                    data-voice-risk="confirm"
+                    disabled={busy}
+                    onClick={() => onRequest(row.id, "prompt")}
+                    size="compact"
+                    tone="subtle"
+                  >
+                    {t(m.permissionGrant)}
+                  </Button>
+                ) : null}
+                <Button
+                  disabled={busy}
+                  onClick={() => onRequest(row.id, "open_settings")}
+                  size="compact"
+                  tone="ghost"
+                >
+                  {t(m.permissionOpenSettings)}
+                </Button>
+              </div>
             ) : null}
           </SettingRow>
         ))}
@@ -654,7 +668,6 @@ function SkydiveEssentialsCard({
   providerControl,
   savingControlId,
   shortcutControl,
-  voiceModeControl,
 }: {
   modelNameControl: SkydiveSettingControl | undefined;
   onUpdate: (id: string, value: string) => void;
@@ -662,7 +675,6 @@ function SkydiveEssentialsCard({
   providerControl: SkydiveSettingControl | undefined;
   savingControlId: string | null;
   shortcutControl: SkydiveSettingControl | undefined;
-  voiceModeControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
   const modelSummary =
@@ -715,33 +727,6 @@ function SkydiveEssentialsCard({
             role="switch"
             type="checkbox"
           />
-        </SettingRow>
-      ) : null}
-
-      {voiceModeControl ? (
-        <SettingRow
-          data-skydive-control={voiceModeControl.id}
-          description={voiceModeControl.hint ?? t(m.essentialVoiceModeDesc)}
-          label={t(m.essentialVoiceMode)}
-        >
-          <div className="min-w-0 sm:max-w-56">
-            <Select
-              align="right"
-              aria-label={voiceModeControl.label}
-              disabled={
-                !voiceModeControl.enabled || savingControlId === "voiceMode"
-              }
-              onValueChange={(value) => onUpdate("voiceMode", value)}
-              value={voiceModeControl.value}
-              variant="pill"
-            >
-              {(voiceModeControl.choices ?? []).map((choice) => (
-                <SelectItem key={choice.value} value={choice.value}>
-                  {choice.label}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
         </SettingRow>
       ) : null}
 

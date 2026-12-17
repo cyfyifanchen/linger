@@ -1,5 +1,366 @@
 import AVFoundation
 import Foundation
+import Speech
+
+public enum VoiceSttMode: String, Codable, Sendable, Equatable {
+    case native
+    case server
+}
+
+public enum VADEvent: Equatable, Sendable {
+    case none
+    case speechStarted
+    case utteranceEnded(reason: String)
+    case idleReset
+}
+
+/// Pure deterministic Voice Activity Detection endpointing on 40 ms RMS frames.
+/// Detects speech onset, auto-commits utterances after trailing silence (~1.2 s)
+/// or max utterance duration (25 s), and resets prolonged idle silence so long-open
+/// mic sessions never overflow server talk caps.
+public struct VoiceActivityEndpointDetector: Sendable {
+    public let speechStartThreshold: Double
+    public let speechContinueThreshold: Double
+    public let minSpeechChunks: Int
+    public let silenceCommitChunks: Int
+    public let maxUtteranceChunks: Int
+    public let idleWatchdogChunks: Int
+
+    public private(set) var inSpeech: Bool = false
+    private var speechOnsetChunks: Int = 0
+    private var utteranceChunks: Int = 0
+    private var trailingSilenceChunks: Int = 0
+    private var idleChunks: Int = 0
+
+    public init(
+        speechStartThreshold: Double = 0.16,
+        speechContinueThreshold: Double = 0.10,
+        minSpeechChunks: Int = 3,
+        silenceCommitChunks: Int = 30,
+        maxUtteranceChunks: Int = 625,
+        idleWatchdogChunks: Int = 500
+    ) {
+        self.speechStartThreshold = speechStartThreshold
+        self.speechContinueThreshold = speechContinueThreshold
+        self.minSpeechChunks = max(1, minSpeechChunks)
+        self.silenceCommitChunks = max(1, silenceCommitChunks)
+        self.maxUtteranceChunks = max(10, maxUtteranceChunks)
+        self.idleWatchdogChunks = max(10, idleWatchdogChunks)
+    }
+
+    public mutating func reset() {
+        inSpeech = false
+        speechOnsetChunks = 0
+        utteranceChunks = 0
+        trailingSilenceChunks = 0
+        idleChunks = 0
+    }
+
+    public mutating func processLevel(_ level: Double) -> VADEvent {
+        if !inSpeech {
+            if level >= speechStartThreshold {
+                speechOnsetChunks += 1
+                idleChunks = 0
+                if speechOnsetChunks >= minSpeechChunks {
+                    inSpeech = true
+                    utteranceChunks = speechOnsetChunks
+                    trailingSilenceChunks = 0
+                    speechOnsetChunks = 0
+                    return .speechStarted
+                }
+                return .none
+            }
+            speechOnsetChunks = 0
+            idleChunks += 1
+            if idleChunks >= idleWatchdogChunks {
+                idleChunks = 0
+                return .idleReset
+            }
+            return .none
+        }
+
+        utteranceChunks += 1
+        if utteranceChunks >= maxUtteranceChunks {
+            reset()
+            return .utteranceEnded(reason: "max_utterance")
+        }
+        if level < speechContinueThreshold {
+            trailingSilenceChunks += 1
+            if trailingSilenceChunks >= silenceCommitChunks {
+                reset()
+                return .utteranceEnded(reason: "silence")
+            }
+        } else {
+            trailingSilenceChunks = 0
+        }
+        return .none
+    }
+}
+
+/// Built-in zero-config macOS on-device speech recognizer backed by `Speech.framework`.
+/// Guards TCC access behind `NSSpeechRecognitionUsageDescription` so unsigned/CLI runs
+/// without an app bundle never crash, prefers on-device Apple Silicon recognition, and
+/// deduplicates final utterances across VAD silence and `isFinal` callbacks.
+public final class NativeSpeechTranscriber: @unchecked Sendable {
+    public typealias TranscriptHandler = @Sendable (String) -> Void
+    public typealias UnavailableHandler = @Sendable (String) -> Void
+
+    private let lock = NSLock()
+    private var recognizer: SFSpeechRecognizer?
+    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recognitionTask: SFSpeechRecognitionTask?
+    private var isListening = false
+    private var isPausedForTTS = false
+    private var generation: UInt64 = 0
+    private var latestTranscript: String = ""
+    private var submittedForGeneration = false
+
+    public var onPartialTranscript: TranscriptHandler?
+    public var onFinalTranscript: TranscriptHandler?
+    public var onUnavailable: UnavailableHandler?
+
+    public init() {}
+
+    /// True only when running inside a real macOS `.app` bundle that declares
+    /// `NSSpeechRecognitionUsageDescription` (prevents TCC `SIGABRT` in CLI / `xctest` binaries).
+    public static func hasSpeechUsageDescription(bundle: Bundle = .main) -> Bool {
+        hasSpeechUsageDescription(
+            bundleExtension: bundle.bundleURL.pathExtension,
+            usageDescription: bundle.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
+        )
+    }
+
+    public static func hasSpeechUsageDescription(bundleExtension: String, usageDescription: String?) -> Bool {
+        guard bundleExtension.lowercased() == "app",
+              let desc = usageDescription else {
+            return false
+        }
+        return !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Resolves the preferred recognizer locale (system locale first for Chinese/English/etc.,
+    /// falling back to `en-US` if unsupported).
+    public static func preferredLocale(current: Locale = .current) -> Locale {
+        if SFSpeechRecognizer(locale: current) != nil {
+            return current
+        }
+        return Locale(identifier: "en-US")
+    }
+
+    public func startListening() {
+        guard Self.hasSpeechUsageDescription() else {
+            onUnavailable?("missing_speech_usage_description")
+            return
+        }
+
+        lock.lock()
+        isListening = true
+        isPausedForTTS = false
+        lock.unlock()
+
+        let authStatus = SFSpeechRecognizer.authorizationStatus()
+        switch authStatus {
+        case .authorized:
+            beginRecognitionTask()
+        case .notDetermined:
+            SFSpeechRecognizer.requestAuthorization { [weak self] status in
+                guard let self else { return }
+                let stillListening = self.lock.withLock { self.isListening && !self.isPausedForTTS }
+                guard stillListening else { return }
+                if status == .authorized {
+                    self.beginRecognitionTask()
+                } else {
+                    self.onUnavailable?("speech_recognition_denied")
+                }
+            }
+        case .denied, .restricted:
+            onUnavailable?("speech_recognition_denied")
+        @unknown default:
+            onUnavailable?("speech_recognition_unavailable")
+        }
+    }
+
+    public func appendAudioBuffer(_ buffer: AVAudioPCMBuffer) {
+        let req = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            guard isListening, !isPausedForTTS else { return nil }
+            return recognitionRequest
+        }
+        req?.append(buffer)
+    }
+
+    public func pauseForTTS() {
+        let (oldReq, oldTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            isPausedForTTS = true
+            generation &+= 1
+            latestTranscript = ""
+            submittedForGeneration = true
+            let pair = (recognitionRequest, recognitionTask)
+            recognitionRequest = nil
+            recognitionTask = nil
+            return pair
+        }
+        oldReq?.endAudio()
+        oldTask?.cancel()
+    }
+
+    public func resumeAfterTTS() {
+        let shouldRestart = lock.withLock { () -> Bool in
+            guard isPausedForTTS else { return false }
+            isPausedForTTS = false
+            return isListening
+        }
+        if shouldRestart && Self.hasSpeechUsageDescription() && SFSpeechRecognizer.authorizationStatus() == .authorized {
+            beginRecognitionTask()
+        }
+    }
+
+    /// Finalizes the current spoken utterance (e.g., on VAD silence or manual stop)
+    /// and optionally restarts recognition for the next utterance while the mic stays open.
+    @discardableResult
+    public func finishCurrentUtterance(restartAfter: Bool) -> String? {
+        let (transcript, oldReq, oldTask, shouldRestart) = lock.withLock {
+            () -> (String, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, Bool) in
+            let text = submittedForGeneration
+                ? ""
+                : latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            submittedForGeneration = true
+            latestTranscript = ""
+            generation &+= 1
+            let pair = (recognitionRequest, recognitionTask)
+            recognitionRequest = nil
+            recognitionTask = nil
+            let restart = restartAfter && isListening && !isPausedForTTS
+            return (text, pair.0, pair.1, restart)
+        }
+        oldReq?.endAudio()
+        oldTask?.cancel()
+        if !transcript.isEmpty {
+            onFinalTranscript?(transcript)
+        }
+        if shouldRestart && Self.hasSpeechUsageDescription() && SFSpeechRecognizer.authorizationStatus() == .authorized {
+            beginRecognitionTask()
+        }
+        return transcript.isEmpty ? nil : transcript
+    }
+
+    public func stopListening(commitPending: Bool) {
+        if commitPending {
+            _ = finishCurrentUtterance(restartAfter: false)
+        }
+        let (oldReq, oldTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            isListening = false
+            isPausedForTTS = false
+            generation &+= 1
+            latestTranscript = ""
+            submittedForGeneration = true
+            let pair = (recognitionRequest, recognitionTask)
+            recognitionRequest = nil
+            recognitionTask = nil
+            return pair
+        }
+        oldReq?.endAudio()
+        oldTask?.cancel()
+    }
+
+    private func beginRecognitionTask() {
+        let locale = Self.preferredLocale()
+        guard let rec = SFSpeechRecognizer(locale: locale), rec.isAvailable else {
+            onUnavailable?("speech_recognizer_unavailable")
+            return
+        }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
+        if #available(macOS 14.0, *) {
+            request.addsPunctuation = true
+        }
+
+        let (myGen, oldReq, oldTask) = lock.withLock {
+            () -> (UInt64, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+            guard isListening, !isPausedForTTS else {
+                return (0, nil, nil)
+            }
+            generation &+= 1
+            let g = generation
+            let prev = (recognitionRequest, recognitionTask)
+            recognizer = rec
+            recognitionRequest = request
+            recognitionTask = nil
+            latestTranscript = ""
+            submittedForGeneration = false
+            return (g, prev.0, prev.1)
+        }
+        oldReq?.endAudio()
+        oldTask?.cancel()
+        guard myGen != 0 else { return }
+
+        let task = rec.recognitionTask(with: request) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let text = result.bestTranscription.formattedString
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let (isCurrent, shouldEmitFinal) = self.lock.withLock { () -> (Bool, Bool) in
+                    guard self.generation == myGen, !self.submittedForGeneration else {
+                        return (false, false)
+                    }
+                    if !text.isEmpty {
+                        self.latestTranscript = text
+                    }
+                    if result.isFinal && !text.isEmpty {
+                        self.submittedForGeneration = true
+                        self.latestTranscript = ""
+                        self.recognitionRequest = nil
+                        self.recognitionTask = nil
+                        return (true, true)
+                    }
+                    return (true, false)
+                }
+                guard isCurrent else { return }
+                if shouldEmitFinal {
+                    self.onFinalTranscript?(text)
+                    let stillActive = self.lock.withLock { self.isListening && !self.isPausedForTTS }
+                    if stillActive {
+                        self.beginRecognitionTask()
+                    }
+                } else if !text.isEmpty {
+                    self.onPartialTranscript?(text)
+                }
+            }
+            if error != nil {
+                let shouldRecover = self.lock.withLock { () -> Bool in
+                    guard self.generation == myGen else { return false }
+                    self.recognitionRequest = nil
+                    self.recognitionTask = nil
+                    return self.isListening && !self.isPausedForTTS
+                }
+                if shouldRecover {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                        self?.beginRecognitionTask()
+                    }
+                }
+            }
+        }
+
+        lock.withLock {
+            if generation == myGen {
+                recognitionTask = task
+            } else {
+                task.cancel()
+            }
+        }
+    }
+}
+
+private extension NSLock {
+    func withLock<T>(_ body: () -> T) -> T {
+        lock()
+        defer { unlock() }
+        return body()
+    }
+}
 
 public enum MicAudioState: String, Codable, Sendable, Equatable {
     case off
@@ -93,6 +454,7 @@ public final class MicAudioCapture: @unchecked Sendable {
     )!
 
     public var onAudioChunk: ChunkHandler?
+    public var onRawAudioBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)?
     public var onLevelChanged: LevelHandler?
     public var onStateChanged: StateHandler?
 
@@ -245,6 +607,7 @@ public final class MicAudioCapture: @unchecked Sendable {
         let conv = converter
         lock.unlock()
         guard currentState == .listening, let conv else { return }
+        onRawAudioBuffer?(buffer)
 
         let ratio = targetFormat.sampleRate / max(1.0, buffer.format.sampleRate)
         let capacity = AVAudioFrameCount(max(256, Int((Double(buffer.frameLength) * ratio).rounded(.up))))

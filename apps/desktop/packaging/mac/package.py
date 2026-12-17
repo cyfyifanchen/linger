@@ -70,6 +70,7 @@ BUNDLE_ID = "com.simplexai.linger.desktop.preview"
 # needs the audio-input entitlement in entitlements.plist.
 PRIVACY_USAGE = {
     "NSMicrophoneUsageDescription": "Linger uses the microphone for voice conversations and meeting recordings you start.",
+    "NSSpeechRecognitionUsageDescription": "Linger uses speech recognition to transcribe your voice requests.",
     "NSAppleEventsUsageDescription": "Tasks you send to Linger can control apps on this Mac for you.",
     "NSDownloadsFolderUsageDescription": "Tasks you send to Linger can read and organize your downloads.",
     "NSDocumentsFolderUsageDescription": "Tasks you send to Linger can read and edit your documents.",
@@ -388,6 +389,7 @@ def stage_skydive_bundle(skydive_dir, helper_binary, version):
         "LSUIElement": True,
         "NSMicrophoneUsageDescription": "Linger Skydive uses the microphone for push-to-talk voice commands you start.",
         "NSScreenCaptureUsageDescription": "Linger Skydive captures your screen when you ask it to observe or guide actions.",
+        "NSSpeechRecognitionUsageDescription": "Linger Skydive uses speech recognition to transcribe your voice requests.",
     }
     with open(os.path.join(bundle_contents, "Info.plist"), "wb") as out:
         plistlib.dump(info, out)

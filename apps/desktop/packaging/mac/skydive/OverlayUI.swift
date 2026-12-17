@@ -824,6 +824,16 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         }
     }
 
+    /// Computes the union desktop frame across all connected displays, falling back
+    /// to a standard 1440x900 display frame if no screens are reported yet.
+    public static func resolvedUnionFrame(screens: [CGRect]) -> CGRect {
+        let union = screens.reduce(CGRect.zero) { acc, frame in
+            guard frame.width > 0, frame.height > 0 else { return acc }
+            return acc.isEmpty ? frame : acc.union(frame)
+        }
+        return union.isEmpty ? CGRect(x: 0, y: 0, width: 1440, height: 900) : union
+    }
+
     public func setVisibility(visible: Bool, openComposer: Bool = false, anchor: SkydiveAnchor? = nil) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -834,6 +844,10 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             }
             self.isVisible = visible
             if visible {
+                self.syncPanelFrameToScreens()
+                self.capsuleAvoidanceY = nil
+                self.panel?.alphaValue = 1.0
+                NSApplication.shared.unhideWithoutActivation()
                 self.capsuleShadowView?.isHidden = false
                 if openComposer {
                     self.setComposerOpen(true)
@@ -857,11 +871,24 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         }
     }
 
+    private func syncPanelFrameToScreens() {
+        guard let panel else { return }
+        let targetFrame = Self.resolvedUnionFrame(screens: NSScreen.screens.map(\.frame))
+        if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: false)
+            rootView?.frame = NSRect(origin: .zero, size: targetFrame.size)
+        }
+    }
+
     public func toggleComposer() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.buildPanelIfNeeded()
             if !self.isVisible {
+                self.syncPanelFrameToScreens()
+                self.capsuleAvoidanceY = nil
+                self.panel?.alphaValue = 1.0
+                NSApplication.shared.unhideWithoutActivation()
                 self.isVisible = true
                 self.capsuleShadowView?.isHidden = false
                 self.setComposerOpen(true)

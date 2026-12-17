@@ -39,7 +39,7 @@ export const DEFAULT_SKYDIVE_SETTINGS: SkydiveSettingsState = {
   modelName: "fake-v1",
   baseUrl: "",
   supportsVision: true,
-  launcherShortcut: "Ctrl+Space",
+  launcherShortcut: "Option+Space",
   stopShortcut: "Esc x 2",
   opensWithVoice: false,
   sendSystemAudio: false,

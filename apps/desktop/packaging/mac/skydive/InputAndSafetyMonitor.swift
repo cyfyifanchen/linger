@@ -559,6 +559,9 @@ public final class UserInputTap: @unchecked Sendable {
         ) {
             return true
         }
+        if hasOpt && keyCode == CGKeyCode(kVK_Space) {
+            return true
+        }
         return false
     }
 
