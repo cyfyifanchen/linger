@@ -555,9 +555,12 @@ export class DesktopIpcModule implements Module {
       const resolvePickerParent = (
         event: IpcMainInvokeEvent,
       ): BaseWindow | undefined => {
-        const candidate =
-          BrowserWindow.fromWebContents(event.sender) ?? windows.window();
-        return candidate && !candidate.isDestroyed() ? candidate : undefined;
+        const senderWindow = BrowserWindow.fromWebContents(event.sender);
+        if (senderWindow && !senderWindow.isDestroyed()) {
+          return senderWindow;
+        }
+        const mainWindow = windows.window();
+        return mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
       };
       handleMainFrame(IPC.localModelsStorageOpenFolder, () =>
         localModelsStorage.openFolder(),

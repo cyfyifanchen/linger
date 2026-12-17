@@ -521,10 +521,11 @@ describe("LocalModelsStorage native pickers", () => {
       { properties: ["openDirectory", "dontAddToRecent"] },
       parentWindow,
     );
-    // Explicitly ensure createDirectory and multiSelections are never set.
+    // Explicitly ensure createDirectory, multiSelections, and noResolveAliases are not set for directories.
     const dirOptions = showOpenDialog.mock.calls[0]?.[0];
     expect(dirOptions?.properties).not.toContain("createDirectory");
     expect(dirOptions?.properties).not.toContain("multiSelections");
+    expect(dirOptions?.properties).not.toContain("noResolveAliases");
     expect(dirOptions?.filters).toBeUndefined();
 
     expect(await storage.pickModelFile(parentWindow)).toEqual({
@@ -534,7 +535,7 @@ describe("LocalModelsStorage native pickers", () => {
     expect(showOpenDialog).toHaveBeenNthCalledWith(
       2,
       {
-        properties: ["openFile", "dontAddToRecent"],
+        properties: ["openFile", "dontAddToRecent", "noResolveAliases"],
         filters: [{ name: "GGUF Models", extensions: ["gguf"] }],
       },
       parentWindow,
@@ -596,6 +597,20 @@ describe("LocalModelsStorage native pickers", () => {
     expect(await storage.pickModelFile()).toEqual({
       ok: true,
       path: "E:\\Local\\Models\\model.gguf",
+    });
+
+    // Filesystem roots are preserved for directory picks.
+    expect(sanitizePickedPath("/", "darwin", "directory")).toEqual({
+      ok: true,
+      path: "/",
+    });
+    expect(sanitizePickedPath("D:\\", "win32", "directory")).toEqual({
+      ok: true,
+      path: "D:\\",
+    });
+    expect(sanitizePickedPath("\\\\?\\D:\\", "win32", "directory")).toEqual({
+      ok: true,
+      path: "D:\\",
     });
   });
 
@@ -703,6 +718,52 @@ describe("LocalModelsStorage native pickers", () => {
       ok: false,
       code: "INVALID_PATH",
     });
+
+    // Traversal ("..") segments and trailing "." file segments are rejected before normalization.
+    expect(
+      sanitizePickedPath("/Users/alice/models/..", "darwin", "file"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath("/Users/alice/models/..", "darwin", "directory"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath(
+        "/Users/alice/models/../other/qwen.gguf",
+        "darwin",
+        "file",
+      ),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath(
+        "\\\\?\\C:\\models\\..\\Windows",
+        "win32",
+        "directory",
+      ),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath(
+        "\\\\?\\C:\\models\\..\\Windows\\evil.gguf",
+        "win32",
+        "file",
+      ),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath("/Users/alice/models/.", "darwin", "file"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath("/Users/alice/models/./", "darwin", "file"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(sanitizePickedPath("D:\\AI\\Models\\.", "win32", "file")).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+    });
+    // Filenames containing dots remain valid.
+    expect(
+      sanitizePickedPath("/Users/alice/models/..a.gguf", "darwin", "file"),
+    ).toEqual({ ok: true, path: "/Users/alice/models/..a.gguf" });
+    expect(
+      sanitizePickedPath("/Users/alice/models/.hidden.gguf", "darwin", "file"),
+    ).toEqual({ ok: true, path: "/Users/alice/models/.hidden.gguf" });
 
     // End-to-end through pickDirectory / pickModelFile.
     const showOpenDialog = vi

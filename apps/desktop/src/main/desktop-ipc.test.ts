@@ -279,6 +279,18 @@ const fixture = async (
       },
       ...args,
     );
+  const invokeOtherSender = (
+    channel: string,
+    origin = SERVER,
+    ...args: unknown[]
+  ) =>
+    handlers.get(channel)!(
+      {
+        sender: { send: vi.fn(), mainFrame },
+        senderFrame: origin === SERVER ? mainFrame : { origin },
+      },
+      ...args,
+    );
   const setUpdate = (state: UpdateState) => {
     updateState = state;
     if (state.kind !== "downloading") shellProgress = undefined;
@@ -338,6 +350,7 @@ const fixture = async (
     setBundleManagesUpdates,
     invoke,
     invokeSubframe,
+    invokeOtherSender,
     windows,
     mainWindow,
     setMainWindow: (next: { isDestroyed: () => boolean } | undefined) => {
@@ -930,8 +943,16 @@ describe("DesktopIpcModule localModelsStorage", () => {
       f.mainWindow,
     );
 
+    // When BrowserWindow.fromWebContents returns a destroyed window, fall back to a live mainWindow.
+    fromWebContents.mockReturnValueOnce({ isDestroyed: () => true });
+    await f.invoke(IPC.localModelsStoragePickDirectory);
+    expect(f.localModelsStorage.pickDirectory).toHaveBeenLastCalledWith(
+      f.mainWindow,
+    );
+
     // Destroyed or missing windows pass undefined so showOpenDialog runs detached.
     f.setMainWindow({ isDestroyed: () => true });
+    fromWebContents.mockReturnValueOnce({ isDestroyed: () => true });
     await f.invoke(IPC.localModelsStoragePickDirectory);
     expect(f.localModelsStorage.pickDirectory).toHaveBeenLastCalledWith(
       undefined,
@@ -944,7 +965,7 @@ describe("DesktopIpcModule localModelsStorage", () => {
     await f.host.stop("quit");
   });
 
-  it("rejects cross-origin and subframe calls", async () => {
+  it("rejects cross-origin, subframe, and non-main webContents calls", async () => {
     const f = await fixture();
     for (const channel of [
       IPC.localModelsStorageOpenFolder,
@@ -956,6 +977,7 @@ describe("DesktopIpcModule localModelsStorage", () => {
         "Not allowed",
       );
       expect(() => f.invokeSubframe(channel, SERVER)).toThrow("Not allowed");
+      expect(() => f.invokeOtherSender(channel, SERVER)).toThrow("Not allowed");
     }
     expect(f.localModelsStorage.openFolder).not.toHaveBeenCalled();
     expect(f.localModelsStorage.revealPath).not.toHaveBeenCalled();

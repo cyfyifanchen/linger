@@ -1408,11 +1408,11 @@ Gateway and runs Agents. The daemon exits with the app.
   selection dialogs attached to the active parent window under a single-flight
   concurrency guard (returning `CANCELLED` for overlapping calls and
   `NOT_AVAILABLE` on headless Linux), use `dontAddToRecent` (without
-  `createDirectory` on `pickDirectory`, and with a `.gguf` filter on
-  `pickModelFile`), strip Windows `\\?\` drive prefixes without rewriting
-  symlinks, and reject UNC/network shares, Windows device paths, and ASCII
-  control characters (`INVALID_PATH`); they never expand `revealPath`'s
-  containment root.
+  `createDirectory` on `pickDirectory`, and with `noResolveAliases` plus a
+  `.gguf` filter on `pickModelFile`), strip Windows `\\?\` drive prefixes
+  without rewriting symlinks, and reject `..` traversal segments, UNC/network
+  shares, Windows device paths, and ASCII control characters (`INVALID_PATH`);
+  they never expand `revealPath`'s containment root.
 - `artifactFolders` (`src/main/artifact-folders.ts`, exposed on
   `window.lingerDesktop.artifactFolders`) also requires the trusted main window
   `mainFrame` and caches downloaded publication-group ZIP archives strictly

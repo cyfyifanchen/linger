@@ -20,7 +20,12 @@ export interface LocalModelsOpenDialogFilter {
 }
 
 export interface LocalModelsOpenDialogOptions {
-  properties: ("openDirectory" | "openFile" | "dontAddToRecent")[];
+  properties: (
+    | "openDirectory"
+    | "openFile"
+    | "dontAddToRecent"
+    | "noResolveAliases"
+  )[];
   filters?: LocalModelsOpenDialogFilter[];
 }
 
@@ -204,6 +209,14 @@ export function sanitizePickedPath(
     return { ok: false, code: "INVALID_PATH" };
   }
 
+  const segments = candidate.split(/[\\/]/);
+  if (
+    segments.includes("..") ||
+    (kind === "file" && segments[segments.length - 1] === ".")
+  ) {
+    return { ok: false, code: "INVALID_PATH" };
+  }
+
   let normalized = normalizePlatformPath(candidate, platform);
   if (normalized.length === 0 || normalized.length > MAX_PATH_LENGTH) {
     return { ok: false, code: "INVALID_PATH" };
@@ -215,12 +228,7 @@ export function sanitizePickedPath(
       platform === "win32"
         ? path.win32.basename(normalized)
         : path.posix.basename(normalized);
-    if (
-      normalized.endsWith(sep) ||
-      base.length === 0 ||
-      base === "." ||
-      base === ".."
-    ) {
+    if (normalized.endsWith(sep) || base.length === 0) {
       return { ok: false, code: "INVALID_PATH" };
     }
   } else {
@@ -285,7 +293,7 @@ export class LocalModelsStorage<
   pickModelFile(parentWindow?: TWindow): Promise<LocalModelsPickerResult> {
     return this.#runPicker(
       {
-        properties: ["openFile", "dontAddToRecent"],
+        properties: ["openFile", "dontAddToRecent", "noResolveAliases"],
         filters: [{ name: "GGUF Models", extensions: ["gguf"] }],
       },
       "file",
