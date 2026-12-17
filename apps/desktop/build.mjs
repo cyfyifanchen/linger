@@ -20,6 +20,7 @@ import {
   buildRuntime,
   RUNTIME_TARGETS,
 } from "./scripts/build-native-runtime.mjs";
+import { resolveBuildFlavor } from "./scripts/flavor.mjs";
 import { writeShellSeedManifest } from "./scripts/build-shell-seed-manifest.mjs";
 
 const desktopDir = fileURLToPath(new URL(".", import.meta.url));
@@ -202,8 +203,11 @@ const buildShellSeed = async () => {
   const seedDir = path.join(desktopDir, "dist", "seed");
   await rm(seedDir, { recursive: true, force: true });
   const target = daemonTargets.length === 1 ? daemonTargets[0] : undefined;
+  const flavor = resolveBuildFlavor(desktopDir);
+  const channel = flavor.overrides?.release?.defaultUpdateChannel ?? "stable";
   const { outFile, bytes } = await writeShellSeedManifest({
     appVersion: version,
+    channel,
     ...(target ? { target } : {}),
     outFile: path.join(seedDir, "seed-manifest.json"),
   });

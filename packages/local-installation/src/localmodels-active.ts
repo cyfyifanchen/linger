@@ -12,6 +12,7 @@ import {
   APP_MANIFEST_SCHEMA_VERSION,
   DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64,
   DesktopAppManifestError,
+  defaultDesktopUpdatePublicKeySpec,
   verifyDesktopAppManifestLocalmodelsTarget,
 } from "./desktop-app-manifest.js";
 import {
@@ -33,6 +34,7 @@ export const DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64 =
   "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0=";
 export const DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64 =
   DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64;
+export { defaultDesktopUpdatePublicKeySpec };
 export const MAX_KIT_MANIFEST_BYTES = 256 * 1024;
 export const MAX_ACTIVE_KIT_FILE_BYTES = 640 * 1024;
 export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;

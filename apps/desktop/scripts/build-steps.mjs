@@ -71,8 +71,8 @@ export function desktopEsbuildConfigs({
       __SOURCE_DEPENDENCIES__: JSON.stringify(sourceDependencies),
       __BUNDLED_CHANGELOG__: JSON.stringify(bundledChangelog),
       __HOSTED_DIAGNOSTICS_UPLOAD_URL__: JSON.stringify(diagnosticsUploadUrl),
+      ...desktopFlavorDefines(flavor, updatePublicKey),
       __DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(updatePublicKey),
-      ...desktopFlavorDefines(flavor),
     },
     logLevel: "warning",
   };
@@ -144,6 +144,7 @@ export async function buildInstallerBundle({
   sourceArchive = null,
   env = process.env,
   flavor = resolveBuildFlavor(desktopDir, env.LINGER_FLAVOR, env),
+  updatePublicKey = resolveBuildUpdatePublicKey(desktopDir, flavor, env),
   preserveNativeArchives = false,
   allowMissingNativeArchives = false,
   log = console.log,
@@ -156,7 +157,7 @@ export async function buildInstallerBundle({
   const targetDir = path.join(desktopDir, "dist", "installer");
   const installerArgs = [
     "--flavor-defines",
-    JSON.stringify(localInstallationFlavorDefines(flavor)),
+    JSON.stringify(localInstallationFlavorDefines(flavor, updatePublicKey)),
   ];
 
   await runNodeScript(

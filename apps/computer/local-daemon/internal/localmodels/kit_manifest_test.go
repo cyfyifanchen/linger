@@ -2,6 +2,8 @@ package localmodels
 
 import (
 	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -254,5 +256,24 @@ func TestKitManifestEdgeCases(t *testing.T) {
 		EnvLocalModelsUpdateChannel: "bogus",
 	}); got != KitChannelStable {
 		t.Fatalf("ResolveConfiguredKitChannel unknown explicit env must fail closed to stable, got %q", got)
+	}
+}
+
+func TestDesktopUpdatePublicKeyLinkTimeOverride(t *testing.T) {
+	orig := desktopUpdatePublicKeySPKIBase64
+	defer func() { desktopUpdatePublicKeySPKIBase64 = orig }()
+
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshal spki: %v", err)
+	}
+	desktopUpdatePublicKeySPKIBase64 = base64.StdEncoding.EncodeToString(der)
+	got := mustBuildProductionDesktopUpdatePublicKey()
+	if !got.Equal(pub) {
+		t.Fatalf("override key mismatch: got %x, want %x", got, pub)
 	}
 }
