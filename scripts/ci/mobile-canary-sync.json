@@ -1,11 +1,11 @@
 {
-  "channel": "canary",
+  "channel": "stable",
   "version": "0.1.0",
-  "iosBuild": "33",
-  "androidBuild": "17",
-  "commit": "bb9411437cebf61d21953f709203efd2f336593f",
-  "apkUrl": "https://expo.dev/artifacts/eas/vq61cWfbvUJKFxdEaAc1-u4aTBXUadBpo6h6rAWyOz8.apk",
-  "easIosBuildId": "b1dfbf0e-865d-4f5f-b7e1-50da2128c524",
-  "easAndroidBuildId": "c5ebd3bb-abb7-49b9-a5c5-1c167bd02b03",
-  "notes": "Canary internal preview: remote browser tab takeover (WHI-1576), WYSIWYG editors & PC avatar picker (WHI-1596), smoother live voice & meeting recording (WHI-1597), v5-A floating islands drawer, isolated Canary channel (WHI-1653)."
+  "iosBuild": "34",
+  "androidBuild": "18",
+  "commit": "5458d7ede49ff299a640a334541e5828f13f794c",
+  "apkUrl": "https://expo.dev/artifacts/eas/DRbRVgWjS18629MCJh7dXAy2GJIpj2ZpYQDFVA8yDX0.apk",
+  "easIosBuildId": "1d41db1f-a091-4d6a-b8c7-a85ed28645a9",
+  "easAndroidBuildId": "f8aa95e8-188a-4f7b-96dd-a5f92690e94a",
+  "notes": "Remote browser tab takeover from phone (WHI-1576), desktop parity WYSIWYG editors & PC avatar picker (WHI-1596), v5-A floating islands drawer, 30m aggregated chat timestamps, smoother live voice & meeting recording (WHI-1597), post-pairing push & chat scroll stability fixes (WHI-1579, WHI-1584, WHI-1654)."
 }
