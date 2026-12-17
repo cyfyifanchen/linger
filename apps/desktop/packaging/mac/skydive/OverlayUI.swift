@@ -1138,6 +1138,37 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         return panel.ignoresMouseEvents
     }
 
+    /// Returns Quartz top-down screen rectangles of currently visible overlay
+    /// subviews so Vision OCR can mask out our own HUD chrome even when
+    /// `.readOnly` screen-sharing mode is active (P0.1).
+    public func visibleOverlayWindowRects() -> [CGRect] {
+        let compute: () -> [CGRect] = {
+            guard let panel = self.panel, panel.isVisible,
+                  let primaryH = NSScreen.screens.first?.frame.height else {
+                return []
+            }
+            let candidates: [NSView?] = [
+                self.capsuleShadowView,
+                self.replyShadowView,
+                self.confirmShadowView,
+                self.bannerView,
+            ]
+            var rects: [CGRect] = []
+            for view in candidates {
+                guard let view, !view.isHidden, view.alphaValue > 0.01,
+                      view.frame.width > 1, view.frame.height > 1 else { continue }
+                let appRect = panel.convertToScreen(view.frame)
+                let cgY = primaryH - appRect.origin.y - appRect.height
+                rects.append(CGRect(x: appRect.origin.x, y: cgY, width: appRect.width, height: appRect.height))
+            }
+            return rects
+        }
+        if Thread.isMainThread {
+            return compute()
+        }
+        return DispatchQueue.main.sync(execute: compute)
+    }
+
     public func animateCursorMove(to point: CGPoint, duration: TimeInterval) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

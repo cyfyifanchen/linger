@@ -169,14 +169,87 @@ export interface SafetyGateOptions {
   readonly riskConfirmThreshold?: number;
 }
 
+export function isAlwaysConfirmShortcut(raw: string): boolean {
+  const parts = raw
+    .trim()
+    .split(/\s*\+\s*|\s+/)
+    .filter((p) => p.length > 0);
+  if (parts.length === 0) return false;
+  return ALWAYS_CONFIRM_SHORTCUTS.has(normalizeShortcutCombo(parts));
+}
+
+const MAX_RISKY_MEMORY_ENTRIES = 256;
+
+function riskyElementKey(
+  el: AxElementEntry,
+  bundleId?: string,
+): string | undefined {
+  const label = normalizeElementLabel(el.name).toLowerCase();
+  const ident = el.ax_identifier?.trim().toLowerCase() ?? "";
+  if (label.length === 0 && ident.length === 0) return undefined;
+  const bundle = bundleId?.trim().toLowerCase() ?? "";
+  const role = el.role.trim().toLowerCase();
+  return `${bundle}|${role}|${ident}|${label}`;
+}
+
 export class SafetyGate {
   readonly #fastDecider: FastDecider;
   readonly #riskConfirmThreshold: number;
+  readonly #riskyMemory = new Map<string, string>();
+  readonly #pinnedTurnKeys = new Set<string>();
 
   constructor(options: SafetyGateOptions = {}) {
     this.#fastDecider = options.fastDecider ?? new HeuristicFastDecider();
     this.#riskConfirmThreshold =
       options.riskConfirmThreshold ?? RISK_CONFIRM_THRESHOLD;
+  }
+
+  /** Unpins previous turn entries when starting a new turn. */
+  beginTurn(): void {
+    this.#pinnedTurnKeys.clear();
+  }
+
+  /**
+   * Monotonically records a risky element identity across tree renumberings
+   * (P0.6): entries can only raise risk and are pinned for the active turn.
+   */
+  rememberRiskyElement(
+    el: AxElementEntry | undefined,
+    bundleId: string | undefined,
+    reason: string,
+  ): void {
+    if (!el) return;
+    const key = riskyElementKey(el, bundleId);
+    if (!key) return;
+    this.#riskyMemory.delete(key);
+    this.#riskyMemory.set(key, reason);
+    this.#pinnedTurnKeys.add(key);
+    while (this.#riskyMemory.size > MAX_RISKY_MEMORY_ENTRIES) {
+      let evicted = false;
+      for (const candidate of this.#riskyMemory.keys()) {
+        if (!this.#pinnedTurnKeys.has(candidate)) {
+          this.#riskyMemory.delete(candidate);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) break;
+    }
+  }
+
+  isElementRiskyInMemory(
+    el: AxElementEntry | undefined,
+    bundleId?: string,
+  ): boolean {
+    if (!el) return false;
+    const key = riskyElementKey(el, bundleId);
+    if (!key) return false;
+    const existing = this.#riskyMemory.get(key);
+    if (existing === undefined) return false;
+    // Refresh LRU recency.
+    this.#riskyMemory.delete(key);
+    this.#riskyMemory.set(key, existing);
+    return true;
   }
 
   async assess(
@@ -243,7 +316,11 @@ export class SafetyGate {
       };
     }
 
-    if (command.verb === "type" || command.verb === "open") {
+    if (
+      command.verb === "type" ||
+      command.verb === "open" ||
+      command.verb === "set_value"
+    ) {
       const candidate = command.text ?? "";
       const normalized = normalizeShellObfuscation(candidate);
       for (const pattern of HARD_DENY_PATTERNS) {
@@ -280,26 +357,58 @@ export class SafetyGate {
       }
     }
 
+    const bundleId = ctx.targetBundleId ?? ctx.frontmostBundleId;
+
     if (
       command.verb === "click" ||
       command.verb === "double" ||
+      command.verb === "select" ||
       (command.verb === "press" && command.elementIndex !== undefined)
     ) {
       const riskWord =
         isHighRiskActionElement(ctx.targetElement) ??
         isHighRiskActionElement(ctx.observedTargetElement);
       if (riskWord) {
+        const reason = `high_risk_ui_element:${riskWord}`;
+        this.rememberRiskyElement(ctx.targetElement, bundleId, reason);
+        this.rememberRiskyElement(ctx.observedTargetElement, bundleId, reason);
         return {
           outcome: ctx.mode === "dry-run" ? "would_confirm" : "confirm",
           risk: 0.85,
-          reason: `high_risk_ui_element:${riskWord}`,
+          reason,
+          rule: "rule3_always_confirm",
+        };
+      }
+      if (
+        this.isElementRiskyInMemory(ctx.targetElement, bundleId) ||
+        this.isElementRiskyInMemory(ctx.observedTargetElement, bundleId)
+      ) {
+        return {
+          outcome: ctx.mode === "dry-run" ? "would_confirm" : "confirm",
+          risk: 0.85,
+          reason: "high_risk_element_memory",
+          rule: "rule3_always_confirm",
+        };
+      }
+    }
+
+    if (command.verb === "menu" && command.text !== undefined) {
+      const leaf = command.text.split(">").at(-1)?.trim() ?? command.text;
+      const riskMatch = HIGH_RISK_ELEMENT_PATTERN.exec(
+        normalizeElementLabel(leaf),
+      );
+      if (riskMatch?.[0]) {
+        return {
+          outcome: ctx.mode === "dry-run" ? "would_confirm" : "confirm",
+          risk: 0.85,
+          reason: `high_risk_menu_item:${riskMatch[0].toLowerCase()}`,
           rule: "rule3_always_confirm",
         };
       }
     }
 
     if (
-      command.verb === "type" &&
+      (command.verb === "type" || command.verb === "set_value") &&
       command.text !== undefined &&
       (command.text.includes("\n") || command.text.includes("\r"))
     ) {
@@ -324,6 +433,12 @@ export class SafetyGate {
     );
 
     if (decision.risk >= this.#riskConfirmThreshold) {
+      this.rememberRiskyElement(ctx.targetElement, bundleId, decision.reason);
+      this.rememberRiskyElement(
+        ctx.observedTargetElement,
+        bundleId,
+        decision.reason,
+      );
       return {
         outcome: ctx.mode === "dry-run" ? "would_confirm" : "confirm",
         risk: decision.risk,
@@ -409,6 +524,22 @@ export class TurnExecutionQueue {
     for (const r of resolvers) r();
   }
 
+  /**
+   * Discards queued undispatched entries (e.g. after a stale Speech Hold >800ms
+   * or screen change) without aborting the turn epoch so replanning can proceed.
+   */
+  discardPending(): number {
+    const dropped = this.#entries.splice(0);
+    for (const entry of dropped) {
+      entry.resolve(false);
+    }
+    if (!this.#draining && this.#entries.length === 0) {
+      const waiters = this.#idleResolvers.splice(0);
+      for (const w of waiters) w();
+    }
+    return dropped.length;
+  }
+
   enqueue(item: QueuedTurnItem<unknown>): Promise<boolean> {
     const epoch = this.#epoch;
     const signal = this.#abortController.signal;
@@ -465,7 +596,7 @@ export class TurnExecutionQueue {
       while (this.#entries.length > 0 && epoch === this.#epoch) {
         if (this.#held) {
           await this.#waitWhileHeld(epoch);
-          if (epoch !== this.#epoch) break;
+          if (epoch !== this.#epoch || this.#entries.length === 0) break;
         }
         const entry = this.#entries[0]!;
         if (entry.item.isCancelled?.()) {

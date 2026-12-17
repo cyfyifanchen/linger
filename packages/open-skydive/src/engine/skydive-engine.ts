@@ -16,6 +16,7 @@ import {
 import {
   BINARY_KIND_JPEG,
   BINARY_KIND_MIC_PCM16,
+  BINARY_KIND_ROI_JPEG,
   BINARY_KIND_TTS_PCM16,
   PROTECTED_MAC_BUNDLE_IDS,
   SKYDIVE_PROTOCOL_VERSION,
@@ -68,6 +69,7 @@ import {
   type XaiLiveEndpointConfig,
 } from "../voice/index.js";
 import { InstantCommandMatcher } from "./instant-commands.js";
+import { resolveTier0Command } from "./tier0-resolver.js";
 import {
   PlannerLoop,
   type PlannerDispatchSink,
@@ -249,9 +251,18 @@ export class SkydiveEngine extends EventEmitter {
         });
       },
       sendCommands: (data) => this.#server.sendJson("computer.commands", data),
+      sendHold: (data) => {
+        if (!this.#companionCapabilities.has("hold_epoch")) return false;
+        return this.#server.sendJson("computer.hold", data);
+      },
       sendInspectRequest: (data) =>
         this.#server.sendJson("computer.inspect.request", data),
       sendConfirmRequest: (confirmId, cmdId, summary, countdownS) => {
+        // Inject confirmation state silently as a system note (no mid-turn
+        // `response.create` to avoid speaker echo-gate stop blackouts, P1.3).
+        this.#voice.noteContext(
+          `On-screen confirmation requested (${confirmId}): ${summary}`,
+        );
         this.#server.sendJson("confirm.request", {
           confirm_id: confirmId,
           cmd_id: cmdId,
@@ -283,6 +294,8 @@ export class SkydiveEngine extends EventEmitter {
       turnTimeoutMs: options.turnTimeoutMs,
       maxTurns: options.maxTurns,
       settleTimeoutMs: options.settleTimeoutMs,
+      getCompanionCapabilities: () => this.#companionCapabilities,
+      nowMs: this.#nowMs,
     });
 
     this.#speechHoldTimeoutMs = Math.max(
@@ -766,6 +779,7 @@ export class SkydiveEngine extends EventEmitter {
           "keyboardQuietPeriodMs",
           "pointerSpeedMode",
           "launcherShortcut",
+          "enablePrivateSPI",
         ].includes(id)
       ) {
         this.#server.sendJson("settings.response", {
@@ -776,6 +790,7 @@ export class SkydiveEngine extends EventEmitter {
           shows_cursor: this.#settings.compositeVideoCursor,
           quiet_periods: this.#currentQuietPeriods(),
           pointer_speed_mode: this.#settings.pointerSpeedMode,
+          enable_private_spi: this.#settings.enablePrivateSPI,
         });
       }
       if (!this.#lastError) this.#prepareModel();
@@ -847,6 +862,7 @@ export class SkydiveEngine extends EventEmitter {
       readonly maxTurns?: number;
       readonly settleTimeoutMs?: number;
       readonly enableLiveTyping?: boolean;
+      readonly singleActionConfirmed?: boolean;
       readonly scriptedInstantLines?: readonly string[];
     } = {},
   ): Promise<TurnRunResult> {
@@ -854,6 +870,7 @@ export class SkydiveEngine extends EventEmitter {
     let instant:
       | ReturnType<InstantCommandMatcher["prepare"]>
       | { readonly scriptedInstantLines: readonly string[] };
+    let singleActionConfirmed = options.singleActionConfirmed === true;
     if (
       options.scriptedInstantLines &&
       options.scriptedInstantLines.length > 0
@@ -861,14 +878,30 @@ export class SkydiveEngine extends EventEmitter {
       instant = { scriptedInstantLines: options.scriptedInstantLines };
     } else if (
       this.#settings.instantCommandsEnabled &&
-      effectiveMode !== "guide" &&
       !(effectiveMode === "background" && options.targetPid !== undefined)
     ) {
       const effectiveSpace = resolveEffectiveCoordinateSpace(
         this.#settings.coordinateSpace,
         this.#planner.getModelAdapter().provider,
       );
-      instant = this.#instantMatcher.prepare(prompt, effectiveSpace);
+      if (effectiveMode !== "guide") {
+        instant = this.#instantMatcher.prepare(prompt, effectiveSpace);
+      }
+      if (!instant && options.requiresVision !== false) {
+        const tier0 = resolveTier0Command({
+          userText: prompt,
+          mode: effectiveMode,
+          coordinateSpace: effectiveSpace,
+          frameMeta: this.#frameRing.latestComplete()?.meta,
+          axElements: this.#frameRing.latestAx,
+          isElementRiskyInMemory: (el, bundle) =>
+            this.#safetyGate.isElementRiskyInMemory(el, bundle),
+        });
+        if (tier0) {
+          instant = { scriptedInstantLines: tier0.lines };
+          singleActionConfirmed = true;
+        }
+      }
     }
 
     const noCompleteFrame = this.#frameRing.latestComplete() === undefined;
@@ -911,6 +944,7 @@ export class SkydiveEngine extends EventEmitter {
       maxTurns: textOnlyFallback ? 1 : options.maxTurns,
       settleTimeoutMs: options.settleTimeoutMs,
       enableLiveTyping: options.enableLiveTyping ?? this.#enableLiveTyping,
+      singleActionConfirmed,
       ...instant,
     });
     if (!result.ok && result.error) {
@@ -1114,6 +1148,7 @@ export class SkydiveEngine extends EventEmitter {
         shows_cursor: this.#settings.compositeVideoCursor,
         quiet_periods: this.#currentQuietPeriods(),
         pointer_speed_mode: this.#settings.pointerSpeedMode,
+        enable_private_spi: this.#settings.enablePrivateSPI,
       });
       this.#server.sendJson("permissions.get", {});
       if (
@@ -1172,6 +1207,20 @@ export class SkydiveEngine extends EventEmitter {
         this.#composition.frameGen,
       );
       this.emit("frame", frame);
+    } else if (frame.kind === BINARY_KIND_ROI_JPEG) {
+      if (
+        isProtectedBundleId(this.#composition.frontmostBundleId) ||
+        this.#composition.secureInput
+      ) {
+        this.#frameRing.clearSensitive();
+        return;
+      }
+      this.#frameRing.pushRoiJpeg(
+        frame.seq,
+        frame.ts,
+        frame.payload,
+        this.#composition.frameGen,
+      );
     } else if (frame.kind === BINARY_KIND_MIC_PCM16) {
       this.#voice.handleMicPcm16(frame.payload, frame.seq);
       this.emit("micAudio", frame);
@@ -1256,6 +1305,10 @@ export class SkydiveEngine extends EventEmitter {
         } else if (msg.data.reason === "user_takeover") {
           this.#buddyState = "paused";
           this.#launcherState = this.#companionConnected ? "visible" : "closed";
+          // Silent system note only (no mid-turn response.create, P1.3).
+          this.#voice.noteContext(
+            "User took over mouse or keyboard; active desktop action paused.",
+          );
           this.#emitStatus();
         }
         this.emit("inputNack", msg.data);
@@ -1705,6 +1758,7 @@ export class SkydiveEngine extends EventEmitter {
           ...options,
           requiresVision: false,
           maxTurns: 1,
+          singleActionConfirmed: true,
           scriptedInstantLines: scriptedLines,
         });
         this.emit("turnCompleted", result);

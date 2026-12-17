@@ -8,9 +8,11 @@ import {
   type CompleteFrame,
   type ResolvedCoordinateSpace,
 } from "../display/composition.js";
+import { AXTreeDiffer } from "../display/ax-differ.js";
 import {
   assertVisionSupport,
   CanvasReplacement,
+  formatAxElementLine,
   MAX_PROMPT_AX_ELEMENTS,
   type ModelAdapter,
   type ModelTurnUsage,
@@ -29,6 +31,7 @@ import {
   type ComputerCommandItem,
   type ComputerCommandsData,
   type ComputerCommandResultsData,
+  type ComputerHoldData,
   type ComputerInspectRequestData,
   type ConfirmResponseData,
   type InkDrawData,
@@ -78,6 +81,7 @@ export interface PlannerDispatchSink {
   sendSafetyStarted(cmdId: string): void;
   sendSafetyFinished(cmdId: string, verdict: SafetyVerdict): void;
   sendCommands(data: ComputerCommandsData): boolean | void;
+  sendHold?(data: ComputerHoldData): boolean | void;
   sendInspectRequest?(data: ComputerInspectRequestData): boolean | void;
   sendConfirmRequest(
     confirmId: string,
@@ -172,6 +176,8 @@ export interface PlannerLoopOptions {
   readonly commandResultTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly settleTimeoutMs?: number;
+  readonly getCompanionCapabilities?: () => ReadonlySet<string>;
+  readonly nowMs?: () => number;
 }
 
 interface PendingConfirm {
@@ -199,6 +205,73 @@ interface ActiveTurnState {
     readonly targetBundleId?: string;
     readonly awaitCommandResults: boolean;
   };
+}
+
+const CAPABILITY_GATED_VERBS = new Set([
+  "menu",
+  "set_value",
+  "select",
+  "scroll_to",
+]);
+
+const HOLD_STALE_REPLAN_MS = 800;
+
+function matchesOpenTarget(
+  requested: string,
+  activated: string | undefined,
+): boolean {
+  if (!activated) return false;
+  const req = requested
+    .trim()
+    .toLowerCase()
+    .replace(/\.app$/, "");
+  const act = activated
+    .trim()
+    .toLowerCase()
+    .replace(/\.app$/, "");
+  if (!req || !act) return false;
+  if (act === req) return true;
+  const lastSegment = act.split(".").at(-1);
+  return lastSegment === req;
+}
+
+function canAcceptDoneLocally(options: {
+  readonly step: number;
+  readonly singleActionConfirmed: boolean;
+  readonly actingResults: readonly {
+    readonly command: ParsedCommand;
+    readonly result: ComputerCommandResultsData | undefined;
+  }[];
+  readonly aborted: boolean;
+  readonly sawAnswerVerb: boolean;
+}): boolean {
+  if (options.step !== 1 || options.actingResults.length !== 1) return false;
+  if (!options.singleActionConfirmed) return false;
+  if (options.aborted || options.sawAnswerVerb) return false;
+  const entry = options.actingResults[0]!;
+  const result = entry.result;
+  if (
+    !result ||
+    !commandSucceeded(result) ||
+    result.aborted_at !== undefined ||
+    !result.post_state
+  ) {
+    return false;
+  }
+  const ps = result.post_state;
+  if (entry.command.verb === "open" && entry.command.text) {
+    return matchesOpenTarget(entry.command.text, ps.app_activated);
+  }
+  if (entry.command.verb === "set_value" && entry.command.text !== undefined) {
+    return (
+      ps.value_changed === true && ps.value_readback === entry.command.text
+    );
+  }
+  if (entry.command.verb === "menu") {
+    return ps.menu_invoked === true;
+  }
+  // `click` and `press`/`key` are never eligible for local done acceptance (P0.4).
+  return false;
 }
 
 function commandSucceeded(result: ComputerCommandResultsData): boolean {
@@ -277,6 +350,8 @@ export class PlannerLoop {
   readonly #commandResultTimeoutMs: number;
   readonly #defaultMaxTurns: number | undefined;
   readonly #settleTimeoutMs: number;
+  readonly #getCompanionCapabilities: (() => ReadonlySet<string>) | undefined;
+  readonly #nowMs: () => number;
   readonly #queue = new TurnExecutionQueue();
 
   #turnCounter = 0;
@@ -284,6 +359,11 @@ export class PlannerLoop {
   #batchSeq = 0;
   #inspectCounter = 0;
   #confirmCounter = 0;
+  #holdEpoch = 0;
+  #holdStartedAtMs = 0;
+  #holdFrameSeq = 0;
+  #holdAxTableId: string | undefined;
+  #holdStaleInvalidated = false;
   #lastInterruptMonotonicMs = 0;
   #lastInterruptNtpMs = 0;
   #activeTurn: ActiveTurnState | undefined;
@@ -309,6 +389,8 @@ export class PlannerLoop {
     this.#commandResultTimeoutMs = options.commandResultTimeoutMs ?? 10_000;
     this.#defaultMaxTurns = options.maxTurns;
     this.#settleTimeoutMs = options.settleTimeoutMs ?? 1_000;
+    this.#getCompanionCapabilities = options.getCompanionCapabilities;
+    this.#nowMs = options.nowMs ?? (() => performance.now());
   }
 
   get isRunning(): boolean {
@@ -337,17 +419,42 @@ export class PlannerLoop {
     if (!turn) return false;
     if (this.#speechHeld) return true;
     this.#speechHeld = true;
+    this.#holdEpoch += 1;
+    this.#holdStartedAtMs = this.#nowMs();
+    this.#holdFrameSeq = this.#composition.frameSeq;
+    this.#holdAxTableId = this.#frameRing.latestAx?.table_id;
+    this.#holdStaleInvalidated = false;
     this.#queue.hold();
+    this.#sink.sendHold?.({ hold_epoch: this.#holdEpoch, held: true });
     if (!this.#pendingConfirm) {
       turn.timeout.pause();
     }
-    this.#logger.info("skydive.planner.speech_hold", { reason });
+    this.#logger.info("skydive.planner.speech_hold", {
+      reason,
+      hold_epoch: this.#holdEpoch,
+    });
     return true;
   }
 
   releaseHold(): void {
     const wasHeld = this.#speechHeld || this.#queue.isHeld;
+    const holdDurationMs = wasHeld ? this.#nowMs() - this.#holdStartedAtMs : 0;
     this.#speechHeld = false;
+    if (wasHeld) {
+      this.#sink.sendHold?.({ hold_epoch: this.#holdEpoch, held: false });
+      const stale =
+        holdDurationMs > HOLD_STALE_REPLAN_MS ||
+        this.#composition.frameSeq !== this.#holdFrameSeq ||
+        this.#frameRing.latestAx?.table_id !== this.#holdAxTableId;
+      if (stale) {
+        this.#holdStaleInvalidated = true;
+        const dropped = this.#queue.discardPending();
+        this.#logger.info("skydive.planner.hold_stale_replan", {
+          hold_duration_ms: Math.round(holdDurationMs),
+          dropped_pending: dropped,
+        });
+      }
+    }
     this.#queue.releaseHold();
     const resolvers = this.#speechHoldResolvers;
     this.#speechHoldResolvers = [];
@@ -472,6 +579,7 @@ export class PlannerLoop {
     readonly settleTimeoutMs?: number;
     readonly awaitCommandResults?: boolean;
     readonly enableLiveTyping?: boolean;
+    readonly singleActionConfirmed?: boolean;
     readonly scriptedInstantLines?: readonly string[];
     readonly resolveInstantLines?: (
       frameMeta: MediaFrameMetaData | undefined,
@@ -484,6 +592,11 @@ export class PlannerLoop {
     const startedAtMs = Date.now();
     this.#turnCounter += 1;
     const turnId = `turn-${this.#turnCounter}`;
+    this.#safetyGate.beginTurn();
+    this.#holdStaleInvalidated = false;
+    const axDiffer = new AXTreeDiffer();
+    let forceKeyframeNext = false;
+    let lastExecutedReceipt: string | undefined;
     // The first observation can switch from a desktop to an app crop.
     // Establish its display fence only once that capture is complete.
     const awaitSubmission =
@@ -879,6 +992,7 @@ export class PlannerLoop {
           activeAppName,
         );
         if (compacted.didCompact) {
+          forceKeyframeNext = true;
           this.#logger.info("skydive.planner.context_compacted", {
             turn_id: turnId,
             step,
@@ -890,6 +1004,25 @@ export class PlannerLoop {
           this.#appNotes && activeAppName
             ? this.#appNotes.getNotesForApp(activeAppName)
             : [];
+
+        const companionCaps = this.#getCompanionCapabilities?.();
+        const supportedVerbs = companionCaps
+          ? new Set(
+              [...CAPABILITY_GATED_VERBS].filter((v) => companionCaps.has(v)),
+            )
+          : undefined;
+        const axRendered = axDiffer.render({
+          ax: stepAx,
+          frameMeta: frame?.meta,
+          space: effectiveSpace,
+          maxElements: MAX_PROMPT_AX_ELEMENTS,
+          formatLine: formatAxElementLine,
+          stableIdsCapable: Boolean(companionCaps?.has("ax_delta_stable_ids")),
+          forceKeyframe: forceKeyframeNext,
+        });
+        const rotateCodexThread =
+          forceKeyframeNext || (!axRendered.isDelta && step > 1);
+        forceKeyframeNext = false;
 
         const generation = new AbortController();
         const stepInput: PlannerTurnInput = {
@@ -904,12 +1037,21 @@ export class PlannerLoop {
           frameJpeg: frame?.jpeg,
           frameMeta: frame?.meta,
           axElements: stepAx,
+          axRendered,
           followLimit: offer?.limit,
           visualFollow: offer?.visual,
           pathFollow: offer?.path,
           systemPrompt: params.systemPrompt,
           turnNumber: maxTurns > 1 ? step : undefined,
           maxTurns: maxTurns > 1 ? maxTurns : undefined,
+          maxOutputTokens:
+            maxTurns > 1 && params.mode !== "guide" ? 256 : undefined,
+          supportedVerbs:
+            supportedVerbs && supportedVerbs.size > 0
+              ? supportedVerbs
+              : undefined,
+          executedLinesReceipt: lastExecutedReceipt,
+          forceThreadRotation: rotateCodexThread || undefined,
           heldModifiers:
             heldModifiers.size > 0 ? [...heldModifiers] : undefined,
           confirmedCommands: confirmed.length > 0 ? [...confirmed] : undefined,
@@ -926,6 +1068,14 @@ export class PlannerLoop {
               : undefined,
           inspectJpeg: pendingInspectJpeg,
           inspectRect: pendingInspectRect,
+          roiJpeg:
+            !pendingInspectJpeg && companionCaps?.has("roi_frame")
+              ? frame?.roiJpeg
+              : undefined,
+          roiRect:
+            !pendingInspectJpeg && companionCaps?.has("roi_frame")
+              ? frame?.meta?.roi_rect
+              : undefined,
           onUsage: (usage: ModelTurnUsage) => {
             if (firstTtftMs === undefined && usage.ttftMs !== undefined) {
               firstTtftMs = usage.ttftMs;
@@ -980,10 +1130,13 @@ export class PlannerLoop {
         };
 
         let stepSawDone = false;
+        let deferredLocalDoneCmd: ParsedCommand | undefined;
+        let stepSawAnswer = false;
         let stepHasActingLine = false;
         let stepHadInspect = false;
         let stepHadOpen = false;
         let stepBatchHalted = false;
+        let settledFrameSeqFromReceipt: number | undefined;
         let unknownEffect:
           | "command_result_timeout"
           | "effect_unknown"
@@ -994,6 +1147,10 @@ export class PlannerLoop {
         let stepGuideExecuted = 0;
         const stepParsedLines: string[] = [];
         const stepActionLines: string[] = [];
+        const stepActingResults: Array<{
+          readonly command: ParsedCommand;
+          readonly result: ComputerCommandResultsData | undefined;
+        }> = [];
         const stepErrors: string[] = [];
         let pendingInspectGlobalRect:
           | readonly [number, number, number, number]
@@ -1047,11 +1204,33 @@ export class PlannerLoop {
               break;
             }
             if (
+              CAPABILITY_GATED_VERBS.has(cmd.verb) &&
+              !companionCaps?.has(cmd.verb)
+            ) {
+              stepBatchHalted = true;
+              feedback.push(
+                `Command "${cmd.verb}" is not supported by this companion; use click, press, or type instead.`,
+              );
+              stepErrors.push(`Unsupported companion verb: ${cmd.verb}`);
+              generation.abort();
+              break;
+            }
+            if (cmd.verb === "answer") {
+              stepSawAnswer = true;
+            }
+            if (
               cmd.verb === "done" &&
               needsFrame &&
               params.mode !== "dry-run" &&
               stepHasActingLine
             ) {
+              if (step === 1 && params.singleActionConfirmed === true) {
+                // Defer local done acceptance until after the acting receipt +
+                // post_state arrives so P0.4 verifies the per-verb effect.
+                deferredLocalDoneCmd = cmd;
+                stepSawDone = true;
+                break;
+              }
               // A wait or inspection also needs its result shown to the model.
               feedback.push(
                 "Verify the last action on the new screen before finishing.",
@@ -1273,6 +1452,14 @@ export class PlannerLoop {
                 onCommandExecuted: (cmdResult) => {
                   if (cmdResult?.completed_monotonic_ms !== undefined)
                     completedAt = cmdResult.completed_monotonic_ms;
+                  if (cmdResult?.post_state?.settled_frame_seq !== undefined) {
+                    settledFrameSeqFromReceipt =
+                      cmdResult.post_state.settled_frame_seq;
+                  }
+                  if (cmdResult?.aborted_at !== undefined) {
+                    stepBatchHalted = true;
+                    forceKeyframeNext = true;
+                  }
                   if (cmdResult && !commandSucceeded(cmdResult)) {
                     stepBatchHalted = true;
                     generation.abort();
@@ -1317,6 +1504,10 @@ export class PlannerLoop {
                     }
                     stepActingExecuted += 1;
                     stepActionLines.push(cmd.line);
+                    stepActingResults.push({
+                      command: cmd,
+                      result: cmdResult,
+                    });
                   } else if (cmd.category === "guide") {
                     stepGuideExecuted += 1;
                   }
@@ -1592,6 +1783,49 @@ export class PlannerLoop {
           break;
         }
 
+        if (this.#holdStaleInvalidated) {
+          this.#holdStaleInvalidated = false;
+          forceKeyframeNext = true;
+          feedback.push(
+            "Screen may have changed during speech hold; observe the latest screen before continuing.",
+          );
+          if (stepParsedLines.length > 0) {
+            lastExecutedReceipt = `Execution receipt: ran ${stepActionLines.length} of ${stepParsedLines.length} planned lines (${stepActionLines.join("; ") || "none"}); remaining planned lines did NOT run due to speech hold.`;
+          }
+          continue;
+        }
+
+        if (deferredLocalDoneCmd !== undefined) {
+          if (
+            canAcceptDoneLocally({
+              step,
+              singleActionConfirmed: params.singleActionConfirmed === true,
+              actingResults: stepActingResults,
+              aborted: stepBatchHalted,
+              sawAnswerVerb: stepSawAnswer,
+            })
+          ) {
+            doneSummary = deferredLocalDoneCmd.text ?? "Done";
+            this.#cmdCounter += 1;
+            records.push({
+              cmdId: `cmd-${this.#cmdCounter}`,
+              command: deferredLocalDoneCmd,
+              verdict: {
+                outcome: "allow",
+                risk: 0,
+                reason: "local_post_condition_done",
+                rule: "non_acting",
+              },
+              executed: true,
+            });
+            this.#sink.sendLabelUpdated("done", doneSummary);
+          } else {
+            feedback.push(
+              "Verify the last action on the new screen before finishing.",
+            );
+          }
+        }
+
         if (timing.replacedByFrameSeq !== undefined) {
           refreshedBeforeOutput = true;
           minAxFrame = timing.replacedByFrameSeq;
@@ -1718,6 +1952,12 @@ export class PlannerLoop {
         // Record multi-turn history so the model advances rather than repeating Turn 1.
         if (stepParsedLines.length > 0) {
           consecutiveEmptyTurns = 0;
+          lastExecutedReceipt = stepBatchHalted
+            ? `Execution receipt: ran ${stepActionLines.length} of ${stepParsedLines.length} planned lines (${stepActionLines.join("; ") || "none"}); remaining planned lines did NOT run.`
+            : `Execution receipt: ran lines 1..${stepParsedLines.length} (${stepParsedLines.join("; ")}).`;
+          if (stepBatchHalted) {
+            forceKeyframeNext = true;
+          }
           const outcomeNote =
             stepErrors.length > 0
               ? `Executed with issues: ${stepErrors.join("; ")}. Check the new screenshot and continue with the next step.`
@@ -1770,11 +2010,24 @@ export class PlannerLoop {
                 f.meta.capture_monotonic_ms >= completedAt);
             const regularFrame = (f: CompleteFrame) =>
               f.meta.tile_budget_tier !== "inspect" && afterDispatch(f);
-            let postFrame = await this.#frameRing.waitForFrame(
-              regularFrame,
-              stepHadOpen ? Math.max(settleTimeoutMs, 1_500) : settleTimeoutMs,
-              turnAbort.signal,
-            );
+            const preSettled =
+              settledFrameSeqFromReceipt !== undefined
+                ? this.#frameRing.latestComplete(
+                    (f) =>
+                      f.seq === settledFrameSeqFromReceipt &&
+                      f.frameGen === turn.frameGen &&
+                      f.meta.tile_budget_tier !== "inspect",
+                  )
+                : undefined;
+            let postFrame =
+              preSettled ??
+              (await this.#frameRing.waitForFrame(
+                regularFrame,
+                stepHadOpen
+                  ? Math.max(settleTimeoutMs, 1_500)
+                  : settleTimeoutMs,
+                turnAbort.signal,
+              ));
             if (turnAbort.signal.aborted) break;
             if (!postFrame && needsFrame) {
               // Older companions may suppress an unchanged screen. Request a real refresh.

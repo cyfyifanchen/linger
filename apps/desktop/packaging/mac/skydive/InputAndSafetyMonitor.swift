@@ -384,6 +384,7 @@ public enum ModePolicy {
 
     public static let actingVerbs: Set<String> = [
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "sleep", "open", "focus", "inspect",
+        "menu", "set_value", "select", "scroll_to",
     ]
 
     private static let backgroundBlockedCombos: Set<String> = [
@@ -600,6 +601,22 @@ public final class UserInputTap: @unchecked Sendable {
             return type == .keyDown ? .closeComposer : .swallowOnly
         }
         return type == .keyDown ? .routeToComposer : .swallowOnly
+    }
+
+    /// P1.8 mouse-jitter filter: uses `CGEventCopyIOHIDEvent` ONLY to ignore small
+    /// untagged synthetic `.mouseMoved` jitter (`ioHIDType == 0` AND small distance).
+    /// NEVER drops untagged `keyDown`, mouse clicks, scroll wheel, or drags so
+    /// remote-desktop users (UU Remote / Screen Sharing) can ALWAYS take over.
+    public static func shouldIgnoreNonHIDMouseJitter(
+        type: CGEventType,
+        ioHIDType: UInt32?,
+        distanceFromLastSyntheticPx: CGFloat?,
+        thresholdPx: CGFloat = 28.0
+    ) -> Bool {
+        guard type == .mouseMoved else { return false }
+        guard let ioHIDType, ioHIDType == 0 else { return false }
+        guard let dist = distanceFromLastSyntheticPx else { return false }
+        return dist <= thresholdPx
     }
 
     public func evaluatePointerMove(
@@ -838,6 +855,21 @@ public final class UserInputTap: @unchecked Sendable {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged:
             let isDrag = (type == .leftMouseDragged || type == .rightMouseDragged)
+            if type == .mouseMoved {
+                let ioHIDType = DynamicSPI.shared.ioHIDEventType(for: event)
+                let distFromSynth: CGFloat? = lock.withLock {
+                    guard let last = lastSyntheticCursor else { return nil }
+                    return hypot(event.location.x - last.x, event.location.y - last.y)
+                }
+                if Self.shouldIgnoreNonHIDMouseJitter(
+                    type: type,
+                    ioHIDType: ioHIDType,
+                    distanceFromLastSyntheticPx: distFromSynth,
+                    thresholdPx: pointerMoveImmediatePx
+                ) {
+                    return Unmanaged.passUnretained(event)
+                }
+            }
             if evaluatePointerMove(at: event.location, isDrag: isDrag) {
                 onScopedUserTakeover?(.pointer, monoMs, ntpMs)
                 onUserTakeover?()
@@ -889,6 +921,8 @@ public struct CommandExecutionOutcome: Sendable {
     public let code: CommandResultCode
     public let heldModifiers: [String]
     public let completedMonotonicMs: Double
+    public let abortedAt: Int?
+    public let postState: CommandPostState?
 
     public init(
         ok: Bool,
@@ -899,7 +933,9 @@ public struct CommandExecutionOutcome: Sendable {
         status: CommandResultStatus? = nil,
         code: CommandResultCode? = nil,
         heldModifiers: [String] = [],
-        completedMonotonicMs: Double = SkydiveProtocolConstants.monotonicNowMs()
+        completedMonotonicMs: Double = SkydiveProtocolConstants.monotonicNowMs(),
+        abortedAt: Int? = nil,
+        postState: CommandPostState? = nil
     ) {
         self.ok = ok
         self.error = error
@@ -910,6 +946,8 @@ public struct CommandExecutionOutcome: Sendable {
         self.code = code ?? Self.inferCode(ok: ok, error: error, nackReason: nackReason)
         self.heldModifiers = heldModifiers
         self.completedMonotonicMs = completedMonotonicMs
+        self.abortedAt = abortedAt
+        self.postState = postState
     }
 
     private static func inferCode(ok: Bool, error: String?, nackReason: String?) -> CommandResultCode {
@@ -956,6 +994,8 @@ public final class CommandExecutor: @unchecked Sendable {
     private let stateLock = NSLock()
     private var cancelGeneration: UInt64 = 0
     private var interruptionRev: UInt64 = 0
+    private var holdEpoch: UInt64 = 0
+    private var isHeldBySpeech: Bool = false
     private var lastInterruptMonotonicMs: Double = 0
     private var lastInterruptNtpMs: Double = 0
     private var activeTypingID: String?
@@ -1040,6 +1080,46 @@ public final class CommandExecutor: @unchecked Sendable {
 
     public func currentInterruptionRevision() -> UInt64 {
         stateLock.withLock { interruptionRev }
+    }
+
+    public func currentHoldEpoch() -> UInt64 {
+        stateLock.withLock { holdEpoch }
+    }
+
+    /// Updates `holdEpoch` from host `computer.hold` messages (P1.1).
+    /// When `held == true`, increments `holdEpoch` (if higher) and cancels in-flight batches.
+    @discardableResult
+    public func setHoldEpoch(_ epoch: UInt64, held: Bool) -> UInt64 {
+        stateLock.withLock {
+            if epoch > holdEpoch {
+                holdEpoch = epoch
+            } else if held {
+                holdEpoch &+= 1
+            }
+            isHeldBySpeech = held
+            if held {
+                activeTypingID = nil
+                cancelGeneration &+= 1
+            }
+            return holdEpoch
+        }
+    }
+
+    /// Local speech-onset hold bump so mid-batch items abort immediately at item `k`
+    /// without waiting for a host round-trip (P1.1).
+    @discardableResult
+    public func bumpHoldEpochForSpeechOnset() -> UInt64 {
+        stateLock.withLock {
+            holdEpoch &+= 1
+            isHeldBySpeech = true
+            activeTypingID = nil
+            cancelGeneration &+= 1
+            return holdEpoch
+        }
+    }
+
+    public func isHeldForVoice() -> Bool {
+        stateLock.withLock { isHeldBySpeech }
     }
 
     public func currentActiveTypingID() -> String? {
@@ -1194,13 +1274,16 @@ public final class CommandExecutor: @unchecked Sendable {
         turnGeneration: UInt64? = nil
     ) -> CommandExecutionOutcome {
         let activeGen = turnGeneration ?? currentCancellationGeneration()
+        let startHoldEpoch = currentHoldEpoch()
+        let startInterruptRev = currentInterruptionRevision()
         if isCancelled(activeGen) {
             return CommandExecutionOutcome(
                 ok: false,
                 error: "cancelled",
                 status: .skipped,
                 code: .cancelled,
-                heldModifiers: modifierTracker.snapshotAIHeldModifiers()
+                heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                abortedAt: 0
             )
         }
         if !frameFence.validate(commandFrameGen: payload.frameGen) {
@@ -1294,14 +1377,21 @@ public final class CommandExecutor: @unchecked Sendable {
         }
 
         var didExecutePriorActingInBatch = false
-        for cmd in payload.cmds {
-            if isCancelled(activeGen) {
+        var accumulatedPostState = CommandPostState()
+        var previousChangedSurface = false
+        for (itemIndex, cmd) in payload.cmds.enumerated() {
+            if isCancelled(activeGen) ||
+                currentHoldEpoch() != startHoldEpoch ||
+                currentInterruptionRevision() != startInterruptRev {
+                let abortedReason = currentHoldEpoch() != startHoldEpoch ? "hold_epoch_changed" : "cancelled"
                 return CommandExecutionOutcome(
                     ok: false,
-                    error: "cancelled",
+                    error: abortedReason,
                     status: .skipped,
                     code: .cancelled,
-                    heldModifiers: modifierTracker.snapshotAIHeldModifiers()
+                    heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                    abortedAt: itemIndex,
+                    postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
                 )
             }
             if let policyError = ModePolicy.validate(mode: payload.mode, command: cmd) {
@@ -1310,11 +1400,48 @@ public final class CommandExecutor: @unchecked Sendable {
                     error: policyError,
                     status: .error,
                     code: .executionFailed,
-                    heldModifiers: modifierTracker.snapshotAIHeldModifiers()
+                    heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                    abortedAt: itemIndex,
+                    postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
                 )
             }
 
             let verb = cmd.verb.lowercased()
+            // P1.9 micro-batch guard: abort remaining items when a prior action opened a
+            // new window/menu or switched apps, or when a subsequent element target is occluded.
+            if itemIndex > 0 && ModePolicy.actingVerbs.contains(verb) &&
+                verb != "wait" && verb != "sleep" && verb != "release" {
+                if previousChangedSurface {
+                    return CommandExecutionOutcome(
+                        ok: false,
+                        error: "surface_changed",
+                        observed: ["via": "micro_batch_guard", "aborted_at": String(itemIndex)],
+                        status: .skipped,
+                        code: .staleContext,
+                        heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                        abortedAt: itemIndex,
+                        postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
+                    )
+                }
+                if payload.mode == .drive,
+                   (verb == "click" || verb == "double" || verb == "select"),
+                   let elRef = cmd.element,
+                   AXIsProcessTrusted(),
+                   let info = axBuilder.elementTargetInfo(tableId: elRef.tableId, index: elRef.index),
+                   !axBuilder.hitTestsToElement(tableId: elRef.tableId, index: elRef.index, at: info.center) {
+                    return CommandExecutionOutcome(
+                        ok: false,
+                        error: "target_occluded",
+                        observed: ["via": "micro_batch_occlusion", "aborted_at": String(itemIndex)],
+                        status: .skipped,
+                        code: .staleContext,
+                        heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                        abortedAt: itemIndex,
+                        postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
+                    )
+                }
+            }
+
             if ModePolicy.actingVerbs.contains(verb) {
                 if isStaleContext(
                     captureMonotonicMs: payload.inputCaptureMonotonicMs,
@@ -1326,7 +1453,9 @@ public final class CommandExecutor: @unchecked Sendable {
                         observed: ["via": "stale_context"],
                         status: .skipped,
                         code: .staleContext,
-                        heldModifiers: modifierTracker.snapshotAIHeldModifiers()
+                        heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                        abortedAt: itemIndex,
+                        postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
                     )
                 }
                 let effectiveBundle = payload.mode == .background
@@ -1342,7 +1471,9 @@ public final class CommandExecutor: @unchecked Sendable {
                         nackReason: reason.rawValue,
                         status: .error,
                         code: reason == .protectedApp ? .protectedApp : .secureInput,
-                        heldModifiers: modifierTracker.snapshotAIHeldModifiers()
+                        heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                        abortedAt: itemIndex,
+                        postState: accumulatedPostState.isEmpty ? nil : accumulatedPostState
                     )
                 }
             }
@@ -1365,8 +1496,34 @@ public final class CommandExecutor: @unchecked Sendable {
                 captureMonotonicMs: payload.inputCaptureMonotonicMs,
                 captureNtpMs: payload.inputCaptureNtpMs
             )
+            if let ps = stepResult.postState {
+                if let app = ps.appActivated { accumulatedPostState.appActivated = app }
+                if let fc = ps.focusChanged { accumulatedPostState.focusChanged = fc }
+                if let vc = ps.valueChanged { accumulatedPostState.valueChanged = vc }
+                if let vr = ps.valueReadback { accumulatedPostState.valueReadback = vr }
+                if let wo = ps.windowOpened { accumulatedPostState.windowOpened = wo }
+                if let mi = ps.menuInvoked { accumulatedPostState.menuInvoked = mi }
+                if let sf = ps.settledFrameSeq { accumulatedPostState.settledFrameSeq = sf }
+                if let sm = ps.settleMs { accumulatedPostState.settleMs = sm }
+                if let sr = ps.settleReason { accumulatedPostState.settleReason = sr }
+                if ps.windowOpened == true || ps.menuInvoked == true || ps.appActivated != nil {
+                    previousChangedSurface = true
+                }
+            }
             if !stepResult.ok {
-                return stepResult
+                return CommandExecutionOutcome(
+                    ok: false,
+                    error: stepResult.error,
+                    nackReason: stepResult.nackReason,
+                    observed: stepResult.observed,
+                    cropJpegBase64: stepResult.cropJpegBase64,
+                    status: stepResult.status,
+                    code: stepResult.code,
+                    heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
+                    completedMonotonicMs: stepResult.completedMonotonicMs,
+                    abortedAt: stepResult.abortedAt ?? itemIndex,
+                    postState: accumulatedPostState.isEmpty ? stepResult.postState : accumulatedPostState
+                )
             }
             if recordActingCommand(
                 verb: verb,
@@ -1387,7 +1544,8 @@ public final class CommandExecutor: @unchecked Sendable {
             status: lastOutcome.status,
             code: lastOutcome.code,
             heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
-            completedMonotonicMs: SkydiveProtocolConstants.monotonicNowMs()
+            completedMonotonicMs: SkydiveProtocolConstants.monotonicNowMs(),
+            postState: accumulatedPostState.isEmpty ? lastOutcome.postState : accumulatedPostState
         )
     }
 
@@ -1877,7 +2035,15 @@ public final class CommandExecutor: @unchecked Sendable {
                 return CommandExecutionOutcome(ok: false, error: "protected_app", nackReason: "protected_app")
             }
             guard mode != .dryRun else {
-                return CommandExecutionOutcome(ok: true, observed: ["via": "dry-run"])
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "dry-run"],
+                    postState: CommandPostState(
+                        appActivated: resolved.bundleID ?? appName,
+                        focusChanged: true,
+                        windowOpened: true
+                    )
+                )
             }
             guard let targetKind = resolved.kind else {
                 return CommandExecutionOutcome(ok: false, error: "open_app_failed")
@@ -1898,7 +2064,142 @@ public final class CommandExecutor: @unchecked Sendable {
             if activate {
                 Thread.sleep(forTimeInterval: 0.25)
             }
-            return CommandExecutionOutcome(ok: true, observed: ["via": "workspace", "open": resolved.bundleID ?? appName])
+            let activatedName = openResult.bundleID ?? resolved.bundleID ?? appName
+            return CommandExecutionOutcome(
+                ok: true,
+                observed: ["via": "workspace", "open": activatedName],
+                postState: CommandPostState(
+                    appActivated: activatedName,
+                    focusChanged: activate,
+                    windowOpened: true
+                )
+            )
+
+        case "menu":
+            guard let menuPath = cmd.args.first?.stringValue, !menuPath.isEmpty else {
+                return CommandExecutionOutcome(ok: false, error: "missing_menu_path")
+            }
+            if mode == .dryRun {
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "dry-run", "menu": menuPath],
+                    postState: CommandPostState(menuInvoked: true)
+                )
+            }
+            let targetPID: pid_t?
+            if mode == .background {
+                targetPID = resolveBackgroundPID(at: nil, preferredBundleID: targetBundleId, capturePID: inputPID)
+            } else {
+                targetPID = inputPID ?? frontmostPIDProvider()
+            }
+            guard let pid = targetPID else {
+                return missingBackgroundTarget(inputPID)
+            }
+            if isPIDProtected(pid) {
+                return CommandExecutionOutcome(ok: false, error: "protected_app", nackReason: "protected_app")
+            }
+            let menuResult = axBuilder.performMenuPath(pid: pid, path: menuPath, canAct: canAct)
+            guard canAct() else { return cancelledInput() }
+            switch menuResult {
+            case .success(let resolvedPath):
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "ax-menu", "menu": resolvedPath],
+                    postState: CommandPostState(menuInvoked: true)
+                )
+            case .failure(let err):
+                return mapAXError(err)
+            }
+
+        case "set_value":
+            guard let elRef = cmd.element else {
+                return CommandExecutionOutcome(ok: false, error: "missing_element_ref")
+            }
+            let text: String
+            if cmd.args.count >= 2, let second = cmd.args[1].stringValue {
+                text = second
+            } else {
+                text = cmd.args.first?.stringValue ?? ""
+            }
+            if mode == .dryRun {
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "dry-run"],
+                    postState: CommandPostState(valueChanged: true, valueReadback: text)
+                )
+            }
+            let elInfo = axBuilder.elementTargetInfo(tableId: elRef.tableId, index: elRef.index)
+            let setResult = axBuilder.performSetValue(tableId: elRef.tableId, index: elRef.index, text: text, canAct: canAct)
+            guard canAct() else { return cancelledInput() }
+            switch setResult {
+            case .success(let readback):
+                if let elInfo {
+                    setBoundTarget(bundleID: elInfo.bundleID, pid: elInfo.pid)
+                }
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "ax-set-value"],
+                    postState: CommandPostState(valueChanged: true, valueReadback: readback)
+                )
+            case .failure(let err):
+                return mapAXError(err)
+            }
+
+        case "select":
+            guard let elRef = cmd.element else {
+                return CommandExecutionOutcome(ok: false, error: "missing_element_ref")
+            }
+            if mode == .dryRun {
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "dry-run"],
+                    postState: CommandPostState(focusChanged: true, valueChanged: true)
+                )
+            }
+            let elInfo = axBuilder.elementTargetInfo(tableId: elRef.tableId, index: elRef.index)
+            let selResult = axBuilder.performSelect(tableId: elRef.tableId, index: elRef.index, canAct: canAct)
+            guard canAct() else { return cancelledInput() }
+            switch selResult {
+            case .success:
+                if let elInfo {
+                    setBoundTarget(bundleID: elInfo.bundleID, pid: elInfo.pid)
+                }
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "ax-select"],
+                    postState: CommandPostState(focusChanged: true, valueChanged: true)
+                )
+            case .failure(let err):
+                return mapAXError(err)
+            }
+
+        case "scroll_to":
+            guard let elRef = cmd.element else {
+                return CommandExecutionOutcome(ok: false, error: "missing_element_ref")
+            }
+            if mode == .dryRun {
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "dry-run"],
+                    postState: CommandPostState(focusChanged: false)
+                )
+            }
+            let elInfo = axBuilder.elementTargetInfo(tableId: elRef.tableId, index: elRef.index)
+            let scrollResult = axBuilder.performScrollTo(tableId: elRef.tableId, index: elRef.index, canAct: canAct)
+            guard canAct() else { return cancelledInput() }
+            switch scrollResult {
+            case .success:
+                if let elInfo {
+                    setBoundTarget(bundleID: elInfo.bundleID, pid: elInfo.pid)
+                }
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "ax-scroll-to"],
+                    postState: CommandPostState(focusChanged: false)
+                )
+            case .failure(let err):
+                return mapAXError(err)
+            }
 
         case "move":
             guard let pt = resolvePoint(cmd: cmd, snapshot: snapshot) else {
@@ -2214,7 +2515,11 @@ public final class CommandExecutor: @unchecked Sendable {
                     if let elInfo {
                         setBoundTarget(bundleID: elInfo.bundleID, pid: elInfo.pid)
                     }
-                    return CommandExecutionOutcome(ok: true, observed: ["via": "ax-insert"])
+                    return CommandExecutionOutcome(
+                        ok: true,
+                        observed: ["via": "ax-insert"],
+                        postState: CommandPostState(valueChanged: true)
+                    )
                 case .failure(.actionUnsupported), .failure(.axFailure):
                     // Never send text to whichever control inherited focus after a UI change.
                     guard let elInfo else { return staleInput() }
@@ -2231,7 +2536,11 @@ public final class CommandExecutor: @unchecked Sendable {
                     guard postUnicodeText(text, targetPID: targetPID, inputPID: inputPID ?? elInfo.pid, generation: generation) else {
                         return canAct() ? staleInput() : cancelledInput()
                     }
-                    return CommandExecutionOutcome(ok: true, observed: ["via": targetPID == nil ? "hid-events" : "pid-events"])
+                    return CommandExecutionOutcome(
+                        ok: true,
+                        observed: ["via": targetPID == nil ? "hid-events" : "pid-events"],
+                        postState: CommandPostState(valueChanged: true)
+                    )
                 case .failure(let error):
                     return mapAXError(error)
                 }
@@ -2258,12 +2567,20 @@ public final class CommandExecutor: @unchecked Sendable {
                 guard postUnicodeText(text, targetPID: pid, inputPID: inputPID, generation: generation) else {
                     return CommandExecutionOutcome(ok: false, error: "stale_context", status: .skipped, code: .staleContext)
                 }
-                return CommandExecutionOutcome(ok: true, observed: ["via": "pid-events", "pid": String(pid)])
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "pid-events", "pid": String(pid)],
+                    postState: CommandPostState(valueChanged: true)
+                )
             }
             guard postUnicodeText(text, targetPID: nil, inputPID: inputPID, generation: generation) else {
                 return CommandExecutionOutcome(ok: false, error: "stale_context", status: .skipped, code: .staleContext)
             }
-            return CommandExecutionOutcome(ok: true, observed: ["via": "hid-events"])
+            return CommandExecutionOutcome(
+                ok: true,
+                observed: ["via": "hid-events"],
+                postState: CommandPostState(valueChanged: true)
+            )
 
         case "focus":
             guard let elRef = cmd.element else {
@@ -2280,7 +2597,11 @@ public final class CommandExecutor: @unchecked Sendable {
                 if let elInfo {
                     setBoundTarget(bundleID: elInfo.bundleID, pid: elInfo.pid)
                 }
-                return CommandExecutionOutcome(ok: true, observed: ["via": "ax-focus"])
+                return CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": "ax-focus"],
+                    postState: CommandPostState(focusChanged: true)
+                )
             case .failure(let err):
                 return mapAXError(err)
             }

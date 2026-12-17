@@ -10,11 +10,13 @@ export const SKYDIVE_EVENT_SOURCE_USER_DATA = 0x534b5944;
 export const BINARY_KIND_JPEG = 1 as const;
 export const BINARY_KIND_MIC_PCM16 = 2 as const;
 export const BINARY_KIND_TTS_PCM16 = 3 as const;
+export const BINARY_KIND_ROI_JPEG = 4 as const;
 
 export type SkydiveBinaryKind =
   | typeof BINARY_KIND_JPEG
   | typeof BINARY_KIND_MIC_PCM16
-  | typeof BINARY_KIND_TTS_PCM16;
+  | typeof BINARY_KIND_TTS_PCM16
+  | typeof BINARY_KIND_ROI_JPEG;
 
 export type SkydiveMode = "dry-run" | "background" | "drive" | "guide";
 export type SkydiveVoiceMode =
@@ -232,6 +234,7 @@ export interface SessionCreatedData {
   readonly target_bundle_id?: string;
   readonly quiet_periods?: SkydiveQuietPeriods;
   readonly pointer_speed_mode?: SkydivePointerSpeedMode;
+  readonly enable_private_spi?: boolean;
 }
 
 export interface ComputerLabelUpdatedData {
@@ -300,6 +303,11 @@ export interface ComputerCommandsData {
   readonly stream_updates?: readonly StreamingCommandUpdate[];
 }
 
+export interface ComputerHoldData {
+  readonly hold_epoch: number;
+  readonly held: boolean;
+}
+
 export interface ComputerInspectRequestData {
   readonly request_id: string;
   readonly tier: SkydiveTileBudgetTier;
@@ -364,6 +372,7 @@ export interface SettingsResponseData {
   readonly voice_stt_mode?: SkydiveVoiceSttMode;
   readonly quiet_periods?: SkydiveQuietPeriods;
   readonly pointer_speed_mode?: SkydivePointerSpeedMode;
+  readonly enable_private_spi?: boolean;
 }
 
 export interface PermissionsCommandData {
@@ -467,6 +476,7 @@ export interface CursorPoint {
 export interface VisualLabel {
   readonly text: string;
   readonly bounds: readonly [number, number, number, number];
+  readonly ax_actionable?: boolean;
 }
 
 export interface MediaFrameMetaData {
@@ -475,6 +485,7 @@ export interface MediaFrameMetaData {
   /** A live frame superseded a pinned, initially unlabelled surface. */
   readonly replaced_surface_seq?: number;
   readonly visual_labels?: readonly VisualLabel[];
+  readonly roi_rect?: readonly [number, number, number, number];
   readonly capture_pid?: number;
   readonly capture_bundle_id?: string;
   readonly request_id?: string;
@@ -504,15 +515,34 @@ export interface AxElementEntry {
   readonly enabled?: boolean;
   readonly bounds: readonly [number, number, number, number];
   readonly actions: readonly string[];
+  readonly ax_identifier?: string;
+  readonly is_default?: boolean;
+  readonly is_cancel?: boolean;
+  readonly in_dialog?: boolean;
+  readonly shortcut?: string;
 }
 
 export interface AxElementsData {
   readonly table_id: string;
+  readonly chain_id?: string;
+  readonly is_keyframe?: boolean;
   readonly frame_seq: number;
   readonly target_bundle_id: string;
   readonly target_pid: number;
   readonly truncated: boolean;
   readonly elements: readonly AxElementEntry[];
+}
+
+export interface CommandPostState {
+  readonly app_activated?: string;
+  readonly focus_changed?: boolean;
+  readonly value_changed?: boolean;
+  readonly value_readback?: string;
+  readonly window_opened?: boolean;
+  readonly menu_invoked?: boolean;
+  readonly settled_frame_seq?: number;
+  readonly settle_ms?: number;
+  readonly settle_reason?: "ax_and_frames" | "frames_stable" | "timeout";
 }
 
 export interface ComputerCommandResultsData {
@@ -525,6 +555,8 @@ export interface ComputerCommandResultsData {
   readonly status?: SkydiveCommandResultStatus;
   readonly code?: SkydiveCommandResultCode;
   readonly held_modifiers?: readonly string[];
+  readonly aborted_at?: number;
+  readonly post_state?: CommandPostState;
   readonly received_monotonic_ms?: number;
   readonly started_monotonic_ms?: number;
   readonly completed_monotonic_ms?: number;
@@ -565,6 +597,7 @@ export type HostToCompanionMessage =
   | SkydiveEnvelope<"session.created", SessionCreatedData>
   | SkydiveEnvelope<"computer.label.updated", ComputerLabelUpdatedData>
   | SkydiveEnvelope<"computer.commands", ComputerCommandsData>
+  | SkydiveEnvelope<"computer.hold", ComputerHoldData>
   | SkydiveEnvelope<"computer.inspect.request", ComputerInspectRequestData>
   | SkydiveEnvelope<"computer.safety.started", ComputerSafetyEventData>
   | SkydiveEnvelope<"computer.safety.finished", ComputerSafetyEventData>

@@ -38,6 +38,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private let hotKeyManager: HotKeyManager
     private let permissionsManager: PermissionsManager
     private let overlayController: OverlayWindowController
+    private let axObserverMonitor: AXObserverMonitor
 
     private let commandQueue = DispatchQueue(label: "com.heylinger.skydive.commands", qos: .userInitiated)
     private let axQueue = DispatchQueue(label: "com.heylinger.skydive.ax", qos: .utility)
@@ -65,6 +66,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private var audioSeq: UInt32 = 0
     private var lastObservedFrameGen: UInt64 = 0
     private var axObservations = AXObservationQueue()
+    private var activeSettler: ActionSettlerStateMachine?
     private var lastSentPermissions: PermissionsSnapshot?
     private var workspaceObserver: NSObjectProtocol?
     private var shouldExitOnStop = true
@@ -111,6 +113,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         self.speechManager = SpeechManager()
         self.hotKeyManager = HotKeyManager()
         self.permissionsManager = PermissionsManager()
+        self.axObserverMonitor = AXObserverMonitor()
 
         wireCallbacks()
     }
@@ -122,6 +125,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         inputTap.stop()
         hotKeyManager.unregister()
         captureManager.stop()
+        axObserverMonitor.stop()
     }
 
     public func start() {
@@ -160,6 +164,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
         stopMicIfNeeded(commit: false)
         captureManager.stop()
+        axObserverMonitor.stop()
         stateLock.withLock { axObservations.reset() }
         inputTap.stop()
         hotKeyManager.unregister()
@@ -186,6 +191,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                 self.speechManager.clearAudio()
                 self.stopMicIfNeeded(commit: false)
                 self.captureManager.stop()
+                self.axObserverMonitor.detachObserver()
                 self.stateLock.withLock { self.axObservations.reset() }
                 self.axBuilder.clearTables()
                 self.cancelPendingConfirmIfAny()
@@ -245,6 +251,50 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                 self.scheduleAX(frameSeq: UInt64(seq), captureMs: captureMs, target: target, force: rescan)
             } else {
                 self.stateLock.withLock { self.axObservations.reset() }
+            }
+        }
+
+        captureManager.excludedOverlayRectsProvider = { [weak self] in
+            self?.overlayController.visibleOverlayWindowRects() ?? []
+        }
+
+        captureManager.axActionableChecker = { [weak self] pid, point, box in
+            self?.axBuilder.isPointActionableInPID(pid: pid, point: point, box: box) ?? false
+        }
+
+        captureManager.onROIFeatureReady = { [weak self] jpeg, seq, _ in
+            guard let self else { return }
+            self.socketClient.sendBinary(
+                MediaFrame(
+                    kind: .roiJPEG,
+                    timestamp: Date().timeIntervalSince1970,
+                    seq: seq,
+                    payload: jpeg
+                )
+            )
+        }
+
+        captureManager.onLumaGridSampled = { [weak self] grid, seq, monoMs in
+            guard let self else { return }
+            let settled = self.stateLock.withLock { () -> Bool in
+                guard var settler = self.activeSettler else { return false }
+                let decision = settler.ingestFrame(grid: grid, frameSeq: seq, nowMs: monoMs)
+                if case .settled = decision {
+                    self.activeSettler = nil
+                    return true
+                }
+                self.activeSettler = settler
+                return false
+            }
+            if settled {
+                self.captureManager.requestPostActionFrame(after: monoMs)
+            }
+        }
+
+        axObserverMonitor.onEvent = { [weak self] event in
+            guard let self else { return }
+            self.stateLock.withLock {
+                self.activeSettler?.recordAXEvent(event)
             }
         }
 
@@ -480,6 +530,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             self.captureManager.foregroundChanged(at: activatedAt)
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             let bundleID = app?.bundleIdentifier
+            self.axBuilder.forceNextKeyframe()
+            if let pid = app?.processIdentifier, pid > 0, pid != getpid() {
+                self.axObserverMonitor.observe(pid: pid)
+            }
 
             let shouldCancelConfirm = self.stateLock.withLock { () -> Bool in
                 if self.currentMode != .background { self.axObservations.reset(after: activatedAt) }
@@ -520,6 +574,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         let monoMs = SkydiveProtocolConstants.monotonicNowMs()
         switch vadEvent {
         case .speechStarted:
+            commandExecutor.bumpHoldEpochForSpeechOnset()
+            if stateLock.withLock({ currentMode != .dryRun }) && CGPreflightScreenCaptureAccess() {
+                captureManager.requestWarmupFrame()
+            }
             socketClient.sendText(
                 type: "voice.speech_onset",
                 data: [
@@ -705,7 +763,17 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             }
 
         case "turn.cancel":
+            axBuilder.forceNextKeyframe()
             cancelActiveExecutionFromHost()
+
+        case "computer.hold":
+            let held = envelope.data["held"]?.boolValue ?? true
+            let rawEpoch = envelope.data["hold_epoch"]?.intValue ?? 0
+            let epoch = UInt64(max(0, rawEpoch))
+            commandExecutor.setHoldEpoch(epoch, held: held)
+            if held {
+                cancelActiveExecutionFromHost()
+            }
 
         case "mic.control":
             handleMicControl(envelope.data)
@@ -794,6 +862,9 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                             if let mode = VoiceSttMode(rawValue: valStr.lowercased()) {
                                 applyVoiceSttMode(mode)
                             }
+                        case "enablePrivateSPI", "skydive.enablePrivateSPI":
+                            let enabled = (valStr.lowercased() == "true" || valStr == "1")
+                            DynamicSPI.shared.setEnabled(enabled)
                         default:
                             break
                         }
@@ -869,6 +940,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }()
 
         axBuilder.clearTables()
+        axBuilder.forceNextKeyframe()
         captureManager.retainPlanningFrame(nil)
         captureManager.setReadingLabels(false)
         privacyPolicy.updateProtectedBundleIDs(protectedIDs)
@@ -899,6 +971,10 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             overlayController.setVisibility(visible: true, openComposer: false, anchor: anchor)
         } else {
             overlayController.setVisibility(visible: false, openComposer: false, anchor: nil)
+        }
+        if let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           frontPID > 0, frontPID != getpid() {
+            axObserverMonitor.observe(pid: frontPID)
         }
         activateCapabilitiesForGrantedPermissions(permissionsManager.currentStatus())
         emitLauncherState()
@@ -993,6 +1069,12 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             if let crop = outcome.cropJpegBase64 {
                 resultObj["crop_jpeg_base64"] = .string(crop)
             }
+            if let abortedAt = outcome.abortedAt {
+                resultObj["aborted_at"] = .int(Int64(abortedAt))
+            }
+            if let postState = outcome.postState, !postState.isEmpty {
+                resultObj["post_state"] = .object(postState.toJSONObject())
+            }
             if outcome.code == .cancelled || outcome.code == .staleContext {
                 self.interruptionLock.withLock {
                     self.socketClient.sendText(type: "computer.command.results", data: resultObj)
@@ -1011,7 +1093,20 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                         pid: postTarget.pid
                     )
                 }
-                self.stateLock.withLock { self.axObservations.didAct(at: outcome.completedMonotonicMs) }
+                self.stateLock.withLock {
+                    self.axObservations.didAct(at: outcome.completedMonotonicMs)
+                    if let baseline = self.captureManager.latestLumaGrid() {
+                        let primaryVerb = payload.cmds.last?.verb ?? "click"
+                        let timeout = ActionSettlerStateMachine.recommendedTimeoutMs(verb: primaryVerb)
+                        let targetPID = payload.inputCapturePID ?? self.axObserverMonitor.currentObservedPID()
+                        self.activeSettler = ActionSettlerStateMachine(
+                            baselineGrid: baseline,
+                            targetPID: targetPID,
+                            startedAtMs: outcome.completedMonotonicMs,
+                            timeoutMs: timeout
+                        )
+                    }
+                }
                 let readNext = outcome.ok && payload.mode == .drive && payload.cmds.count == 1 &&
                     payload.cmds.first?.verb == "click" && payload.cmds.first?.readLabelsAfter == true
                 if !readNext { self.captureManager.setReadingLabels(false) }
@@ -1164,6 +1259,9 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         if let rawStt = data["voice_stt_mode"]?.stringValue,
            let mode = VoiceSttMode(rawValue: rawStt.lowercased()) {
             applyVoiceSttMode(mode)
+        }
+        if let enableSPI = data["enable_private_spi"]?.boolValue {
+            DynamicSPI.shared.setEnabled(enableSPI)
         }
     }
 
@@ -1458,6 +1556,8 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
         if !next.visible {
             inputTap.setComposerCapturingText(false)
+        } else if stateLock.withLock({ currentMode != .dryRun }) && CGPreflightScreenCaptureAccess() {
+            captureManager.requestWarmupFrame()
         }
         overlayController.setVisibility(visible: next.visible, openComposer: next.openComposer)
         emitLauncherState()

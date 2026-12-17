@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -707,20 +708,21 @@ public final class PCMChunker: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Computes RMS dBFS normalized into `0.0 ... 1.0` using `(dB + 50) / 50`.
+    /// Computes RMS dBFS normalized into `0.0 ... 1.0` using Accelerate `vDSP_rmsqv`
+    /// (`(dB + 50) / 50`) for low-overhead real-time SpeechBoundary detection.
     public static func normalizedRmsLevel(pcm16 data: Data) -> Double {
         let sampleCount = data.count / MemoryLayout<Int16>.size
         guard sampleCount > 0 else { return 0.0 }
-        var sumSq: Double = 0.0
+        var rmsFloat: Float = 0.0
         data.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
-            for i in 0..<sampleCount {
-                let v = Double(samples[i]) / 32768.0
-                sumSq += v * v
-            }
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
+            var floats = [Float](repeating: 0, count: sampleCount)
+            vDSP_vflt16(base, 1, &floats, 1, vDSP_Length(sampleCount))
+            var scale: Float = 1.0 / 32768.0
+            vDSP_vsmul(floats, 1, &scale, &floats, 1, vDSP_Length(sampleCount))
+            vDSP_rmsqv(floats, 1, &rmsFloat, vDSP_Length(sampleCount))
         }
-        let rms = sqrt(sumSq / Double(sampleCount))
-        let db = 20.0 * log10(max(rms, 1e-6))
+        let db = 20.0 * log10(max(Double(rmsFloat), 1e-6))
         return max(0.0, min(1.0, (db + 50.0) / 50.0))
     }
 }

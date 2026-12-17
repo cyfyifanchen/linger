@@ -15,6 +15,10 @@ export type ActingVerb =
   | "wait"
   | "open"
   | "focus"
+  | "menu"
+  | "set_value"
+  | "select"
+  | "scroll_to"
   | "inspect";
 
 export type GuideVerb =
@@ -794,6 +798,48 @@ export class LineParser {
       }
 
       case "focus": {
+        this.#assertArity(args, 1, verb);
+        const elementIndex = parseElementRef(args[0]);
+        return {
+          line,
+          verb,
+          category: "acting",
+          args: [`#${elementIndex}`],
+          elementIndex,
+        };
+      }
+
+      case "menu": {
+        this.#assertArity(args, 1, verb);
+        const menuPath = parseQuotedString(args[0], "menu path");
+        if (menuPath.trim().length === 0) {
+          throw new Error("menu path must not be empty");
+        }
+        return {
+          line,
+          verb,
+          category: "acting",
+          args: [menuPath],
+          text: menuPath,
+        };
+      }
+
+      case "set_value": {
+        this.#assertArity(args, 2, verb);
+        const elementIndex = parseElementRef(args[0]);
+        const value = parseQuotedString(args[1], "value");
+        return {
+          line,
+          verb,
+          category: "acting",
+          args: [`#${elementIndex}`, value],
+          elementIndex,
+          text: value,
+        };
+      }
+
+      case "select":
+      case "scroll_to": {
         this.#assertArity(args, 1, verb);
         const elementIndex = parseElementRef(args[0]);
         return {

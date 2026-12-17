@@ -21,6 +21,7 @@ export interface SkydiveSettingsState {
   readonly voiceMode: SkydiveVoiceMode;
   readonly xaiVoice: string;
   readonly speculativeVoicePrefetch: boolean;
+  readonly enablePrivateSPI: boolean;
   readonly instantCommandsEnabled: boolean;
   readonly displayFrameRate: number;
   readonly singleDisplay: boolean;
@@ -48,6 +49,7 @@ export const DEFAULT_SKYDIVE_SETTINGS: SkydiveSettingsState = {
   voiceMode: "off",
   xaiVoice: "Carina",
   speculativeVoicePrefetch: true,
+  enablePrivateSPI: true,
   instantCommandsEnabled: true,
   displayFrameRate: 4,
   singleDisplay: true,
@@ -484,6 +486,7 @@ export function applySkydiveSettingUpdate(
     case "opensWithVoice":
     case "sendSystemAudio":
     case "speculativeVoicePrefetch":
+    case "enablePrivateSPI":
     case "instantCommandsEnabled":
     case "supportsVision": {
       const parsed = parseBooleanValue(value);
