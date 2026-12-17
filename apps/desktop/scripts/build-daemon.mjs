@@ -17,7 +17,11 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveBuildFlavor } from "./flavor.mjs";
+import {
+  ed25519PublicKeySpkiBase64,
+  resolveBuildFlavor,
+  resolveBuildUpdatePublicKey,
+} from "./flavor.mjs";
 
 const desktop = fileURLToPath(new URL("../", import.meta.url));
 const localDaemon = path.join(desktop, "../computer/local-daemon");
@@ -73,6 +77,20 @@ export const buildDaemon = async (targets) => {
   const { version } = JSON.parse(
     await readFile(path.join(desktop, "../computer/package.json"), "utf8"),
   );
+  const flavor = resolveBuildFlavor(desktop);
+  const updatePublicKey = resolveBuildUpdatePublicKey(desktop, flavor);
+  const updatePublicKeySpkiBase64 = updatePublicKey
+    ? ed25519PublicKeySpkiBase64(updatePublicKey)
+    : "";
+  const ldflags = [
+    "-s -w",
+    `-X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${version}`,
+    ...(updatePublicKeySpkiBase64
+      ? [
+          `-X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels.desktopUpdatePublicKeySPKIBase64=${updatePublicKeySpkiBase64}`,
+        ]
+      : []),
+  ].join(" ");
   await rm(path.join(desktop, "dist/computer"), {
     recursive: true,
     force: true,
@@ -93,7 +111,7 @@ export const buildDaemon = async (targets) => {
           "build",
           "-trimpath",
           "-ldflags",
-          `-s -w -X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${version}`,
+          ldflags,
           "-o",
           output,
           "./cmd/linger-computer-daemon",

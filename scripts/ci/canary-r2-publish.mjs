@@ -4,7 +4,12 @@
 // paths, migration/immutability guards, 4-version pruning, and a static portal.
 
 import { spawnSync } from "node:child_process";
-import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  verify,
+} from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import {
   copyFile,
@@ -21,6 +26,8 @@ import { parseArgs } from "node:util";
 
 import { readStableUpdatePublicKey } from "../../apps/desktop/scripts/flavor.mjs";
 import { buildChangelogFeed, compareSemver } from "./changelog.mjs";
+
+const LOCALMODELS_BUNDLE_IDS = ["localmodels", "localmodels-python"];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
@@ -465,6 +472,7 @@ export function renderCanaryIndexHtml(metadata) {
     baseReleaseUrl = null,
     compareUrl = null,
     changes: explicitChanges,
+    unifiedFeed = null,
   } = metadata;
   const slug = normalizeRepoSlug(repoSlug);
   const repoUrl = `https://github.com/${slug}`;
@@ -664,6 +672,12 @@ export function renderCanaryIndexHtml(metadata) {
           <a href="./latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
           <a href="./latest/download/manifest.json">manifest.json</a>
           <a href="./latest/download/manifest.json.sig">manifest.json.sig</a>
+          ${
+            unifiedFeed
+              ? `<a href="./channels/canary/app-manifest.json">app-manifest.json</a>
+          <a href="./channels/canary/app-manifest.json.sig">app-manifest.json.sig</a>`
+              : ""
+          }
           <a href="./changelog.json">changelog.json</a>
           <a href="./releases.json">releases.json</a>
           <a href="./mobile/latest.json">mobile/latest.json</a>
@@ -799,6 +813,8 @@ export async function stageCanaryR2Release({
   baseReleaseUrl = null,
   compareUrl = null,
   changes = null,
+  unifiedManifestDir = "",
+  unifiedPublicKeyPem = "",
 }) {
   const resolvedPublishedAt = normalizePublishedAt(publishedAt);
   if (!CANARY_VERSION_RE.test(version)) {
@@ -911,6 +927,147 @@ export async function stageCanaryR2Release({
     );
   }
 
+  let unifiedFeed = null;
+  if (unifiedManifestDir) {
+    const manifestPath = path.join(unifiedManifestDir, "app-manifest.json");
+    const sigPath = path.join(unifiedManifestDir, "app-manifest.json.sig");
+    const summaryPath = path.join(unifiedManifestDir, "manifest-summary.json");
+    for (const [label, filePath] of [
+      ["app-manifest.json", manifestPath],
+      ["app-manifest.json.sig", sigPath],
+      ["manifest-summary.json", summaryPath],
+    ]) {
+      if (!existsSync(filePath)) {
+        throw new Error(`Missing unified Canary release file: ${label}`);
+      }
+    }
+    const pubPem = (
+      unifiedPublicKeyPem ||
+      process.env.DESKTOP_UPDATE_PUBLIC_KEY_PEM ||
+      ""
+    ).trim();
+    if (!pubPem) {
+      throw new Error(
+        "DESKTOP_UPDATE_PUBLIC_KEY_PEM (or unifiedPublicKeyPem) is required when staging unified Canary app-manifest.json",
+      );
+    }
+    const manifestBytes = await readFile(manifestPath);
+    const sigRaw = (await readFile(sigPath, "utf8")).trim();
+    const sigBytes = Buffer.from(sigRaw, "base64");
+    if (!verify(null, manifestBytes, createPublicKey(pubPem), sigBytes)) {
+      throw new Error(
+        "Unified Canary app-manifest.json signature verification failed against Canary update public key",
+      );
+    }
+    const unifiedManifest = JSON.parse(manifestBytes.toString("utf8"));
+    if (unifiedManifest.schema !== 3) {
+      throw new Error(
+        `Expected schema 3 unified Canary manifest, got ${unifiedManifest.schema}`,
+      );
+    }
+    if (unifiedManifest.channel !== "canary") {
+      throw new Error(
+        `Expected channel "canary" in unified Canary manifest, got "${String(unifiedManifest.channel)}"`,
+      );
+    }
+    if (unifiedManifest.appVersion !== version) {
+      throw new Error(
+        `Unified Canary manifest appVersion "${String(unifiedManifest.appVersion)}" does not match release version "${version}"`,
+      );
+    }
+    for (const extBundleId of LOCALMODELS_BUNDLE_IDS) {
+      const extEntry = unifiedManifest.bundles?.[extBundleId];
+      if (!extEntry) continue;
+      const targets = Object.entries(extEntry.targets ?? {});
+      if (targets.length === 0) {
+        throw new Error(
+          `Unified Canary manifest ${extBundleId} bundle has no target entries`,
+        );
+      }
+      for (const [target, art] of targets) {
+        if (
+          typeof art?.url !== "string" ||
+          (!art.url.startsWith("https://") &&
+            !art.url.startsWith("bundles/")) ||
+          typeof art?.sha256 !== "string" ||
+          !/^[0-9a-f]{64}$/.test(art.sha256) ||
+          !Number.isSafeInteger(art?.size) ||
+          art.size <= 0 ||
+          typeof art?.manifestSha256 !== "string" ||
+          !/^[0-9a-f]{64}$/.test(art.manifestSha256)
+        ) {
+          throw new Error(
+            `Invalid ${extBundleId} target artifact for ${target} in unified Canary app-manifest.json`,
+          );
+        }
+      }
+    }
+
+    const summary = JSON.parse(await readFile(summaryPath, "utf8"));
+    for (const item of summary.filesToUpload ?? []) {
+      if (!item.filePath || !existsSync(item.filePath)) {
+        throw new Error(
+          `Missing unified Canary bundle file for upload: ${item.fileName}`,
+        );
+      }
+      if (
+        !item.bundleId ||
+        item.bundleId.includes("/") ||
+        item.bundleId.includes("\\") ||
+        item.bundleId.includes("..")
+      ) {
+        throw new Error(`Unsafe unified bundleId: ${String(item.bundleId)}`);
+      }
+      if (
+        !item.fileName ||
+        item.fileName.includes("/") ||
+        item.fileName.includes("\\") ||
+        item.fileName.includes("..")
+      ) {
+        throw new Error(`Unsafe unified bundle fileName: ${String(item.fileName)}`);
+      }
+      const actualSha = await sha256File(item.filePath);
+      if (actualSha !== item.sha256) {
+        throw new Error(
+          `SHA-256 mismatch for unified bundle ${item.fileName}: expected ${item.sha256}, got ${actualSha}`,
+        );
+      }
+      const bundleOutDir = path.join(outDir, "bundles", item.bundleId);
+      await mkdir(bundleOutDir, { recursive: true });
+      await copyFile(item.filePath, path.join(bundleOutDir, item.fileName));
+    }
+
+    const canaryChannelDir = path.join(outDir, "channels", "canary");
+    await mkdir(canaryChannelDir, { recursive: true });
+    await copyFile(manifestPath, path.join(canaryChannelDir, "app-manifest.json"));
+    await copyFile(sigPath, path.join(canaryChannelDir, "app-manifest.json.sig"));
+    await copyFile(
+      summaryPath,
+      path.join(canaryChannelDir, "manifest-summary.json"),
+    );
+    await writeFile(
+      path.join(canaryChannelDir, "changelog.json"),
+      changelogText,
+    );
+    await copyFile(
+      manifestPath,
+      path.join(latestDownloadDir, "app-manifest.json"),
+    );
+    await copyFile(
+      sigPath,
+      path.join(latestDownloadDir, "app-manifest.json.sig"),
+    );
+    unifiedFeed = {
+      schema: 3,
+      channel: "canary",
+      manifestPath: "./channels/canary/app-manifest.json",
+      signaturePath: "./channels/canary/app-manifest.json.sig",
+      minShellVersion: unifiedManifest.compat?.minShellVersion ?? version,
+      changedBundles: summary.changedBundles ?? [],
+      inheritedBundles: summary.inheritedBundles ?? [],
+    };
+  }
+
   const downloads = [];
   for (const spec of DOWNLOAD_SPECS) {
     const filename = `${artifactPrefix}-${version}-${spec.suffix}`;
@@ -955,6 +1112,7 @@ export async function stageCanaryR2Release({
     notes: notes.trim(),
     commits: commits.map((line) => line.trim()).filter(Boolean),
     ...(Array.isArray(changes) ? { changes } : {}),
+    ...(unifiedFeed ? { unifiedFeed } : {}),
     feedUrl,
     downloads,
   };
@@ -987,29 +1145,48 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
     throw new Error(`Staged latest/download directory missing: ${latestDir}`);
   }
 
-  // 1. Upload binary packages (and changelog.json) first, excluding metadata
-  // commit markers so an interrupted binary upload remains retryable.
-  const commands = [
-    {
-      phase: "versioned-binaries",
+  // 0. Upload content-addressed 3+1 incremental bundles first (immutable,
+  // never pruned) so every bundle URL in app-manifest.json is live before any
+  // manifest pointer flips.
+  const commands = [];
+  const bundlesDir = path.join(stageDir, "bundles");
+  if (existsSync(bundlesDir)) {
+    commands.push({
+      phase: "unified-bundles",
       args: [
         "s3",
         "sync",
-        fullVersionDir,
-        `s3://${bucket}/${versionDir}`,
-        "--exclude",
-        "manifest.json",
-        "--exclude",
-        "manifest.json.sig",
-        "--exclude",
-        "SHA256SUMS.txt",
+        bundlesDir,
+        `s3://${bucket}/bundles`,
         "--endpoint-url",
         endpoint,
         "--cache-control",
         IMMUTABLE_CACHE_CONTROL,
       ],
-    },
-  ];
+    });
+  }
+
+  // 1. Upload binary packages (and changelog.json) first, excluding metadata
+  // commit markers so an interrupted binary upload remains retryable.
+  commands.push({
+    phase: "versioned-binaries",
+    args: [
+      "s3",
+      "sync",
+      fullVersionDir,
+      `s3://${bucket}/${versionDir}`,
+      "--exclude",
+      "manifest.json",
+      "--exclude",
+      "manifest.json.sig",
+      "--exclude",
+      "SHA256SUMS.txt",
+      "--endpoint-url",
+      endpoint,
+      "--cache-control",
+      IMMUTABLE_CACHE_CONTROL,
+    ],
+  });
 
   // 2. Commit versioned metadata explicitly in order, with manifest.json last.
   for (const [file, contentType] of [
@@ -1038,15 +1215,56 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
     });
   }
 
-  // 3. Update latest/download/* pointers via explicit ordered `s3 cp` (never
+  // 3. Publish Schema 3 channel pointers (`channels/canary/*`) after both
+  // content-addressed bundles and versioned shell installers have landed, with
+  // app-manifest.json.sig strictly preceding app-manifest.json.
+  const canaryChannelDir = path.join(stageDir, "channels", "canary");
+  if (existsSync(path.join(canaryChannelDir, "app-manifest.json"))) {
+    for (const [file, contentType] of [
+      ["changelog.json", "application/json; charset=utf-8"],
+      ["manifest-summary.json", "application/json; charset=utf-8"],
+      ["app-manifest.json.sig", "text/plain; charset=utf-8"],
+      ["app-manifest.json", "application/json; charset=utf-8"],
+    ]) {
+      const localPath = path.join(canaryChannelDir, file);
+      if (!existsSync(localPath)) {
+        throw new Error(`Staged Canary channel pointer missing: ${localPath}`);
+      }
+      commands.push({
+        phase: "channel-pointers",
+        args: [
+          "s3",
+          "cp",
+          localPath,
+          `s3://${bucket}/channels/canary/${file}`,
+          "--endpoint-url",
+          endpoint,
+          "--cache-control",
+          POINTER_CACHE_CONTROL,
+          "--content-type",
+          contentType,
+        ],
+      });
+    }
+  }
+
+  // 4. Update latest/download/* pointers via explicit ordered `s3 cp` (never
   // `s3 sync`, whose size+mtime heuristic can skip fixed-length 89-byte .sig
-  // files), publishing manifest.json last after its matching .sig lands.
-  for (const [file, contentType] of [
+  // files), publishing manifest.json (and app-manifest.json when staged) last
+  // after each matching .sig lands.
+  const latestPointerSpecs = [
     ["SHA256SUMS.txt", "text/plain; charset=utf-8"],
     ["changelog.json", "application/json; charset=utf-8"],
     ["manifest.json.sig", "text/plain; charset=utf-8"],
     ["manifest.json", "application/json; charset=utf-8"],
-  ]) {
+  ];
+  if (existsSync(path.join(latestDir, "app-manifest.json"))) {
+    latestPointerSpecs.push(
+      ["app-manifest.json.sig", "text/plain; charset=utf-8"],
+      ["app-manifest.json", "application/json; charset=utf-8"],
+    );
+  }
+  for (const [file, contentType] of latestPointerSpecs) {
     const localPath = path.join(latestDir, file);
     if (!existsSync(localPath)) {
       throw new Error(`Staged latest pointer missing: ${localPath}`);
@@ -2005,6 +2223,8 @@ export async function runCli(argv) {
         "repo-dir": { type: "string", default: "" },
         "repo-slug": { type: "string", default: DEFAULT_GITHUB_REPO },
         "base-release-tag": { type: "string", default: "" },
+        "unified-manifest-dir": { type: "string", default: "" },
+        "public-key-file": { type: "string", default: "" },
       },
     });
     if (!values.assets || !values.version || !values.out) {
@@ -2030,6 +2250,9 @@ export async function runCli(argv) {
             baseReleaseTag: values["base-release-tag"] ?? "",
           })
         : null;
+    const unifiedPublicKeyPem = values["public-key-file"]
+      ? (await readFile(path.resolve(values["public-key-file"]), "utf8")).trim()
+      : "";
     const metadata = await stageCanaryR2Release({
       assetsDir: path.resolve(values.assets),
       version: values.version,
@@ -2045,6 +2268,12 @@ export async function runCli(argv) {
       previousPublishedVersions,
       previousLatestVersion,
       repoSlug: values["repo-slug"] ?? DEFAULT_GITHUB_REPO,
+      ...(values["unified-manifest-dir"]
+        ? {
+            unifiedManifestDir: path.resolve(values["unified-manifest-dir"]),
+            unifiedPublicKeyPem,
+          }
+        : {}),
       ...(collected && collected.changes.length > 0
         ? {
             baseReleaseTag: collected.baseReleaseTag,

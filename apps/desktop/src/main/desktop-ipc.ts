@@ -19,7 +19,11 @@ import type { BundleUpdaterModule } from "./bundle-updater.js";
 import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
 import type { ChangelogReader } from "./changelog.js";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
-import { configuredUpdateFeedUrl, type WorkspaceGrant } from "./config.js";
+import {
+  configuredUpdateFeedUrl,
+  effectiveUpdateChannel,
+  type WorkspaceGrant,
+} from "./config.js";
 import { ConnectorOAuth } from "./connector-oauth.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
@@ -437,7 +441,7 @@ export class DesktopIpcModule implements Module {
       return {
         shellVersion,
         appVersion: current?.appVersion ?? shellVersion,
-        channel: cfg.updateChannel ?? "stable",
+        channel: effectiveUpdateChannel(cfg),
         ...(cfg.lastSeenChangelogVersion
           ? { lastSeenChangelogVersion: cfg.lastSeenChangelogVersion }
           : {}),
@@ -472,7 +476,7 @@ export class DesktopIpcModule implements Module {
       const cfg = ctx.config.get();
       return this.#changelog.getChangelog({
         feedUrl: configuredUpdateFeedUrl(cfg) ?? DEFAULT_FEED_URL,
-        channel: cfg.updateChannel ?? "stable",
+        channel: effectiveUpdateChannel(cfg),
       });
     });
     handle(IPC.updateMarkChangelogSeen, async (version) => {

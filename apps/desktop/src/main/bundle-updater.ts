@@ -14,7 +14,11 @@ import type {
 } from "@linger/local-installation/release-descriptor";
 
 import type { BundleStoreModule } from "./bundle-store.js";
-import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
+import {
+  allowLoopbackUpdateFeed,
+  configuredUpdateFeedUrl,
+  effectiveUpdateChannel,
+} from "./config.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
   DEFAULT_FEED_URL,
@@ -301,10 +305,10 @@ export class BundleUpdaterModule implements Module {
     if (stopSignal.aborted || this.#generation !== generation) return;
     const cfg = ctx.config.get();
     const feed = configuredUpdateFeedUrl(cfg) ?? DEFAULT_FEED_URL;
-    const channel: UpdateChannel =
-      parseEnvChannel(process.env.LINGER_UPDATE_CHANNEL) ??
-      cfg.updateChannel ??
-      "stable";
+    const channel: UpdateChannel = effectiveUpdateChannel(
+      cfg,
+      parseEnvChannel(process.env.LINGER_UPDATE_CHANNEL),
+    );
     const installId = cfg.installId ?? "default-install";
     const publicKey = this.#options.publicKey ?? UPDATE_PUBLIC_KEY;
 

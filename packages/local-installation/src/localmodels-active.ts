@@ -27,6 +27,18 @@ export const DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64 =
   "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0=";
 export const DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64 =
   "MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4=";
+
+declare const __DESKTOP_UPDATE_PUBLIC_KEY__: string | null | undefined;
+
+export function defaultDesktopUpdatePublicKeySpec(): string {
+  if (
+    typeof __DESKTOP_UPDATE_PUBLIC_KEY__ === "string" &&
+    __DESKTOP_UPDATE_PUBLIC_KEY__.trim().length > 0
+  ) {
+    return __DESKTOP_UPDATE_PUBLIC_KEY__.trim();
+  }
+  return DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64;
+}
 export const MAX_KIT_MANIFEST_BYTES = 256 * 1024;
 export const MAX_ACTIVE_KIT_FILE_BYTES = 640 * 1024;
 export const MAX_TOOL_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -1450,7 +1462,7 @@ export function verifyDesktopAppManifestLocalmodels(
     );
   }
   const keySpec =
-    options.desktopPublicKey ?? DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64;
+    options.desktopPublicKey ?? defaultDesktopUpdatePublicKeySpec();
   let pubKey: KeyObject;
   try {
     pubKey =

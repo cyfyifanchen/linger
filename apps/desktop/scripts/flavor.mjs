@@ -156,7 +156,28 @@ export function resolveBuildFlavor(
   };
 }
 
-export function localInstallationFlavorDefines(flavor) {
+export function ed25519PublicKeySpkiBase64(
+  pem,
+  label = "DESKTOP_UPDATE_PUBLIC_KEY_PEM",
+) {
+  let key;
+  try {
+    key = createPublicKey(pem);
+  } catch (error) {
+    throw new Error(
+      `${label} is not a valid PEM public key: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (key.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `${label} must be an Ed25519 public key (got ${key.asymmetricKeyType ?? "unknown"})`,
+    );
+  }
+  return key.export({ type: "spki", format: "der" }).toString("base64");
+}
+
+export function localInstallationFlavorDefines(flavor, updatePublicKey = null) {
   const overrides = flavor?.overrides ?? null;
   return {
     __LINGER_DEFAULT_HOME_DIR__: JSON.stringify(
@@ -174,13 +195,14 @@ export function localInstallationFlavorDefines(flavor) {
     __LINGER_ALLOW_LEGACY_MIGRATION__: JSON.stringify(
       overrides?.allowLegacyMigration ?? null,
     ),
+    __DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(updatePublicKey ?? null),
   };
 }
 
-export function desktopFlavorDefines(flavor) {
+export function desktopFlavorDefines(flavor, updatePublicKey = null) {
   return {
     __DESKTOP_FLAVOR_ID__: JSON.stringify(flavor.id),
     __DESKTOP_FLAVOR_OVERRIDES__: JSON.stringify(flavor.overrides),
-    ...localInstallationFlavorDefines(flavor),
+    ...localInstallationFlavorDefines(flavor, updatePublicKey),
   };
 }

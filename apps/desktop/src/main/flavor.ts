@@ -25,6 +25,7 @@ export interface DesktopReleaseFlavor {
   readonly downloadPageUrl?: string;
   readonly artifactPrefix: string;
   readonly enableBundleUpdater: boolean;
+  readonly defaultUpdateChannel: "stable" | "beta" | "canary";
 }
 
 export interface DesktopFlavor {
@@ -92,6 +93,7 @@ export const STABLE_FLAVOR: DesktopFlavor = {
     feedUrl: "https://github.com/simplexai-labs/linger/releases",
     artifactPrefix: "Linger",
     enableBundleUpdater: true,
+    defaultUpdateChannel: "stable",
   },
 };
 

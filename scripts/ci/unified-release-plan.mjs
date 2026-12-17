@@ -95,8 +95,12 @@ export function verifyManifestSignatureFile(
   manifestPath,
   sigPath,
   updateManifestTsPath = DEFAULT_UPDATE_MANIFEST_TS,
+  publicKeyPem = "",
 ) {
-  const pubPem = extractPublicKeyPem(updateManifestTsPath);
+  const pubPem =
+    publicKeyPem?.trim() ||
+    process.env.DESKTOP_UPDATE_PUBLIC_KEY_PEM?.trim() ||
+    extractPublicKeyPem(updateManifestTsPath);
   const manifestBytes = readFileSync(manifestPath);
   const sig = Buffer.from(readFileSync(sigPath, "utf8").trim(), "base64");
   if (!verify(null, manifestBytes, createPublicKey(pubPem), sig)) {
@@ -180,6 +184,7 @@ export function verifyAndStageUnifiedBundleAssets({
   includeChangelog = false,
   writeChecksums = false,
   updateManifestTsPath = DEFAULT_UPDATE_MANIFEST_TS,
+  publicKeyPem = "",
   requireSignature = false,
 }) {
   const manifestPath = path.join(manifestDir, "app-manifest.json");
@@ -224,7 +229,12 @@ export function verifyAndStageUnifiedBundleAssets({
     );
   }
   if (hasSig) {
-    verifyManifestSignatureFile(manifestPath, sigPath, updateManifestTsPath);
+    verifyManifestSignatureFile(
+      manifestPath,
+      sigPath,
+      updateManifestTsPath,
+      publicKeyPem,
+    );
   }
 
   const summary = JSON.parse(readFileSync(summaryPath, "utf8"));
@@ -365,6 +375,7 @@ if (
     const inputMinShell = parseFlag(args, "--input") ?? "auto";
     const prevPath = parseFlag(args, "--prev-manifest");
     const ref = parseFlag(args, "--ref") ?? "HEAD";
+    const tagPrefix = parseFlag(args, "--tag-prefix") ?? "desktop-v";
     const repoRoot = path.resolve(parseFlag(args, "--repo") ?? REPO_ROOT);
     const prevManifest = prevPath
       ? JSON.parse(readFileSync(path.resolve(prevPath), "utf8"))
@@ -375,11 +386,16 @@ if (
       releaseVersion,
       inputMinShell,
       prevManifest,
+      tagPrefix,
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } else if (subcommand === "verify-manifest") {
     const manifestPath = parseFlag(args, "--manifest");
     const sigPath = parseFlag(args, "--sig");
+    const publicKeyFile = parseFlag(args, "--public-key-file");
+    const publicKeyPem = publicKeyFile
+      ? readFileSync(path.resolve(publicKeyFile), "utf8").trim()
+      : "";
     const updateManifestTsPath =
       parseFlag(args, "--update-manifest-ts") ?? DEFAULT_UPDATE_MANIFEST_TS;
     if (!manifestPath || !sigPath) {
@@ -389,6 +405,7 @@ if (
       path.resolve(manifestPath),
       path.resolve(sigPath),
       path.resolve(updateManifestTsPath),
+      publicKeyPem,
     );
     process.stdout.write(
       `Verified Schema 3 manifest: ${parsed.appVersion} (${parsed.releaseId})\n`,
@@ -411,6 +428,10 @@ if (
     const channelDir = parseFlag(args, "--channel-dir");
     const updateManifestTsPath =
       parseFlag(args, "--update-manifest-ts") ?? DEFAULT_UPDATE_MANIFEST_TS;
+    const publicKeyFile = parseFlag(args, "--public-key-file");
+    const publicKeyPem = publicKeyFile
+      ? readFileSync(path.resolve(publicKeyFile), "utf8").trim()
+      : "";
     if (!manifestDir || !releaseDir) {
       throw new Error("stage-assets requires --manifest-dir and --release-dir");
     }
@@ -421,6 +442,7 @@ if (
       includeChangelog: args.includes("--include-changelog"),
       writeChecksums: args.includes("--write-checksums"),
       updateManifestTsPath: path.resolve(updateManifestTsPath),
+      publicKeyPem,
       requireSignature: args.includes("--require-signature"),
     });
     process.stdout.write(

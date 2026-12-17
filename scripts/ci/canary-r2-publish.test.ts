@@ -1233,4 +1233,200 @@ describe("canary-r2-publish", () => {
     expect(refreshedHtml).toContain("./mobile/latest/SHA256SUMS.txt");
     expect(refreshedHtml).toContain('fetch("./mobile/latest.json", { cache: "no-store" })');
   });
+
+  it("stages Schema 3 unified 3+1 app-manifest and bundles, verifies Canary signature, and uploads bundles before channel pointers", async () => {
+    const version = "0.2.5-canary.8";
+    const assetsDir = createAssetsFixture(version);
+    for (const suffix of ["macos-x64.dmg", "macos-x64.app.tar.gz"]) {
+      const name = `Linger-Canary-${version}-${suffix}`;
+      writeFileSync(path.join(assetsDir, name), `fixture-${suffix}`);
+    }
+    const allFiles = [
+      `Linger-Canary-${version}-macos-arm64.dmg`,
+      `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
+      `Linger-Canary-${version}-macos-x64.dmg`,
+      `Linger-Canary-${version}-macos-x64.app.tar.gz`,
+      `Linger-Canary-${version}-windows-x64-setup.exe`,
+      `Linger-Canary-${version}-windows-x64-portable.zip`,
+      `Linger-Canary-${version}-linux-x64.tar.gz`,
+      "manifest.json",
+      "manifest.json.sig",
+    ].sort();
+    writeFileSync(
+      path.join(assetsDir, "SHA256SUMS.txt"),
+      allFiles
+        .map(
+          (name) =>
+            `${createHash("sha256").update(readFileSync(path.join(assetsDir, name))).digest("hex")}  ${name}\n`,
+        )
+        .join(""),
+    );
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const canaryPublicPem = publicKey
+      .export({ type: "spki", format: "pem" })
+      .toString()
+      .trim();
+
+    const bundleSrcDir = folder();
+    const webBundlePath = path.join(bundleSrcDir, "web-abcdef123456.tar.zst");
+    writeFileSync(webBundlePath, "fake-web-zst-payload");
+    const webBundleSha = createHash("sha256")
+      .update("fake-web-zst-payload")
+      .digest("hex");
+
+    const unifiedDir = folder();
+    const appManifestObj = {
+      schema: 3,
+      channel: "canary",
+      releaseId: `${version}-20261217`,
+      appVersion: version,
+      publishedAt: "2026-12-17T10:00:00Z",
+      rollout: { percent: 100 },
+      compat: {
+        minShellVersion: version,
+        minNativeDepsHash: `sha256:${"a".repeat(64)}`,
+        runnerGatewayProtocol: 1,
+        dbSchemaEpoch: 922,
+        rollbackSafe: true,
+      },
+      bundles: {
+        web: {
+          arch: "noarch",
+          originAppVersion: version,
+          inputHash: "1".repeat(64),
+          artifact: {
+            artifactId: "web-abcdef123456",
+            format: "tar.zst",
+            url: "https://canary.heylinger.com/bundles/web/web-abcdef123456.tar.zst",
+            sha256: webBundleSha,
+            size: "fake-web-zst-payload".length,
+          },
+        },
+        localmodels: {
+          arch: "per-target",
+          originAppVersion: version,
+          inputHash: "2".repeat(64),
+          version: "0.2.4rc8",
+          targets: {
+            "darwin-arm64": {
+              artifactId: "localmodels-darwin-arm64-1234567890ab",
+              format: "tar.gz",
+              url: "https://registry.npmjs.org/@simplexai/localmodels/-/localmodels-0.2.4rc8.tgz",
+              sha256: "b".repeat(64),
+              size: 1024,
+              version: "0.2.4rc8",
+              sourceCommit: "c".repeat(40),
+              manifestSha256: "d".repeat(64),
+            },
+          },
+        },
+      },
+    };
+    const appManifestBytes = Buffer.from(
+      `${JSON.stringify(appManifestObj, null, 2)}\n`,
+    );
+    const appManifestSig = `${sign(null, appManifestBytes, privateKey).toString("base64")}\n`;
+    writeFileSync(path.join(unifiedDir, "app-manifest.json"), appManifestBytes);
+    writeFileSync(
+      path.join(unifiedDir, "app-manifest.json.sig"),
+      appManifestSig,
+    );
+    writeFileSync(
+      path.join(unifiedDir, "manifest-summary.json"),
+      JSON.stringify(
+        {
+          appVersion: version,
+          channel: "canary",
+          changedBundles: ["web", "localmodels"],
+          inheritedBundles: [],
+          filesToUpload: [
+            {
+              bundleId: "web",
+              target: null,
+              fileName: "web-abcdef123456.tar.zst",
+              filePath: webBundlePath,
+              artifactId: "web-abcdef123456",
+              sha256: webBundleSha,
+              size: "fake-web-zst-payload".length,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+
+    const outDir = path.join(folder(), "r2-stage-v3");
+    const metadata = await stageCanaryR2Release({
+      assetsDir,
+      version,
+      outDir,
+      commit: "1234567890abcdef",
+      branch: "canary",
+      unifiedManifestDir: unifiedDir,
+      unifiedPublicKeyPem: canaryPublicPem,
+    });
+
+    expect(metadata.unifiedFeed).toEqual({
+      schema: 3,
+      channel: "canary",
+      manifestPath: "./channels/canary/app-manifest.json",
+      signaturePath: "./channels/canary/app-manifest.json.sig",
+      minShellVersion: version,
+      changedBundles: ["web", "localmodels"],
+      inheritedBundles: [],
+    });
+    expect(
+      existsSync(path.join(outDir, "bundles", "web", "web-abcdef123456.tar.zst")),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(outDir, "channels", "canary", "app-manifest.json")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(outDir, "channels", "canary", "app-manifest.json.sig"),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(outDir, "channels", "canary", "changelog.json")),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(outDir, "latest", "download", "app-manifest.json")),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(outDir, "latest", "download", "app-manifest.json.sig"),
+      ),
+    ).toBe(true);
+    const html = readFileSync(path.join(outDir, "index.html"), "utf8");
+    expect(html).toContain("./channels/canary/app-manifest.json");
+    expect(html).toContain("./channels/canary/app-manifest.json.sig");
+
+    const plan = buildR2UploadPlan({
+      stageDir: outDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+    });
+    expect(plan[0]?.phase).toBe("unified-bundles");
+    expect(plan[0]?.args).toContain("s3://linger-canary/bundles");
+    const channelIdx = plan.findIndex((s) => s.phase === "channel-pointers");
+    const latestIdx = plan.findIndex((s) => s.phase === "latest-pointers");
+    const versionedCommitIdx = plan.findIndex(
+      (s) => s.phase === "versioned-commit",
+    );
+    expect(channelIdx).toBeGreaterThan(versionedCommitIdx);
+    expect(latestIdx).toBeGreaterThan(channelIdx);
+
+    const channelSteps = plan.filter((s) => s.phase === "channel-pointers");
+    const sigStepIdx = channelSteps.findIndex((s) =>
+      s.args.includes("s3://linger-canary/channels/canary/app-manifest.json.sig"),
+    );
+    const manifestStepIdx = channelSteps.findIndex((s) =>
+      s.args.includes("s3://linger-canary/channels/canary/app-manifest.json"),
+    );
+    expect(sigStepIdx).toBeGreaterThanOrEqual(0);
+    expect(manifestStepIdx).toBe(sigStepIdx + 1);
+  });
 });

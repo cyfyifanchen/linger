@@ -18,8 +18,14 @@ export declare function resolveBuildFlavor(
   env?: Record<string, string | undefined>,
 ): BuildFlavorSelection;
 
+export declare function ed25519PublicKeySpkiBase64(
+  pem: string,
+  label?: string,
+): string;
+
 export declare function localInstallationFlavorDefines(
   flavor: BuildFlavorSelection,
+  updatePublicKey?: string | null,
 ): Record<string, string>;
 
 export declare function readStableUpdatePublicKey(desktopDir: string): string;
@@ -32,4 +38,5 @@ export declare function resolveBuildUpdatePublicKey(
 
 export declare function desktopFlavorDefines(
   flavor: BuildFlavorSelection,
+  updatePublicKey?: string | null,
 ): Record<string, string>;
