@@ -248,10 +248,11 @@
     model-row wipeouts, plus `speech status --json` / `tts status --json` when
     declared in `capabilities`), waits only for active CLI download/load/unload
     jobs (`ActiveJobCount`) without disturbing active LLM inference leases,
-    persists the verified bundled baseline in
-    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
-    first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
-    `active.json` retirements, and kit GC never lose the baseline, atomically
+    persists and refreshes the verified bundled baseline in
+    `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) across Shell
+    upgrades (including when `active` remains newer than the new bundled kit)
+    so restarts, rollbacks, incompatible/corrupt `active.json` retirements, and
+    kit GC never lose the current baseline, atomically
     updates `active.json` and `computer.json`
     (`computerconfig.UpdateLocalModelsTool`), runs
     `kit migrate --base-dir <dir> --json` against the candidate kit before

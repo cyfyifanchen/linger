@@ -791,21 +791,29 @@ shell — the stop path, `apps/linger-installer/src/server/instance-runtime.ts`,
 `packages/local-installation/src/managed-runtimes.ts`, `ensureLocalmodelsTool`,
 and runtime-baseline lookup all set it — enforcing `minDaemonVersion` only when
 a caller supplies the running `daemonVersion` and otherwise deferring it to the
-Go Daemon, which owns the authoritative `transport.ReleaseVersion`, activating
-verified kits newer than bundled, retiring overtaken, channel-disallowed, or
+Go Daemon, which owns the authoritative `transport.ReleaseVersion`, activating verified kits newer than bundled, retiring overtaken (`bundled >= active`,
+only after the overtaking bundled kit verifies on disk), channel-disallowed, or
 incompatible records when `retireStale` is enabled while preserving
-`active.json` on missing, invalid, or unknown host versions, and enforcing
-channel policy for `kit-v2` records). Default channel policy is fail-closed
+`active.json` on missing, invalid, or unknown host versions, syncing an
+existing `<home>/tools/localmodels/bundled.json` when a verified bundled kit is
+on disk (excluding `active.kitDir` whenever `active.json` remains on disk), and
+enforcing channel policy for `kit-v2` records). Default channel policy is fail-closed
 `["stable"]` regardless of bundled version (including `.devN` or empty
 baselines); `next` manifests are accepted only under an explicit `next` policy
 (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` / Desktop
 `beta`/`canary` > configured `updateChannel`) or an explicit
 `requestedChannel: "next"` persisted in `active.json`. `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
-reconcile through `resolveEffectiveToolSource`. Passing
-`installIfMissing: false` to `localmodelsComputerTool` returns an
-already-installed verified kit via `installedPinnedTool` without downloading
-(treating an unverified kit as absent); installer `instanceRuntime` uses that
+reconcile through `resolveEffectiveToolSource` with `retireStale: false` before
+staging or on-disk verification and only call `retireStale: true` afterward so
+offline or aborted Shell upgrades never delete a verified `active.json` and
+always refresh `bundled.json` once the new bundled kit is staged. Passing
+`installIfMissing: false` to `localmodelsComputerTool` forwards
+`retireStale: true` to `installedPinnedTool`, which always resolves
+non-destructively first, verifies the selected kit (and any `npm-package-v2`
+shared Python runtime) on disk, and only then retires overtaken `active.json`
+records (including `new_bundled == active`) and refreshes `bundled.json`;
+installer `instanceRuntime` uses that
 non-blocking probe first and only downloads synchronously when the active mode
 is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
 leaving BYOK and subscription Desktop installs to warm-stage the kit in the

@@ -40,6 +40,7 @@ export async function localmodelsComputerTool(
     lingerVersion?: string;
     daemonVersion?: string;
     allowMissingLingerVersion?: boolean;
+    retireStale?: boolean;
     updateChannel?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
     /** When false, returns an already-installed verified kit without downloading. Defaults to true. */
@@ -48,25 +49,30 @@ export async function localmodelsComputerTool(
 ): Promise<LocalmodelsComputerTool | undefined> {
   if (!source) return undefined;
   const devTool = configuredDevTool();
+  const retireStale = options.retireStale ?? true;
+  const resolveOptions = {
+    ...(options.lingerVersion !== undefined
+      ? { lingerVersion: options.lingerVersion }
+      : {}),
+    ...(options.daemonVersion !== undefined
+      ? { daemonVersion: options.daemonVersion }
+      : {}),
+    ...(options.allowMissingLingerVersion !== undefined
+      ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
+      : {}),
+    ...(options.updateChannel !== undefined
+      ? { updateChannel: options.updateChannel }
+      : {}),
+    ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+  };
   let tool: LocalmodelsToolLocation | undefined;
   if (devTool && source.url?.startsWith("https://dev.invalid/")) {
     tool = devTool;
   } else if (options.installIfMissing === false) {
     try {
       tool = await installedPinnedTool(home, source, {
-        ...(options.lingerVersion !== undefined
-          ? { lingerVersion: options.lingerVersion }
-          : {}),
-        ...(options.daemonVersion !== undefined
-          ? { daemonVersion: options.daemonVersion }
-          : {}),
-        ...(options.allowMissingLingerVersion !== undefined
-          ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
-          : {}),
-        ...(options.updateChannel !== undefined
-          ? { updateChannel: options.updateChannel }
-          : {}),
-        ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
+        ...resolveOptions,
+        retireStale,
       });
     } catch {
       // Treat an unreadable or unverified kit as absent during non-blocking
@@ -77,32 +83,27 @@ export async function localmodelsComputerTool(
     if (!tool) return undefined;
   } else {
     const effective = await resolveEffectiveToolSource(home, source, {
-      ...(options.lingerVersion !== undefined
-        ? { lingerVersion: options.lingerVersion }
-        : {}),
-      ...(options.daemonVersion !== undefined
-        ? { daemonVersion: options.daemonVersion }
-        : {}),
-      ...(options.allowMissingLingerVersion !== undefined
-        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
-        : {}),
-      ...(options.updateChannel !== undefined
-        ? { updateChannel: options.updateChannel }
-        : {}),
-      ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}),
-      retireStale: true,
+      ...resolveOptions,
+      retireStale: false,
     });
     if (!effective.source) return undefined;
     const {
       installIfMissing: _installIfMissing,
       daemonVersion: _daemonVersion,
       allowMissingLingerVersion: _allowMissingLingerVersion,
+      retireStale: _retireStale,
       ...ensureOptions
     } = options;
     tool = await ensureLocalmodelsTool(home, ensureOptions, {
       source: effective.source,
       origin: effective.origin,
     });
+    if (retireStale) {
+      await resolveEffectiveToolSource(home, source, {
+        ...resolveOptions,
+        retireStale: true,
+      });
+    }
   }
   const stateDirectory = localmodelsStateDirectory(home);
   const baseDirectory = localmodelsBaseDirectory(home);

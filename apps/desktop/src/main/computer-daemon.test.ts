@@ -2100,7 +2100,7 @@ describe("ComputerDaemonModule system proxy", () => {
     }
   });
 
-  it("preserves prior hot-updated kit paths on Shell upgrade when bundled_overtook_active retires active.json before the new bundled kit is unpacked", async () => {
+  it("preserves active.json, bundled.json, and prior hot-updated kit paths on Shell upgrade when bundled_overtook_active before the new bundled kit is unpacked", async () => {
     const tempDir = mkdtempSync(
       path.join(os.tmpdir(), "linger-bundled-overtook-preserve-"),
     );
@@ -2109,11 +2109,30 @@ describe("ComputerDaemonModule system proxy", () => {
     mkdirSync(home, { recursive: true });
     mkdirSync(installerDirectory, { recursive: true });
     const toolsRoot = localmodelsToolsRoot(home);
+    const priorBundledKit = stageVerifiedKit(
+      toolsRoot,
+      "6".repeat(64),
+      "0.2.0",
+      "6".repeat(40),
+    );
     const hotUpdatedKit = stageVerifiedKit(
       toolsRoot,
       "7".repeat(64),
       "0.2.1",
       "7".repeat(40),
+    );
+    const bundledJsonPath = path.join(toolsRoot, "bundled.json");
+    writeFileSync(
+      bundledJsonPath,
+      JSON.stringify({
+        schema: "linger.localmodels-bundled/v1",
+        kitDir: priorBundledKit.kitDir,
+        python: priorBundledKit.python,
+        moduleDirectory: priorBundledKit.moduleDir,
+        version: "0.2.0",
+        updatedAt: "2026-12-05T00:00:00Z",
+      }),
+      { mode: 0o600 },
     );
     const { keyId, publicKey } = await writeSignedActiveKit(
       toolsRoot,
@@ -2173,9 +2192,15 @@ describe("ComputerDaemonModule system proxy", () => {
       await expect(
         localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
       ).resolves.toBe(false);
-      // active.json was retired (bundled_overtook_active, retiredStale=true),
-      // yet working 0.2.1 kit paths stay preserved until 0.2.2 is staged.
-      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+      // bundled_overtook_active must not delete active.json or overwrite
+      // bundled.json until 0.2.2 is verified on disk, keeping working 0.2.1
+      // kit paths preserved for offline startup.
+      expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+      const preservedBundled = JSON.parse(
+        readFileSync(bundledJsonPath, "utf8"),
+      ) as { kitDir: string; version?: string };
+      expect(preservedBundled.kitDir).toBe(priorBundledKit.kitDir);
+      expect(preservedBundled.version).toBe("0.2.0");
       expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
         hotUpdatedKit.python,
       );
@@ -2311,6 +2336,187 @@ describe("ComputerDaemonModule system proxy", () => {
         );
       } finally {
         rmSpy.mockRestore();
+        await localServer.stop("quit");
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(["active_to_active", "active_to_bundled"] as const)(
+    "bails out without writing stale paths when active.json transitions (%s) during reconcileLocalmodelsRuntimeEnvironment",
+    async (transition) => {
+      const tempDir = mkdtempSync(
+        path.join(os.tmpdir(), `linger-reconcile-race-${transition}-`),
+      );
+      const home = path.join(tempDir, "home");
+      const installerDirectory = path.join(tempDir, "installer");
+      mkdirSync(home, { recursive: true });
+      mkdirSync(installerDirectory, { recursive: true });
+      const toolsRoot = localmodelsToolsRoot(home);
+
+      const bundledKit = stageVerifiedKit(
+        toolsRoot,
+        "1".repeat(64),
+        "0.2.0",
+        "1".repeat(40),
+      );
+      const activeA1 = stageVerifiedKit(
+        toolsRoot,
+        "2".repeat(64),
+        "0.2.1",
+        "2".repeat(40),
+      );
+      const activeA2 = stageVerifiedKit(
+        toolsRoot,
+        "3".repeat(64),
+        "0.2.2",
+        "3".repeat(40),
+      );
+
+      const activePath = activeKitFilePath(toolsRoot);
+      // Share one signing key pair across A1 and A2.
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      const keyId = "linger-kit-shared-race";
+      const makeActiveRecord = (
+        kit: ReturnType<typeof stageVerifiedKit>,
+        seq: number,
+      ) => {
+        const target = currentKitTarget();
+        const manifestRaw = `${JSON.stringify({
+          schema: 2,
+          keyId,
+          channel: "stable",
+          sequence: seq,
+          publishedAt: "2026-12-06T01:02:03Z",
+          version: kit.toolSource.version,
+          npmVersion: kit.toolSource.version,
+          sourceCommit: kit.toolSource.sourceCommit,
+          compatibility: {
+            cliContract: "3.1",
+            archiveLayout: "npm-package-v1",
+            minLingerVersion: "0.2.2",
+            maxLingerVersion: null,
+            minDaemonVersion: "0.79.0",
+            kitPythonMinor: "3.12",
+            maxCatalogModels: 256,
+            diskSchemas: {
+              runtimeIndex: "localmodels.runtime-index/v1",
+              libraryStatus: "localmodels.library-status/v1",
+              libraryJob: "localmodels.library-job/v1",
+              speechStatus: "localmodels.speech-status/v1",
+              ttsStatus: "localmodels.tts-status/v1",
+            },
+            httpContracts: { speechSidecar: 1, ttsSidecar: 1 },
+          },
+          capabilities: { library: "2.1", speech: "1.1", tts: "1.0" },
+          rollout: { percent: 100, salt: kit.toolSource.version },
+          runtimeVersions: {
+            claude: "2.1.290",
+            codex: "0.170.0",
+            pi: "1.3.0",
+          },
+          runtimeBaselines: kit.toolSource.runtimeBaselines,
+          kits: {
+            [target]: {
+              url: kit.toolSource.url,
+              sha256: kit.toolSource.sha256,
+              bytes: kit.toolSource.bytes,
+              sourceCommit: kit.toolSource.sourceCommit,
+              manifestSha256: kit.manifestSha256,
+            },
+          },
+        })}\n`;
+        const signature = cryptoSign(
+          null,
+          Buffer.from(manifestRaw, "utf8"),
+          privateKey,
+        ).toString("base64");
+        return JSON.stringify({
+          schema: ACTIVE_KIT_RECORD_SCHEMA,
+          manifestRaw,
+          signature,
+          target,
+          kitDir: kit.kitDir,
+          updatedAt: "2026-12-06T01:02:03Z",
+        });
+      };
+      const sharedA1Json = makeActiveRecord(activeA1, 201);
+      const sharedA2Json = makeActiveRecord(activeA2, 202);
+      writeFileSync(activePath, sharedA1Json, { mode: 0o600 });
+
+      writeFileSync(
+        path.join(installerDirectory, "distribution.json"),
+        JSON.stringify({
+          platform: process.platform,
+          arch: process.arch,
+          localmodelsTool: bundledKit.toolSource,
+        }),
+      );
+
+      const localServer = new LocalServerModule({
+        home,
+        version: "0.2.7",
+        installerDirectory,
+        signIn: async () => {},
+        kitPublicKeys: { [keyId]: publicKey },
+      });
+      const { ctx, config } = setup();
+      const stateDirectory = path.join(home, "runtime", "localmodels");
+      const baseDirectory = path.join(home, "runtime", "localmodels", "models");
+      config.update({
+        updateChannel: "stable",
+        runtimeEnvironment: localmodelsToolEnvironment({
+          python: bundledKit.python,
+          moduleDirectory: bundledKit.moduleDir,
+          stateDirectory,
+          baseDirectory,
+        }),
+      });
+
+      const actualFs =
+        await vi.importActual<typeof import("node:fs/promises")>(
+          "node:fs/promises",
+        );
+      let activeReads = 0;
+      const readSpy = vi
+        .spyOn(fsPromises, "readFile")
+        .mockImplementation((async (
+          target: Parameters<typeof actualFs.readFile>[0],
+          options?: Parameters<typeof actualFs.readFile>[1],
+        ) => {
+          const result = await actualFs.readFile(target, options as never);
+          if (String(target) === activePath) {
+            activeReads += 1;
+            if (activeReads === 1) {
+              if (transition === "active_to_active") {
+                writeFileSync(activePath, sharedA2Json, { mode: 0o600 });
+              } else {
+                rmSync(activePath, { force: true });
+              }
+            }
+          }
+          return result;
+        }) as typeof fsPromises.readFile);
+
+      try {
+        await expect(
+          localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
+        ).resolves.toBe(false);
+        expect(activeReads).toBe(transition === "active_to_active" ? 2 : 1);
+        expect(existsSync(activePath)).toBe(transition === "active_to_active");
+        // Superseded A1 paths must never be written into runtimeEnvironment.
+        expect(config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+          bundledKit.python,
+        );
+        expect(
+          config.get().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+        ).toBe(bundledKit.moduleDir);
+        expect(ctx.log.info).not.toHaveBeenCalledWith(
+          "local_server.runtime_tool_reconciled",
+          expect.anything(),
+        );
+      } finally {
+        readSpy.mockRestore();
         await localServer.stop("quit");
         rmSync(tempDir, { recursive: true, force: true });
       }
