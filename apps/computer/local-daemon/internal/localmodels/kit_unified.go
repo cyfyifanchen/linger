@@ -133,7 +133,7 @@ func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitReques
 		}
 	}
 
-	prevVersion, _, _, _ := u.inspectCurrentKit()
+	prevVersion := u.inspectCurrentKit().version
 
 	// Fast-path no-op: if the running kit is already the exact target SHA-256
 	// and verifies cleanly on disk, kick off Phase 2 engine prefetch and succeed.
@@ -319,8 +319,8 @@ func (u *KitUpdater) activateUnifiedKit(
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForUnifiedIdle(ctx, deadline); err != nil {
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
+			cur := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), cur.version, cur.origin), err
 		}
 
 		if u.library != nil {
@@ -329,8 +329,8 @@ func (u *KitUpdater) activateUnifiedKit(
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
 			err := errors.New("local models library is stopping")
-			curVer, curOrig, _, _ := u.inspectCurrentKit()
-			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
+			cur := u.inspectCurrentKit()
+			return u.failStatus("library_stopping", err.Error(), cur.version, cur.origin), err
 		}
 		if u.activeUnifiedBusyCount() > 0 {
 			if u.library != nil {

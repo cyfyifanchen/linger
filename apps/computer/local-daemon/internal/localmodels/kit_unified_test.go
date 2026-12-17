@@ -577,18 +577,18 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	}
 
 	st := updater.Status()
-	if !st.AutoUpdated || st.AutoUpdatedAt == "" || !st.RollbackAvailable || st.PreviousVersion != "0.1.0.dev186" || st.ReleaseNotesURL != notesV2 {
+	if !st.AutoUpdated || st.AutoUpdatedAt == "" || st.LastAppliedAt != st.AutoUpdatedAt || !st.RollbackAvailable || st.PreviousVersion != "0.1.0.dev186" || st.ReleaseNotesURL != notesV2 {
 		t.Fatalf("expected silent audit trail + app-v3 rollback metadata after chained swaps, got %+v", st)
 	}
 	updater.Close()
 
 	// Simulate daemon restart: hydrateAutoUpdateState + inspectRollbackTarget must
-	// reconstruct AutoUpdated, ReleaseNotesURL, RollbackAvailable, and PreviousVersion
-	// for an app-v3 Previous snapshot.
+	// reconstruct AutoUpdated, LastAppliedAt, ReleaseNotesURL, RollbackAvailable,
+	// and PreviousVersion for an app-v3 Previous snapshot.
 	restarted := newUpdater()
 	defer restarted.Close()
 	restored := restarted.Status()
-	if !restored.AutoUpdated || !restored.RollbackAvailable || restored.PreviousVersion != "0.1.0.dev186" || restored.ReleaseNotesURL != notesV2 {
+	if !restored.AutoUpdated || restored.LastAppliedAt != st.LastAppliedAt || !restored.RollbackAvailable || restored.PreviousVersion != "0.1.0.dev186" || restored.ReleaseNotesURL != notesV2 {
 		t.Fatalf("expected restart-surviving audit + app-v3 rollback availability, got %+v", restored)
 	}
 
@@ -610,8 +610,17 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	if active.Record.ManifestKind != ActiveKitManifestKindAppV3 || active.Manifest.Version != "0.1.0.dev186" {
 		t.Fatalf("expected reverted app-v3 kit 0.1.0.dev186, got kind=%q ver=%q", active.Record.ManifestKind, active.Manifest.Version)
 	}
+	if rbStatus.LastAppliedAt != active.Record.UpdatedAt {
+		t.Fatalf("expected rollback to dev186 to restore LastAppliedAt=%q, got %q", active.Record.UpdatedAt, rbStatus.LastAppliedAt)
+	}
 	if !IsKitRejected(env.toolsRoot, "0.1.0.dev187", kitV2.sha256) {
 		t.Fatalf("expected rolled-back kit 0.1.0.dev187 to be recorded in rejected.json")
+	}
+
+	// Second rollback reverts from app-v3 dev186 to bundled and clears LastAppliedAt.
+	rbBundled, err := restarted.Rollback(context.Background())
+	if err != nil || rbBundled.CurrentOrigin != KitOriginBundled || rbBundled.LastAppliedAt != "" {
+		t.Fatalf("expected second rollback to bundled with empty LastAppliedAt, got st=%+v err=%v", rbBundled, err)
 	}
 }
 
