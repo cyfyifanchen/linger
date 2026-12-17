@@ -1292,6 +1292,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     log.info("desktop.started", {
       version: VERSION,
       appVersion: effectiveAppVersion,
+      canaryShellMarker: "0.2.5-canary.11",
       background,
       readyMs: readyAt,
       startedMs: Math.round(process.uptime() * 1000),
