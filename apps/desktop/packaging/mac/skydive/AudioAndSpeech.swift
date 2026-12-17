@@ -10,45 +10,54 @@ public enum VoiceSttMode: String, Codable, Sendable, Equatable {
 public enum VADEvent: Equatable, Sendable {
     case none
     case speechStarted
+    case speculativePause(pauseMs: Double)
+    case speechResumed
     case utteranceEnded(reason: String)
     case idleReset
 }
 
 /// Pure deterministic Voice Activity Detection endpointing on 40 ms RMS frames.
-/// Detects speech onset, auto-commits utterances after trailing silence (~1.2 s)
-/// or max utterance duration (25 s), and resets prolonged idle silence so long-open
-/// mic sessions never overflow server talk caps.
+/// Detects speech onset, early speculative pauses (~360-400 ms) with speech-resumed
+/// cancellation, auto-commits utterances after trailing silence (~1.2 s) or max
+/// utterance duration (25 s), and resets prolonged idle silence.
 public struct VoiceActivityEndpointDetector: Sendable {
     public let speechStartThreshold: Double
     public let speechContinueThreshold: Double
     public let minSpeechChunks: Int
+    public let speculativePauseChunks: Int
     public let silenceCommitChunks: Int
     public let maxUtteranceChunks: Int
     public let idleWatchdogChunks: Int
+    public let chunkDurationMs: Double
 
     public private(set) var inSpeech: Bool = false
     public private(set) var noiseFloor: Double = 0.08
     private var speechOnsetChunks: Int = 0
     private var utteranceChunks: Int = 0
     private var trailingSilenceChunks: Int = 0
+    private var speculativePauseEmitted: Bool = false
     private var idleChunks: Int = 0
 
     public init(
         speechStartThreshold: Double = 0.16,
         speechContinueThreshold: Double = 0.10,
         minSpeechChunks: Int = 3,
+        speculativePauseChunks: Int = 10,
         silenceCommitChunks: Int = 30,
         maxUtteranceChunks: Int = 625,
         idleWatchdogChunks: Int = 500,
-        initialNoiseFloor: Double = 0.08
+        initialNoiseFloor: Double = 0.08,
+        chunkDurationMs: Double = 40.0
     ) {
         self.speechStartThreshold = speechStartThreshold
         self.speechContinueThreshold = speechContinueThreshold
         self.minSpeechChunks = max(1, minSpeechChunks)
         self.silenceCommitChunks = max(1, silenceCommitChunks)
+        self.speculativePauseChunks = max(0, speculativePauseChunks)
         self.maxUtteranceChunks = max(10, maxUtteranceChunks)
         self.idleWatchdogChunks = max(10, idleWatchdogChunks)
         self.noiseFloor = max(0.04, min(0.45, initialNoiseFloor))
+        self.chunkDurationMs = max(1.0, chunkDurationMs)
     }
 
     public mutating func reset() {
@@ -56,6 +65,7 @@ public struct VoiceActivityEndpointDetector: Sendable {
         speechOnsetChunks = 0
         utteranceChunks = 0
         trailingSilenceChunks = 0
+        speculativePauseEmitted = false
         idleChunks = 0
     }
 
@@ -72,6 +82,7 @@ public struct VoiceActivityEndpointDetector: Sendable {
                     inSpeech = true
                     utteranceChunks = speechOnsetChunks
                     trailingSilenceChunks = 0
+                    speculativePauseEmitted = false
                     speechOnsetChunks = 0
                     return .speechStarted
                 }
@@ -100,8 +111,19 @@ public struct VoiceActivityEndpointDetector: Sendable {
                 reset()
                 return .utteranceEnded(reason: "silence")
             }
+            if !speculativePauseEmitted &&
+                speculativePauseChunks > 0 &&
+                speculativePauseChunks < silenceCommitChunks &&
+                trailingSilenceChunks == speculativePauseChunks {
+                speculativePauseEmitted = true
+                return .speculativePause(pauseMs: Double(trailingSilenceChunks) * chunkDurationMs)
+            }
         } else {
             trailingSilenceChunks = 0
+            if speculativePauseEmitted {
+                speculativePauseEmitted = false
+                return .speechResumed
+            }
         }
         return .none
     }
@@ -250,6 +272,15 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
             return recognitionRequest
         }
         req?.append(buffer)
+    }
+
+    /// Returns the latest non-empty partial transcript for the active utterance, if any.
+    public func currentPartialTranscript() -> String? {
+        lock.withLock {
+            guard isListening, !isPausedForTTS, !submittedForGeneration else { return nil }
+            let text = latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
     }
 
     public func pauseForTTS() {

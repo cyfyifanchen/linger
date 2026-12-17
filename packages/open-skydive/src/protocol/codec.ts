@@ -338,6 +338,9 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
     case "input.text":
       assertFields(
         typeof d.text === "string" &&
+          (d.source === undefined ||
+            d.source === "typed" ||
+            d.source === "voice") &&
           (d.mode === undefined || VALID_MODES.has(d.mode as SkydiveMode)) &&
           (d.target_bundle_id === undefined ||
             typeof d.target_bundle_id === "string") &&
@@ -361,6 +364,42 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
           isBoolean(d.commit),
         env.type,
         "requires sample_rate > 0 and commit boolean",
+      );
+      return env as unknown as CompanionToHostMessage;
+
+    case "voice.speech_onset":
+      assertFields(
+        isFiniteNumber(d.seq) &&
+          d.seq >= 0 &&
+          (d.monotonic_ms === undefined ||
+            (isFiniteNumber(d.monotonic_ms) && d.monotonic_ms >= 0)),
+        env.type,
+        "requires non-negative seq and optional monotonic_ms",
+      );
+      return env as unknown as CompanionToHostMessage;
+
+    case "voice.speculative_pause":
+      assertFields(
+        isFiniteNumber(d.seq) &&
+          d.seq >= 0 &&
+          isFiniteNumber(d.pause_ms) &&
+          d.pause_ms >= 0 &&
+          (d.monotonic_ms === undefined ||
+            (isFiniteNumber(d.monotonic_ms) && d.monotonic_ms >= 0)) &&
+          (d.partial_text === undefined || typeof d.partial_text === "string"),
+        env.type,
+        "requires seq, pause_ms >= 0, optional monotonic_ms and partial_text",
+      );
+      return env as unknown as CompanionToHostMessage;
+
+    case "voice.speech_resumed":
+      assertFields(
+        isFiniteNumber(d.seq) &&
+          d.seq >= 0 &&
+          (d.monotonic_ms === undefined ||
+            (isFiniteNumber(d.monotonic_ms) && d.monotonic_ms >= 0)),
+        env.type,
+        "requires non-negative seq and optional monotonic_ms",
       );
       return env as unknown as CompanionToHostMessage;
 

@@ -292,6 +292,8 @@ export class PlannerLoop {
   #pendingRelease:
     | { cmdId: string; receipt: Promise<ComputerCommandResultsData> }
     | undefined;
+  #speechHeld = false;
+  #speechHoldResolvers: Array<() => void> = [];
 
   constructor(options: PlannerLoopOptions) {
     this.#model = options.model;
@@ -319,6 +321,40 @@ export class PlannerLoop {
 
   get isTurnTimeoutPaused(): boolean {
     return this.#activeTurn?.timeout.isPaused ?? false;
+  }
+
+  get isHeld(): boolean {
+    return this.#speechHeld || this.#queue.isHeld;
+  }
+
+  /**
+   * Engages Speech Hold: pauses queued command dispatch and next planning
+   * steps without cancelling the active turn, pausing the turn timeout while
+   * the user finishes speaking. Returns true when an active turn was held.
+   */
+  holdExecution(reason = "speech_onset"): boolean {
+    const turn = this.#activeTurn;
+    if (!turn) return false;
+    if (this.#speechHeld) return true;
+    this.#speechHeld = true;
+    this.#queue.hold();
+    if (!this.#pendingConfirm) {
+      turn.timeout.pause();
+    }
+    this.#logger.info("skydive.planner.speech_hold", { reason });
+    return true;
+  }
+
+  releaseHold(): void {
+    const wasHeld = this.#speechHeld || this.#queue.isHeld;
+    this.#speechHeld = false;
+    this.#queue.releaseHold();
+    const resolvers = this.#speechHoldResolvers;
+    this.#speechHoldResolvers = [];
+    for (const r of resolvers) r();
+    if (wasHeld && this.#activeTurn && !this.#pendingConfirm) {
+      this.#activeTurn.timeout.resume();
+    }
   }
 
   getModelAdapter(): ModelAdapter {
@@ -373,6 +409,7 @@ export class PlannerLoop {
   }
 
   cancelActiveTurn(reason: string): void {
+    this.releaseHold();
     const turn = this.#activeTurn;
     if (!turn && !this.#queue.isBusy) return;
     if (turn) {
@@ -607,6 +644,15 @@ export class PlannerLoop {
           this.cancelActiveTurn("input_release_failed");
       }
       for (let step = 1; step <= maxTurns; step += 1) {
+        while (
+          this.#speechHeld &&
+          !turnAbort.signal.aborted &&
+          !turn.cancelledReason
+        ) {
+          await new Promise<void>((resolve) => {
+            this.#speechHoldResolvers.push(resolve);
+          });
+        }
         if (turnAbort.signal.aborted || turn.cancelledReason) break;
 
         turnsUsed = step;

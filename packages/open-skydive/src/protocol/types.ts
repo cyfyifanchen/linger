@@ -408,6 +408,7 @@ export interface AuthData {
 
 export interface InputTextData {
   readonly text: string;
+  readonly source?: "typed" | "voice";
   readonly mode?: SkydiveMode;
   readonly target_bundle_id?: string;
   readonly target_pid?: number;
@@ -417,6 +418,23 @@ export interface InputTextData {
 export interface InputAudioData {
   readonly sample_rate: number;
   readonly commit: boolean;
+}
+
+export interface VoiceSpeechOnsetData {
+  readonly seq: number;
+  readonly monotonic_ms?: number;
+}
+
+export interface VoiceSpeculativePauseData {
+  readonly seq: number;
+  readonly pause_ms: number;
+  readonly monotonic_ms?: number;
+  readonly partial_text?: string;
+}
+
+export interface VoiceSpeechResumedData {
+  readonly seq: number;
+  readonly monotonic_ms?: number;
 }
 
 export interface DisplayInfo {
@@ -559,6 +577,9 @@ export type CompanionToHostMessage =
   | SkydiveEnvelope<"input.text", InputTextData>
   | SkydiveEnvelope<"input.audio.start", InputAudioData>
   | SkydiveEnvelope<"input.audio.end", InputAudioData>
+  | SkydiveEnvelope<"voice.speech_onset", VoiceSpeechOnsetData>
+  | SkydiveEnvelope<"voice.speculative_pause", VoiceSpeculativePauseData>
+  | SkydiveEnvelope<"voice.speech_resumed", VoiceSpeechResumedData>
   | SkydiveEnvelope<"audio.clear", AudioClearData>
   | SkydiveEnvelope<"audio.playback.state", AudioPlaybackStateData>
   | SkydiveEnvelope<"mic.state", MicStateData>

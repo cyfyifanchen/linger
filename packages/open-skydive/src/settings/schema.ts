@@ -20,6 +20,7 @@ export interface SkydiveSettingsState {
   readonly voiceSttEnabled: boolean;
   readonly voiceMode: SkydiveVoiceMode;
   readonly xaiVoice: string;
+  readonly speculativeVoicePrefetch: boolean;
   readonly instantCommandsEnabled: boolean;
   readonly displayFrameRate: number;
   readonly singleDisplay: boolean;
@@ -46,6 +47,7 @@ export const DEFAULT_SKYDIVE_SETTINGS: SkydiveSettingsState = {
   voiceSttEnabled: false,
   voiceMode: "off",
   xaiVoice: "Carina",
+  speculativeVoicePrefetch: true,
   instantCommandsEnabled: true,
   displayFrameRate: 4,
   singleDisplay: true,
@@ -341,6 +343,14 @@ export function buildSkydiveSettingsSections(
           value: String(state.voiceSttEnabled),
           enabled: true,
         },
+        {
+          id: "speculativeVoicePrefetch",
+          label: "Speculative Voice Prefetch",
+          kind: "toggle",
+          value: String(state.speculativeVoicePrefetch),
+          enabled: true,
+          hint: "Pre-runs zero-action transcription and text intent routing on short speech pauses (~380 ms) for lower latency.",
+        },
       ],
     },
     {
@@ -473,6 +483,7 @@ export function applySkydiveSettingUpdate(
     case "compositeVideoCursor":
     case "opensWithVoice":
     case "sendSystemAudio":
+    case "speculativeVoicePrefetch":
     case "instantCommandsEnabled":
     case "supportsVision": {
       const parsed = parseBooleanValue(value);

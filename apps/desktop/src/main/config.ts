@@ -203,6 +203,7 @@ const desktopConfig = z.object({
       voiceModeExplicit: z.boolean().optional().catch(undefined),
       xaiVoice: z.string().min(1).max(64).optional().catch(undefined),
       voiceSttEnabled: z.boolean().optional().catch(undefined),
+      speculativeVoicePrefetch: z.boolean().optional().catch(undefined),
       launcherShortcut: z.string().min(1).optional().catch(undefined),
       stopShortcut: z.string().min(1).optional().catch(undefined),
       opensWithVoice: z.boolean().optional().catch(undefined),

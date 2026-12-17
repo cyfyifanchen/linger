@@ -373,6 +373,8 @@ interface InternalQueueEntry {
 export class TurnExecutionQueue {
   #entries: InternalQueueEntry[] = [];
   #draining = false;
+  #held = false;
+  #holdResolvers: Array<() => void> = [];
   #epoch = 0;
   #abortController = new AbortController();
   #pendingCancelHook: ((reason: string) => void) | undefined;
@@ -384,6 +386,27 @@ export class TurnExecutionQueue {
 
   get isBusy(): boolean {
     return this.#draining || this.#entries.length > 0;
+  }
+
+  get isHeld(): boolean {
+    return this.#held;
+  }
+
+  /**
+   * Pauses dispatch of queued commands (e.g. while user speech is being
+   * classified) without discarding them. Commands resume cleanly on
+   * `releaseHold()` or drop with `false` on `cancelAll()`.
+   */
+  hold(): void {
+    this.#held = true;
+  }
+
+  releaseHold(): void {
+    if (!this.#held) return;
+    this.#held = false;
+    const resolvers = this.#holdResolvers;
+    this.#holdResolvers = [];
+    for (const r of resolvers) r();
   }
 
   enqueue(item: QueuedTurnItem<unknown>): Promise<boolean> {
@@ -410,6 +433,7 @@ export class TurnExecutionQueue {
   cancelAll(reason: string): number {
     const dropped = this.#entries.length;
     this.#epoch += 1;
+    this.releaseHold();
     this.#abortController.abort(new Error(reason));
     this.#abortController = new AbortController();
 
@@ -439,6 +463,10 @@ export class TurnExecutionQueue {
     this.#draining = true;
     try {
       while (this.#entries.length > 0 && epoch === this.#epoch) {
+        if (this.#held) {
+          await this.#waitWhileHeld(epoch);
+          if (epoch !== this.#epoch) break;
+        }
         const entry = this.#entries[0]!;
         if (entry.item.isCancelled?.()) {
           this.#entries.shift();
@@ -524,6 +552,10 @@ export class TurnExecutionQueue {
           }
         }
 
+        if (this.#held) {
+          await this.#waitWhileHeld(epoch);
+        }
+
         if (epoch !== this.#epoch) {
           entry.resolve(false);
           break;
@@ -555,6 +587,14 @@ export class TurnExecutionQueue {
       } else {
         this.#notifyIdle();
       }
+    }
+  }
+
+  async #waitWhileHeld(epoch: number): Promise<void> {
+    while (this.#held && epoch === this.#epoch) {
+      await new Promise<void>((resolve) => {
+        this.#holdResolvers.push(resolve);
+      });
     }
   }
 

@@ -56,6 +56,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private var micPausedForTTS = false
     private var voiceSttMode: VoiceSttMode = .native
     private var vadDetector = VoiceActivityEndpointDetector()
+    private var voiceEventSeq: UInt64 = 0
     private var captureEnabledFromSession = false
     private var pendingConfirmId: String?
     private var pendingConfirmFrontmost: String?
@@ -258,34 +259,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         }
 
         micCapture.onAudioChunk = { [weak self] pcmData in
-            guard let self else { return }
-            let (sttMode, streaming) = self.stateLock.withLock { (self.voiceSttMode, self.isMicStreaming) }
-            guard streaming else { return }
-            if sttMode == .native {
-                let level = PCMChunker.normalizedRmsLevel(pcm16: pcmData)
-                let event = self.stateLock.withLock { self.vadDetector.processLevel(level) }
-                switch event {
-                case .utteranceEnded, .idleReset:
-                    let stillActive = self.stateLock.withLock { self.isMicStreaming && !self.micPausedForTTS }
-                    self.nativeTranscriber.finishCurrentUtterance(restartAfter: stillActive)
-                case .speechStarted, .none:
-                    break
-                }
-                return
-            }
-            let seq = self.stateLock.withLock { () -> UInt32 in
-                self.audioSeq &+= 1
-                if self.audioSeq == 0 { self.audioSeq = 1 }
-                return self.audioSeq
-            }
-            self.socketClient.sendBinary(
-                MediaFrame(
-                    kind: .micPCM16,
-                    timestamp: Date().timeIntervalSince1970,
-                    seq: seq,
-                    payload: pcmData
-                )
-            )
+            self?.handleMicAudioChunk(pcmData)
         }
 
         nativeTranscriber.onPartialTranscript = { [weak self] partial in
@@ -486,6 +460,85 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             }
             self.pushPermissionsIfChanged()
         }
+    }
+
+    private func handleMicAudioChunk(_ pcmData: Data, bypassStreamingCheck: Bool = false) {
+        let (sttMode, streaming) = stateLock.withLock { (voiceSttMode, isMicStreaming) }
+        guard streaming || bypassStreamingCheck else { return }
+
+        let level = PCMChunker.normalizedRmsLevel(pcm16: pcmData)
+        let (vadEvent, eventSeq) = stateLock.withLock { () -> (VADEvent, UInt64) in
+            let ev = vadDetector.processLevel(level)
+            switch ev {
+            case .speechStarted, .speculativePause, .speechResumed:
+                voiceEventSeq &+= 1
+                return (ev, voiceEventSeq)
+            case .utteranceEnded, .idleReset, .none:
+                return (ev, voiceEventSeq)
+            }
+        }
+
+        let monoMs = SkydiveProtocolConstants.monotonicNowMs()
+        switch vadEvent {
+        case .speechStarted:
+            socketClient.sendText(
+                type: "voice.speech_onset",
+                data: [
+                    "seq": .int(Int64(eventSeq)),
+                    "monotonic_ms": .double(monoMs),
+                ]
+            )
+        case .speculativePause(let pauseMs):
+            var data: [String: JSONValue] = [
+                "seq": .int(Int64(eventSeq)),
+                "pause_ms": .double(pauseMs),
+                "monotonic_ms": .double(monoMs),
+            ]
+            if sttMode == .native, let partial = nativeTranscriber.currentPartialTranscript() {
+                data["partial_text"] = .string(partial)
+            }
+            socketClient.sendText(type: "voice.speculative_pause", data: data)
+        case .speechResumed:
+            socketClient.sendText(
+                type: "voice.speech_resumed",
+                data: [
+                    "seq": .int(Int64(eventSeq)),
+                    "monotonic_ms": .double(monoMs),
+                ]
+            )
+        case .utteranceEnded, .idleReset:
+            if sttMode == .native {
+                let stillActive = stateLock.withLock { isMicStreaming && !micPausedForTTS }
+                nativeTranscriber.finishCurrentUtterance(restartAfter: stillActive)
+            }
+        case .none:
+            break
+        }
+
+        guard sttMode == .server else { return }
+        let seq = stateLock.withLock { () -> UInt32 in
+            audioSeq &+= 1
+            if audioSeq == 0 { audioSeq = 1 }
+            return audioSeq
+        }
+        socketClient.sendBinary(
+            MediaFrame(
+                kind: .micPCM16,
+                timestamp: Date().timeIntervalSince1970,
+                seq: seq,
+                payload: pcmData
+            )
+        )
+    }
+
+    func feedMicLevelForTesting(_ level: Double) {
+        let clamped = max(0.0, min(1.0, level))
+        let db = clamped * 50.0 - 50.0
+        let amp = pow(10.0, db / 20.0)
+        let sample = Int16(max(-32767.0, min(32767.0, (amp * 32768.0).rounded())))
+        var samples = [Int16](repeating: sample, count: PCMChunker.defaultChunkSamples)
+        let data = samples.withUnsafeMutableBytes { Data($0) }
+        handleMicAudioChunk(data, bypassStreamingCheck: true)
     }
 
     private func pushPermissionsIfChanged() {
