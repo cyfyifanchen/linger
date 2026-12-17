@@ -434,6 +434,7 @@ export function resolveUnifiedMinShellFromGit({
   releaseVersion,
   inputMinShell = "auto",
   prevManifest = null,
+  tagPrefix = "desktop-v",
   gitExec = defaultGitExec,
 }) {
   const normalizedInput =
@@ -447,7 +448,7 @@ export function resolveUnifiedMinShellFromGit({
     });
   }
 
-  const prevMinTag = `desktop-v${prevMin}`;
+  const prevMinTag = `${tagPrefix}${prevMin}`;
   const resolvedTag = gitExec(
     ["rev-parse", "--verify", `${prevMinTag}^{commit}`],
     {

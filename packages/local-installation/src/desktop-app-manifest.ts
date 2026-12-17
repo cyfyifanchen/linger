@@ -17,6 +17,18 @@ export const DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64 =
     "",
   );
 
+declare const __DESKTOP_UPDATE_PUBLIC_KEY__: string | null | undefined;
+
+export function defaultDesktopUpdatePublicKeySpec(): string {
+  if (
+    typeof __DESKTOP_UPDATE_PUBLIC_KEY__ === "string" &&
+    __DESKTOP_UPDATE_PUBLIC_KEY__.trim().length > 0
+  ) {
+    return __DESKTOP_UPDATE_PUBLIC_KEY__.trim();
+  }
+  return DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64;
+}
+
 export const DESKTOP_APP_VERSION_PATTERN =
   /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
 export const CLI_CONTRACT_MAJOR_MINOR_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -414,7 +426,7 @@ export function verifyDesktopAppManifestLocalmodelsTarget(
   const parsed = verifyDesktopAppManifestSignatureAndParseJson(
     rawInput,
     signature,
-    options.desktopPublicKey ?? DESKTOP_UPDATE_PUBLIC_KEY_PEM,
+    options.desktopPublicKey ?? defaultDesktopUpdatePublicKeySpec(),
   );
   const envelope = validateDesktopEnvelope(parsed, options);
   const bundles = isPlainRecord(envelope.doc.bundles)

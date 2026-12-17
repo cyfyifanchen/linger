@@ -144,6 +144,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       update_public_key_pem: ${{ steps.keys.outputs.update_public_key_pem }}
+      has_macos_signing: ${{ steps.keys.outputs.has_macos_signing }}
+      has_windows_signing: ${{ steps.keys.outputs.has_windows_signing }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -154,6 +156,7 @@ jobs:
         env:
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
+          HAS_WINDOWS_SIGNING: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 != '' && secrets.WINDOWS_SIGNING_PASSWORD != '' }}
           DESKTOP_CANARY_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_CANARY_UPDATE_KEY_PEM }}
           HAS_R2_CONFIG: ${{ secrets.CANARY_R2_ENDPOINT != '' && secrets.CANARY_R2_BUCKET != '' && secrets.CANARY_R2_ACCESS_KEY_ID != '' && secrets.CANARY_R2_SECRET_ACCESS_KEY != '' }}
         run: |
@@ -176,6 +179,8 @@ jobs:
             echo "update_public_key_pem<<EOF_CANARY_PUBKEY"
             printf '%s\n' "$pub_pem"
             echo "EOF_CANARY_PUBKEY"
+            echo "has_macos_signing=$HAS_MACOS_DEVELOPER_ID"
+            echo "has_windows_signing=$HAS_WINDOWS_SIGNING"
           } >>"$GITHUB_OUTPUT"
 
   build-macos-window-share:
@@ -413,6 +418,153 @@ jobs:
           $digest = (Get-Content -LiteralPath 'candidate\windows-setup.sha256' -Raw).Split(' ')[0]
           scripts/ci/windows-desktop-smoke.ps1 -Setup $setup -ExpectedSha256 $digest -InstallDirName 'Linger Canary'
 
+  plan-bundles:
+    name: plan-bundles (3+1 diff & compat)
+    needs: [prepare, prepare-publish]
+    if: needs.prepare.outputs.publish == 'true' && needs.prepare-publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      min_shell_version: ${{ steps.plan.outputs.min_shell_version }}
+      min_shell_reason: ${{ steps.plan.outputs.min_shell_reason }}
+      build_web: ${{ steps.plan.outputs.build_web }}
+      build_backend: ${{ steps.plan.outputs.build_backend }}
+      build_node_native_deps: ${{ steps.plan.outputs.build_node_native_deps }}
+      has_prev_manifest: ${{ steps.plan.outputs.has_prev_manifest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "false"
+      - id: plan
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          plan_dir="$PWD/.linger-runtime/unified-bundle-plan"
+          rm -rf "$plan_dir"
+          mkdir -p "$plan_dir/prev"
+
+          has_prev="false"
+          prev_args=()
+          manifest_url="${CANARY_FEED_URL%/}/channels/canary/app-manifest.json"
+          sig_url="${CANARY_FEED_URL%/}/channels/canary/app-manifest.json.sig"
+          manifest_code="$(curl -sS -H 'cache-control: no-cache' -o "$plan_dir/prev/app-manifest.json" -w '%{http_code}' "$manifest_url" || echo "000")"
+          sig_code="$(curl -sS -H 'cache-control: no-cache' -o "$plan_dir/prev/app-manifest.json.sig" -w '%{http_code}' "$sig_url" || echo "000")"
+          if [ "$manifest_code" = "200" ] && [ "$sig_code" = "200" ]; then
+            node scripts/ci/unified-release-plan.mjs verify-manifest \
+              --manifest "$plan_dir/prev/app-manifest.json" \
+              --sig "$plan_dir/prev/app-manifest.json.sig"
+            cp "$plan_dir/prev/app-manifest.json" "$plan_dir/prev-app-manifest.json"
+            has_prev="true"
+            prev_args=(--prev-manifest "$plan_dir/prev-app-manifest.json")
+          elif [ "$manifest_code" = "404" ] && [ "$sig_code" = "404" ]; then
+            echo "::notice::No prior Schema 3 app-manifest.json on Canary R2 (${manifest_url} HTTP 404); performing initial Canary 3+1 baseline build."
+          else
+            echo "::error::Unexpected Canary Schema 3 manifest probe status (manifest=${manifest_code}, sig=${sig_code}); refusing to silently fall back to an initial baseline."
+            exit 1
+          fi
+          rm -rf "$plan_dir/prev"
+
+          node apps/desktop/scripts/build-app-bundles.mjs \
+            --mode plan \
+            --out "$plan_dir" \
+            "${prev_args[@]}" >/dev/null
+
+          node scripts/ci/unified-release-plan.mjs resolve-min-shell \
+            --version "$VERSION" \
+            --input auto \
+            --tag-prefix desktop-canary-v \
+            "${prev_args[@]}" >"$plan_dir/min-shell.json"
+
+          min_shell="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).minShellVersion' "$plan_dir/min-shell.json")"
+          min_shell_reason="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).reason' "$plan_dir/min-shell.json")"
+          build_web="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          build_backend="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          build_node_native_deps="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          localmodels_action="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.localmodels?.action ?? "NONE"' "$plan_dir/plan.json")"
+          localmodels_python_action="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["localmodels-python"]?.action ?? "NONE"' "$plan_dir/plan.json")"
+
+          echo "Canary unified 3+1 bundle plan: version=$VERSION min_shell=$min_shell ($min_shell_reason) web=$build_web backend=$build_backend node_native_deps=$build_node_native_deps localmodels=$localmodels_action localmodels_python=$localmodels_python_action has_prev=$has_prev"
+          {
+            echo "min_shell_version=$min_shell"
+            echo "min_shell_reason=$min_shell_reason"
+            echo "build_web=$build_web"
+            echo "build_backend=$build_backend"
+            echo "build_node_native_deps=$build_node_native_deps"
+            echo "has_prev_manifest=$has_prev"
+          } >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: canary-unified-bundle-plan
+          path: .linger-runtime/unified-bundle-plan
+          if-no-files-found: error
+          retention-days: 1
+
+  build-bundle-web:
+    name: build-bundle-web (noarch)
+    needs: [prepare, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/app-bundle-build
+        with:
+          bundle: web
+          artifact-name: canary-unified-bundle-web
+          output-dir: .linger-runtime/unified-bundle-web
+
+  build-bundle-node-native-deps:
+    name: build-bundle-node-native-deps (3 targets)
+    needs: [prepare, prepare-publish, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_node_native_deps == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/app-bundle-build
+        with:
+          bundle: node-native-deps
+          artifact-name: canary-unified-bundle-node-native-deps
+          output-dir: .linger-runtime/unified-bundle-node-native-deps
+          has-macos-signing: ${{ needs.prepare-publish.outputs.has_macos_signing }}
+          macos-developer-id-p12-base64: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_P12_BASE64 || '' }}
+          macos-developer-id-password: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_PASSWORD || '' }}
+          apple-codesign-version: ${{ env.APPLE_CODESIGN_VERSION }}
+          apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
+
+  build-bundle-backend:
+    name: build-bundle-backend (3 targets, canary)
+    needs: [prepare, prepare-publish, plan-bundles]
+    if: needs.prepare.outputs.publish == 'true' && needs.plan-bundles.outputs.build_backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/app-bundle-build
+        with:
+          bundle: backend
+          flavor: canary
+          update-public-key-pem: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+          artifact-name: canary-unified-bundle-backend
+          output-dir: .linger-runtime/unified-bundle-backend
+          has-macos-signing: ${{ needs.prepare-publish.outputs.has_macos_signing }}
+          has-windows-signing: ${{ needs.prepare-publish.outputs.has_windows_signing }}
+          macos-developer-id-p12-base64: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_P12_BASE64 || '' }}
+          macos-developer-id-password: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.MACOS_DEVELOPER_ID_PASSWORD || '' }}
+          windows-signing-p12-base64: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.WINDOWS_SIGNING_P12_BASE64 || '' }}
+          windows-signing-password: ${{ needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') && secrets.WINDOWS_SIGNING_PASSWORD || '' }}
+          apple-codesign-version: ${{ env.APPLE_CODESIGN_VERSION }}
+          apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
+
   publish-r2:
     needs:
       [
@@ -423,18 +575,38 @@ jobs:
         macos-smoke,
         linux-smoke,
         windows-smoke,
+        plan-bundles,
+        build-bundle-web,
+        build-bundle-backend,
+        build-bundle-node-native-deps,
       ]
-    if: needs.prepare.outputs.publish == 'true' && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')
+    if: >-
+      ${{ !failure() && !cancelled()
+      && needs.prepare.outputs.publish == 'true'
+      && (startsWith(github.ref, 'refs/tags/desktop-canary-v') || github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')
+      && needs.prepare.result == 'success'
+      && needs.prepare-publish.result == 'success'
+      && needs.build.result == 'success'
+      && needs.build-win32.result == 'success'
+      && needs.macos-smoke.result == 'success'
+      && needs.linux-smoke.result == 'success'
+      && needs.windows-smoke.result == 'success'
+      && needs.plan-bundles.result == 'success'
+      && (needs.build-bundle-web.result == 'success' || needs.build-bundle-web.result == 'skipped')
+      && (needs.build-bundle-backend.result == 'success' || needs.build-bundle-backend.result == 'skipped')
+      && (needs.build-bundle-node-native-deps.result == 'success' || needs.build-bundle-node-native-deps.result == 'skipped') }}
     environment: canary-release
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: ./.github/actions/setup
         with:
-          node-version-file: .node-version
+          node: "true"
+          install: "true"
+          go: "false"
       - name: Re-verify SQL migration history before R2 upload
         shell: bash
         env:
@@ -474,11 +646,33 @@ jobs:
           name: windows-setup.sha256
           path: release
           skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: canary-unified-bundle-plan
+          path: .linger-runtime/publish-in/plan
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_web == 'true'
+        with:
+          name: canary-unified-bundle-web
+          path: .linger-runtime/publish-in/web
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_backend == 'true'
+        with:
+          name: canary-unified-bundle-backend
+          path: .linger-runtime/publish-in/backend
+      - uses: actions/download-artifact@v8
+        if: needs.plan-bundles.outputs.build_node_native_deps == 'true'
+        with:
+          name: canary-unified-bundle-node-native-deps
+          path: .linger-runtime/publish-in/node-native-deps
       - name: Verify packages that passed smoke
         working-directory: release
         run: sha256sum -c macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256 && rm macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256
-      - name: Sign the Canary update manifest
+      - name: Sign Canary Schema 2 and unified Schema 3 update manifests
         env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MIN_SHELL_VERSION: ${{ needs.plan-bundles.outputs.min_shell_version }}
+          HAS_PREV: ${{ needs.plan-bundles.outputs.has_prev_manifest }}
           DESKTOP_CANARY_UPDATE_KEY_PEM: ${{ secrets.DESKTOP_CANARY_UPDATE_KEY_PEM }}
           DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
           DESKTOP_REQUIRE_UPDATE_KEY: "true"
@@ -486,11 +680,41 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          in_dir="$PWD/.linger-runtime/publish-in"
+          out_dir="$PWD/.linger-runtime/unified-release-out"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
           key="$RUNNER_TEMP/canary-update.pem"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$DESKTOP_CANARY_UPDATE_KEY_PEM" >"$key"
           export DESKTOP_UPDATE_KEY="$key"
-          scripts/ci/desktop-release.sh manifest release "${{ needs.prepare.outputs.version }}"
+          scripts/ci/desktop-release.sh manifest release "$VERSION"
+
+          node scripts/ci/unified-release-plan.mjs collect-built \
+            --in "$in_dir" \
+            --out "$out_dir/built.json"
+
+          assemble_args=(
+            --mode assemble-manifest
+            --version "$VERSION"
+            --channel canary
+            --plan "$in_dir/plan/plan.json"
+            --built "$out_dir/built.json"
+            --base-url "${CANARY_FEED_URL%/}"
+            --shell-base-url "${CANARY_FEED_URL%/}/download/desktop-v${VERSION}"
+            --url-layout nested
+            --release-notes-url "${CANARY_FEED_URL%/}/"
+            --min-shell "$MIN_SHELL_VERSION"
+            --rollback-safe true
+            --rollout-percent 100
+            --shell-manifest release/manifest.json
+            --out "$out_dir/manifest"
+            --sign-key "$key"
+          )
+          if [ "$HAS_PREV" = "true" ] && [ -f "$in_dir/plan/prev-app-manifest.json" ]; then
+            assemble_args+=(--prev-manifest "$in_dir/plan/prev-app-manifest.json")
+          fi
+          node apps/desktop/scripts/build-app-bundles.mjs "${assemble_args[@]}"
       - name: Generate Canary changelog and SHA256SUMS.txt
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -527,6 +751,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ github.token }}
+          DESKTOP_UPDATE_PUBLIC_KEY_PEM: ${{ needs.prepare-publish.outputs.update_public_key_pem }}
+          MIN_SHELL_REASON: ${{ needs.plan-bundles.outputs.min_shell_reason }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CANARY_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CANARY_R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -551,6 +777,7 @@ jobs:
           fi
           node scripts/ci/canary-r2-publish.mjs stage \
             --assets="release" \
+            --unified-manifest-dir="$PWD/.linger-runtime/unified-release-out/manifest" \
             --version="${{ needs.prepare.outputs.version }}" \
             --published-at="${{ needs.prepare.outputs.published_at }}" \
             --out="$RUNNER_TEMP/r2-stage" \
@@ -576,9 +803,17 @@ jobs:
             echo "## Linger Canary ${{ needs.prepare.outputs.version }} published"
             echo ""
             echo "- Download portal: ${CANARY_FEED_URL}/"
-            echo "- Update feed: ${CANARY_FEED_URL}/latest/download/manifest.json"
+            echo "- Update feed (Schema 2): ${CANARY_FEED_URL}/latest/download/manifest.json"
+            echo "- Unified 3+1 feed (Schema 3): ${CANARY_FEED_URL}/channels/canary/app-manifest.json"
             echo "- Commit: \`${commit_sha}\` (\`${source_branch}\`)"
           } >>"$GITHUB_STEP_SUMMARY"
+          node scripts/ci/unified-release-plan.mjs summary \
+            --manifest-dir "$PWD/.linger-runtime/unified-release-out/manifest" \
+            --tag "desktop-canary-v${{ needs.prepare.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --min-shell-reason "$MIN_SHELL_REASON" \
+            --publish true \
+            --out "$GITHUB_STEP_SUMMARY"
 
   refresh-portal:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-canary-v') && contains(github.ref_name, '-portal')

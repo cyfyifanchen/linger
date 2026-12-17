@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import { LANGUAGES } from "../i18n/language.js";
 import { isUploadUrl } from "./diagnostics-upload.js";
+import { DESKTOP_FLAVOR } from "./flavor.js";
 import type { Logger } from "./log.js";
 
 const workspaceGrant = z.object({
@@ -142,8 +143,8 @@ const desktopConfig = z.object({
   // V2 incremental update channel (stable / beta / canary).
   updateChannel: z
     .enum(["stable", "beta", "canary"])
-    .default("stable")
-    .catch("stable"),
+    .default(DESKTOP_FLAVOR.release.defaultUpdateChannel)
+    .catch(DESKTOP_FLAVOR.release.defaultUpdateChannel),
   // Stable anonymous identifier used for deterministic rollout bucketing (0..99).
   installId: z.string().min(1).max(128).optional().catch(undefined),
   // Last app version whose What's New release notes were acknowledged by the user.
@@ -307,6 +308,20 @@ export const openConfig = async (
     if (!(await ask(problem))) return undefined;
   }
 };
+
+export function effectiveUpdateChannel(
+  cfg: Pick<DesktopConfig, "updateChannel">,
+  envChannel?: DesktopConfig["updateChannel"],
+): DesktopConfig["updateChannel"] {
+  if (envChannel) return envChannel;
+  // Isolated non-stable Canary builds publish only the dedicated Canary R2
+  // channel; ignore any legacy default `"stable"` saved by earlier Canary
+  // builds before BundleUpdater was enabled.
+  if (DESKTOP_FLAVOR.id === "canary") {
+    return DESKTOP_FLAVOR.release.defaultUpdateChannel;
+  }
+  return cfg.updateChannel ?? DESKTOP_FLAVOR.release.defaultUpdateChannel;
+}
 
 // An absent file reads as empty. Editors such as Windows PowerShell save
 // UTF-8 with a byte order mark, which JSON.parse refuses, so it is skipped.

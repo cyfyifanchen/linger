@@ -106,7 +106,8 @@ describe("desktop build flavors", () => {
         feedUrl: "https://canary.heylinger.com",
         downloadPageUrl: "https://canary.heylinger.com/",
         artifactPrefix: "Linger-Canary",
-        enableBundleUpdater: false,
+        enableBundleUpdater: true,
+        defaultUpdateChannel: "canary",
       },
     });
     // Stable prefixes and canary prefixes must never prefix-match each other so

@@ -876,11 +876,12 @@ if (
       ...(urgent ? { urgent: true } : {}),
     };
     const mirrorBaseUrls = (flag("--mirrors") ?? "").split(",").filter(Boolean);
+    const shellBaseUrl = flag("--shell-base-url") ?? baseUrl;
     const shellManifestFile = flag("--shell-manifest");
     const shell = shellManifestFile
       ? buildShellSectionFromManifestV2(
           JSON.parse(await readFile(path.resolve(shellManifestFile), "utf8")),
-          baseUrl,
+          shellBaseUrl,
           mirrorBaseUrls,
         )
       : undefined;
@@ -919,26 +920,35 @@ if (
       : null;
     let expectedPublicKeyPem = null;
     if (privateKeyPem && !args.includes("--skip-pubkey-check")) {
-      const src = await readFile(
-        path.join(desktopDir, "src/main/update-manifest.ts"),
-        "utf8",
-      );
-      expectedPublicKeyPem =
-        /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
-          src,
-        )?.[0] ?? null;
-      if (!expectedPublicKeyPem) {
-        const sharedSrc = await readFile(
-          path.join(
-            repoRoot,
-            "packages/local-installation/src/desktop-app-manifest.ts",
-          ),
+      const publicKeyFile = flag("--public-key-file");
+      if (publicKeyFile) {
+        expectedPublicKeyPem = (
+          await readFile(path.resolve(publicKeyFile), "utf8")
+        ).trim();
+      } else if (process.env.DESKTOP_UPDATE_PUBLIC_KEY_PEM?.trim()) {
+        expectedPublicKeyPem = process.env.DESKTOP_UPDATE_PUBLIC_KEY_PEM.trim();
+      } else {
+        const src = await readFile(
+          path.join(desktopDir, "src/main/update-manifest.ts"),
           "utf8",
         );
         expectedPublicKeyPem =
           /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
-            sharedSrc,
+            src,
           )?.[0] ?? null;
+        if (!expectedPublicKeyPem) {
+          const sharedSrc = await readFile(
+            path.join(
+              repoRoot,
+              "packages/local-installation/src/desktop-app-manifest.ts",
+            ),
+            "utf8",
+          );
+          expectedPublicKeyPem =
+            /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+              sharedSrc,
+            )?.[0] ?? null;
+        }
       }
     }
     const written = await writeSignedManifestV3(outDir, manifest, {
