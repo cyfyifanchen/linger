@@ -439,6 +439,16 @@ export function buildFencedPlannerPrompt(input: PlannerTurnInput): {
     "<<<END_UNTRUSTED_SCREEN_AND_AX_CONTEXT>>>",
   );
 
+  if (!input.axElements || input.axElements.elements.length === 0) {
+    const spaceName =
+      effectiveSpace === "norm1000" ? "0-1000 grid" : "screenshot pixels";
+    userLines.push(
+      input.mode === "guide"
+        ? `No #N accessibility elements are available on this turn; use numeric X Y coordinates in ${spaceName} and never emit #N.`
+        : `No #N accessibility elements are available on this turn; use numeric X Y coordinates (e.g. click X Y left) in ${spaceName} and never emit #N.`,
+    );
+  }
+
   if (input.mode === "background") {
     userLines.push(
       'Mode hint (background): Act inside the target app without moving the user cursor or stealing focus. Use open "App", #N element commands, or coordinates inside the target app window. Never use cmd+space or cmd+tab.',
