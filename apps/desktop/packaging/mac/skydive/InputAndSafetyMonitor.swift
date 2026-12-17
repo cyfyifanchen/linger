@@ -970,9 +970,15 @@ public struct CommandExecutionOutcome: Sendable {
     }
 }
 
+public enum WebURLValidationError: String, Error, Equatable, Sendable {
+    case unsupportedScheme = "unsupported_url_scheme"
+    case invalidURL = "invalid_url"
+}
+
 public enum OpenTargetKind: Equatable, Sendable {
     case app(URL)
     case folder(URL)
+    case webURL(URL)
 }
 
 public final class CommandExecutor: @unchecked Sendable {
@@ -2039,6 +2045,9 @@ public final class CommandExecutor: @unchecked Sendable {
             guard let appName = cmd.args.first?.stringValue, !appName.isEmpty else {
                 return CommandExecutionOutcome(ok: false, error: "missing_app_name")
             }
+            if case .failure(let urlErr) = Self.parseAllowedWebURL(appName) {
+                return CommandExecutionOutcome(ok: false, error: urlErr.rawValue)
+            }
             let resolved = resolveOpenTarget(appName)
             if resolved.isProtected {
                 return CommandExecutionOutcome(ok: false, error: "protected_app", nackReason: "protected_app")
@@ -3012,6 +3021,49 @@ public final class CommandExecutor: @unchecked Sendable {
         }
     }
 
+    /// Classifies URL-scheme strings for `open`.
+    /// Returns:
+    /// - `nil` when `value` does not carry a URL scheme (normal app/folder/path target).
+    /// - `.success(url)` for strict `http://` or `https://` URLs with a non-empty host.
+    /// - `.failure(error)` for disallowed schemes (`javascript:`, `file:`, `ssh:`, `data:`, etc.)
+    ///   or malformed `http`/`https` URLs (fail-closed).
+    public static func parseAllowedWebURL(_ value: String) -> Result<URL, WebURLValidationError>? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("~") else {
+            return nil
+        }
+        guard let colonIdx = trimmed.firstIndex(of: ":") else {
+            return nil
+        }
+        let prefix = String(trimmed[..<colonIdx])
+        // Match RFC 3986 scheme syntax: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+        guard let first = prefix.unicodeScalars.first,
+              CharacterSet.letters.contains(first),
+              prefix.unicodeScalars.allSatisfy({
+                  ($0.value >= 65 && $0.value <= 90) ||
+                  ($0.value >= 97 && $0.value <= 122) ||
+                  ($0.value >= 48 && $0.value <= 57) ||
+                  $0 == "+" || $0 == "-" || $0 == "."
+              }) else {
+            return nil
+        }
+        let scheme = prefix.lowercased()
+        guard scheme == "http" || scheme == "https" else {
+            return .failure(.unsupportedScheme)
+        }
+        // Reject embedded whitespace or control characters in URLs.
+        guard !trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              let comps = URLComponents(string: trimmed),
+              let compsScheme = comps.scheme?.lowercased(),
+              compsScheme == "http" || compsScheme == "https",
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty,
+              let url = comps.url else {
+            return .failure(.invalidURL)
+        }
+        return .success(url)
+    }
+
     public func resolveOpenTarget(_ value: String) -> (url: URL?, bundleID: String?, isProtected: Bool, kind: OpenTargetKind?) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -3019,6 +3071,22 @@ public final class CommandExecutor: @unchecked Sendable {
         }
         if privacyPolicy.isProtectedBundleID(trimmed) || privacyPolicy.isProtectedAppName(trimmed) {
             return (nil, nil, true, nil)
+        }
+
+        // 0. Strict http/https web URLs; reject all other URL schemes fail-closed.
+        if let urlDecision = Self.parseAllowedWebURL(trimmed) {
+            switch urlDecision {
+            case .failure:
+                return (nil, nil, false, nil)
+            case .success(let webURL):
+                let browserURL = NSWorkspace.shared.urlForApplication(toOpen: webURL)
+                let browserBundleID = browserURL.flatMap { Bundle(url: $0)?.bundleIdentifier }
+                if privacyPolicy.isProtectedBundleID(browserBundleID) ||
+                    (browserURL.map { privacyPolicy.isProtectedAppName($0.lastPathComponent) } == true) {
+                    return (webURL, browserBundleID, true, nil)
+                }
+                return (webURL, browserBundleID, false, .webURL(webURL))
+            }
         }
 
         let fm = FileManager.default
@@ -3138,6 +3206,15 @@ public final class CommandExecutor: @unchecked Sendable {
                 ws.open([folderURL], withApplicationAt: finderURL, configuration: cfg) { app, err in
                     box.pid = app?.processIdentifier
                     box.bundleID = app?.bundleIdentifier ?? "com.apple.finder"
+                    if let err {
+                        box.errorMessage = err.localizedDescription
+                    }
+                    done.signal()
+                }
+            case .webURL(let webURL):
+                ws.open(webURL, configuration: cfg) { app, err in
+                    box.pid = app?.processIdentifier
+                    box.bundleID = app?.bundleIdentifier
                     if let err {
                         box.errorMessage = err.localizedDescription
                     }

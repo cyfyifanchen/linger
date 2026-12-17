@@ -750,6 +750,7 @@ export class PlannerLoop {
     const recentFrameHashes: string[] = [];
     let unchangedScreenStreak = 0;
     let consecutiveEmptyTurns = 0;
+    let consecutiveFormatErrors = 0;
     let refreshedBeforeOutput = false;
     let pendingCanvas: CanvasReplacement | undefined;
 
@@ -1176,6 +1177,7 @@ export class PlannerLoop {
           | undefined;
         let guideActionDenied = false;
         let stepParseErrors = 0;
+        let stepSawPlaceholderRefError = false;
         let stepActingExecuted = 0;
         let stepGuideExecuted = 0;
         const stepParsedLines: string[] = [];
@@ -1210,6 +1212,9 @@ export class PlannerLoop {
             }
             if (!outcome.ok) {
               stepParseErrors += 1;
+              if (/#[a-zA-Z_]/.test(outcome.line)) {
+                stepSawPlaceholderRefError = true;
+              }
               parseErrors.push({
                 line: outcome.line,
                 code: outcome.code,
@@ -1997,6 +2002,7 @@ export class PlannerLoop {
         // Record multi-turn history so the model advances rather than repeating Turn 1.
         if (stepParsedLines.length > 0) {
           consecutiveEmptyTurns = 0;
+          consecutiveFormatErrors = 0;
           lastExecutedReceipt = stepBatchHalted
             ? `Execution receipt: ran ${stepActionLines.length} of ${stepParsedLines.length} planned lines (${stepActionLines.join("; ") || "none"}); remaining planned lines did NOT run.`
             : `Execution receipt: ran lines 1..${stepParsedLines.length} (${stepParsedLines.join("; ")}).`;
@@ -2019,6 +2025,7 @@ export class PlannerLoop {
           });
         } else if (stepParseErrors === 0) {
           consecutiveEmptyTurns += 1;
+          consecutiveFormatErrors = 0;
           feedback.push(
             'No DSL commands were emitted. Reply immediately with 1-6 valid DSL command lines (no prose, no empty output), or done "summary" if complete.',
           );
@@ -2029,6 +2036,17 @@ export class PlannerLoop {
           continue;
         } else {
           consecutiveEmptyTurns = 0;
+          consecutiveFormatErrors += 1;
+          feedback.push(
+            stepSawPlaceholderRefError
+              ? 'Format rescue: literal placeholder refs like "#N" are invalid. Use a real element number from the AX list (e.g. click #3) or numeric X Y coordinates (e.g. click 500 300 left).'
+              : 'Format rescue: your reply contained prose or invalid syntax instead of Skydive DSL. Reply ONLY with 1-4 raw DSL command lines (e.g. click 500 300 left, press cmd+l, or done "summary"). No explanations or markdown.',
+          );
+          if (consecutiveFormatErrors >= 2 || step >= maxTurns) {
+            incompleteReason = "parse_error";
+            break;
+          }
+          continue;
         }
 
         if (params.mode === "guide" && !stepHadInspect) {

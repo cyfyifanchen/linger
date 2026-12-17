@@ -20,6 +20,27 @@ const PROTECTED_APP_NAMES = new Set([
   "com.apple.passwords",
 ]);
 
+function isDisallowedOpenUriScheme(rawTarget: string): string | undefined {
+  const trimmed = rawTarget.trim();
+  if (trimmed.length === 0) return undefined;
+  // Detect URI scheme syntax (`scheme:...`), ignoring single-letter Windows drives (`C:\...`).
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]+):/.exec(trimmed);
+  if (!schemeMatch?.[1]) return undefined;
+  const scheme = schemeMatch[1].toLowerCase();
+  if (scheme !== "http" && scheme !== "https") {
+    return `disallowed_open_scheme:${scheme}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname || parsed.hostname.trim().length === 0) {
+      return "invalid_open_url";
+    }
+    return undefined;
+  } catch {
+    return "invalid_open_url";
+  }
+}
+
 function isProtectedOpenTarget(rawTarget: string): boolean {
   const trimmed = rawTarget.trim();
   if (trimmed.length === 0) return false;
@@ -287,17 +308,24 @@ export class SafetyGate {
       };
     }
 
-    if (
-      command.verb === "open" &&
-      command.text !== undefined &&
-      isProtectedOpenTarget(command.text)
-    ) {
-      return {
-        outcome: "block",
-        risk: 1,
-        reason: "protected_app",
-        rule: "rule2_protected_app",
-      };
+    if (command.verb === "open" && command.text !== undefined) {
+      const schemeDeny = isDisallowedOpenUriScheme(command.text);
+      if (schemeDeny) {
+        return {
+          outcome: "block",
+          risk: 1,
+          reason: schemeDeny,
+          rule: "rule1_hard_deny",
+        };
+      }
+      if (isProtectedOpenTarget(command.text)) {
+        return {
+          outcome: "block",
+          risk: 1,
+          reason: "protected_app",
+          rule: "rule2_protected_app",
+        };
+      }
     }
 
     if (

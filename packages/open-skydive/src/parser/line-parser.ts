@@ -113,11 +113,12 @@ function stripTrailingInlineComment(line: string): string {
     }
     if (ch === "#" && i > 0 && (line[i - 1] === " " || line[i - 1] === "\t")) {
       const rest = line.slice(i);
-      // Preserve #N element references and #RGB/#RRGGBB/#RRGGBBAA hex colors.
-      if (/^#(?:[1-9]\d*|[0-9a-fA-F]{3,8})(?=$|[\s,])/.test(rest)) {
-        continue;
+      // Only strip trailing inline comments (`# comment`, `## note`, trailing `#`).
+      // Preserve `#N` element refs, `#RRGGBB` colors, and literal placeholder refs
+      // like `#N` so malformed placeholder refs surface cleanly to format rescue.
+      if (/^#(?:\s|#|$)/.test(rest)) {
+        return line.slice(0, i).trimEnd();
       }
-      return line.slice(0, i).trimEnd();
     }
   }
   return line;
