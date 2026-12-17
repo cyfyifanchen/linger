@@ -53,41 +53,41 @@ Run the cross-platform helper (`node .agents/skills/verify-linger/scripts/verify
 | TypeScript active-kit resolver & shared vectors        | `pnpm --filter @linger/local-installation exec vitest run src/localmodels-active.test.ts`                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Agent Service kit-update & engine-upgrade gateway/HTTP | `pnpm --filter @linger/node-services exec vitest run --project agent tests/agent/runner-gateway/runner-local-models-kit.test.ts tests/agent/runner-gateway/runner-gateway-local-models.test.ts tests/agent/executor/http/local-computer-models-http.test.ts`                                                                                                                                                                                                                                                           |
 | TeamHub kit-update & engine-upgrade handlers           | `make -C apps/teamhub test` (`internal/app/handlers_local_models_kit_test.go`, `internal/app/handlers_local_models_test.go`)                                                                                                                                                                                                                                                                                                                                                                                           |
-| Web kit banner, Details modal & engine upgrade UI      | `pnpm --filter @linger/web test src/features/local-models/local-models-kit-update.test.tsx src/features/local-models/local-model-engine-upgrade.test.tsx src/features/local-models/local-models-page.test.tsx`                                                                                                                                                                                                                                                                                                         |
+| Web Details modal & engine upgrade UI                  | `pnpm --filter @linger/web test src/features/local-models/local-model-engine-upgrade.test.tsx src/features/local-models/local-models-page.test.tsx`                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## Suite A: Independent `localmodels` kit update, hot-swap, rollback, and security
 
 **Setup:** An isolated real Linger stack (PostgreSQL, TeamHub, Node Services, production Web, and Go Computer Daemon with a local model loaded and answering in a Room), an owner account plus a second non-owner Tenant member account, and a signed newer `localmodels` release reachable over HTTPS (e.g. `0.1.0.dev114` vs bundled `0.1.0.dev111`). Do not touch `~/.linger`, `~/.simplexai`, or public release pointers.
 
-### A1 — Update discovery, Details section, banner, and delegated CLI
+### A1 — Unified Desktop 3+1 boundary, Web Details cleanliness, and delegated CLI
 
-1. Open **Settings › Models** as the owner and click **Details** to open `"{Computer Name} details"`. Confirm the engine update control offers only **Check for updates** (no version, origin badge, or **Update** before a check).
-2. Trigger a check (UI **Check for updates**, which stays **Checking…** until the Daemon reports a newer snapshot and then offers **Update**, `POST .../kit-update/actions` `{"action":"check"}`, or `linger-computer-daemon localmodels update --check --json`). Confirm zero kit tarball download occurs during check and `<section aria-label="Local models engine update" data-kit-update-banner="available">` appears showing the target version, download size, and engine delta (e.g. `llama.cpp b12977`).
+1. Open **Settings › Models** as the owner and click **Details** to open `"{Computer Name} details"`. Confirm only **Memory** and **Hardware** facts render—no separate runtime version, kit update banner (`[data-kit-update-banner]` absent), toggle, check/apply/rollback controls, or `GET .../local-models/kit-update` requests.
+2. For standalone headless CLI / API checks, trigger a check via `linger-computer-daemon localmodels update --check --json` (or `POST .../kit-update/actions` `{"action":"check"}`). Confirm zero kit tarball download occurs during check and status reports `state: "available"` with target version, download size, and engine delta (e.g. `llama.cpp b12977`).
 3. Run `linger-computer-daemon localmodels update --status --json` against the running Daemon's `--config` and confirm `delegated: true`, `state: "available"`, and matching target version (`available_version`).
 
 ### A2 — Zero-restart hot-swap while a model is loaded and answering
 
 1. Record the running Go Computer Daemon PID and the active inference engine (`llama-server` / `polystrata`) PID before updating.
-2. Click **Update** on the kit update banner (or run `--apply`). Observe monotonic state transitions (`available` → `downloading` → `verifying` → `activating` → `up_to_date`) via `data-kit-update-banner` and `GET .../kit-update`.
+2. Apply via Desktop's unified Schema 3 3+1 update channel (`BundleUpdater` → `localmodels.apply_unified` stdio RPC) or via CLI `linger-computer-daemon localmodels update --apply --json` (standalone headless daemon). Observe monotonic state transitions (`available` → `downloading` → `verifying` → `activating` → `up_to_date`) via `GET .../kit-update` or `--status --json`.
 3. Immediately after reaching `up_to_date`, verify:
    - The Go Computer Daemon PID and loaded `llama-server` PID are **unchanged** (zero restart, zero model reload interruption).
-   - `<home>/tools/localmodels/active.json` exists with mode `0600` (POSIX) / owner+SYSTEM ACL (Windows), `bundled.json` records the original bundled kit, and `computer/config.json` updates `local_models.python` and `local_models.module_directory` to the newly verified kit SHA-256 directory.
-   - **Details** offers **Check for updates** again and no rollback control; a check reports **Up to date**.
+   - `<home>/tools/localmodels/active.json` exists with mode `0600` (POSIX) / owner+SYSTEM ACL (Windows) (`manifestKind: "app-v3"` for Desktop 3+1 or `"kit-v2"` for standalone CLI), `bundled.json` records the original bundled kit, and `computer/config.json` updates `local_models.python` and `local_models.module_directory` to the newly verified kit SHA-256 directory.
+   - **Settings › Models › Details** continues to render only Memory and Hardware with zero `/kit-update` UI controls.
    - Sending a new Room prompt to the Agent on the loaded local model succeeds immediately on the still-running engine.
    - Inspect `computer-daemon.log` for `localmodels.kit_migrate` outcomes (record any `kit_migrate.failed` warning honestly as a defect rather than ignoring it).
 
-### A3 — Restart persistence, API rollback, `rejected.json`, and `--force-retry`
+### A3 — Restart persistence, API/CLI rollback, `rejected.json`, and `--force-retry`
 
 1. Restart only the Go Computer Daemon (`active` kit must persist across restart: `origin: "active"`, updated version retained).
-2. Roll back through the API (`POST .../kit-update/actions` `{"action":"rollback"}`); Web offers no rollback control.
+2. Roll back through the API (`POST .../kit-update/actions` `{"action":"rollback"}`) or CLI (`linger-computer-daemon localmodels update --rollback --json`); Web offers no rollback control.
 3. Verify:
-   - The active kit reverts to `origin: "bundled"`, `active.json` is deleted, `rejected.json` records `<version>:<sha256>:manual_rollback`, the banner enters `data-kit-update-banner="rolled_back"`, and the loaded local model stays `loaded`.
+   - The active kit reverts to `origin: "bundled"` (or previous verified active snapshot), `rejected.json` records `<version>:<sha256>:manual_rollback`, status reports `state: "rolled_back"`, and the loaded local model stays `loaded`.
    - A subsequent normal `--check` returns `state: "up_to_date"` (suppressed by `rejected.json`) without re-offering the rejected build.
    - Running `--apply --force-retry` (or `POST .../kit-update/actions` with `force_retry: true`) clears the suppression and re-activates the signed kit cleanly.
 
 ### A4 — Security, incompatibility, non-owner auth, corruption, and Shell retirement
 
-1. **Non-owner boundary:** As a non-owner Tenant member, verify `GET .../kit-update` returns `200` with `viewer_is_owner: false` and no raw error detail, the kit update banner is hidden in Web UI, `POST .../kit-update/actions` returns `403 LOCAL_MODELS_KIT_ACTION_FORBIDDEN`, and `POST .../local-models/{modelId}/actions` with `upgrade_engine` returns `403 LOCAL_MODEL_ACTION_FORBIDDEN`.
+1. **Non-owner boundary:** As a non-owner Tenant member, verify `GET .../kit-update` returns `200` with `viewer_is_owner: false` and no raw error detail, `POST .../kit-update/actions` returns `403 LOCAL_MODELS_KIT_ACTION_FORBIDDEN`, and `POST .../local-models/{modelId}/actions` with `upgrade_engine` returns `403 LOCAL_MODEL_ACTION_FORBIDDEN`.
 2. **Feed URL & signature guards:** Confirm `--feed-url http://127.0.0.1:8080/manifest.json` exits `2`, `--feed-url https://127.0.0.1:8443/manifest.json` fails closed (`invalid_feed_url`, exit `1`), and a tampered `active.json` (1-byte flip in signature or digest) fails closed to `bundled` on resolution without executing the tampered kit.
 3. **Incompatible Linger version:** Run `--check` and `--apply` with `LINGER_APP_VERSION` lower than the manifest's `minLingerVersion` (e.g. `0.1.12` vs `0.2.2`): confirm `state: "incompatible"`, `incompatible_linger_version`, and `--apply` exits `1` without activating.
 4. **Shell upgrade retirement:** With `active.json` pointing to version `V`, simulate a Desktop Shell upgrade whose bundled kit is `>= V` and confirm `ResolveEffectiveKit` returns `origin: "bundled"` and deletes the now-obsolete `active.json`.

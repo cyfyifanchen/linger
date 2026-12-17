@@ -428,10 +428,13 @@ describe("LocalModelsPage", () => {
   });
 
   it("shows the Computer's pools and hardware in Details", async () => {
-    await renderPage(setup());
+    const fixture = setup();
+    await renderPage(fixture);
     await findModels();
 
+    expect(document.querySelector("[data-kit-update-banner]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    await reactAct(async () => {});
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(
       within(dialog).getByRole("img", {
@@ -441,6 +444,22 @@ describe("LocalModelsPage", () => {
     // A foundation component holds memory but is not a model row.
     expect(dialog).toHaveTextContent("Qwen3 Embedding");
     expect(dialog).toHaveTextContent("412 GB");
+    // All package updates flow through the unified Desktop 3+1 updater; Details
+    // must not render any separate runtime/kit update UI or query /kit-update.
+    expect(dialog.querySelector("[data-kit-details-section]")).toBeNull();
+    expect(within(dialog).queryByRole("switch")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /Check for updates/i }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /Roll back/i }),
+    ).toBeNull();
+    expect(
+      fixture.runtime.server.requestsTo(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update",
+      ),
+    ).toHaveLength(0);
   });
 
   it("shows memory other apps use in a pool's bar", async () => {
