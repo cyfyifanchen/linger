@@ -70,6 +70,7 @@ export interface VerifiedDesktopAppLocalmodelsTarget {
   readonly channel: "stable" | "beta" | "canary";
   readonly publishedAt: string;
   readonly minShellVersion: string;
+  readonly maxShellVersion?: string;
   readonly target: string;
   readonly kitVersion: string;
   readonly sourceCommit: string;
@@ -88,6 +89,7 @@ export interface VerifyDesktopAppLocalmodelsOptions {
   readonly desktopPublicKey?: KeyObject | string;
   readonly target: string;
   readonly lingerVersion?: string;
+  readonly allowMissingLingerVersion?: boolean;
   readonly supportedCliContractMajors: readonly number[];
   readonly minimumRuntimeBaselines: Readonly<Record<string, string>>;
   readonly managedHarnessRuntimes: readonly string[];
@@ -254,6 +256,7 @@ function validateDesktopEnvelope(
   readonly appVersion: string;
   readonly channel: "stable" | "beta" | "canary";
   readonly minShellVersion: string;
+  readonly maxShellVersion?: string;
   readonly publishedAt: string;
 } {
   if (!isPlainRecord(parsed)) {
@@ -287,25 +290,75 @@ function validateDesktopEnvelope(
     );
   }
   const compat = isPlainRecord(parsed.compat) ? parsed.compat : undefined;
+  const rawMinShell = compat?.minShellVersion;
   const minShellVersion =
-    typeof compat?.minShellVersion === "string" ? compat.minShellVersion : "";
+    typeof rawMinShell === "string" ? rawMinShell.trim() : "";
+  if (!minShellVersion || !options.isValidSemver(minShellVersion)) {
+    throw new DesktopAppManifestError(
+      "incompatible_linger_version",
+      `app manifest minShellVersion "${minShellVersion}" must be valid semver`,
+    );
+  }
+  // Validate maxShellVersion syntax and ordering when present, but do NOT
+  // compare lingerVersion (release.appVersion) against maxShellVersion: in
+  // Desktop V2 3+1 releases, maxShellVersion bounds the Electron Shell version
+  // (enforced by BundleUpdater.evaluateShellCompatibility), whereas
+  // LINGER_APP_VERSION advances to release.appVersion on hot updates.
+  const rawMaxShell = compat?.maxShellVersion;
   if (
-    options.lingerVersion &&
-    options.isValidSemver(options.lingerVersion) &&
-    minShellVersion &&
-    options.isValidSemver(minShellVersion) &&
-    options.compareSemver(options.lingerVersion, minShellVersion) < 0
+    rawMaxShell !== undefined &&
+    rawMaxShell !== null &&
+    typeof rawMaxShell !== "string"
   ) {
     throw new DesktopAppManifestError(
       "incompatible_linger_version",
-      `Linger ${options.lingerVersion} is below app manifest minShellVersion ${minShellVersion}`,
+      "app manifest maxShellVersion must be valid semver",
     );
+  }
+  const maxShellVersion =
+    typeof rawMaxShell === "string" ? rawMaxShell.trim() : "";
+  if (maxShellVersion) {
+    if (!options.isValidSemver(maxShellVersion)) {
+      throw new DesktopAppManifestError(
+        "incompatible_linger_version",
+        `app manifest maxShellVersion "${maxShellVersion}" must be valid semver`,
+      );
+    }
+    if (options.compareSemver(maxShellVersion, minShellVersion) < 0) {
+      throw new DesktopAppManifestError(
+        "incompatible_linger_version",
+        "app manifest maxShellVersion must be >= minShellVersion",
+      );
+    }
+  }
+  const lingerVersion = options.lingerVersion?.trim() ?? "";
+  if (!lingerVersion) {
+    if (!options.allowMissingLingerVersion) {
+      throw new DesktopAppManifestError(
+        "incompatible_linger_version",
+        "current Linger version is missing",
+      );
+    }
+  } else {
+    if (!options.isValidSemver(lingerVersion)) {
+      throw new DesktopAppManifestError(
+        "incompatible_linger_version",
+        `current Linger version "${lingerVersion}" is not valid semver`,
+      );
+    }
+    if (options.compareSemver(lingerVersion, minShellVersion) < 0) {
+      throw new DesktopAppManifestError(
+        "incompatible_linger_version",
+        `Linger ${lingerVersion} is below app manifest minShellVersion ${minShellVersion}`,
+      );
+    }
   }
   return {
     doc: parsed,
     appVersion,
     channel: parsed.channel,
     minShellVersion,
+    ...(maxShellVersion ? { maxShellVersion } : {}),
     publishedAt:
       typeof parsed.publishedAt === "string" ? parsed.publishedAt : "",
   };
@@ -490,6 +543,9 @@ export function verifyDesktopAppManifestLocalmodelsTarget(
     channel: envelope.channel,
     publishedAt: envelope.publishedAt,
     minShellVersion: envelope.minShellVersion,
+    ...(envelope.maxShellVersion
+      ? { maxShellVersion: envelope.maxShellVersion }
+      : {}),
     target: options.target,
     kitVersion,
     sourceCommit,

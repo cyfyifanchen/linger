@@ -38,6 +38,8 @@ export async function localmodelsComputerTool(
   options: {
     signal?: AbortSignal;
     lingerVersion?: string;
+    daemonVersion?: string;
+    allowMissingLingerVersion?: boolean;
     updateChannel?: string;
     publicKeys?: Readonly<Record<string, KeyObject | string>>;
     /** When false, returns an already-installed verified kit without downloading. Defaults to true. */
@@ -52,8 +54,14 @@ export async function localmodelsComputerTool(
   } else if (options.installIfMissing === false) {
     try {
       tool = await installedPinnedTool(home, source, {
-        ...(options.lingerVersion
+        ...(options.lingerVersion !== undefined
           ? { lingerVersion: options.lingerVersion }
+          : {}),
+        ...(options.daemonVersion !== undefined
+          ? { daemonVersion: options.daemonVersion }
+          : {}),
+        ...(options.allowMissingLingerVersion !== undefined
+          ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
           : {}),
         ...(options.updateChannel !== undefined
           ? { updateChannel: options.updateChannel }
@@ -69,8 +77,14 @@ export async function localmodelsComputerTool(
     if (!tool) return undefined;
   } else {
     const effective = await resolveEffectiveToolSource(home, source, {
-      ...(options.lingerVersion
+      ...(options.lingerVersion !== undefined
         ? { lingerVersion: options.lingerVersion }
+        : {}),
+      ...(options.daemonVersion !== undefined
+        ? { daemonVersion: options.daemonVersion }
+        : {}),
+      ...(options.allowMissingLingerVersion !== undefined
+        ? { allowMissingLingerVersion: options.allowMissingLingerVersion }
         : {}),
       ...(options.updateChannel !== undefined
         ? { updateChannel: options.updateChannel }
@@ -79,7 +93,12 @@ export async function localmodelsComputerTool(
       retireStale: true,
     });
     if (!effective.source) return undefined;
-    const { installIfMissing: _installIfMissing, ...ensureOptions } = options;
+    const {
+      installIfMissing: _installIfMissing,
+      daemonVersion: _daemonVersion,
+      allowMissingLingerVersion: _allowMissingLingerVersion,
+      ...ensureOptions
+    } = options;
     tool = await ensureLocalmodelsTool(home, ensureOptions, {
       source: effective.source,
       origin: effective.origin,

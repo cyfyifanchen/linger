@@ -283,6 +283,7 @@ function buildSignedManifestRaw(
     manifestSha256: string;
     minLingerVersion?: string;
     maxLingerVersion?: string | null;
+    minDaemonVersion?: string;
     bytes?: number;
   },
 ): { manifestRaw: string; signature: string } {
@@ -301,7 +302,7 @@ function buildSignedManifestRaw(
       archiveLayout: "npm-package-v1",
       minLingerVersion: opts.minLingerVersion ?? "0.2.2",
       maxLingerVersion: opts.maxLingerVersion ?? null,
-      minDaemonVersion: "0.2.2",
+      minDaemonVersion: opts.minDaemonVersion ?? "0.79.0",
       kitPythonMinor: "3.12",
       maxCatalogModels: 256,
       diskSchemas: {
@@ -369,6 +370,8 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
           target: string;
           lingerVersion?: string;
           daemonVersion?: string;
+          allowMissingLingerVersion?: boolean;
+          allowMissingDaemonVersion?: boolean;
           maxCatalogModelsCap?: number;
           minimumRuntimeBaselines?: Record<string, string>;
         };
@@ -562,6 +565,150 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
       expect(match?.[1], `Go MinimumVersions[${runtimeName}]`).toBe(expected);
     }
   });
+
+  it("rejects minDaemonVersion above @linger/computer version and leaves unknown Daemon to Go Daemon", async () => {
+    const computerPkg = JSON.parse(
+      await readFile(
+        path.join(repoRoot, "apps", "computer", "package.json"),
+        "utf8",
+      ),
+    ) as { version: string };
+    const [daemonMajor, daemonMinor] = computerPkg.version
+      .split(".")
+      .map((part) => Number.parseInt(part, 10));
+    expect(
+      compareKitVersion(computerPkg.version, "0.79.0"),
+    ).toBeGreaterThanOrEqual(0);
+    const higherDaemonVersion = `${daemonMajor}.${(daemonMinor ?? 0) + 1}.0`;
+    const signer = deriveTestSigner("test-daemon-ver", "66".repeat(32));
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "b".repeat(64),
+      sourceCommit: "a".repeat(40),
+      manifestSha256: "c".repeat(64),
+      minDaemonVersion: higherDaemonVersion,
+    });
+
+    // A caller that knows the running Daemon rejects the kit itself.
+    let caught: unknown;
+    try {
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: computerPkg.version,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(KitManifestError);
+    expect((caught as KitManifestError).code).toBe(
+      "incompatible_daemon_version",
+    );
+
+    // Direct manifest verification fails closed when daemonVersion is omitted.
+    expect(() =>
+      verifyAndValidateLocalmodelsManifest(manifestRaw, signature, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+      }),
+    ).toThrow(/current Daemon version is missing/);
+
+    // Explicit allowMissingDaemonVersion defers minDaemonVersion to Go Daemon.
+    const deferred = verifyAndValidateLocalmodelsManifest(
+      manifestRaw,
+      signature,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        allowMissingDaemonVersion: true,
+      },
+    );
+    expect(deferred.manifest.version).toBe("0.1.0.dev115");
+  });
+
+  it("defers minDaemonVersion in resolveEffectiveToolSource without inventing a running Daemon version", async () => {
+    const home = await makeTempHome("linger-defer-daemon-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-defer-daemon", "67".repeat(32));
+    const bundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.1.0.dev112",
+      "a".repeat(40),
+    );
+    const active = await createInstalledKitDir(
+      toolsRoot,
+      "2".repeat(64),
+      "0.1.0.dev115",
+      "b".repeat(40),
+    );
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "next",
+      version: "0.1.0.dev115",
+      npmVersion: "0.1.0-dev.115",
+      sha256: "2".repeat(64),
+      sourceCommit: "b".repeat(40),
+      manifestSha256: active.manifestSha256,
+      minDaemonVersion: "9.9.0",
+    });
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: active.kitDir,
+      updatedAt: "2026-12-06T01:02:03Z",
+    });
+
+    // Without daemonVersion, TS resolves active.json and lets Go Daemon enforce minDaemonVersion.
+    const deferred = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        retireStale: true,
+      },
+    );
+    expect(deferred.origin).toBe("active");
+
+    // Passing explicit allowMissingDaemonVersion: false overrides the default
+    // deferral and fails closed without retiring active.json when daemonVersion is missing.
+    const strictMissingDaemon = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        updateChannel: "next",
+        allowMissingDaemonVersion: false,
+        retireStale: true,
+      },
+    );
+    expect(strictMissingDaemon.origin).toBe("bundled");
+    expect(strictMissingDaemon.retiredStale).toBe(false);
+    expect(strictMissingDaemon.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
+    // With explicit daemonVersion below minDaemonVersion, TS rejects and retires it.
+    const rejected = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+        updateChannel: "next",
+        retireStale: true,
+      },
+    );
+    expect(rejected.origin).toBe("bundled");
+    expect(rejected.retiredStale).toBe(true);
+    expect(rejected.reason).toBe("active_incompatible");
+  });
 });
 
 describe("active.json verification, precedence, and lifecycle reconciliation", () => {
@@ -603,7 +750,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verified = await readVerifiedActiveKit(toolsRoot, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
-      daemonVersion: "0.2.5",
+      daemonVersion: "0.79.0",
     });
     expect(verified?.python).toBe(installed.python);
     expect(verified?.moduleDir).toBe(installed.moduleDir);
@@ -647,7 +794,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         updatedAt: "2026-12-06T01:02:03Z",
       });
       await expect(
-        readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+        readVerifiedActiveKit(toolsRoot, {
+          publicKeys: signer.publicKeys,
+          lingerVersion: "0.2.5",
+          daemonVersion: "0.79.0",
+        }),
       ).rejects.toThrow(/non-symlink/);
     }
 
@@ -659,7 +810,11 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       { mode: 0o600 },
     );
     await expect(
-      readVerifiedActiveKit(toolsRoot, { publicKeys: signer.publicKeys }),
+      readVerifiedActiveKit(toolsRoot, {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.5",
+        daemonVersion: "0.79.0",
+      }),
     ).rejects.toThrow(/sha256 mismatch/);
   });
 
@@ -732,10 +887,25 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
 
     // 3. installedPinnedTool & localmodelsComputerTool pick active kit when updateChannel opts into next.
     const pinned = await installedPinnedTool(home, bundled.toolSource, {
+      lingerVersion: "0.2.5",
       publicKeys: signer.publicKeys,
       updateChannel: "canary",
     });
     expect(pinned?.python).toBe(active.python);
+
+    // 2b. Missing lingerVersion fails closed without retiring active.json unless explicitly allowed.
+    const missingLinger = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        retireStale: true,
+      },
+    );
+    expect(missingLinger.origin).toBe("bundled");
+    expect(missingLinger.retiredStale).toBe(false);
+    expect(missingLinger.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
 
     const compTool = await localmodelsComputerTool(home, bundled.toolSource, {
       lingerVersion: "0.2.5",
@@ -814,6 +984,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verifiedEmptyRequested = await readVerifiedActiveKit(toolsRoot, {
       publicKeys: signer.publicKeys,
       lingerVersion: "0.2.5",
+      daemonVersion: "0.79.0",
     });
     expect(verifiedEmptyRequested?.record.requestedChannel).toBeUndefined();
     const resEmptyRequestedBeta = await resolveEffectiveToolSource(
@@ -1038,7 +1209,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         archiveLayout: "npm-package-v1",
         minLingerVersion: "0.2.2",
         maxLingerVersion: null,
-        minDaemonVersion: "0.2.2",
+        minDaemonVersion: "0.79.0",
         kitPythonMinor: "3.12",
         maxCatalogModels: 256,
         diskSchemas: {
@@ -1074,6 +1245,8 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     });
     const verifiedAlt = await readVerifiedActiveKit(toolsRoot, {
       target: altTarget,
+      lingerVersion: "0.2.5",
+      daemonVersion: "0.79.0",
       publicKeys: signer.publicKeys,
     });
     expect(verifiedAlt?.target).toBe(altTarget);
@@ -1523,12 +1696,91 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(verified.kit.pythonRuntime?.sha256).toBe(pySha);
 
     interface MutableAppManifestDoc {
+      compat: {
+        minShellVersion?: string;
+        maxShellVersion?: string;
+      };
       bundles: {
         localmodels: {
           cliContract?: string;
           targets: Record<string, { cliContract?: string; url: string }>;
         };
       };
+    }
+
+    // Fails closed when lingerVersion is missing or non-semver unless allowMissingLingerVersion is set.
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+      }),
+    ).toThrow(/incompatible_linger_version/);
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "dev",
+        allowMissingLingerVersion: true,
+      }),
+    ).toThrow(/incompatible_linger_version/);
+    expect(
+      verifyDesktopAppManifestLocalmodels(appManifestRaw, signature, {
+        desktopPublicKey: signer.pub,
+        target,
+        allowMissingLingerVersion: true,
+      }).appVersion,
+    ).toBe("0.3.0-canary.1");
+
+    // Rejects missing/empty or malformed minShellVersion even when lingerVersion is valid.
+    for (const badMinShell of [undefined, "", "not-semver"]) {
+      const badMinShellDoc = JSON.parse(
+        appManifestRaw,
+      ) as MutableAppManifestDoc;
+      if (badMinShell === undefined) {
+        delete badMinShellDoc.compat.minShellVersion;
+      } else {
+        badMinShellDoc.compat.minShellVersion = badMinShell;
+      }
+      const badMinShellRaw = JSON.stringify(badMinShellDoc);
+      expect(() =>
+        verifyDesktopAppManifestLocalmodels(
+          badMinShellRaw,
+          signer.sign(badMinShellRaw),
+          {
+            desktopPublicKey: signer.pub,
+            target,
+            lingerVersion: "0.3.0-canary.1",
+          },
+        ),
+      ).toThrow(/incompatible_linger_version/);
+    }
+
+    // Accepts a shell-capped 3+1 manifest where lingerVersion (release.appVersion)
+    // exceeds compat.maxShellVersion, while rejecting malformed or < minShellVersion values.
+    const cappedDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+    cappedDoc.compat.maxShellVersion = "0.2.5";
+    const cappedRaw = JSON.stringify(cappedDoc);
+    const verifiedCapped = verifyDesktopAppManifestLocalmodels(
+      cappedRaw,
+      signer.sign(cappedRaw),
+      {
+        desktopPublicKey: signer.pub,
+        target,
+        lingerVersion: "0.3.0-canary.1",
+      },
+    );
+    expect(verifiedCapped.manifest.compatibility.maxLingerVersion).toBeNull();
+    for (const badMaxShell of ["not-semver", "0.2.4"]) {
+      const badMaxDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+      badMaxDoc.compat.maxShellVersion = badMaxShell;
+      const badMaxRaw = JSON.stringify(badMaxDoc);
+      expect(() =>
+        verifyDesktopAppManifestLocalmodels(badMaxRaw, signer.sign(badMaxRaw), {
+          desktopPublicKey: signer.pub,
+          target,
+          lingerVersion: "0.3.0-canary.1",
+        }),
+      ).toThrow(/incompatible_linger_version/);
     }
 
     // Rejects malformed cliContract ("4.bogus", "4abc", "4.0.0") and relative bundles/ URLs.
@@ -1541,6 +1793,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
         verifyDesktopAppManifestLocalmodels(badRaw, signer.sign(badRaw), {
           desktopPublicKey: signer.pub,
           target,
+          lingerVersion: "0.3.0-canary.1",
         }),
       ).toThrow(/incompatible_cli_contract/);
     }
@@ -1552,6 +1805,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       verifyDesktopAppManifestLocalmodels(relUrlRaw, signer.sign(relUrlRaw), {
         desktopPublicKey: signer.pub,
         target,
+        lingerVersion: "0.3.0-canary.1",
       }),
     ).toThrow(/invalid_kit/);
 
@@ -1563,7 +1817,7 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     const verifiedNoContract = verifyDesktopAppManifestLocalmodels(
       noContractRaw,
       signer.sign(noContractRaw),
-      { desktopPublicKey: signer.pub, target },
+      { desktopPublicKey: signer.pub, target, lingerVersion: "0.3.0-canary.1" },
     );
     expect(verifiedNoContract.manifest.compatibility.cliContract).toBe("");
 
@@ -1604,6 +1858,17 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       sourceCommit: "0".repeat(40),
       manifestSha256: "1".repeat(64),
     };
+    // Missing lingerVersion fails closed without retiring app-v3 active.json.
+    const missingLinger = await resolveEffectiveToolSource(home, bundledOld, {
+      desktopPublicKey: signer.pub,
+      target,
+      retireStale: true,
+    });
+    expect(missingLinger.origin).toBe("bundled");
+    expect(missingLinger.retiredStale).toBe(false);
+    expect(missingLinger.reason).toBe("active_incompatible");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(true);
+
     const resolved = await resolveEffectiveToolSource(home, bundledOld, {
       desktopPublicKey: signer.pub,
       target,

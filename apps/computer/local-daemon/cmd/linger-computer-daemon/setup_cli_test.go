@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -207,6 +208,10 @@ exit 1
 }
 
 func TestResolveSetupToolHonorsConfigLocalModelsUpdateChannel(t *testing.T) {
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
+
 	seed := bytes.Repeat([]byte{0x71}, ed25519.SeedSize)
 	priv := ed25519.NewKeyFromSeed(seed)
 	pub := priv.Public().(ed25519.PublicKey)
@@ -244,7 +249,7 @@ func TestResolveSetupToolHonorsConfigLocalModelsUpdateChannel(t *testing.T) {
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.2.2",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{

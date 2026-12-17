@@ -477,6 +477,113 @@ func TestKitUpdaterSilentAutoUpdateStableThinKitOnly(t *testing.T) {
 			t.Fatalf("expected 0 tarball hits for v1 package, got %d", tarballHits.Load())
 		}
 	})
+
+	t.Run("fails closed on missing LingerVersion or incompatible/dev DaemonVersion and allows headless valid daemon", func(t *testing.T) {
+		target := CurrentKitTarget()
+		rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
+		kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("e", 40), rt, fakeKitPythonConfig{})
+
+		cases := []struct {
+			name               string
+			lingerVersion      string
+			allowMissingLinger bool
+			daemonVersion      string
+			wantState          KitUpdateState
+			wantReason         string
+			wantAutoApplied    bool
+		}{
+			{
+				name:          "missing_linger_version_desktop_blocks_auto_apply",
+				lingerVersion: "",
+				daemonVersion: "0.79.0",
+				wantState:     KitUpdateStateIncompatible,
+				wantReason:    string(ErrCodeIncompatibleLingerVersion),
+			},
+			{
+				name:          "dev_daemon_version_blocks_auto_apply",
+				lingerVersion: "0.2.4",
+				daemonVersion: "dev",
+				wantState:     KitUpdateStateIncompatible,
+				wantReason:    string(ErrCodeIncompatibleDaemonVersion),
+			},
+			{
+				name:          "outdated_daemon_version_blocks_auto_apply",
+				lingerVersion: "0.2.4",
+				daemonVersion: "0.76.0",
+				wantState:     KitUpdateStateIncompatible,
+				wantReason:    string(ErrCodeIncompatibleDaemonVersion),
+			},
+			{
+				name:               "headless_valid_daemon_version_allows_auto_apply",
+				lingerVersion:      "",
+				allowMissingLinger: true,
+				daemonVersion:      "0.79.0",
+				wantState:          KitUpdateStateUpToDate,
+				wantAutoApplied:    true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := setupKitUpdaterTestEnv(t, "0.2.0")
+				rawManifest, sig := signV2KitManifestForArchive(t, env.signer, KitChannelStable, 340, kit, nil)
+
+				var tarballHits atomic.Int32
+				ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/cli/localmodels/channels/v4/stable/manifest.json":
+						_, _ = w.Write(rawManifest)
+					case "/cli/localmodels/channels/v4/stable/manifest.json.sig":
+						_, _ = w.Write([]byte(sig))
+					case "/cli/localmodels/python/" + rt.version + "/" + target + ".tgz":
+						tarballHits.Add(1)
+						_, _ = w.Write(rt.archiveBytes)
+					case "/cli/localmodels/" + kit.version + "/" + target + ".tgz":
+						tarballHits.Add(1)
+						_, _ = w.Write(kit.archiveBytes)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer ts.Close()
+
+				updater := NewKitUpdater(KitUpdaterOptions{
+					ToolHandle:                env.handle,
+					BundledTool:               env.bundled,
+					ToolsRoot:                 env.toolsRoot,
+					StateDirectory:            env.stateDir,
+					BaseDirectory:             env.baseDir,
+					ComputerID:                "comp-compat-" + tc.name,
+					LingerVersion:             tc.lingerVersion,
+					AllowMissingLingerVersion: tc.allowMissingLinger,
+					DaemonVersion:             tc.daemonVersion,
+					PublicKeys:                env.signer.publicKeys(),
+					HTTPClient:                newRoutedTLSClient(ts),
+					DisableNpmFallback:        true,
+					DisableAutoCheck:          true,
+				})
+				defer updater.Close()
+
+				updater.runBackgroundCycle(context.Background())
+				st := updater.Status()
+				if st.State != tc.wantState {
+					t.Fatalf("state = %q, want %q (status=%+v)", st.State, tc.wantState, st)
+				}
+				if tc.wantAutoApplied {
+					if !st.AutoUpdated || st.CurrentVersion != "0.2.1" || st.CurrentOrigin != KitOriginActive {
+						t.Fatalf("expected headless silent auto-update to apply 0.2.1, got %+v", st)
+					}
+				} else {
+					if st.IncompatibleReason != tc.wantReason {
+						t.Fatalf("incompatible_reason = %q, want %q (status=%+v)", st.IncompatibleReason, tc.wantReason, st)
+					}
+					if tarballHits.Load() != 0 {
+						t.Fatalf("expected 0 tarball hits when blocked fail-closed, got %d", tarballHits.Load())
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestKitUpdaterAutoUpdateControlsAndPrecedence(t *testing.T) {
@@ -983,8 +1090,10 @@ func TestKitManifestReleaseNotesURLValidation(t *testing.T) {
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16-r20260325.1a2b3c4d", fakeKitPythonConfig{})
 	kit := buildRunnableV2ThinKitArchive(t, "0.2.1", strings.Repeat("5", 40), rt, fakeKitPythonConfig{})
 	opts := VerifyKitManifestOptions{
-		PublicKeys: signer.publicKeys(),
-		Target:     CurrentKitTarget(),
+		PublicKeys:    signer.publicKeys(),
+		Target:        CurrentKitTarget(),
+		LingerVersion: "0.2.4",
+		DaemonVersion: "0.79.0",
 	}
 
 	validURL := "https://github.com/simplexai-labs/localmodels/releases/tag/v0.2.1"
@@ -1011,8 +1120,10 @@ func TestKitManifestReleaseNotesURLValidation(t *testing.T) {
 		rawBad, sigBad := signV2KitManifestForArchive(t, signer, KitChannelStable, 401, kit, func(doc map[string]any) {
 			doc["releaseNotesUrl"] = bad
 		})
-		if _, _, err := VerifyAndValidateKitManifest(rawBad, sigBad, opts); err == nil {
-			t.Fatalf("expected invalid releaseNotesUrl %q rejected", bad)
+		_, _, err := VerifyAndValidateKitManifest(rawBad, sigBad, opts)
+		var mErr *KitManifestError
+		if !errors.As(err, &mErr) || mErr.Code != ErrCodeInvalidManifest {
+			t.Fatalf("expected invalid releaseNotesUrl %q rejected with invalid_manifest, got %v", bad, err)
 		}
 	}
 }

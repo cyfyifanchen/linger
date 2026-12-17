@@ -103,6 +103,8 @@ func runLocalModelsStopCLIWithKeys(ctx context.Context, args []string, environme
 	foundationsRoot = strings.TrimSpace(foundationsRoot)
 
 	configuredChannel := ""
+	hasConfig := false
+	desktopMode := false
 	if configPath != "" {
 		cfg, err := computerconfig.Load(configPath, environment)
 		if err != nil {
@@ -110,6 +112,8 @@ func runLocalModelsStopCLIWithKeys(ctx context.Context, args []string, environme
 			return 2
 		}
 		configuredChannel = cfg.LocalModelsUpdateChannel
+		hasConfig = true
+		desktopMode = cfg.Desktop != nil
 		if daemonStateDir == "" {
 			daemonStateDir = cfg.StateDirectory
 		}
@@ -189,7 +193,16 @@ func runLocalModelsStopCLIWithKeys(ctx context.Context, args []string, environme
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		handle, _ := resolveStartupLocalModelsToolWithChannel(configured, configuredChannel, environment, false, publicKeys)
+		// Stopping never installs a kit, so an unknown Shell version must not
+		// downgrade the active kit to bundled outside a Desktop-managed home.
+		lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, hasConfig, desktopMode, daemonStateDir)
+		handle, _ := resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{
+			configuredChannel:         configuredChannel,
+			retireStale:               false,
+			allowMissingLingerVersion: allowMissingLinger,
+			lingerVersionOverride:     lingerVersion,
+			publicKeys:                publicKeys,
+		})
 		tool = handle.Current()
 	}
 	res, err := localmodels.StopAllOffline(runCtx, tool, environment, localmodels.StopOptions{

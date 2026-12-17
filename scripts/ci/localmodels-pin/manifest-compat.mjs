@@ -41,7 +41,11 @@ function validateVersionRanges(compat, options) {
     }
   }
   const lingerVer = options.lingerVersion?.trim() ?? "";
-  if (lingerVer) {
+  if (!lingerVer) {
+    if (!options.allowMissingLingerVersion) {
+      fail("incompatible_linger_version", "current Linger version is missing");
+    }
+  } else {
     if (!isValidSemver(lingerVer)) {
       fail(
         "incompatible_linger_version",
@@ -68,16 +72,20 @@ function validateVersionRanges(compat, options) {
     fail("incompatible_daemon_version", "minDaemonVersion must be semver");
   }
   const daemonVer = options.daemonVersion?.trim() ?? "";
-  if (daemonVer) {
-    if (
-      !isValidSemver(daemonVer) ||
-      compareSemver(daemonVer, compat.minDaemonVersion) < 0
-    ) {
-      fail(
-        "incompatible_daemon_version",
-        `Daemon ${daemonVer} < ${compat.minDaemonVersion}`,
-      );
-    }
+  if (!daemonVer && !options.allowMissingDaemonVersion) {
+    fail("incompatible_daemon_version", "current Daemon version is missing");
+  }
+  if (daemonVer && !isValidSemver(daemonVer)) {
+    fail(
+      "incompatible_daemon_version",
+      `current Daemon version "${daemonVer}" is not valid semver`,
+    );
+  }
+  if (daemonVer && compareSemver(daemonVer, compat.minDaemonVersion) < 0) {
+    fail(
+      "incompatible_daemon_version",
+      `Daemon ${daemonVer} < ${compat.minDaemonVersion}`,
+    );
   }
 }
 
