@@ -317,8 +317,8 @@ const KEY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+)$/;
-const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$/;
+const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+(?:\.\d+)*)$/;
+const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+(?:\.\d+)*)$/;
 const MAJOR_MINOR_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const HEX40_PATTERN = /^[a-f0-9]{40}$/;
 const HEX64_PATTERN = /^[a-f0-9]{64}$/;
@@ -569,7 +569,10 @@ function parseManifestStructure(raw: Record<string, unknown>): KitManifestV2 {
     );
   }
   const mappedVersion = toNpmSemver(version);
-  if (!mappedVersion || mappedVersion !== npmVersion) {
+  if (
+    !mappedVersion ||
+    canonicalKitNpmSemver(mappedVersion) !== canonicalKitNpmSemver(npmVersion)
+  ) {
     throw new KitManifestError(
       "invalid_manifest",
       "manifest version does not match npmVersion",
@@ -1570,20 +1573,14 @@ function parseSemver(raw: string): ParsedSemver {
   };
 }
 
-export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  for (let i = 0; i < 3; i++) {
-    if (pa.core[i]! < pb.core[i]!) return -1;
-    if (pa.core[i]! > pb.core[i]!) return 1;
-  }
-  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
-  if (pa.pre.length === 0) return 1;
-  if (pb.pre.length === 0) return -1;
-  const limit = Math.min(pa.pre.length, pb.pre.length);
+function compareSemverPrerelease(
+  a: readonly string[],
+  b: readonly string[],
+): -1 | 0 | 1 {
+  const limit = Math.min(a.length, b.length);
   for (let i = 0; i < limit; i++) {
-    const x = pa.pre[i]!;
-    const y = pb.pre[i]!;
+    const x = a[i]!;
+    const y = b[i]!;
     if (x === y) continue;
     const xNumeric = /^\d+$/.test(x);
     const yNumeric = /^\d+$/.test(y);
@@ -1598,9 +1595,36 @@ export function compareSemver(a: string, b: string): -1 | 0 | 1 {
     if (yNumeric) return 1;
     return x < y ? -1 : 1;
   }
-  if (pa.pre.length < pb.pre.length) return -1;
-  if (pa.pre.length > pb.pre.length) return 1;
+  if (a.length < b.length) return -1;
+  if (a.length > b.length) return 1;
   return 0;
+}
+
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i]! < pb.core[i]!) return -1;
+    if (pa.core[i]! > pb.core[i]!) return 1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  return compareSemverPrerelease(pa.pre, pb.pre);
+}
+
+function canonicalKitNpmSemver(npmVersion: string): string {
+  const dash = npmVersion.indexOf("-");
+  if (dash < 0) return npmVersion;
+  const core = npmVersion.slice(0, dash);
+  const pre = npmVersion.slice(dash + 1);
+  if (pre.startsWith("alpha.")) {
+    return `${core}-a.${pre.slice("alpha.".length)}`;
+  }
+  if (pre.startsWith("beta.")) {
+    return `${core}-b.${pre.slice("beta.".length)}`;
+  }
+  return npmVersion;
 }
 
 function pep440PrereleaseTagRank(tag: string): number | undefined {
@@ -1636,8 +1660,11 @@ export function compareKitVersion(a: string, b: string): -1 | 0 | 1 {
   if (pb.pre.length === 0) return -1;
   const rankA = pep440PrereleaseTagRank(pa.pre[0]!);
   const rankB = pep440PrereleaseTagRank(pb.pre[0]!);
-  if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
-    return rankA < rankB ? -1 : 1;
+  if (rankA !== undefined && rankB !== undefined) {
+    if (rankA !== rankB) {
+      return rankA < rankB ? -1 : 1;
+    }
+    return compareSemverPrerelease(pa.pre.slice(1), pb.pre.slice(1));
   }
   return compareSemver(na, nb);
 }

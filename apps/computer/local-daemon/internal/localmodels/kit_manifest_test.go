@@ -308,4 +308,67 @@ func TestKitManifestEdgeCases(t *testing.T) {
 	if !errors.As(compatErr, &daemonErr) || daemonErr.Code != ErrCodeIncompatibleDaemonVersion {
 		t.Fatalf("expected incompatible_daemon_version for daemon=%s min=%s, got %v", computerPkg.Version, higherDaemon, compatErr)
 	}
+	if npmVer, ok := ToNpmSemver("0.1.0.dev71.1"); !ok || npmVer != "0.1.0-dev.71.1" {
+		t.Fatalf("ToNpmSemver(0.1.0.dev71.1) = (%q, %v), want (0.1.0-dev.71.1, true)", npmVer, ok)
+	}
+	if cmp, err := CompareKitVersion("0.1.0.dev71.1", "0.1.0.dev71"); err != nil || cmp != 1 {
+		t.Fatalf("CompareKitVersion(0.1.0.dev71.1, 0.1.0.dev71) = (%d, %v), want (1, nil)", cmp, err)
+	}
+	if cmp, err := CompareKitVersion("0.1.0.dev71.1", "0.1.0.dev72"); err != nil || cmp != -1 {
+		t.Fatalf("CompareKitVersion(0.1.0.dev71.1, 0.1.0.dev72) = (%d, %v), want (-1, nil)", cmp, err)
+	}
+	if cmp, err := CompareKitVersion("0.1.0a1", "0.1.0-alpha.1"); err != nil || cmp != 0 {
+		t.Fatalf("CompareKitVersion(0.1.0a1, 0.1.0-alpha.1) = (%d, %v), want (0, nil)", cmp, err)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-dev.71.1"); pep440 != "0.1.0.dev71.1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-dev.71.1) = %q, want 0.1.0.dev71.1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-alpha.1"); pep440 != "0.1.0a1" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-alpha.1) = %q, want 0.1.0a1", pep440)
+	}
+	if pep440 := npmSemverToPEP440("0.1.0-beta.2"); pep440 != "0.1.0b2" {
+		t.Fatalf("npmSemverToPEP440(0.1.0-beta.2) = %q, want 0.1.0b2", pep440)
+	}
+
+	// Signed manifests pairing PEP 440 a/b with npm alpha/beta prerelease tags verify cleanly.
+	preSigner := newTestKitSigner(t, "test-alpha-beta", 0x91)
+	for _, tc := range []struct {
+		name       string
+		version    string
+		npmVersion string
+		wantErr    bool
+	}{
+		{name: "alpha_alias", version: "0.1.0a1", npmVersion: "0.1.0-alpha.1", wantErr: false},
+		{name: "beta_hotfix_alias", version: "0.1.0b2.1", npmVersion: "0.1.0-beta.2.1", wantErr: false},
+		{name: "mismatched_tag", version: "0.1.0a1", npmVersion: "0.1.0-beta.1", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var doc map[string]any
+			if err := json.Unmarshal([]byte(first.ManifestRaw), &doc); err != nil {
+				t.Fatalf("unmarshal base vector: %v", err)
+			}
+			doc["keyId"] = preSigner.keyID
+			doc["version"] = tc.version
+			doc["npmVersion"] = tc.npmVersion
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatalf("marshal manifest: %v", err)
+			}
+			sig := preSigner.sign(raw)
+			_, _, verifyErr := VerifyAndValidateKitManifest(raw, sig, VerifyKitManifestOptions{
+				PublicKeys:    preSigner.publicKeys(),
+				Target:        "linux-x64",
+				LingerVersion: "0.2.5",
+				DaemonVersion: "0.79.0",
+			})
+			if tc.wantErr {
+				var mErr *KitManifestError
+				if !errors.As(verifyErr, &mErr) || mErr.Code != ErrCodeInvalidManifest {
+					t.Fatalf("expected invalid_manifest for %s vs %s, got %v", tc.version, tc.npmVersion, verifyErr)
+				}
+			} else if verifyErr != nil {
+				t.Fatalf("expected %s vs %s to verify cleanly, got %v", tc.version, tc.npmVersion, verifyErr)
+			}
+		})
+	}
 }

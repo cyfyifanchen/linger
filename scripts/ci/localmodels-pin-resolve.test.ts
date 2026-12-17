@@ -198,6 +198,11 @@ describe("Shared Schema v2 vectors and Ed25519 key parity", () => {
         tc.expectCompare,
       );
     }
+
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0.dev71")).toBe(1);
+    expect(compareKitVersion("0.1.0.dev71.1", "0.1.0-dev.71.1")).toBe(0);
+    expect(compareKitVersion("0.1.0a1", "0.1.0-alpha.1")).toBe(0);
+    expect(compareKitVersion("0.1.0b2.1", "0.1.0-beta.2.1")).toBe(0);
   });
 });
 

@@ -212,10 +212,14 @@
     verification/policy failure (such as an invalid Ed25519 signature).
     Explicit HTTP 403/404 responses on v4 (even if the legacy root probe
     encounters a 5xx or transport error) or on root mean the channel pointer is
-    unpublished and never fall back to npm dist-tags; region-ordered npm
-    dist-tag fallback runs strictly on transport/DNS/timeout or HTTP 5xx CDN
-    outages (optional `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default
-    feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
+    unpublished and never fall back to npm dist-tags; concurrent bounded npm
+    dist-tag fallback across all configured registries runs strictly on
+    transport/DNS/timeout or HTTP 5xx CDN outages, selecting the highest valid
+    version with regional mirror tie-breaking and ignoring lagging prerelease
+    npm `latest` mirrors on formal stable kits without raising
+    `channel_mismatch`, while keeping `LastAppliedAt` aligned with
+    `active.json` across restarts and rollbacks (optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL). Every outbound HTTP request is a strictly read-only HTTPS `GET`
     with constant `User-Agent: linger-computer-daemon`, no cookie jar, no
     client-added query strings, and redirect
     `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For` stripping;

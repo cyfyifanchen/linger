@@ -1,5 +1,6 @@
 import { KitManifestError, parseKitTargetEntry } from "./kit-parse.mjs";
 import {
+  canonicalKitNpmSemver,
   isPlainObject,
   isValidRfc3339,
   isValidSemver,
@@ -141,7 +142,12 @@ export function parseManifestStructure(raw) {
   if (typeof raw.npmVersion !== "string" || !isValidSemver(raw.npmVersion)) {
     invalid("manifest npmVersion must be semver");
   }
-  if (toNpmSemver(raw.version) !== raw.npmVersion) {
+  const mappedVersion = toNpmSemver(raw.version);
+  if (
+    !mappedVersion ||
+    canonicalKitNpmSemver(mappedVersion) !==
+      canonicalKitNpmSemver(raw.npmVersion)
+  ) {
     invalid("manifest version does not match npmVersion");
   }
   if (

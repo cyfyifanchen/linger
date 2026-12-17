@@ -3,8 +3,8 @@ export const SEMVER_PATTERN =
 
 const PEP440_STRICT_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(a|b|rc)(0|[1-9]\d*)|\.dev(0|[1-9]\d*))?$/;
-const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+)$/;
-const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$/;
+const PEP440_DEV_PATTERN = /^(\d+\.\d+\.\d+)\.dev(\d+(?:\.\d+)*)$/;
+const PEP440_PRE_PATTERN = /^(\d+\.\d+\.\d+)(a|b|rc)(\d+(?:\.\d+)*)$/;
 const NPM_STYLE_PRERELEASE_HINT = /^\d+\.\d+\.\d+-(a|b|rc|dev)\.\d+$/;
 const RFC3339_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -123,20 +123,11 @@ function parseSemver(raw) {
   };
 }
 
-export function compareSemver(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  for (let i = 0; i < 3; i += 1) {
-    if (pa.core[i] < pb.core[i]) return -1;
-    if (pa.core[i] > pb.core[i]) return 1;
-  }
-  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
-  if (pa.pre.length === 0) return 1;
-  if (pb.pre.length === 0) return -1;
-  const limit = Math.min(pa.pre.length, pb.pre.length);
+function compareSemverPrerelease(a, b) {
+  const limit = Math.min(a.length, b.length);
   for (let i = 0; i < limit; i += 1) {
-    const x = pa.pre[i];
-    const y = pb.pre[i];
+    const x = a[i];
+    const y = b[i];
     if (x === y) continue;
     const xNum = /^\d+$/.test(x);
     const yNum = /^\d+$/.test(y);
@@ -150,10 +141,37 @@ export function compareSemver(a, b) {
     if (yNum) return 1;
     return x < y ? -1 : 1;
   }
-  if (pa.pre.length !== pb.pre.length) {
-    return pa.pre.length < pb.pre.length ? -1 : 1;
+  if (a.length !== b.length) {
+    return a.length < b.length ? -1 : 1;
   }
   return 0;
+}
+
+export function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa.core[i] < pb.core[i]) return -1;
+    if (pa.core[i] > pb.core[i]) return 1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  return compareSemverPrerelease(pa.pre, pb.pre);
+}
+
+export function canonicalKitNpmSemver(npmVersion) {
+  const dash = npmVersion.indexOf("-");
+  if (dash < 0) return npmVersion;
+  const core = npmVersion.slice(0, dash);
+  const pre = npmVersion.slice(dash + 1);
+  if (pre.startsWith("alpha.")) {
+    return `${core}-a.${pre.slice("alpha.".length)}`;
+  }
+  if (pre.startsWith("beta.")) {
+    return `${core}-b.${pre.slice("beta.".length)}`;
+  }
+  return npmVersion;
 }
 
 function pep440PrereleaseRank(tag) {
@@ -189,8 +207,11 @@ export function compareKitVersion(a, b) {
   if (pb.pre.length === 0) return -1;
   const rankA = pep440PrereleaseRank(pa.pre[0]);
   const rankB = pep440PrereleaseRank(pb.pre[0]);
-  if (rankA !== undefined && rankB !== undefined && rankA !== rankB) {
-    return rankA < rankB ? -1 : 1;
+  if (rankA !== undefined && rankB !== undefined) {
+    if (rankA !== rankB) {
+      return rankA < rankB ? -1 : 1;
+    }
+    return compareSemverPrerelease(pa.pre.slice(1), pb.pre.slice(1));
   }
   return compareSemver(na, nb);
 }
