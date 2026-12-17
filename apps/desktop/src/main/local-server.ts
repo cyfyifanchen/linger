@@ -67,6 +67,7 @@ import {
 import {
   ENV_LOCALMODELS_UPDATE_CHANNEL,
   isValidSemver,
+  refreshBundledKitRecordIfPresent,
   resolveConfiguredKitChannel,
   resolveEffectiveToolSource,
 } from "@linger/local-installation/localmodels-active";
@@ -6542,56 +6543,103 @@ export class LocalServerModule implements Module {
       latestBeforeResolve.updateChannel,
       options?.env ?? process.env,
     );
-    const effective = await resolveEffectiveToolSource(targetHome, source, {
+    const resolveOptions = {
       ...(lingerVersion ? { lingerVersion } : {}),
       updateChannel,
-      retireStale: true,
       ...(this.#options.platform ? { platform: this.#options.platform } : {}),
       ...(this.#options.arch ? { arch: this.#options.arch } : {}),
       ...(this.#options.kitPublicKeys
         ? { publicKeys: this.#options.kitPublicKeys }
         : {}),
+    };
+    let effective = await resolveEffectiveToolSource(targetHome, source, {
+      ...resolveOptions,
+      retireStale: false,
     });
     if (!effective.source || this.#abort.signal.aborted) return false;
 
+    // Retire disallowed or incompatible active kits immediately (fail-closed),
+    // even when the bundled kit is not yet unpacked. For bundled_overtook_active
+    // and steady-state paths, defer active.json retirement and bundled.json
+    // refresh until the target kit is verified on disk.
+    if (
+      effective.reason === "active_channel_disallowed" ||
+      effective.reason === "active_incompatible"
+    ) {
+      effective = await resolveEffectiveToolSource(targetHome, source, {
+        ...resolveOptions,
+        retireStale: true,
+      });
+      if (!effective.source || this.#abort.signal.aborted) return false;
+    }
+
+    const effectiveSource = effective.source;
     const platform = this.#options.platform ?? process.platform;
-    const expectedKitDir = path.resolve(toolsRoot, effective.source.sha256);
+    const expectedKitDir = path.resolve(toolsRoot, effectiveSource.sha256);
     const configuredKitDir = kitDirForModuleDirectory(
       configuredTool.moduleDirectory,
     );
     if (
       effective.origin === "bundled" &&
-      !effective.retiredStale &&
+      effective.reason === "no_active_record" &&
       sameKitDirectory(configuredKitDir, expectedKitDir, platform) &&
       (await isExistingLocalmodelsTool(configuredTool))
     ) {
+      await refreshBundledKitRecordIfPresent(toolsRoot, source, resolveOptions);
       return false;
     }
 
     let resolvedTool: { python: string; moduleDir: string } | undefined;
     if (effective.origin === "active" && effective.active) {
+      const finalized = await resolveEffectiveToolSource(targetHome, source, {
+        ...resolveOptions,
+        retireStale: true,
+      });
+      if (this.#abort.signal.aborted) return false;
+      if (
+        !finalized.source ||
+        finalized.origin !== effective.origin ||
+        finalized.source.sha256 !== effectiveSource.sha256 ||
+        !finalized.active
+      ) {
+        return false;
+      }
+      effective = finalized;
       resolvedTool = {
-        python: effective.active.python,
-        moduleDir: effective.active.moduleDir,
+        python: finalized.active.python,
+        moduleDir: finalized.active.moduleDir,
       };
     } else {
       try {
         const installed = await installedPinnedTool(
           targetHome,
-          effective.source,
-          {
-            ...(lingerVersion ? { lingerVersion } : {}),
-            updateChannel,
-            ...(this.#options.platform
-              ? { platform: this.#options.platform }
-              : {}),
-            ...(this.#options.arch ? { arch: this.#options.arch } : {}),
-            ...(this.#options.kitPublicKeys
-              ? { publicKeys: this.#options.kitPublicKeys }
-              : {}),
-          },
+          effectiveSource,
+          resolveOptions,
         );
         if (installed) {
+          if (this.#abort.signal.aborted) return false;
+          if (
+            effective.reason !== "active_channel_disallowed" &&
+            effective.reason !== "active_incompatible"
+          ) {
+            const finalized = await resolveEffectiveToolSource(
+              targetHome,
+              source,
+              {
+                ...resolveOptions,
+                retireStale: true,
+              },
+            );
+            if (this.#abort.signal.aborted) return false;
+            if (
+              !finalized.source ||
+              finalized.origin !== effective.origin ||
+              finalized.source.sha256 !== effectiveSource.sha256
+            ) {
+              return false;
+            }
+            effective = finalized;
+          }
           resolvedTool = {
             python: installed.python,
             moduleDir: installed.moduleDir,
@@ -6655,7 +6703,7 @@ export class LocalServerModule implements Module {
       }
       ctx.config.update({ runtimeEnvironment: nextEnvironment });
       ctx.log.info("local_server.runtime_tool_reconciled", {
-        sha256: effective.source.sha256.slice(0, 12),
+        sha256: effectiveSource.sha256.slice(0, 12),
         origin: effective.origin,
         reason: effective.reason,
         retiredStale: effective.retiredStale,
@@ -6782,26 +6830,30 @@ export class LocalServerModule implements Module {
     if (!source || signal.aborted) return;
     const lingerVersion = await this.#resolveAppVersion();
     if (signal.aborted) return;
-    const effective = await resolveEffectiveToolSource(home, source, {
+    const resolveOptions = {
       ...(lingerVersion ? { lingerVersion } : {}),
       updateChannel: resolveConfiguredKitChannel(
         this.#ctx?.config.get().updateChannel,
         process.env,
       ),
-      retireStale: true,
       ...(this.#options.platform ? { platform: this.#options.platform } : {}),
       ...(this.#options.arch ? { arch: this.#options.arch } : {}),
       ...(this.#options.kitPublicKeys
         ? { publicKeys: this.#options.kitPublicKeys }
         : {}),
+    };
+    let effective = await resolveEffectiveToolSource(home, source, {
+      ...resolveOptions,
+      retireStale: false,
     });
     if (!effective.source || signal.aborted) return;
+    const effectiveSource = effective.source;
     const startedAt = Date.now();
     const tool = await ensureLocalmodelsTool(
       home,
       { signal },
       {
-        source: effective.source,
+        source: effectiveSource,
         origin: effective.origin,
         ...(effective.origin === "bundled"
           ? { bundledArchivePath: bundledToolArchivePath(distributionFile) }
@@ -6810,6 +6862,33 @@ export class LocalServerModule implements Module {
       },
     );
     if (signal.aborted) return;
+    const finalized = await resolveEffectiveToolSource(home, source, {
+      ...resolveOptions,
+      retireStale: true,
+    });
+    if (signal.aborted) return;
+    // If active.json transitioned concurrently while staging (bundled -> active,
+    // active A1 -> active A2, or active A1 -> bundled rollback), keep any
+    // bundled.json sync performed above and bail out without writing superseded
+    // paths into runtimeEnvironment or emitting a spurious daemon restart.
+    if (
+      !finalized.source ||
+      finalized.origin !== effective.origin ||
+      finalized.source.sha256 !== effectiveSource.sha256
+    ) {
+      this.#ctx?.log.info("local_server.background_tool_superseded", {
+        initial_origin: effective.origin,
+        initial_sha256: effectiveSource.sha256.slice(0, 12),
+        final_origin: finalized.origin,
+        ...(finalized.source
+          ? { final_sha256: finalized.source.sha256.slice(0, 12) }
+          : {}),
+        reason: finalized.reason,
+        ms: Date.now() - startedAt,
+      });
+      return;
+    }
+    effective = finalized;
     const stateDirectory = localmodelsStateDirectory(home);
     const baseDirectory = localmodelsBaseDirectory(home);
     await privateDirectory(stateDirectory);
@@ -6853,12 +6932,12 @@ export class LocalServerModule implements Module {
       return;
     }
     const version =
-      effective.active?.manifest.version ?? effective.source.version;
+      effective.active?.manifest.version ?? effectiveSource.version;
     if (!sameEnvironment) {
       this.#ctx.config.update({ runtimeEnvironment: nextEnvironment });
     }
     this.#ctx.log.info("local_server.background_tool_ready", {
-      sha256: effective.source.sha256.slice(0, 12),
+      sha256: effectiveSource.sha256.slice(0, 12),
       origin: effective.origin,
       ...(version ? { version } : {}),
       reason: effective.reason,
