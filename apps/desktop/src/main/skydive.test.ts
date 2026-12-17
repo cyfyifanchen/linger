@@ -39,6 +39,7 @@ import {
   SkydiveSecretStore,
   discoverLocalModelsState,
   fetchLocalTeamHubVoiceKeys,
+  resolveLingerByokAdapterConfig,
   type SafeStorageCipher,
 } from "./skydive-model-bridge.js";
 import { stubModule, tempDirectory, testHost } from "./test-support.js";
@@ -433,9 +434,158 @@ else {
     });
     expect(discovered.byokEndpoint).toEqual({
       baseUrl: "https://api.example.com/v1",
+      protocol: "openai-chat",
       model: "gpt-4o",
       apiKey: "sk-byok-test",
-      supportsVision: false,
+    });
+  });
+
+  it("reuses Linger BYOK v2 seamlessly (vision default, thinking_control, URL-matched key reuse, Anthropic protocol, diagnostics scrubbing, and pure-Node helper)", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        api_key: "sk-qwen4-byok-secret-999",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        context_window: 131072,
+        thinking_control: "qwen_chat_template",
+        key_saved: true,
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+
+    // 1. Blank baseUrl + default fake-v1 auto-discovers Qwen4 BYOK with vision enabled & enableThinking: false!
+    const autoSettings = createSkydiveSettingsState({
+      provider: "openai-compatible",
+      modelName: "fake-v1",
+      baseUrl: "",
+      supportsVision: true,
+    });
+    const autoCfg = bridge.resolveAdapterConfig(autoSettings);
+    expect(autoCfg).toMatchObject({
+      provider: "openai-compatible",
+      baseUrl: "http://192.168.10.118:3425/v1",
+      model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      apiKey: "sk-qwen4-byok-secret-999",
+      supportsVision: true,
+      enableThinking: false,
+    });
+    expect(bridge.createAdapter(autoSettings).supportsVision).toBe(true);
+
+    // 2. Read-only summary exposes model name and NEVER exposes any API key!
+    const summary = bridge.getReusedByokSummary(autoSettings);
+    expect(summary).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(summary).not.toContain("sk-qwen4");
+
+    // 3. URL-matched explicit baseUrl reuses BYOK key/model/thinking_control without duplicate key entry!
+    const matchedCfg = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "fake-v1",
+        baseUrl: "http://192.168.10.118:3425/v1/",
+        supportsVision: true,
+      }),
+    );
+    expect(matchedCfg.apiKey).toBe("sk-qwen4-byok-secret-999");
+    expect(matchedCfg.model).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(matchedCfg.enableThinking).toBe(false);
+
+    // 4. Non-matching explicit baseUrl NEVER leaks Linger BYOK apiKey!
+    const otherCfg = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        baseUrl: "http://10.0.0.5:8080/v1",
+        supportsVision: true,
+      }),
+    );
+    expect(otherCfg.apiKey).toBeUndefined();
+
+    // 5. BYOK API key is included in activeSharedSecretValues() for Diagnostics redaction!
+    expect(bridge.activeSharedSecretValues()).toContain(
+      "sk-qwen4-byok-secret-999",
+    );
+
+    // 6. Pure-Node read-only helper works without Electron safeStorage!
+    const headlessCfg = resolveLingerByokAdapterConfig({ home });
+    expect(headlessCfg).toMatchObject({
+      provider: "openai-compatible",
+      baseUrl: "http://192.168.10.118:3425/v1",
+      model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      apiKey: "sk-qwen4-byok-secret-999",
+      supportsVision: true,
+      enableThinking: false,
+    });
+
+    // 7. Explicit supports_vision: false in byok.json still fails closed!
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen4-byok-secret-999",
+        model_id: "text-only-byok",
+        supports_vision: false,
+      }),
+    );
+    const textOnlyAdapter = bridge.createAdapter(autoSettings);
+    expect(textOnlyAdapter.supportsVision).toBe(false);
+    const textOnlyIter = textOnlyAdapter.planStream({
+      turnId: "t-byok-text-only",
+      userText: "click",
+      mode: "dry-run",
+      coordinateSpace: "norm1000",
+      requiresVision: true,
+    });
+    await expect(
+      textOnlyIter[Symbol.asyncIterator]().next(),
+    ).rejects.toMatchObject({ code: "MODEL_VISION_UNSUPPORTED" });
+
+    // 8. Anthropic BYOK protocol resolves to Anthropic adapter seamlessly!
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "anthropic",
+        base_url: "https://api.anthropic.com",
+        path: "/v1",
+        endpoint: "/messages",
+        api_key: "sk-ant-byok-secret-1234",
+        model_id: "claude-sonnet-4-20250514",
+      }),
+    );
+    const antCfg = bridge.resolveAdapterConfig(autoSettings);
+    expect(antCfg).toMatchObject({
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-4-20250514",
+      apiKey: "sk-ant-byok-secret-1234",
+      supportsVision: true,
     });
   });
 });

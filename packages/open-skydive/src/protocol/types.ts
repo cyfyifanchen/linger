@@ -486,6 +486,8 @@ export interface MediaFrameMetaData {
   readonly replaced_surface_seq?: number;
   readonly visual_labels?: readonly VisualLabel[];
   readonly roi_rect?: readonly [number, number, number, number];
+  /** Frame-pixel coordinates where the companion drew an in-memory post-action crosshair. */
+  readonly last_pointer_marker?: readonly [number, number];
   readonly capture_pid?: number;
   readonly capture_bundle_id?: string;
   readonly request_id?: string;

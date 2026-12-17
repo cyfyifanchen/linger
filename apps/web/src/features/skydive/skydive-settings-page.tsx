@@ -687,12 +687,17 @@ function SkydiveEssentialsCard({
   shortcutControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
+  const reusedByokSummary = providerControl?.hint?.startsWith(
+    "[Reusing Linger BYOK]",
+  )
+    ? providerControl.hint.slice("[Reusing Linger BYOK]".length).trim()
+    : undefined;
   const modelSummary =
     modelNameControl?.value &&
     modelNameControl.value !== "fake-v1" &&
     providerControl?.value !== "fake"
       ? modelNameControl.value
-      : t(m.modelAutoSummary);
+      : reusedByokSummary || t(m.modelAutoSummary);
 
   return (
     <SettingsCard data-skydive-essentials="">

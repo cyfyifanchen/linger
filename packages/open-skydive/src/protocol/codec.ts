@@ -489,6 +489,8 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
                     isBoolean(item.ax_actionable)),
               ))) &&
           (d.roi_rect === undefined || isTuple4Numbers(d.roi_rect)) &&
+          (d.last_pointer_marker === undefined ||
+            isTuple2Numbers(d.last_pointer_marker)) &&
           isTuple4Numbers(d.active_display_rect) &&
           Array.isArray(d.displays) &&
           isRecord(d.cursor) &&

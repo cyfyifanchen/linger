@@ -21,6 +21,7 @@ import {
   SkydiveModelError,
   assertVisionSupport,
   createModelAdapter,
+  createSkydiveSettingsState,
   isLoopbackHostname,
   loopbackFetch,
   normalizeLoopbackApiV1BaseUrl,
@@ -351,6 +352,7 @@ const runtimeIndexModelSchema = z.object({
   pi_spec: z
     .object({
       vision: z.boolean().optional(),
+      thinking_control: z.string().optional(),
     })
     .optional(),
 });
@@ -392,13 +394,19 @@ const modelSourceSchema = z.object({
 });
 
 const byokStateSchema = z.object({
+  schema: z.string().optional(),
+  protocol: z.enum(["openai-chat", "openai-responses", "anthropic"]).optional(),
   base_url: z.string().url().optional(),
+  upstream_url: z.string().url().optional(),
   path: z.string().optional(),
+  endpoint: z.string().optional(),
   api_key: z.string().optional(),
   model: z.string().optional(),
   model_id: z.string().optional(),
   supports_vision: z.boolean().optional(),
   vision: z.boolean().optional(),
+  thinking_control: z.string().optional(),
+  supported_efforts: z.array(z.string()).optional(),
 });
 
 function joinBaseUrlAndPath(baseUrl: string, subPath?: string): string {
@@ -411,18 +419,82 @@ function joinBaseUrlAndPath(baseUrl: string, subPath?: string): string {
   return normalizedPath ? `${normalizedBase}/${normalizedPath}` : baseUrl;
 }
 
+function validateByokHttpBaseUrl(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return undefined;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function urlsMatchNormalized(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a.trim());
+    const ub = new URL(b.trim());
+    const normPort = (u: URL): string =>
+      u.port || (u.protocol === "https:" ? "443" : "80");
+    const normPath = (u: URL): string => u.pathname.replace(/\/+$/, "") || "/";
+    return (
+      ua.protocol === ub.protocol &&
+      ua.hostname.toLowerCase() === ub.hostname.toLowerCase() &&
+      normPort(ua) === normPort(ub) &&
+      normPath(ua) === normPath(ub)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function thinkingControlAdapterOptions(
+  thinkingControl: string | undefined,
+  supportedEfforts?: readonly string[],
+): Pick<ModelAdapterConfig, "enableThinking" | "reasoningEffort"> {
+  if (thinkingControl === "qwen_chat_template") {
+    return { enableThinking: false };
+  }
+  if (thinkingControl === "reasoning_effort_none") {
+    return { reasoningEffort: "none" };
+  }
+  if (
+    !thinkingControl &&
+    supportedEfforts?.some((e) => e.trim().toLowerCase() === "none")
+  ) {
+    return { reasoningEffort: "none" };
+  }
+  return {};
+}
+
 export interface DiscoveredLocalEndpoint {
   readonly modelId: string;
   readonly baseUrl: string;
   readonly supportsVision: boolean;
   readonly apiKey?: string;
+  readonly thinkingControl?: string;
 }
 
 export interface DiscoveredByokEndpoint {
   readonly baseUrl: string;
+  readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly model?: string;
   readonly apiKey?: string;
-  readonly supportsVision: boolean;
+  /**
+   * Present only when `byok.json` explicitly declares `supports_vision` or
+   * `vision`. Standard Linger `localmodels.byok-credentials/v2` files omit
+   * vision capability metadata, so callers fall back to `settings.supportsVision`.
+   */
+  readonly supportsVision?: boolean;
+  readonly thinkingControl?: string;
+  readonly supportedEfforts?: readonly string[];
 }
 
 export interface DiscoveredVoiceSidecar {
@@ -543,24 +615,43 @@ function discoverFallbackSidecar(
   }
 }
 
+export interface DiscoverLocalModelsOptions {
+  readonly stateDir?: string;
+}
+
 /**
  * Read-only fail-closed discovery of Linger's localmodels state files under
- * `<home>/runtime/localmodels/state/`. Returns empty defaults in remote-Server
- * Desktop mode or when files are absent or invalid.
+ * `<home>/runtime/localmodels/state/` (or an explicit `stateDir`, with pure-BYOK
+ * fallback under `<home>/runtime/computer/state/model-source/`). Returns empty
+ * defaults in remote-Server Desktop mode or when files are absent or invalid.
  */
 export function discoverLocalModelsState(
   home: string | undefined,
+  options?: DiscoverLocalModelsOptions,
 ): DiscoveredLocalModelsState {
-  if (!home) return {};
-  const localmodelsRoot = path.join(home, "runtime", "localmodels");
-  const stateDir = path.join(localmodelsRoot, "state");
+  const explicitStateDir = options?.stateDir?.trim();
+  if (!home && !explicitStateDir) return {};
+  const localmodelsRoot = home
+    ? path.join(home, "runtime", "localmodels")
+    : path.dirname(explicitStateDir!);
+  const stateDir = explicitStateDir || path.join(localmodelsRoot, "state");
+  const pureByokStateDir = home
+    ? path.join(home, "runtime", "computer", "state", "model-source")
+    : undefined;
 
   let activeMode: string | undefined;
   let activeModel: string | undefined;
-  const rawModelSource = readPrivateRegularFile(
-    path.join(stateDir, "model-source.json"),
-    MAX_STATE_FILE_BYTES,
-  );
+  const rawModelSource =
+    readPrivateRegularFile(
+      path.join(stateDir, "model-source.json"),
+      MAX_STATE_FILE_BYTES,
+    ) ??
+    (pureByokStateDir
+      ? readPrivateRegularFile(
+          path.join(pureByokStateDir, "model-source.json"),
+          MAX_STATE_FILE_BYTES,
+        )
+      : undefined);
   if (rawModelSource) {
     try {
       const parsed = modelSourceSchema.safeParse(JSON.parse(rawModelSource));
@@ -604,6 +695,8 @@ export function discoverLocalModelsState(
                     { requireOwnerOnlyMode: true },
                   )?.trim()
                 : undefined;
+              const localThinkingControl =
+                loaded.pi_spec?.thinking_control?.trim() || undefined;
               localEndpoint = {
                 modelId: loaded.id,
                 baseUrl: safeBaseUrl,
@@ -613,6 +706,9 @@ export function discoverLocalModelsState(
                   loaded.pi_spec?.vision,
                 ),
                 ...(localKey ? { apiKey: localKey } : {}),
+                ...(localThinkingControl
+                  ? { thinkingControl: localThinkingControl }
+                  : {}),
               };
             } catch {
               // Reject non-loopback or credentialed localEndpoint URLs (`P0-04`).
@@ -639,21 +735,46 @@ export function discoverLocalModelsState(
   ttsSidecar ??= discoverFallbackSidecar("tts", stateDir);
 
   let byokEndpoint: DiscoveredByokEndpoint | undefined;
-  const rawByok = readPrivateRegularFile(
-    path.join(stateDir, "byok.json"),
-    MAX_STATE_FILE_BYTES,
-  );
+  const rawByok =
+    readPrivateRegularFile(
+      path.join(stateDir, "byok.json"),
+      MAX_STATE_FILE_BYTES,
+    ) ??
+    (pureByokStateDir
+      ? readPrivateRegularFile(
+          path.join(pureByokStateDir, "byok.json"),
+          MAX_STATE_FILE_BYTES,
+        )
+      : undefined);
   if (rawByok) {
     try {
       const parsed = byokStateSchema.safeParse(JSON.parse(rawByok));
-      if (parsed.success && parsed.data.base_url) {
+      const rawUrl = parsed.success
+        ? parsed.data.base_url
+          ? joinBaseUrlAndPath(parsed.data.base_url, parsed.data.path)
+          : parsed.data.upstream_url
+        : undefined;
+      const safeBaseUrl = rawUrl ? validateByokHttpBaseUrl(rawUrl) : undefined;
+      if (parsed.success && safeBaseUrl) {
+        const explicitVision =
+          parsed.data.supports_vision ?? parsed.data.vision;
+        const thinkingControl =
+          parsed.data.thinking_control?.trim() || undefined;
+        const supportedEfforts =
+          parsed.data.supported_efforts &&
+          parsed.data.supported_efforts.length > 0
+            ? parsed.data.supported_efforts
+            : undefined;
         byokEndpoint = {
-          baseUrl: joinBaseUrlAndPath(parsed.data.base_url, parsed.data.path),
+          baseUrl: safeBaseUrl,
+          ...(parsed.data.protocol ? { protocol: parsed.data.protocol } : {}),
           model: parsed.data.model ?? parsed.data.model_id,
           apiKey: parsed.data.api_key?.trim() || undefined,
-          supportsVision: Boolean(
-            parsed.data.supports_vision ?? parsed.data.vision,
-          ),
+          ...(explicitVision !== undefined
+            ? { supportsVision: explicitVision }
+            : {}),
+          ...(thinkingControl ? { thinkingControl } : {}),
+          ...(supportedEfforts ? { supportedEfforts } : {}),
         };
       }
     } catch {
@@ -834,6 +955,7 @@ export async function fetchLocalTeamHubVoiceKeys(options: {
 export interface SkydiveModelBridgeOptions {
   readonly secretStore: SkydiveSecretStore;
   readonly home?: () => string | undefined;
+  readonly stateDir?: () => string | undefined;
   readonly codexRuntime?: () => SkydiveCodexRuntime;
   readonly resolveSharedVoiceKeys?: () => Promise<SkydiveSharedVoiceKeys>;
 }
@@ -910,6 +1032,7 @@ async function probeLocalVoiceSidecar(
 export class SkydiveModelBridge {
   readonly #secretStore: SkydiveSecretStore;
   readonly #home: (() => string | undefined) | undefined;
+  readonly #stateDir: (() => string | undefined) | undefined;
   readonly #codexRuntime: () => SkydiveCodexRuntime;
   readonly #resolveSharedVoiceKeys:
     | (() => Promise<SkydiveSharedVoiceKeys>)
@@ -919,12 +1042,15 @@ export class SkydiveModelBridge {
   constructor(options: SkydiveModelBridgeOptions) {
     this.#secretStore = options.secretStore;
     this.#home = options.home;
+    this.#stateDir = options.stateDir;
     this.#codexRuntime = options.codexRuntime ?? skydiveCodexRuntime;
     this.#resolveSharedVoiceKeys = options.resolveSharedVoiceKeys;
   }
 
   discoverLocalState(): DiscoveredLocalModelsState {
-    return discoverLocalModelsState(this.#home?.());
+    return discoverLocalModelsState(this.#home?.(), {
+      stateDir: this.#stateDir?.(),
+    });
   }
 
   async refreshSharedVoiceKeys(): Promise<SkydiveSharedVoiceKeys> {
@@ -964,18 +1090,63 @@ export class SkydiveModelBridge {
   }
 
   activeSharedSecretValues(): string[] {
+    const discovered = this.discoverLocalState();
+    const seen = new Set<string>();
     const out: string[] = [];
     for (const raw of [
       this.#cachedSharedVoiceKeys.xaiApiKey,
       this.#cachedSharedVoiceKeys.openaiApiKey,
       this.#cachedSharedVoiceKeys.sonioxApiKey,
+      discovered.byokEndpoint?.apiKey,
+      discovered.localEndpoint?.apiKey,
     ]) {
       const trimmed = raw?.trim();
-      if (trimmed && trimmed.length >= 4) {
+      if (trimmed && trimmed.length >= 4 && !seen.has(trimmed)) {
+        seen.add(trimmed);
         out.push(trimmed);
       }
     }
     return out;
+  }
+
+  /**
+   * Returns a sanitized, secret-free display label (model name or host) when
+   * Skydive's active planner resolves through Linger's BYOK configuration.
+   */
+  getReusedByokSummary(settings: SkydiveSettingsState): string | undefined {
+    const discovered = this.discoverLocalState();
+    const byok = discovered.byokEndpoint;
+    if (!byok) return undefined;
+    const explicitUrl = settings.baseUrl.trim();
+    const formatLabel = (): string => {
+      const modelLabel = byok.model?.trim();
+      if (modelLabel) return modelLabel;
+      try {
+        return new URL(byok.baseUrl).host;
+      } catch {
+        return "Linger BYOK";
+      }
+    };
+    if (settings.provider === "openai-compatible") {
+      if (explicitUrl.length > 0) {
+        return urlsMatchNormalized(explicitUrl, byok.baseUrl)
+          ? formatLabel()
+          : undefined;
+      }
+      if (discovered.activeMode === "byok" || !discovered.localEndpoint) {
+        return formatLabel();
+      }
+      return undefined;
+    }
+    if (
+      settings.provider === "anthropic" &&
+      byok.protocol === "anthropic" &&
+      !this.#secretStore.hasSecret("anthropic") &&
+      (!explicitUrl || urlsMatchNormalized(explicitUrl, byok.baseUrl))
+    ) {
+      return formatLabel();
+    }
+    return undefined;
   }
 
   setSecret(provider: SkydiveSecretProvider, apiKey: string): void {
@@ -984,7 +1155,9 @@ export class SkydiveModelBridge {
 
   resolveAdapterConfig(settings: SkydiveSettingsState): ModelAdapterConfig {
     const model =
-      settings.modelName === "fake-v1" ? undefined : settings.modelName;
+      settings.modelName === "fake-v1" || !settings.modelName.trim()
+        ? undefined
+        : settings.modelName.trim();
 
     switch (settings.provider) {
       case "fake":
@@ -1003,14 +1176,32 @@ export class SkydiveModelBridge {
           supportsVision: settings.supportsVision,
         };
 
-      case "anthropic":
+      case "anthropic": {
+        const storedKey = this.#secretStore.getSecret("anthropic");
+        const explicitUrl = settings.baseUrl.trim();
+        if (!storedKey) {
+          const byok = this.discoverLocalState().byokEndpoint;
+          if (
+            byok?.protocol === "anthropic" &&
+            (!explicitUrl || urlsMatchNormalized(explicitUrl, byok.baseUrl))
+          ) {
+            return {
+              provider: "anthropic",
+              model: model ?? byok.model,
+              apiKey: byok.apiKey,
+              baseUrl: explicitUrl || byok.baseUrl,
+              supportsVision: byok.supportsVision ?? settings.supportsVision,
+            };
+          }
+        }
         return {
           provider: "anthropic",
           model,
-          apiKey: this.#secretStore.getSecret("anthropic"),
-          baseUrl: settings.baseUrl || undefined,
+          apiKey: storedKey,
+          baseUrl: explicitUrl || undefined,
           supportsVision: settings.supportsVision,
         };
+      }
 
       case "gemini":
         return {
@@ -1024,21 +1215,33 @@ export class SkydiveModelBridge {
       case "openai-compatible": {
         const storedKey = this.#secretStore.getSecret("openai-compatible");
         const explicitUrl = settings.baseUrl.trim();
+        const discovered = this.discoverLocalState();
         if (explicitUrl.length > 0) {
+          const matchedByok =
+            discovered.byokEndpoint &&
+            urlsMatchNormalized(explicitUrl, discovered.byokEndpoint.baseUrl)
+              ? discovered.byokEndpoint
+              : undefined;
           const xaiFallbackKey =
-            !storedKey && isXaiHostUrl(explicitUrl)
+            !storedKey && !matchedByok?.apiKey && isXaiHostUrl(explicitUrl)
               ? (this.#secretStore.getSecret("xai") ??
                 this.#cachedSharedVoiceKeys.xaiApiKey)
               : undefined;
           return {
             provider: "openai-compatible",
-            model,
+            model: model ?? matchedByok?.model,
             baseUrl: explicitUrl,
-            apiKey: storedKey ?? xaiFallbackKey,
-            supportsVision: settings.supportsVision,
+            apiKey: storedKey ?? matchedByok?.apiKey ?? xaiFallbackKey,
+            supportsVision:
+              matchedByok?.supportsVision ?? settings.supportsVision,
+            ...(matchedByok
+              ? thinkingControlAdapterOptions(
+                  matchedByok.thinkingControl,
+                  matchedByok.supportedEfforts,
+                )
+              : {}),
           };
         }
-        const discovered = this.discoverLocalState();
         const selectLocal = (): ModelAdapterConfig | undefined => {
           if (!discovered.localEndpoint) return undefined;
           // Never attach BYOK `storedKey` to discovered local endpoints (`P0-04`).
@@ -1048,16 +1251,34 @@ export class SkydiveModelBridge {
             baseUrl: discovered.localEndpoint.baseUrl,
             apiKey: discovered.localEndpoint.apiKey,
             supportsVision: discovered.localEndpoint.supportsVision,
+            ...thinkingControlAdapterOptions(
+              discovered.localEndpoint.thinkingControl,
+            ),
           };
         };
         const selectByok = (): ModelAdapterConfig | undefined => {
-          if (!discovered.byokEndpoint) return undefined;
+          const byok = discovered.byokEndpoint;
+          if (!byok) return undefined;
+          const supportsVision = byok.supportsVision ?? settings.supportsVision;
+          if (byok.protocol === "anthropic") {
+            return {
+              provider: "anthropic",
+              model: model ?? byok.model,
+              baseUrl: byok.baseUrl,
+              apiKey: storedKey ?? byok.apiKey,
+              supportsVision,
+            };
+          }
           return {
             provider: "openai-compatible",
-            model: model ?? discovered.byokEndpoint.model,
-            baseUrl: discovered.byokEndpoint.baseUrl,
-            apiKey: storedKey ?? discovered.byokEndpoint.apiKey,
-            supportsVision: discovered.byokEndpoint.supportsVision,
+            model: model ?? byok.model,
+            baseUrl: byok.baseUrl,
+            apiKey: storedKey ?? byok.apiKey,
+            supportsVision,
+            ...thinkingControlAdapterOptions(
+              byok.thinkingControl,
+              byok.supportedEfforts,
+            ),
           };
         };
         const endpointConfig =
@@ -1342,4 +1563,54 @@ export class SkydiveModelBridge {
       throw error;
     }
   }
+}
+
+export interface ResolveLingerByokOptions {
+  readonly home?: string;
+  readonly stateDir?: string;
+  readonly settings?: Partial<SkydiveSettingsState>;
+}
+
+/**
+ * Pure Node.js read-only helper resolving Skydive's model adapter config
+ * directly from Linger's persisted BYOK state (`byok.json` / `model-source.json`)
+ * without requiring Electron `safeStorage`. Returns `undefined` when no valid
+ * Linger BYOK endpoint is configured.
+ */
+export function resolveLingerByokAdapterConfig(
+  options: ResolveLingerByokOptions = {},
+): ModelAdapterConfig | undefined {
+  const discovered = discoverLocalModelsState(options.home, {
+    stateDir: options.stateDir,
+  });
+  if (!discovered.byokEndpoint) {
+    return undefined;
+  }
+  const inertCipher: SafeStorageCipher = {
+    isEncryptionAvailable: () => false,
+    encryptString: () => {
+      throw new Error("Read-only BYOK bridge cannot encrypt secrets");
+    },
+    decryptString: () => {
+      throw new Error("Read-only BYOK bridge cannot decrypt secrets");
+    },
+  };
+  const secretStore = new SkydiveSecretStore(
+    path.join(options.stateDir ?? options.home ?? ".", "__unused__.enc"),
+    inertCipher,
+  );
+  const bridge = new SkydiveModelBridge({
+    secretStore,
+    home: () => options.home,
+    stateDir: () => options.stateDir,
+  });
+  const settings = createSkydiveSettingsState({
+    provider: "openai-compatible",
+    modelName: "fake-v1",
+    baseUrl: "",
+    supportsVision: true,
+    ...options.settings,
+  });
+  const config = bridge.resolveAdapterConfig(settings);
+  return config.baseUrl ? config : undefined;
 }

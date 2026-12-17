@@ -1110,6 +1110,12 @@ public final class SkydiveCoordinator: @unchecked Sendable {
                 let readNext = outcome.ok && payload.mode == .drive && payload.cmds.count == 1 &&
                     payload.cmds.first?.verb == "click" && payload.cmds.first?.readLabelsAfter == true
                 if !readNext { self.captureManager.setReadingLabels(false) }
+                if outcome.ok && payload.mode == .drive, let markerPt = outcome.lastPointerPoint {
+                    self.captureManager.recordPendingPointerMarker(
+                        globalPoint: markerPt,
+                        recordedAtMs: outcome.completedMonotonicMs
+                    )
+                }
                 self.captureManager.requestPostActionFrame(
                     after: outcome.completedMonotonicMs,
                     readingFrom: readNext ? payload.frameSeq : nil, owner: payload.inputCapturePID
@@ -1123,6 +1129,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         mono: Double = SkydiveProtocolConstants.monotonicNowMs(),
         ntp: Double = SkydiveProtocolConstants.ntpNowMs()
     ) {
+        captureManager.clearPendingPointerMarker()
         interruptionLock.withLock {
             commandExecutor.recordInterruption(monotonicMs: mono, ntpMs: ntp)
             inputTap.setDrivingTurn(false)
@@ -1381,6 +1388,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     }
 
     private func cancelActiveExecutionFromHost() {
+        captureManager.clearPendingPointerMarker()
         let monoMs = SkydiveProtocolConstants.monotonicNowMs()
         let ntpMs = SkydiveProtocolConstants.ntpNowMs()
         commandExecutor.recordInterruption(monotonicMs: monoMs, ntpMs: ntpMs)

@@ -137,6 +137,53 @@ public final class OverlayPanel: NSPanel {
 
     public override var canBecomeKey: Bool { allowsKeyWindow }
     public override var canBecomeMain: Bool { false }
+
+    /// Prevent AppKit from clamping our borderless full-screen overlay below the
+    /// menu bar on notched MacBooks, eliminating 24-37pt vertical alignment drift (B3).
+    public override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+}
+
+/// Public AppKit glass backdrop helper (B3): uses native macOS 26 `NSGlassEffectView`
+/// when available and falls back cleanly to `NSVisualEffectView(.hudWindow)` on
+/// macOS 14-15 (zero private SPI, dual-arch `arm64`/`x86_64` clean).
+@available(macOS 14.0, *)
+public enum OverlayGlassHelper {
+    public static func makeLiquidGlassBackdrop(
+        frame: NSRect,
+        cornerRadius: CGFloat,
+        showBorder: Bool = true
+    ) -> NSView {
+        #if canImport(AppKit, _version: 2600)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.autoresizingMask = [.width, .height]
+            glass.cornerRadius = cornerRadius
+            glass.wantsLayer = true
+            glass.layer?.cornerRadius = cornerRadius
+            glass.layer?.masksToBounds = true
+            if showBorder {
+                glass.layer?.borderWidth = 1.0
+                glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+            }
+            return glass
+        }
+        #endif
+        let fx = NSVisualEffectView(frame: frame)
+        fx.autoresizingMask = [.width, .height]
+        fx.blendingMode = .behindWindow
+        fx.material = .hudWindow
+        fx.state = .active
+        fx.wantsLayer = true
+        fx.layer?.cornerRadius = cornerRadius
+        fx.layer?.masksToBounds = true
+        if showBorder {
+            fx.layer?.borderWidth = 1.0
+            fx.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        }
+        return fx
+    }
 }
 
 @available(macOS 14.0, *)
@@ -541,7 +588,7 @@ public final class InkLayerView: NSView {
 }
 
 @available(macOS 14.0, *)
-private final class DraggableCapsuleView: NSVisualEffectView {
+private final class DraggableCapsuleView: NSView {
     var onDragBegan: ((CGPoint) -> Void)?
     var onDragMoved: ((CGPoint) -> Void)?
     var onDragEnded: ((CGPoint, Bool) -> Void)?
@@ -647,10 +694,13 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
 
     // Floating Reply Bubble (rendered OUTSIDE the capsule, Codex-style)
     private var replyShadowView: NSView?
-    private var replyBubbleView: NSVisualEffectView?
+    private var replyBubbleView: NSView?
     private var replyLabel: NSTextField?
     private var replyHideWorkItem: DispatchWorkItem?
     private var currentReplyText: String?
+
+    private let overlayRectsLock = NSLock()
+    private var cachedVisibleOverlayRects: [CGRect] = []
 
     // Shared control status banner
     private var bannerView: NSVisualEffectView?
@@ -956,6 +1006,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.panel?.orderOut(nil)
             }
             self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+            self.refreshCachedOverlayRectsOnMain()
         }
     }
 
@@ -993,6 +1044,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.panel?.orderOut(nil)
             }
             self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+            self.refreshCachedOverlayRectsOnMain()
         }
     }
 
@@ -1086,6 +1138,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             self.panel?.allowsKeyWindow = true
             self.panel?.orderFrontRegardless()
             self.refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+            self.refreshCachedOverlayRectsOnMain()
 
             self.confirmTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 self?.tickConfirmCountdown()
@@ -1108,9 +1161,11 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             self.repositionBanner()
             self.bannerView?.isHidden = false
             self.panel?.orderFrontRegardless()
+            self.refreshCachedOverlayRectsOnMain()
 
             let item = DispatchWorkItem { [weak self] in
                 self?.bannerView?.isHidden = true
+                self?.refreshCachedOverlayRectsOnMain()
             }
             self.bannerHideWorkItem = item
             DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
@@ -1139,21 +1194,30 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     }
 
     /// Returns Quartz top-down screen rectangles of currently visible overlay
-    /// subviews so Vision OCR can mask out our own HUD chrome even when
-    /// `.readOnly` screen-sharing mode is active (P0.1).
+    /// subviews so Vision OCR & `FrameChangeDetector` can mask out our own HUD chrome
+    /// even when `.readOnly` screen-sharing mode is active (P0.1, B2).
+    /// Lock-cached on main-thread layout/visibility updates so off-main callers
+    /// (`captureQueue`) NEVER block on `DispatchQueue.main.sync`.
     public func visibleOverlayWindowRects() -> [CGRect] {
-        let compute: () -> [CGRect] = {
-            guard let panel = self.panel, panel.isVisible,
-                  let primaryH = NSScreen.screens.first?.frame.height else {
-                return []
-            }
+        if Thread.isMainThread {
+            return refreshCachedOverlayRectsOnMain()
+        }
+        overlayRectsLock.lock()
+        defer { overlayRectsLock.unlock() }
+        return cachedVisibleOverlayRects
+    }
+
+    @discardableResult
+    private func refreshCachedOverlayRectsOnMain() -> [CGRect] {
+        var rects: [CGRect] = []
+        if let panel = self.panel, panel.isVisible,
+           let primaryH = NSScreen.screens.first?.frame.height {
             let candidates: [NSView?] = [
                 self.capsuleShadowView,
                 self.replyShadowView,
                 self.confirmShadowView,
                 self.bannerView,
             ]
-            var rects: [CGRect] = []
             for view in candidates {
                 guard let view, !view.isHidden, view.alphaValue > 0.01,
                       view.frame.width > 1, view.frame.height > 1 else { continue }
@@ -1161,12 +1225,11 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 let cgY = primaryH - appRect.origin.y - appRect.height
                 rects.append(CGRect(x: appRect.origin.x, y: cgY, width: appRect.width, height: appRect.height))
             }
-            return rects
         }
-        if Thread.isMainThread {
-            return compute()
-        }
-        return DispatchQueue.main.sync(execute: compute)
+        overlayRectsLock.lock()
+        cachedVisibleOverlayRects = rects
+        overlayRectsLock.unlock()
+        return rects
     }
 
     public func animateCursorMove(to point: CGPoint, duration: TimeInterval) {
@@ -1417,14 +1480,17 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
 
         let capsule = DraggableCapsuleView(frame: shadowWrapper.bounds)
         capsule.autoresizingMask = [.width, .height]
-        capsule.blendingMode = .behindWindow
-        capsule.material = .hudWindow
-        capsule.state = .active
         capsule.wantsLayer = true
         capsule.layer?.cornerRadius = height / 2.0
         capsule.layer?.masksToBounds = true
         capsule.layer?.borderWidth = 1.0
         capsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        let backdrop = OverlayGlassHelper.makeLiquidGlassBackdrop(
+            frame: capsule.bounds,
+            cornerRadius: height / 2.0,
+            showBorder: false
+        )
+        capsule.addSubview(backdrop)
 
         let dotContainer = NSView(frame: NSRect(x: 13, y: 12, width: 18, height: 18))
         dotContainer.wantsLayer = true
@@ -1551,6 +1617,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             CATransaction.commit()
             self.repositionConfirmPill()
             self.repositionReplyBubble()
+            self.refreshCachedOverlayRectsOnMain()
         }
         capsule.onDragEnded = { [weak self] _, didDrag in
             guard let self else { return }
@@ -1679,16 +1746,22 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         shadowWrapper.layer?.shadowRadius = 16
         shadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -4)
 
-        let bubble = NSVisualEffectView(frame: shadowWrapper.bounds)
+        let bubble = NSView(frame: shadowWrapper.bounds)
         bubble.autoresizingMask = [.width, .height]
-        bubble.blendingMode = .behindWindow
-        bubble.material = .hudWindow
-        bubble.state = .active
         bubble.wantsLayer = true
         bubble.layer?.cornerRadius = 14
         bubble.layer?.masksToBounds = true
         bubble.layer?.borderWidth = 1.0
         bubble.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        // Place glass backdrop behind `label` inside a plain container `NSView` so
+        // macOS 26 `NSGlassEffectView` never violates z-order for direct subviews.
+        let backdrop = OverlayGlassHelper.makeLiquidGlassBackdrop(
+            frame: bubble.bounds,
+            cornerRadius: 14,
+            showBorder: false
+        )
+        bubble.addSubview(backdrop)
 
         let label = NSTextField(wrappingLabelWithString: "")
         label.font = NSFont.systemFont(ofSize: 13.0, weight: .regular)
@@ -1726,6 +1799,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         repositionReplyBubble()
         shadow.isHidden = false
         panel?.orderFrontRegardless()
+        refreshCachedOverlayRectsOnMain()
 
         let duration = max(6.5, min(14.0, Double(trimmed.count) * 0.08 + 5.0))
         let item = DispatchWorkItem { [weak self] in
@@ -1740,6 +1814,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         replyHideWorkItem = nil
         currentReplyText = nil
         replyShadowView?.isHidden = true
+        refreshCachedOverlayRectsOnMain()
     }
 
     private func buildBannerView() -> NSVisualEffectView {
@@ -1964,6 +2039,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         repositionReplyBubble()
         repositionBanner()
         refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        refreshCachedOverlayRectsOnMain()
     }
 
     private func repositionReplyBubble() {
@@ -2078,6 +2154,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             panel?.resignKey()
         }
         refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        refreshCachedOverlayRectsOnMain()
         if sendResponse, let id {
             onConfirmResponse?(id, approved)
         }

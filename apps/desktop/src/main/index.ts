@@ -1009,6 +1009,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     modelBridge: new SkydiveModelBridge({
       secretStore: skydiveSecrets,
       home: () => localServer.home,
+      stateDir: () => config.get().runtimeEnvironment?.LINGER_LOCALMODELS_STATE,
       codexRuntime: () => skydiveCodexRuntime(config.get()),
       resolveSharedVoiceKeys: async () => {
         const ports = await localServer.localPorts().catch(() => undefined);

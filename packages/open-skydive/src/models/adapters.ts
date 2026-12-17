@@ -46,6 +46,7 @@ export interface ModelTurnUsage {
   readonly totalMs?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
 }
 
 export interface TurnHistoryEntry {
@@ -294,7 +295,10 @@ function buildSystemPrompt(
   return lines.join("\n");
 }
 
-export function buildFencedPlannerPrompt(input: PlannerTurnInput): {
+export function buildFencedPlannerPrompt(
+  input: PlannerTurnInput,
+  options?: { readonly omitCompactedSummaryFromUser?: boolean },
+): {
   readonly system: string;
   readonly user: string;
 } {
@@ -360,6 +364,20 @@ export function buildFencedPlannerPrompt(input: PlannerTurnInput): {
       `Frontmost app: ${input.frameMeta.frontmost_app ?? "unknown"} (${input.frameMeta.frontmost_bundle_id ?? "unknown"})`,
       `Cursor at: ${cx} ${cy} (${effectiveSpace === "norm1000" ? "0-1000 grid" : "px"})`,
     ];
+    if (input.frameMeta.last_pointer_marker) {
+      const [mpx, mpy] = input.frameMeta.last_pointer_marker;
+      const mx =
+        effectiveSpace === "norm1000"
+          ? Math.round((mpx / Math.max(1, input.frameMeta.width)) * 1000)
+          : Math.round(mpx);
+      const my =
+        effectiveSpace === "norm1000"
+          ? Math.round((mpy / Math.max(1, input.frameMeta.height)) * 1000)
+          : Math.round(mpy);
+      screenLines.push(
+        `Last pointer crosshair: ${mx} ${my} (red crosshair on screenshot marks exact previous landing point; calibrate immediately if it missed).`,
+      );
+    }
     if (input.mode === "background" && input.axElements?.target_bundle_id) {
       screenLines.splice(
         1,
@@ -394,7 +412,11 @@ export function buildFencedPlannerPrompt(input: PlannerTurnInput): {
         "The computer will look up a changed label among the same buttons after each press and return a new screen for verification.",
       );
   }
-  if (input.compactedSummary && input.compactedSummary.length > 0) {
+  if (
+    !options?.omitCompactedSummaryFromUser &&
+    input.compactedSummary &&
+    input.compactedSummary.length > 0
+  ) {
     userLines.push(input.compactedSummary);
   }
   if (input.notes && input.notes.length > 0) {
@@ -736,11 +758,15 @@ export class OpenAIModelAdapter implements ModelAdapter {
     signal?: AbortSignal,
   ): AsyncIterable<string> {
     assertVisionSupport(this, input);
-    const { system, user } = buildFencedPlannerPrompt(input);
+    const { system, user } = buildFencedPlannerPrompt(input, {
+      omitCompactedSummaryFromUser: true,
+    });
     const startedAt = Date.now();
 
+    // ContextCompactor bounds recentHistory via hysteresis block compaction
+    // (12 -> 6) so messages[0..n-1] remain byte-identical for KV prefix cache hits.
     const recentHistory =
-      input.history && input.history.length > 0 ? input.history.slice(-4) : [];
+      input.history && input.history.length > 0 ? input.history.slice(-16) : [];
     const lastOutcomePrefix =
       recentHistory.length > 0
         ? `${recentHistory[recentHistory.length - 1]!.outcome}\n\n`
@@ -787,6 +813,13 @@ export class OpenAIModelAdapter implements ModelAdapter {
     const messages: Array<Record<string, unknown>> = [
       { role: "system", content: system },
     ];
+    if (input.compactedSummary && input.compactedSummary.length > 0) {
+      // Fixed anchor immediately after system prompt preserves prefix cache after block compaction.
+      messages.push(
+        { role: "user", content: input.compactedSummary },
+        { role: "assistant", content: "Acknowledged." },
+      );
+    }
     if (recentHistory.length > 0) {
       messages.push({
         role: "user",
@@ -813,7 +846,7 @@ export class OpenAIModelAdapter implements ModelAdapter {
     const body: Record<string, unknown> = {
       model: this.model,
       stream: true,
-      temperature: 0.2,
+      temperature: 0.1,
       max_tokens: effectiveMaxTokens,
       stream_options: { include_usage: true },
       messages,
@@ -845,16 +878,27 @@ export class OpenAIModelAdapter implements ModelAdapter {
     let ttftMs: number | undefined;
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    let cachedInputTokens: number | undefined;
+    let emittedContentChars = 0;
+    let reasoningBuffer = "";
 
     for await (const evt of readSseEvents(response, signal)) {
       if (evt.data === "[DONE]") break;
       const parsed = parseSseJson<{
         readonly choices?: ReadonlyArray<{
-          readonly delta?: { readonly content?: string };
+          readonly delta?: {
+            readonly content?: string;
+            readonly reasoning_content?: string;
+            readonly reasoning?: string;
+          };
         }>;
         readonly usage?: {
           readonly prompt_tokens?: number;
           readonly completion_tokens?: number;
+          readonly prompt_cache_hit_tokens?: number;
+          readonly prompt_tokens_details?: {
+            readonly cached_tokens?: number;
+          };
         };
       }>(evt.data, this.provider);
       if (parsed.usage) {
@@ -864,11 +908,83 @@ export class OpenAIModelAdapter implements ModelAdapter {
         if (typeof parsed.usage.completion_tokens === "number") {
           outputTokens = parsed.usage.completion_tokens;
         }
+        const cached =
+          parsed.usage.prompt_tokens_details?.cached_tokens ??
+          parsed.usage.prompt_cache_hit_tokens;
+        if (typeof cached === "number") {
+          cachedInputTokens = cached;
+        }
       }
-      const delta = parsed.choices?.[0]?.delta?.content;
+      const deltaObj = parsed.choices?.[0]?.delta;
+      const reasoningDelta = deltaObj?.reasoning_content ?? deltaObj?.reasoning;
+      if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
+        reasoningBuffer += reasoningDelta;
+        if (reasoningBuffer.length > 16_384) {
+          reasoningBuffer = reasoningBuffer.slice(-16_384);
+        }
+      }
+      const delta = deltaObj?.content;
       if (typeof delta === "string" && delta.length > 0) {
         if (ttftMs === undefined) ttftMs = Date.now() - startedAt;
+        emittedContentChars += delta.length;
         yield delta;
+      }
+    }
+
+    // Reasoning-model empty-content rescue: if an OpenAI-compatible reasoning
+    // server exhausted max_tokens inside reasoning_content and emitted 0 content
+    // chars, fire one tiny no-thinking extraction call to recover the DSL lines.
+    if (
+      emittedContentChars === 0 &&
+      reasoningBuffer.trim().length > 0 &&
+      !signal?.aborted &&
+      this.provider === "openai-compatible"
+    ) {
+      const tailReasoning = reasoningBuffer.trim().slice(-1_600);
+      try {
+        const rescueBody: Record<string, unknown> = {
+          model: this.model,
+          stream: false,
+          temperature: 0,
+          max_tokens: 128,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            {
+              role: "system",
+              content:
+                "Output ONLY the final executable Skydive DSL command line(s) from the reasoning below. No explanation, no prose, no markdown fences.",
+            },
+            {
+              role: "user",
+              content: tailReasoning,
+            },
+          ],
+        };
+        const rescueResponse = await this.#fetchFn(
+          `${this.#baseUrl}/chat/completions`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify(rescueBody),
+            signal,
+          },
+        );
+        if (rescueResponse.ok) {
+          const rescueJson = (await rescueResponse.json()) as {
+            readonly choices?: ReadonlyArray<{
+              readonly message?: { readonly content?: string };
+            }>;
+          };
+          const rescued = (rescueJson.choices?.[0]?.message?.content ?? "")
+            .replace(/<think>[\s\S]*?<\/think>/gi, "")
+            .trim();
+          if (rescued.length > 0) {
+            if (ttftMs === undefined) ttftMs = Date.now() - startedAt;
+            yield `${rescued}\n`;
+          }
+        }
+      } catch {
+        // Best-effort rescue; planner empty-turn recovery handles remaining failures.
       }
     }
 
@@ -877,6 +993,7 @@ export class OpenAIModelAdapter implements ModelAdapter {
       totalMs: Date.now() - startedAt,
       inputTokens,
       outputTokens,
+      ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     });
   }
 
@@ -970,10 +1087,12 @@ export class AnthropicModelAdapter implements ModelAdapter {
     signal?: AbortSignal,
   ): AsyncIterable<string> {
     assertVisionSupport(this, input);
-    const { system, user } = buildFencedPlannerPrompt(input);
+    const { system, user } = buildFencedPlannerPrompt(input, {
+      omitCompactedSummaryFromUser: true,
+    });
     const startedAt = Date.now();
     const recentHistory =
-      input.history && input.history.length > 0 ? input.history.slice(-4) : [];
+      input.history && input.history.length > 0 ? input.history.slice(-16) : [];
     const lastOutcomePrefix =
       recentHistory.length > 0
         ? `${recentHistory[recentHistory.length - 1]!.outcome}\n\n`
@@ -1003,6 +1122,12 @@ export class AnthropicModelAdapter implements ModelAdapter {
     content.push({ type: "text", text: `${lastOutcomePrefix}${user}` });
 
     const messages: Array<Record<string, unknown>> = [];
+    if (input.compactedSummary && input.compactedSummary.length > 0) {
+      messages.push(
+        { role: "user", content: input.compactedSummary },
+        { role: "assistant", content: "Acknowledged." },
+      );
+    }
     if (recentHistory.length > 0) {
       messages.push({ role: "user", content: `Task: ${input.userText}` });
       for (let i = 0; i < recentHistory.length; i += 1) {

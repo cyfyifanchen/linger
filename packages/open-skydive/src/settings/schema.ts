@@ -68,6 +68,7 @@ export interface SkydiveSettingsExtraInfo {
   readonly availableProviders?: readonly SkydiveModelProvider[];
   readonly resolvedPlannerIsRemote?: boolean;
   readonly reusedVoiceKeyProvider?: "xai" | "openai";
+  readonly reusedByokSummary?: string;
 }
 
 export function createSkydiveSettingsState(
@@ -364,6 +365,9 @@ export function buildSkydiveSettingsSections(
           kind: "choice",
           value: state.provider,
           enabled: true,
+          ...(extras.reusedByokSummary
+            ? { hint: `[Reusing Linger BYOK] ${extras.reusedByokSummary}` }
+            : {}),
           choices: providers.map((value) => ({
             value,
             label: providerLabels[value],
@@ -384,7 +388,10 @@ export function buildSkydiveSettingsSections(
           enabled:
             state.provider === "openai-compatible" ||
             state.provider === "openai",
-          hint: "Used for OpenAI-compatible or custom endpoints.",
+          hint:
+            extras.reusedByokSummary && !state.baseUrl.trim()
+              ? `Reusing Linger BYOK (${extras.reusedByokSummary}). Leave blank to follow Linger BYOK automatically.`
+              : "Used for OpenAI-compatible or custom endpoints.",
         },
         {
           id: "supportsVision",

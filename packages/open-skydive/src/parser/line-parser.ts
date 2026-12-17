@@ -88,6 +88,41 @@ interface Token {
   readonly quoted: boolean;
 }
 
+function stripDsmlTags(rawLine: string): string {
+  // Strip leaked DeepSeek/Qwen DSML tags using unicode escapes (no literal fullwidth chars).
+  return rawLine
+    .replace(/<\/?(?:\||\uFF5C)DSML(?:\||\uFF5C)[^>]*>/gi, "")
+    .trim();
+}
+
+function stripTrailingInlineComment(line: string): string {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === "\\" && i + 1 < line.length) {
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === "#" && i > 0 && (line[i - 1] === " " || line[i - 1] === "\t")) {
+      const rest = line.slice(i);
+      // Preserve #N element references and #RGB/#RRGGBB/#RRGGBBAA hex colors.
+      if (/^#(?:[1-9]\d*|[0-9a-fA-F]{3,8})(?=$|[\s,])/.test(rest)) {
+        continue;
+      }
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line;
+}
+
 function isIgnorableLine(trimmed: string): boolean {
   if (trimmed.length === 0) return true;
   if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) return true;
@@ -98,7 +133,7 @@ function isIgnorableLine(trimmed: string): boolean {
 }
 
 function preprocessLine(rawLine: string): string {
-  let line = rawLine.trim();
+  let line = stripDsmlTags(rawLine);
   // Strip leading list markers like "- ", "* ", "1. ", "2) ".
   line = line.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "").trim();
   // Strip wrapping inline code backticks when the entire line is wrapped.
@@ -107,6 +142,8 @@ function preprocessLine(rawLine: string): string {
   }
   // Normalize smart double quotes to straight ASCII double quotes.
   line = line.replace(/[\u201C\u201D]/g, '"');
+  // Strip trailing inline `# comment` outside quotes while preserving `#N` and `#RRGGBB`.
+  line = stripTrailingInlineComment(line);
   // Convert call-style syntax `verb(arg1, arg2)` into `verb arg1 arg2`.
   const callMatch = /^([a-zA-Z_][a-zA-Z0-9_-]*)\((.*)\)$/.exec(line);
   if (callMatch?.[1] !== undefined && callMatch[2] !== undefined) {
@@ -356,7 +393,7 @@ export class LineParser {
       if (openIdx === -1) {
         break;
       }
-      const before = remaining.slice(0, openIdx).trim();
+      const before = stripDsmlTags(remaining.slice(0, openIdx));
       if (!isIgnorableLine(before)) {
         results.push(this.parseLine(before));
       }
@@ -364,7 +401,7 @@ export class LineParser {
       this.#inThinkBlock = true;
     }
 
-    const trimmed = remaining.trim();
+    const trimmed = stripDsmlTags(remaining);
     if (!isIgnorableLine(trimmed)) {
       results.push(this.parseLine(trimmed));
     }
@@ -435,6 +472,37 @@ export class LineParser {
     return val;
   }
 
+  #parseCoordinatePair(
+    xToken: Token | undefined,
+    yToken: Token | undefined,
+    xLabel = "x",
+    yLabel = "y",
+  ): readonly [number, number] {
+    let x = parseFiniteNumber(xToken, xLabel);
+    let y = parseFiniteNumber(yToken, yLabel);
+    if (
+      xToken &&
+      yToken &&
+      !xToken.quoted &&
+      !yToken.quoted &&
+      xToken.value.includes(".") &&
+      yToken.value.includes(".") &&
+      x >= 0 &&
+      x <= 1 &&
+      y >= 0 &&
+      y <= 1
+    ) {
+      if (this.#coordinateSpace === "norm1000") {
+        x = Math.round(x * 1000);
+        y = Math.round(y * 1000);
+      } else if (this.#maxWidth > 1 && this.#maxHeight > 1) {
+        x = Math.round(x * this.#maxWidth);
+        y = Math.round(y * this.#maxHeight);
+      }
+    }
+    return [this.#assertX(x), this.#assertY(y)];
+  }
+
   #assertArity(args: readonly Token[], expected: number, verb: string): void {
     if (args.length !== expected) {
       throw new Error(
@@ -451,8 +519,7 @@ export class LineParser {
     switch (verb) {
       case "move": {
         this.#assertArity(args, 2, verb);
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         return {
           line,
           verb,
@@ -475,8 +542,7 @@ export class LineParser {
           };
         }
         this.#assertArity(args, 2, "right_click");
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         return {
           line,
           verb: "click",
@@ -518,8 +584,7 @@ export class LineParser {
         if (args.length < 2 || args.length > 4) {
           throw new Error(`click expects 2 to 4 arguments, got ${args.length}`);
         }
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         let button: "left" | "right" | "middle" = "left";
         let clickCount = 1;
         for (const extra of args.slice(2)) {
@@ -553,8 +618,7 @@ export class LineParser {
           };
         }
         this.#assertArity(args, 2, verb);
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         return {
           line,
           verb,
@@ -567,10 +631,18 @@ export class LineParser {
 
       case "drag": {
         this.#assertArity(args, 4, verb);
-        const x1 = this.#assertX(parseFiniteNumber(args[0], "x1"));
-        const y1 = this.#assertY(parseFiniteNumber(args[1], "y1"));
-        const x2 = this.#assertX(parseFiniteNumber(args[2], "x2"));
-        const y2 = this.#assertY(parseFiniteNumber(args[3], "y2"));
+        const [x1, y1] = this.#parseCoordinatePair(
+          args[0],
+          args[1],
+          "x1",
+          "y1",
+        );
+        const [x2, y2] = this.#parseCoordinatePair(
+          args[2],
+          args[3],
+          "x2",
+          "y2",
+        );
         return {
           line,
           verb,
@@ -583,8 +655,7 @@ export class LineParser {
 
       case "scroll": {
         this.#assertArity(args, 4, verb);
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         const dx = parseFiniteNumber(args[2], "dx");
         const dy = parseFiniteNumber(args[3], "dy");
         if (Math.abs(dx) > 5000 || Math.abs(dy) > 5000) {
@@ -955,8 +1026,7 @@ export class LineParser {
           };
         }
         if (args.length === 2) {
-          const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-          const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+          const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
           return {
             line,
             verb,
@@ -966,8 +1036,7 @@ export class LineParser {
           };
         }
         if (args.length === 3) {
-          const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-          const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+          const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
           const label = parseQuotedString(args[2], "label");
           return {
             line,
@@ -1006,8 +1075,7 @@ export class LineParser {
             `circle expects 3 or 4 arguments, got ${args.length}`,
           );
         }
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         const r = this.#assertDim(
           parseFiniteNumber(args[2], "r"),
           Math.max(this.#maxWidth, this.#maxHeight),
@@ -1029,10 +1097,18 @@ export class LineParser {
         if (args.length < 4 || args.length > 5) {
           throw new Error(`arrow expects 4 or 5 arguments, got ${args.length}`);
         }
-        const x1 = this.#assertX(parseFiniteNumber(args[0], "x1"));
-        const y1 = this.#assertY(parseFiniteNumber(args[1], "y1"));
-        const x2 = this.#assertX(parseFiniteNumber(args[2], "x2"));
-        const y2 = this.#assertY(parseFiniteNumber(args[3], "y2"));
+        const [x1, y1] = this.#parseCoordinatePair(
+          args[0],
+          args[1],
+          "x1",
+          "y1",
+        );
+        const [x2, y2] = this.#parseCoordinatePair(
+          args[2],
+          args[3],
+          "x2",
+          "y2",
+        );
         const label = args[4] ? parseQuotedString(args[4], "label") : undefined;
         return {
           line,
@@ -1121,8 +1197,7 @@ export class LineParser {
         if (args.length < 3) {
           throw new Error(`step expects K X Y ["label"]`);
         }
-        const x = this.#assertX(parseFiniteNumber(args[1], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[2], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[1], args[2]);
         const label = args[3] ? parseQuotedString(args[3], "label") : undefined;
         return {
           line,
@@ -1149,8 +1224,7 @@ export class LineParser {
           };
         }
         this.#assertArity(args, 3, verb);
-        const x = this.#assertX(parseFiniteNumber(args[0], "x"));
-        const y = this.#assertY(parseFiniteNumber(args[1], "y"));
+        const [x, y] = this.#parseCoordinatePair(args[0], args[1]);
         const text = parseQuotedString(args[2], "label text");
         return {
           line,

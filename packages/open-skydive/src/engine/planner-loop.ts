@@ -141,9 +141,31 @@ export interface TurnTelemetry {
   readonly totalMs: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
   readonly parseErrorCount: number;
   readonly compactionWindowIndex?: number;
   readonly instantFastPath?: boolean;
+}
+
+/**
+ * Detects repeating action cycles of period k = 1, 2, or 3 at the tail of
+ * normalized turn signatures (`A->A`, `A->B->A->B`, `A->B->C->A->B->C`).
+ * Returns the smallest matching cycle period (1..3), or 0 when no cycle exists.
+ */
+export function detectActionCycle(signatures: readonly string[]): number {
+  const len = signatures.length;
+  for (let k = 1; k <= 3; k += 1) {
+    if (len < 2 * k) continue;
+    let match = true;
+    for (let i = 0; i < k; i += 1) {
+      if (signatures[len - k + i] !== signatures[len - 2 * k + i]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return k;
+  }
+  return 0;
 }
 
 export interface TurnRunResult {
@@ -718,10 +740,14 @@ export class PlannerLoop {
     let firstActionAtMs: number | undefined;
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
+    let totalCachedInputTokens = 0;
+    let sawCachedInputTokens = false;
     let doneSummary: string | undefined;
-    let lastActionSignature = "";
-    let repeatSignatureCount = 0;
+    const recentActionSignatures: string[] = [];
+    let cycleHits = 0;
+    let cycleCooldownTurns = 0;
     let lastActingFrameHash: string | undefined;
+    const recentFrameHashes: string[] = [];
     let unchangedScreenStreak = 0;
     let consecutiveEmptyTurns = 0;
     let refreshedBeforeOutput = false;
@@ -742,6 +768,9 @@ export class PlannerLoop {
       totalMs: Math.max(0, Date.now() - startedAtMs),
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
+      ...(sawCachedInputTokens
+        ? { cachedInputTokens: totalCachedInputTokens }
+        : {}),
       parseErrorCount: parseErrors.length,
       compactionWindowIndex: compactor.windowIndex,
       instantFastPath: isInstantFastPath ? true : undefined,
@@ -1085,6 +1114,10 @@ export class PlannerLoop {
             }
             if (usage.outputTokens !== undefined) {
               totalOutputTokens += usage.outputTokens;
+            }
+            if (usage.cachedInputTokens !== undefined) {
+              totalCachedInputTokens += usage.cachedInputTokens;
+              sawCachedInputTokens = true;
             }
           },
         };
@@ -1780,6 +1813,12 @@ export class PlannerLoop {
         }
 
         if (turn.cancelledReason || turnAbort.signal.aborted) {
+          if (stepActionLines.length > 0) {
+            history.push({
+              assistantLines: `${stepActionLines.join("\n")}\n# interrupted`,
+              outcome: `Interrupted (${turn.cancelledReason ?? "aborted"}) after executing: ${stepActionLines.join("; ")}.`,
+            });
+          }
           break;
         }
 
@@ -1791,6 +1830,12 @@ export class PlannerLoop {
           );
           if (stepParsedLines.length > 0) {
             lastExecutedReceipt = `Execution receipt: ran ${stepActionLines.length} of ${stepParsedLines.length} planned lines (${stepActionLines.join("; ") || "none"}); remaining planned lines did NOT run due to speech hold.`;
+          }
+          if (stepActionLines.length > 0) {
+            history.push({
+              assistantLines: `${stepActionLines.join("\n")}\n# interrupted`,
+              outcome: `Interrupted by speech hold after executing: ${stepActionLines.join("; ")}. Remaining planned lines did NOT run; inspect the new screen before continuing.`,
+            });
           }
           continue;
         }
@@ -1958,12 +2003,18 @@ export class PlannerLoop {
           if (stepBatchHalted) {
             forceKeyframeNext = true;
           }
+          const committedAssistantLines =
+            stepBatchHalted &&
+            stepActionLines.length > 0 &&
+            stepActionLines.length < stepParsedLines.length
+              ? `${stepActionLines.join("\n")}\n# interrupted`
+              : stepParsedLines.join("\n");
           const outcomeNote =
             stepErrors.length > 0
               ? `Executed with issues: ${stepErrors.join("; ")}. Check the new screenshot and continue with the next step.`
               : `Executed successfully: ${stepParsedLines.join("; ")}. Do NOT repeat these commands; inspect the new screenshot and perform the next step (or emit done "summary" if complete).`;
           history.push({
-            assistantLines: stepParsedLines.join("\n"),
+            assistantLines: committedAssistantLines,
             outcome: outcomeNote,
           });
         } else if (stepParseErrors === 0) {
@@ -1992,6 +2043,7 @@ export class PlannerLoop {
         }
 
         if (step < maxTurns) {
+          let lastPostFrameWasNovel = false;
           if (stepBatchHalted && params.mode === "dry-run") break;
           if (
             params.mode !== "dry-run" &&
@@ -2119,6 +2171,12 @@ export class PlannerLoop {
               const postHash = createHash("sha256")
                 .update(observedJpeg)
                 .digest("hex");
+              const seenPreviously = recentFrameHashes.includes(postHash);
+              lastPostFrameWasNovel = !seenPreviously;
+              recentFrameHashes.push(postHash);
+              if (recentFrameHashes.length > 8) {
+                recentFrameHashes.shift();
+              }
               if (
                 lastActingFrameHash !== undefined &&
                 postHash === lastActingFrameHash
@@ -2145,22 +2203,56 @@ export class PlannerLoop {
           }
 
           // An AX number may refer to a different choice on the next frame.
+          // Exclude pure `wait`-only turns so live-motion watching is never flagged as stuck,
+          // while preserving `wait <ms>` inside composite `hold`/`release` movement sequences.
+          const isPureWaitTurn =
+            stepActionLines.length > 0 &&
+            stepActionLines.every((line) => /^wait\b/i.test(line.trim()));
           const signature = continuation
             ? JSON.stringify(["follow", continuation.name])
-            : stepActionLines.join(" | ");
-          if (signature.length > 0 && signature === lastActionSignature) {
-            repeatSignatureCount += 1;
-            feedback.push(
-              `Warning: you already executed (${signature}). Do NOT repeat the same commands; move to the next step or try a different element/shortcut.`,
-            );
-            if (repeatSignatureCount >= 2) {
-              incompleteReason = "stuck_loop";
-              this.#logger.warn("skydive.planner.stuck_loop_guard", { step });
-              break;
+            : isPureWaitTurn
+              ? ""
+              : stepActionLines.join(" | ");
+          if (signature.length > 0) {
+            recentActionSignatures.push(signature);
+            if (recentActionSignatures.length > 8) {
+              recentActionSignatures.shift();
             }
-          } else if (signature.length > 0) {
-            lastActionSignature = signature;
-            repeatSignatureCount = 0;
+            if (cycleCooldownTurns > 0) {
+              cycleCooldownTurns -= 1;
+            } else {
+              const cycleLen = detectActionCycle(recentActionSignatures);
+              // When a multi-step cycle (k >= 2, e.g. 2048 left/down or game dodging)
+              // produces brand-new unseen frames, the task is making real forward
+              // progress and must not be aborted as a stuck oscillation.
+              if (cycleLen >= 2 && lastPostFrameWasNovel) {
+                cycleHits = 0;
+              } else if (cycleLen > 0) {
+                cycleHits += 1;
+                const cycleDesc = recentActionSignatures
+                  .slice(-cycleLen)
+                  .join(" -> ");
+                feedback.push(
+                  `Cycle detected (k=${cycleLen}): ${cycleDesc}. Abandon this repeating sequence and try a different element, coordinate, or shortcut.`,
+                );
+                if (cycleHits >= 2) {
+                  incompleteReason = "stuck_loop";
+                  this.#logger.warn("skydive.planner.stuck_loop_guard", {
+                    step,
+                    cycleLen,
+                    cycleHits,
+                  });
+                  break;
+                }
+                // Wait a full cycle period before counting hit #2 so a single
+                // next turn (`A` after `A,B,A,B`) cannot double-count via sliding.
+                if (cycleLen >= 2) {
+                  cycleCooldownTurns = cycleLen - 1;
+                }
+              } else {
+                cycleHits = 0;
+              }
+            }
           }
         }
       }

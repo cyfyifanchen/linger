@@ -923,6 +923,7 @@ public struct CommandExecutionOutcome: Sendable {
     public let completedMonotonicMs: Double
     public let abortedAt: Int?
     public let postState: CommandPostState?
+    public let lastPointerPoint: CGPoint?
 
     public init(
         ok: Bool,
@@ -935,7 +936,8 @@ public struct CommandExecutionOutcome: Sendable {
         heldModifiers: [String] = [],
         completedMonotonicMs: Double = SkydiveProtocolConstants.monotonicNowMs(),
         abortedAt: Int? = nil,
-        postState: CommandPostState? = nil
+        postState: CommandPostState? = nil,
+        lastPointerPoint: CGPoint? = nil
     ) {
         self.ok = ok
         self.error = error
@@ -948,6 +950,7 @@ public struct CommandExecutionOutcome: Sendable {
         self.completedMonotonicMs = completedMonotonicMs
         self.abortedAt = abortedAt
         self.postState = postState
+        self.lastPointerPoint = lastPointerPoint
     }
 
     private static func inferCode(ok: Bool, error: String?, nackReason: String?) -> CommandResultCode {
@@ -1379,6 +1382,7 @@ public final class CommandExecutor: @unchecked Sendable {
         var didExecutePriorActingInBatch = false
         var accumulatedPostState = CommandPostState()
         var previousChangedSurface = false
+        var batchLastPointerPoint: CGPoint?
         for (itemIndex, cmd) in payload.cmds.enumerated() {
             if isCancelled(activeGen) ||
                 currentHoldEpoch() != startHoldEpoch ||
@@ -1510,6 +1514,9 @@ public final class CommandExecutor: @unchecked Sendable {
                     previousChangedSurface = true
                 }
             }
+            if let markerPt = stepResult.lastPointerPoint {
+                batchLastPointerPoint = markerPt
+            }
             if !stepResult.ok {
                 return CommandExecutionOutcome(
                     ok: false,
@@ -1522,7 +1529,8 @@ public final class CommandExecutor: @unchecked Sendable {
                     heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
                     completedMonotonicMs: stepResult.completedMonotonicMs,
                     abortedAt: stepResult.abortedAt ?? itemIndex,
-                    postState: accumulatedPostState.isEmpty ? stepResult.postState : accumulatedPostState
+                    postState: accumulatedPostState.isEmpty ? stepResult.postState : accumulatedPostState,
+                    lastPointerPoint: batchLastPointerPoint
                 )
             }
             if recordActingCommand(
@@ -1545,7 +1553,8 @@ public final class CommandExecutor: @unchecked Sendable {
             code: lastOutcome.code,
             heldModifiers: modifierTracker.snapshotAIHeldModifiers(),
             completedMonotonicMs: SkydiveProtocolConstants.monotonicNowMs(),
-            postState: accumulatedPostState.isEmpty ? lastOutcome.postState : accumulatedPostState
+            postState: accumulatedPostState.isEmpty ? lastOutcome.postState : accumulatedPostState,
+            lastPointerPoint: batchLastPointerPoint ?? lastOutcome.lastPointerPoint
         )
     }
 
@@ -2366,7 +2375,11 @@ public final class CommandExecutor: @unchecked Sendable {
             if let blocked = preparePointer(at: start, targetPID: targetPID, inputPID: inputPID, generation: generation) { return blocked }
             let dragCompleted = postMouseDrag(from: start, to: end, duration: dragDur, generation: generation, targetPID: targetPID)
             return dragCompleted
-                ? CommandExecutionOutcome(ok: true, observed: ["via": targetPID == nil ? "hid-events" : "pid-events"])
+                ? CommandExecutionOutcome(
+                    ok: true,
+                    observed: ["via": targetPID == nil ? "hid-events" : "pid-events"],
+                    lastPointerPoint: targetPID == nil ? end : nil
+                )
                 : CommandExecutionOutcome(ok: false, error: "cancelled", status: .skipped, code: .cancelled)
 
         case "scroll":
@@ -2760,7 +2773,7 @@ public final class CommandExecutor: @unchecked Sendable {
         if let targetPID {
             return CommandExecutionOutcome(ok: true, observed: ["via": "pid-events", "pid": String(targetPID)])
         }
-        return CommandExecutionOutcome(ok: true, observed: ["via": "hid-events"])
+        return CommandExecutionOutcome(ok: true, observed: ["via": "hid-events"], lastPointerPoint: pt)
     }
 
     private func cancelledInput() -> CommandExecutionOutcome {

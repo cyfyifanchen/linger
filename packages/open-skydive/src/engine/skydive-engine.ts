@@ -107,6 +107,9 @@ export interface SkydiveEngineOptions {
     settings: SkydiveSettingsState,
   ) => boolean;
   readonly getReusedVoiceKeyProvider?: () => "xai" | "openai" | undefined;
+  readonly getReusedByokSummary?: (
+    settings: SkydiveSettingsState,
+  ) => string | undefined;
   readonly appNotesStore?: AppNotesStore;
   readonly awaitCommandResults?: boolean;
   readonly turnTimeoutMs?: number;
@@ -145,6 +148,9 @@ export class SkydiveEngine extends EventEmitter {
     | undefined;
   readonly #getReusedVoiceKeyProvider:
     | (() => "xai" | "openai" | undefined)
+    | undefined;
+  readonly #getReusedByokSummary:
+    | ((settings: SkydiveSettingsState) => string | undefined)
     | undefined;
 
   #settings: SkydiveSettingsState;
@@ -197,6 +203,7 @@ export class SkydiveEngine extends EventEmitter {
     this.#voiceConfigResolver = options.voiceConfigResolver;
     this.#isPlannerEndpointRemote = options.isPlannerEndpointRemote;
     this.#getReusedVoiceKeyProvider = options.getReusedVoiceKeyProvider;
+    this.#getReusedByokSummary = options.getReusedByokSummary;
     this.#appNotes = options.appNotesStore ?? new AppNotesStore();
     this.#explicitFastDecider = options.fastDecider;
     this.#enableModelFastDecider = options.enableModelFastDecider ?? true;
@@ -671,6 +678,7 @@ export class SkydiveEngine extends EventEmitter {
       activeDisplayLabel: `Display ${this.#composition.activeDisplayId} (${this.#composition.pixelWidth}x${this.#composition.pixelHeight})`,
       resolvedPlannerIsRemote: this.#isPlannerEndpointRemote?.(this.#settings),
       reusedVoiceKeyProvider: this.#getReusedVoiceKeyProvider?.(),
+      reusedByokSummary: this.#getReusedByokSummary?.(this.#settings),
     });
   }
 

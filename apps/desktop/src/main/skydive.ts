@@ -238,6 +238,8 @@ export class SkydiveModule implements Module {
         this.#options.modelBridge.isPlannerEndpointRemote(settings),
       getReusedVoiceKeyProvider: () =>
         this.#options.modelBridge.getReusedVoiceKeyProvider(),
+      getReusedByokSummary: (settings) =>
+        this.#options.modelBridge.getReusedByokSummary(settings),
       voiceConfigResolver: async (settings) => {
         const cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
           settings,
@@ -635,6 +637,12 @@ export class SkydiveModule implements Module {
     await this.#options.modelBridge.refreshSharedVoiceKeys();
     if (this.#engine !== engine || this.#stopping) return;
     const current = engine.getSettingsState();
+    if (
+      current.provider === "openai-compatible" ||
+      current.provider === "anthropic"
+    ) {
+      engine.setModelAdapter(this.#options.modelBridge.createAdapter(current));
+    }
     if (
       !this.#voiceModeExplicit &&
       current.voiceMode === "off" &&

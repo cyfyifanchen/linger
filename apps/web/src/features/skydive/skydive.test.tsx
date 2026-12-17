@@ -917,4 +917,42 @@ describe("SkydiveSettingsPage", () => {
       ),
     ).toBeVisible();
   });
+
+  it("shows read-only reused Linger BYOK model label under Model when provider reuses Linger BYOK", async () => {
+    installMockSkydive({
+      sections: [
+        {
+          title: "Model & Brain",
+          controls: [
+            {
+              id: "provider",
+              label: "Model Provider",
+              kind: "choice",
+              value: "openai-compatible",
+              enabled: true,
+              hint: "[Reusing Linger BYOK] gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+              choices: [
+                {
+                  value: "openai-compatible",
+                  label: "OpenAI-Compatible / Local",
+                },
+              ],
+            },
+            {
+              id: "modelName",
+              label: "Model Name",
+              kind: "text",
+              value: "fake-v1",
+              enabled: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(<SkydiveSettingsPage />);
+    expect(
+      await screen.findByText("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl"),
+    ).toBeVisible();
+  });
 });
