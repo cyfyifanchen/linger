@@ -29,6 +29,7 @@ import { useT } from "@/i18n/use-translation";
 
 installVitePreloadRecovery({ buildId: import.meta.url });
 markDesktopShell();
+document.documentElement.dataset.canaryWebMarker = "0.2.5-canary.9";
 loadHanFont(navigator.languages);
 
 const rootElement = document.getElementById("root");
