@@ -29,7 +29,6 @@ import {
   unavailableCopy,
 } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
-import { LocalModelsKitDetailsSection } from "./local-models-kit-update";
 import type { LocalModelPool, LocalModelsView } from "./local-models-queries";
 import {
   blockedReason,
@@ -513,11 +512,9 @@ function PoolBar({
 /** Memory and hardware of one Computer, for people who want the numbers. */
 export function AdvancedDialog({
   onClose,
-  tenantId,
   view,
 }: {
   onClose: () => void;
-  tenantId?: string;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -631,9 +628,6 @@ export function AdvancedDialog({
               </Fact>
             </div>
           </section>
-        ) : null}
-        {tenantId ? (
-          <LocalModelsKitDetailsSection tenantId={tenantId} view={view} />
         ) : null}
       </div>
     </ModalDialog>
