@@ -1593,8 +1593,11 @@ building a package.
 
 ## V2 Modular Incremental Updates
 
-- Desktop supports V2 2+1 split-bundle updates (`web` + `backend` + shared
-  `node-native-deps`) alongside full Shell updates, managed by
+- Desktop supports V2 modular split-bundle updates (`web` + `backend` + shared
+  `node-native-deps`, plus optional externally hosted `localmodels` and
+  `localmodels-python` entries derived from `apps/desktop/distribution/*.json`
+  and recorded in `seed-manifest.json` / `LocalReleaseDescriptor.modules`)
+  alongside full Shell updates, managed by
   `BundleStoreModule` (`bundle-store.ts`), `BundleUpdaterModule`
   (`bundle-updater.ts`), `ReleaseOrchestratorModule` (`release-orchestrator.ts`),
   and `HealthWatchdogModule` (`health-watchdog.ts`).

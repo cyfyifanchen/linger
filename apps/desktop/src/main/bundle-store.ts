@@ -20,6 +20,8 @@ import {
   type DenylistEntry,
   type DenylistState,
   type LocalReleaseDescriptor,
+  type OptionalBundleModuleId,
+  type ReleaseModuleEntry,
   type ReleasePointer,
 } from "@linger/local-installation/release-descriptor";
 
@@ -70,6 +72,14 @@ export interface ArchiveSeedManifest {
   >;
 }
 
+export interface ShellBaselineOptionalBundleEntry {
+  readonly artifactId: string;
+  readonly inputHash: string;
+  readonly version?: string;
+  readonly sha256?: string;
+  readonly targetSha256?: Readonly<Record<string, string>>;
+}
+
 export interface ShellBaselineSeedManifest {
   readonly schema: 1;
   readonly mode: "shell-baseline";
@@ -90,7 +100,10 @@ export interface ShellBaselineSeedManifest {
         readonly inputHash: string;
       }
     >
-  >;
+  > & {
+    readonly localmodels?: ShellBaselineOptionalBundleEntry;
+    readonly "localmodels-python"?: ShellBaselineOptionalBundleEntry;
+  };
 }
 
 export type SeedManifest = ArchiveSeedManifest | ShellBaselineSeedManifest;
@@ -413,11 +426,15 @@ export class BundleStoreModule implements Module {
       await readFile(manifestPath, "utf8"),
     ) as SeedManifest;
     const moduleIds: readonly BundleModuleId[] = ["web", "backend"];
+    const optionalModuleIds: readonly OptionalBundleModuleId[] = [
+      "localmodels",
+      "localmodels-python",
+    ];
 
-    const modules = {} as Record<
-      BundleModuleId,
-      LocalReleaseDescriptor["modules"][BundleModuleId]
-    >;
+    const modules = {} as Record<BundleModuleId, ReleaseModuleEntry> & {
+      localmodels?: ReleaseModuleEntry;
+      "localmodels-python"?: ReleaseModuleEntry;
+    };
     let infra: LocalReleaseDescriptor["infra"];
 
     if (seed.mode === "shell-baseline") {
@@ -439,6 +456,27 @@ export class BundleStoreModule implements Module {
           path: `shell/${mod}`,
           inputHash: entry.inputHash,
           source: "shell",
+        };
+      }
+      const target = this.#options.target;
+      for (const mod of optionalModuleIds) {
+        const entry = seed.bundles[mod];
+        if (!entry) continue;
+        const resolvedSha =
+          entry.sha256 ??
+          (target ? entry.targetSha256?.[target] : undefined) ??
+          createHash("sha256")
+            .update(`shell-baseline:${mod}:${entry.inputHash}`)
+            .digest("hex");
+        const resolvedVersion = entry.version;
+        modules[mod] = {
+          artifactId: entry.artifactId,
+          originAppVersion: seed.appVersion,
+          sha256: resolvedSha,
+          path: `shell/${mod}`,
+          inputHash: entry.inputHash,
+          source: "shell",
+          ...(resolvedVersion ? { version: resolvedVersion } : {}),
         };
       }
     } else {
@@ -687,7 +725,7 @@ export class BundleStoreModule implements Module {
       if (!desc) continue;
       pinnedNodeDeps.add(path.basename(desc.infra.nodeDeps));
       for (const [modId, mod] of Object.entries(desc.modules)) {
-        if (mod.source === "shell") continue;
+        if (!mod || mod.source === "shell") continue;
         pinnedModules.add(`${modId}/${mod.artifactId}`);
       }
     }

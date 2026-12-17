@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BUNDLE_IDS,
   computeBundleInputHash,
+  computeLocalmodelsBundleSpecs,
   computeNativeDepsHash,
   planBundleBuilds,
 } from "../../scripts/compute-bundle-inputs.mjs";
@@ -489,5 +490,261 @@ describe("V2 bundle versioning & inputHash planner", () => {
     expect(summary.filesToUpload.map((f) => f.fileName)).toEqual([
       "web-cccccccccccc.tar.zst",
     ]);
+  });
+
+  it("plans, assembles, inherits, and summarizes external localmodels and localmodels-python bundles from distribution/*.json without local uploads", async () => {
+    const repo = await createMiniRepo();
+    const targets = [
+      {
+        target: "darwin-arm64",
+        platform: "darwin",
+        arch: "arm64",
+        py: "python/bin/python3.12",
+      },
+      {
+        target: "linux-x64",
+        platform: "linux",
+        arch: "x64",
+        py: "python/bin/python3.12",
+      },
+      {
+        target: "win32-x64",
+        platform: "win32",
+        arch: "x64",
+        py: "python/python.exe",
+      },
+    ] as const;
+
+    const writeDistributions = async (opts: {
+      kitVersion: string;
+      kitShaDigit: string;
+      pyVersion: string;
+      pyShaDigit: string;
+      pgShaDigit?: string;
+      cliContract?: string;
+    }) => {
+      for (const t of targets) {
+        const filePath = path.join(
+          repo,
+          "apps/desktop/distribution",
+          `${t.target}.json`,
+        );
+        await mkdir(path.dirname(filePath), { recursive: true });
+        await writeFile(
+          filePath,
+          JSON.stringify(
+            {
+              platform: t.platform,
+              arch: t.arch,
+              localmodelsTool: {
+                version: opts.kitVersion,
+                url: `https://releases.heylinger.com/cli/localmodels/${opts.kitVersion}/${t.target}.tgz`,
+                mirrors: [
+                  `https://registry.npmjs.org/@simplexai/localmodels-${t.target}/-/localmodels-${t.target}-${opts.kitVersion}.tgz`,
+                ],
+                sha256: opts.kitShaDigit.repeat(64),
+                bytes: 2_189_594,
+                sourceCommit: "a".repeat(40),
+                manifestSha256: "b".repeat(64),
+                ...(opts.cliContract !== undefined
+                  ? { cliContract: opts.cliContract }
+                  : {}),
+                pythonRuntime: {
+                  package: `@simplexai/localmodels-python-${t.target}`,
+                  version: opts.pyVersion,
+                  url: `https://releases.heylinger.com/cli/localmodels/python/${opts.pyVersion}/${t.target}.tgz`,
+                  sha256: opts.pyShaDigit.repeat(64),
+                  bytes: 11_374_357,
+                  manifestSha256: "c".repeat(64),
+                  python: t.py,
+                },
+              },
+              nativeSources: [
+                {
+                  target: t.target,
+                  file: `native/postgres-${t.target}.tar.gz`,
+                  sha256: (opts.pgShaDigit ?? "9").repeat(64),
+                  bytes: 10_000_000,
+                },
+              ],
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+      }
+    };
+
+    await writeDistributions({
+      kitVersion: "0.2.0",
+      kitShaDigit: "1",
+      pyVersion: "3.12.16-r20261026.h111111111111",
+      pyShaDigit: "2",
+      cliContract: "4.0",
+    });
+
+    const initialPlan = planBundleBuilds(repo, { useFs: true });
+    expect(initialPlan.bundles.localmodels?.cliContract).toBe("4.0");
+    expect(initialPlan.toBuild).toEqual([...BUNDLE_IDS]);
+    expect(initialPlan.external).toEqual(["localmodels", "localmodels-python"]);
+    expect(initialPlan.bundles.localmodels?.action).toBe("EXTERNAL");
+    expect(initialPlan.bundles["localmodels-python"]?.action).toBe("EXTERNAL");
+
+    const fakeBuilt: Record<string, unknown> = {};
+    for (const id of BUNDLE_IDS) {
+      const entry = initialPlan.bundles[id]!;
+      const art = {
+        fileName: `${id}-111111111111.tar.zst`,
+        artifactId: `${id}-111111111111`,
+        sha256: "a".repeat(64),
+        size: 1024,
+      };
+      fakeBuilt[id] =
+        entry.arch === "noarch"
+          ? art
+          : { "darwin-arm64": art, "win32-x64": art, "linux-x64": art };
+    }
+
+    const v1Manifest = assembleManifestV3({
+      appVersion: "0.2.7",
+      channel: "stable",
+      plan: initialPlan,
+      builtArtifacts: fakeBuilt,
+      baseUrl:
+        "https://github.com/simplexai-labs/linger/releases/download/desktop-v0.2.7",
+      urlLayout: "flat",
+    });
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const privPem = privateKey
+      .export({ type: "pkcs8", format: "pem" })
+      .toString();
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signedV1 = signManifestV3(v1Manifest, privPem, pubPem);
+    const verifiedV1 = verifyAppManifestV3(
+      signedV1.bytes,
+      signedV1.signatureBase64,
+      pubPem,
+    );
+    expect(verifiedV1.bundles.localmodels?.version).toBe("0.2.0");
+    expect(verifiedV1.bundles.localmodels?.originAppVersion).toBe("0.2.7");
+    expect(verifiedV1.bundles["localmodels-python"]?.originAppVersion).toBe(
+      "0.2.7",
+    );
+
+    // Changing nativeSources (PostgreSQL) must NOT invalidate localmodels or localmodels-python.
+    await writeDistributions({
+      kitVersion: "0.2.0",
+      kitShaDigit: "1",
+      pyVersion: "3.12.16-r20261026.h111111111111",
+      pyShaDigit: "2",
+      pgShaDigit: "8",
+      cliContract: "4.0",
+    });
+    const pgOnlyPlan = planBundleBuilds(repo, {
+      useFs: true,
+      prevManifest: v1Manifest,
+    });
+    expect(pgOnlyPlan.external).toEqual([]);
+    expect(pgOnlyPlan.reused).toEqual([
+      "web",
+      "backend",
+      "node-native-deps",
+      "localmodels",
+      "localmodels-python",
+    ]);
+
+    // Bumping ONLY localmodels thin kit (same pythonRuntime) marks ONLY localmodels as EXTERNAL,
+    // keeps toBuild=[], inherits localmodels-python originAppVersion, and uploads 0 local archives.
+    await writeDistributions({
+      kitVersion: "0.2.1",
+      kitShaDigit: "3",
+      pyVersion: "3.12.16-r20261026.h111111111111",
+      pyShaDigit: "2",
+      pgShaDigit: "8",
+      cliContract: "4.0",
+    });
+    const kitOnlyPlan = planBundleBuilds(repo, {
+      useFs: true,
+      prevManifest: v1Manifest,
+    });
+    expect(kitOnlyPlan.toBuild).toEqual([]);
+    expect(kitOnlyPlan.external).toEqual(["localmodels"]);
+    expect(kitOnlyPlan.reused).toEqual([
+      "web",
+      "backend",
+      "node-native-deps",
+      "localmodels-python",
+    ]);
+
+    const v2Manifest = assembleManifestV3({
+      appVersion: "0.2.8",
+      channel: "stable",
+      plan: kitOnlyPlan,
+      builtArtifacts: {},
+      prevManifest: v1Manifest,
+      baseUrl:
+        "https://github.com/simplexai-labs/linger/releases/download/desktop-v0.2.8",
+      urlLayout: "flat",
+    });
+    expect(v2Manifest.bundles.localmodels?.originAppVersion).toBe("0.2.8");
+    expect(v2Manifest.bundles.localmodels?.version).toBe("0.2.1");
+    expect(v2Manifest.bundles["localmodels-python"]?.originAppVersion).toBe(
+      "0.2.7",
+    );
+
+    const v2Summary = summarizeManifestRelease({
+      manifest: v2Manifest,
+      plan: kitOnlyPlan,
+      builtArtifacts: {},
+      prevManifest: v1Manifest,
+    });
+    expect(v2Summary.changedBundles).toEqual(["localmodels"]);
+    expect(v2Summary.inheritedBundles).toEqual([
+      "web",
+      "backend",
+      "node-native-deps",
+      "localmodels-python",
+    ]);
+    expect(v2Summary.filesToUpload).toEqual([]);
+    expect(v2Summary.externalBundles).toEqual([
+      expect.objectContaining({
+        bundleId: "localmodels",
+        status: "changed",
+        originAppVersion: "0.2.8",
+        version: "0.2.1",
+      }),
+      expect.objectContaining({
+        bundleId: "localmodels-python",
+        status: "inherited",
+        originAppVersion: "0.2.7",
+      }),
+    ]);
+
+    // Reject 3-part semver cliContract values (kits declare MAJOR.MINOR like "4.0").
+    await writeDistributions({
+      kitVersion: "0.2.1",
+      kitShaDigit: "3",
+      pyVersion: "3.12.16-r20261026.h111111111111",
+      pyShaDigit: "2",
+      cliContract: "4.0.0",
+    });
+    expect(() => computeLocalmodelsBundleSpecs(repo, { useFs: true })).toThrow(
+      /cliContract/,
+    );
+
+    // Fail closed if one target distribution file is missing.
+    await writeDistributions({
+      kitVersion: "0.2.1",
+      kitShaDigit: "3",
+      pyVersion: "3.12.16-r20261026.h111111111111",
+      pyShaDigit: "2",
+      cliContract: "3.2",
+    });
+    await rm(path.join(repo, "apps/desktop/distribution/win32-x64.json"));
+    expect(() => computeLocalmodelsBundleSpecs(repo, { useFs: true })).toThrow(
+      /Incomplete apps\/desktop\/distribution\/\*\.json/,
+    );
   });
 });

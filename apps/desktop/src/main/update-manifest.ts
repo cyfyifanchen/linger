@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
+import { isSafeRelativePath } from "@linger/local-installation/release-descriptor";
 import { z } from "zod";
 
 import { DESKTOP_FLAVOR, STABLE_FLAVOR } from "./flavor.js";
@@ -44,8 +45,13 @@ export const UPDATE_PUBLIC_KEY = resolveUpdatePublicKey(
 );
 
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+const CLI_CONTRACT = /^(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const HEX40 = /^[0-9a-f]{40}$/;
+const TOOL_VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const RUNTIME_PACKAGE = /^@simplexai\/localmodels-python-[a-z0-9]+-[a-z0-9]+$/;
 const SAFE_ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 const HTTPS_URL = z
   .string()
   .url()
@@ -111,6 +117,18 @@ export type PlatformTarget = (typeof PLATFORM_TARGETS)[number];
 export const BUNDLE_IDS = ["web", "backend", "node-native-deps"] as const;
 export type BundleId = (typeof BUNDLE_IDS)[number];
 
+export const LOCALMODELS_BUNDLE_IDS = [
+  "localmodels",
+  "localmodels-python",
+] as const;
+export type LocalmodelsBundleId = (typeof LOCALMODELS_BUNDLE_IDS)[number];
+
+export const ALL_BUNDLE_IDS = [
+  ...BUNDLE_IDS,
+  ...LOCALMODELS_BUNDLE_IDS,
+] as const;
+export type AllBundleId = (typeof ALL_BUNDLE_IDS)[number];
+
 const deltaPatchRef = z.object({
   fromSha256: z.string().regex(SHA256),
   fromArtifactId: z.string().regex(SAFE_ARTIFACT_ID),
@@ -151,6 +169,52 @@ const platformBundleEntry = z.object({
   targets: z.record(z.string(), artifactRef),
 });
 export type PlatformBundleEntry = z.infer<typeof platformBundleEntry>;
+
+const localmodelsArtifactRef = artifactRef.extend({
+  url: HTTPS_URL,
+  mirrors: z.array(HTTPS_URL).optional(),
+  version: z.string().regex(TOOL_VERSION),
+  sourceCommit: z.string().regex(HEX40),
+  manifestSha256: z.string().regex(SHA256),
+  cliContract: z.string().regex(CLI_CONTRACT).optional(),
+  runtimeVersions: z.record(z.string().min(1), z.string().min(1)).optional(),
+  runtimeBaselines: z.record(z.string().min(1), z.string().min(1)).optional(),
+});
+export type LocalmodelsArtifactRef = z.infer<typeof localmodelsArtifactRef>;
+
+const localmodelsPythonArtifactRef = artifactRef.extend({
+  url: HTTPS_URL,
+  mirrors: z.array(HTTPS_URL).optional(),
+  package: z.string().regex(RUNTIME_PACKAGE),
+  version: z.string().regex(TOOL_VERSION),
+  manifestSha256: z.string().regex(SHA256),
+  python: z.string().min(1).refine(isSafeRelativePath, {
+    message: "Python executable path must be a safe relative path",
+  }),
+});
+export type LocalmodelsPythonArtifactRef = z.infer<
+  typeof localmodelsPythonArtifactRef
+>;
+
+const localmodelsBundleEntry = z.object({
+  arch: z.literal("per-target"),
+  originAppVersion: z.string().regex(VERSION),
+  inputHash: z.string().regex(SHA256),
+  version: z.string().regex(TOOL_VERSION),
+  cliContract: z.string().regex(CLI_CONTRACT).optional(),
+  targets: z.record(z.string(), localmodelsArtifactRef),
+});
+export type LocalmodelsBundleEntry = z.infer<typeof localmodelsBundleEntry>;
+
+const localmodelsPythonBundleEntry = z.object({
+  arch: z.literal("per-target"),
+  originAppVersion: z.string().regex(VERSION),
+  inputHash: z.string().regex(SHA256),
+  targets: z.record(z.string(), localmodelsPythonArtifactRef),
+});
+export type LocalmodelsPythonBundleEntry = z.infer<
+  typeof localmodelsPythonBundleEntry
+>;
 
 const compatIndexEntry = z.object({
   maxShellVersion: z.string().regex(VERSION),
@@ -199,6 +263,8 @@ const appManifestV3 = z.object({
     web: noarchBundleEntry,
     backend: platformBundleEntry,
     "node-native-deps": platformBundleEntry,
+    localmodels: localmodelsBundleEntry.optional(),
+    "localmodels-python": localmodelsPythonBundleEntry.optional(),
   }),
 });
 export type AppManifestV3 = z.infer<typeof appManifestV3>;
@@ -538,4 +604,18 @@ export function shellArchivePackageFor(
   arch: string,
 ): ShellPackageV3 | undefined {
   return shell.packages[`${platform}-${arch}-archive`];
+}
+
+export function localmodelsTargetFor(
+  manifest: AppManifestV3,
+  target: string,
+): LocalmodelsArtifactRef | undefined {
+  return manifest.bundles.localmodels?.targets[target];
+}
+
+export function localmodelsPythonTargetFor(
+  manifest: AppManifestV3,
+  target: string,
+): LocalmodelsPythonArtifactRef | undefined {
+  return manifest.bundles["localmodels-python"]?.targets[target];
 }

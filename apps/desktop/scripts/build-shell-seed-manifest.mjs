@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  LOCALMODELS_BUNDLE_IDS,
   planBundleBuilds,
   resolveDbSchemaEpoch,
 } from "./compute-bundle-inputs.mjs";
@@ -24,6 +25,7 @@ export function buildShellSeedManifest({
   channel = "stable",
   ref = "HEAD",
   useFs = false,
+  target = null,
   lockfileText = null,
   dbSchemaEpoch = resolveDbSchemaEpoch(repoRoot),
 } = {}) {
@@ -35,6 +37,41 @@ export function buildShellSeedManifest({
     useFs,
     lockfileText,
   });
+
+  const optionalBundles = {};
+  for (const bundleId of LOCALMODELS_BUNDLE_IDS) {
+    const entry = plan.bundles[bundleId];
+    if (!entry) continue;
+    if (target && entry.targets?.[target]) {
+      const targetArtifact = entry.targets[target];
+      optionalBundles[bundleId] = {
+        artifactId: "shell-baseline",
+        inputHash: entry.inputHash,
+        ...(targetArtifact.version ? { version: targetArtifact.version } : {}),
+        sha256: targetArtifact.sha256,
+      };
+      continue;
+    }
+    const targetSha256 = {};
+    let sharedVersion;
+    let uniformVersion = true;
+    for (const [t, targetArtifact] of Object.entries(entry.targets ?? {})) {
+      targetSha256[t] = targetArtifact.sha256;
+      if (targetArtifact.version) {
+        if (sharedVersion === undefined) {
+          sharedVersion = targetArtifact.version;
+        } else if (sharedVersion !== targetArtifact.version) {
+          uniformVersion = false;
+        }
+      }
+    }
+    optionalBundles[bundleId] = {
+      artifactId: "shell-baseline",
+      inputHash: entry.inputHash,
+      ...(uniformVersion && sharedVersion ? { version: sharedVersion } : {}),
+      ...(Object.keys(targetSha256).length > 0 ? { targetSha256 } : {}),
+    };
+  }
 
   return {
     schema: 1,
@@ -67,6 +104,7 @@ export function buildShellSeedManifest({
         artifactId: "shell-baseline",
         inputHash: plan.nativeDepsHash,
       },
+      ...optionalBundles,
     },
   };
 }
