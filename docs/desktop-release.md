@@ -59,10 +59,12 @@ monotonic sequence:
 - **Automatic `min_shell_version` with manual override**:
   [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
   automatically bumps `compat.minShellVersion` to `<X.Y.Z>` when shell files
+  (including `nativeSources` or `voiceTools` in `apps/desktop/distribution/*.json`)
   changed since the previous `minShellVersion`, and inherits the previous
-  `minShellVersion` otherwise so compatible installed clients take lightweight
-  `2+1` hot-updates instead of downloading full installers. Dispatch
-  `desktop-release.yml` manually with `min_shell_version=A.B.C` and
+  `minShellVersion` otherwise (including `localmodelsTool`-only pin updates in
+  `apps/desktop/distribution/*.json`) so compatible installed clients take
+  lightweight incremental updates instead of downloading full installers.
+  Dispatch `desktop-release.yml` manually with `min_shell_version=A.B.C` and
   `publish=true` if you need to override it.
 - **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2
   transition releases after switching `stable` clients to
@@ -344,18 +346,18 @@ linked; verify the file bytes and Agent logs separately with
 
 ## Release Files
 
-| File                                                               | Contents                                                                            |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                  |
-| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                            |
-| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                      |
-| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                        |
-| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                      |
-| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed          |
-| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages` and `2+1` bundle digests) |
-| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients            |
-| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed               |
-| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                         |
+| File                                                               | Contents                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                                                                                                                                 |
+| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                                                                                                                                           |
+| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                                                                                                                                     |
+| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                                                                                                                                       |
+| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                                                                                                                                     |
+| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed                                                                                                                         |
+| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
+| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
+| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in

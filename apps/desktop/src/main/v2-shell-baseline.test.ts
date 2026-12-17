@@ -69,6 +69,46 @@ describe("Zero-bloat shell-baseline seed & hybrid Shell+Store lifecycle", () => 
     expect(written.manifest.bundles.backend.inputHash).toBe(
       plan.bundles.backend?.inputHash,
     );
+    expect(written.manifest.bundles.localmodels?.inputHash).toBe(
+      plan.bundles.localmodels?.inputHash,
+    );
+    expect(written.manifest.bundles.localmodels?.version).toBe(
+      plan.bundles.localmodels?.version,
+    );
+    expect(
+      written.manifest.bundles.localmodels?.targetSha256?.["darwin-arm64"],
+    ).toBe(plan.bundles.localmodels?.targets?.["darwin-arm64"]?.sha256);
+    expect(written.manifest.bundles["localmodels-python"]?.inputHash).toBe(
+      plan.bundles["localmodels-python"]?.inputHash,
+    );
+    expect(
+      written.manifest.bundles["localmodels-python"]?.targetSha256?.[
+        "darwin-arm64"
+      ],
+    ).toBe(
+      plan.bundles["localmodels-python"]?.targets?.["darwin-arm64"]?.sha256,
+    );
+
+    // Single-target seed manifest (used by production build.mjs) is even smaller
+    // and records direct per-target sha256 + version for localmodels and python.
+    const targetOutFile = path.join(outDir, "seed-manifest-darwin.json");
+    const targetWritten = await writeShellSeedManifest({
+      repoRoot,
+      outFile: targetOutFile,
+      appVersion: "0.1.11-v2test.0",
+      target: "darwin-arm64",
+    });
+    expect(targetWritten.bytes).toBeLessThan(written.bytes);
+    expect(targetWritten.bytes).toBeLessThan(2048);
+    expect(targetWritten.manifest.bundles.localmodels?.sha256).toBe(
+      plan.bundles.localmodels?.targets?.["darwin-arm64"]?.sha256,
+    );
+    expect(targetWritten.manifest.bundles["localmodels-python"]?.sha256).toBe(
+      plan.bundles["localmodels-python"]?.targets?.["darwin-arm64"]?.sha256,
+    );
+    expect(targetWritten.manifest.bundles["localmodels-python"]?.version).toBe(
+      plan.bundles["localmodels-python"]?.targets?.["darwin-arm64"]?.version,
+    );
     expect(written.manifest.compat.minNativeDepsHash).toBe(plan.nativeDepsHash);
     const derivedEpoch = resolveDbSchemaEpoch(repoRoot);
     expect(derivedEpoch).toBeGreaterThanOrEqual(896);
@@ -155,6 +195,10 @@ describe("Zero-bloat shell-baseline seed & hybrid Shell+Store lifecycle", () => 
 
     const webSeedHash = "1".repeat(64);
     const backendSeedHash = "2".repeat(64);
+    const localmodelsSeedHash = "3".repeat(64);
+    const localmodelsSeedSha = "c".repeat(64);
+    const localmodelsPythonSeedHash = "4".repeat(64);
+    const localmodelsPythonSeedSha = "d".repeat(64);
     const nativeDepsHash = `sha256:${"a".repeat(64)}`;
     const nativeDepsShortId = `nd-${"a".repeat(16)}`;
 
@@ -188,6 +232,18 @@ describe("Zero-bloat shell-baseline seed & hybrid Shell+Store lifecycle", () => 
             "node-native-deps": {
               artifactId: "shell-baseline",
               inputHash: nativeDepsHash,
+            },
+            localmodels: {
+              artifactId: "shell-baseline",
+              inputHash: localmodelsSeedHash,
+              version: "0.2.0",
+              targetSha256: { "darwin-arm64": localmodelsSeedSha },
+            },
+            "localmodels-python": {
+              artifactId: "shell-baseline",
+              inputHash: localmodelsPythonSeedHash,
+              sha256: localmodelsPythonSeedSha,
+              version: "3.12.16-r20261026.h82f48b18154f",
             },
           },
         }),
@@ -365,6 +421,23 @@ describe("Zero-bloat shell-baseline seed & hybrid Shell+Store lifecycle", () => 
       await updater.check();
 
       expect((await store.readCurrent())?.appVersion).toBe("0.1.11-v2test.0");
+      const seededDesc = await store.readRelease("0.1.11-v2test.0");
+      expect(seededDesc?.modules.localmodels).toMatchObject({
+        artifactId: "shell-baseline",
+        sha256: localmodelsSeedSha,
+        inputHash: localmodelsSeedHash,
+        version: "0.2.0",
+        source: "shell",
+        path: "shell/localmodels",
+      });
+      expect(seededDesc?.modules["localmodels-python"]).toMatchObject({
+        artifactId: "shell-baseline",
+        sha256: localmodelsPythonSeedSha,
+        inputHash: localmodelsPythonSeedHash,
+        version: "3.12.16-r20261026.h82f48b18154f",
+        source: "shell",
+        path: "shell/localmodels-python",
+      });
       expect(updater.state()).toEqual({
         kind: "staged",
         version: "0.1.11-v2test.1",

@@ -663,4 +663,143 @@ describe("linger-release skill: evaluateReleasePlan", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("classifies localmodelsTool-only distribution/*.json bumps as incremental (mode=app) without bumping minShellVersion", () => {
+    const dir = mkdtempSync(
+      path.join(os.tmpdir(), "linger-release-localmodels-"),
+    );
+    try {
+      const git = (args: string[]) =>
+        execFileSync("git", args, {
+          cwd: dir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Test",
+            GIT_AUTHOR_EMAIL: "test@example.com",
+            GIT_COMMITTER_NAME: "Test",
+            GIT_COMMITTER_EMAIL: "test@example.com",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      git(["init"]);
+      mkdirSync(path.join(dir, "apps/desktop/distribution"), {
+        recursive: true,
+      });
+      mkdirSync(path.join(dir, "docs/changelog"), { recursive: true });
+
+      const targets = [
+        {
+          target: "darwin-arm64",
+          platform: "darwin",
+          arch: "arm64",
+          py: "python/bin/python3.12",
+        },
+        {
+          target: "linux-x64",
+          platform: "linux",
+          arch: "x64",
+          py: "python/bin/python3.12",
+        },
+        {
+          target: "win32-x64",
+          platform: "win32",
+          arch: "x64",
+          py: "python/python.exe",
+        },
+      ] as const;
+
+      const writeDist = (kitVersion: string, kitSha: string, pgSha = "9") => {
+        for (const t of targets) {
+          writeFileSync(
+            path.join(dir, "apps/desktop/distribution", `${t.target}.json`),
+            JSON.stringify(
+              {
+                platform: t.platform,
+                arch: t.arch,
+                localmodelsTool: {
+                  version: kitVersion,
+                  url: `https://releases.heylinger.com/cli/localmodels/${kitVersion}/${t.target}.tgz`,
+                  sha256: kitSha.repeat(64),
+                  bytes: 2_189_594,
+                  sourceCommit: "a".repeat(40),
+                  manifestSha256: "b".repeat(64),
+                  pythonRuntime: {
+                    package: `@simplexai/localmodels-python-${t.target}`,
+                    version: "3.12.16-r20261026.h111111111111",
+                    url: `https://releases.heylinger.com/cli/localmodels/python/3.12.16-r20261026.h111111111111/${t.target}.tgz`,
+                    sha256: "2".repeat(64),
+                    bytes: 11_374_357,
+                    manifestSha256: "c".repeat(64),
+                    python: t.py,
+                  },
+                },
+                nativeSources: [
+                  {
+                    target: t.target,
+                    file: `native/postgres-${t.target}.tar.gz`,
+                    sha256: pgSha.repeat(64),
+                    bytes: 10_000_000,
+                  },
+                ],
+              },
+              null,
+              2,
+            ),
+          );
+        }
+      };
+
+      writeDist("0.2.0", "1");
+      writeFileSync(
+        path.join(dir, "docs/changelog/releases.json"),
+        JSON.stringify({ schema: 1, releases: [{ version: "0.2.6" }] }),
+      );
+      git(["add", "."]);
+      git(["commit", "-m", "v0.2.6 baseline"]);
+      git(["tag", "desktop-v0.2.6"]);
+
+      // Bump ONLY localmodelsTool thin kit across all 3 distribution files.
+      writeDist("0.2.1", "3");
+      git(["add", "."]);
+      git(["commit", "-m", "bump localmodels pin to 0.2.1"]);
+
+      const kitPlan = evaluateReleasePlan({
+        repoRoot: dir,
+        ghState: {
+          checked: true,
+          latestDesktopTag: "desktop-v0.2.6",
+          channelStatus: "ready",
+          channelError: null,
+          channelManifest: {
+            appVersion: "0.2.6",
+            compat: { minShellVersion: "0.2.6" },
+          },
+          remoteTags: [],
+          draftTags: [],
+        },
+        bundlePlan: {
+          toBuild: [],
+          external: ["localmodels"],
+          reused: ["web", "backend", "node-native-deps", "localmodels-python"],
+        },
+      });
+      expect(kitPlan.mode).toBe("app");
+      expect(kitPlan.shellUpgradeRequired).toBe(false);
+      expect(kitPlan.recommendedMinShellVersion).toBe("0.2.6");
+      expect(kitPlan.changedByBundlePath.localmodels).toBe(3);
+      expect(kitPlan.changedByBundlePath["localmodels-python"]).toBe(0);
+      expect(kitPlan.exactBundlePlan.external).toEqual(["localmodels"]);
+
+      // Changing nativeSources forces mode=desktop + shellUpgradeRequired=true.
+      writeDist("0.2.1", "3", "7");
+      git(["add", "."]);
+      git(["commit", "-m", "bump postgres native archive"]);
+      const pgPlan = evaluateReleasePlan({ repoRoot: dir, offline: true });
+      expect(pgPlan.mode).toBe("desktop");
+      expect(pgPlan.shellUpgradeRequired).toBe(true);
+      expect(pgPlan.shellRequiredFiles).toHaveLength(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

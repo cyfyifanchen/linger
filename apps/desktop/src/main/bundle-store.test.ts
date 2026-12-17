@@ -426,4 +426,70 @@ describe("BundleStoreModule", () => {
       await restarted2.host.stop("quit");
     }
   });
+
+  it("protects optional localmodels and localmodels-python store artifacts referenced by current release during GC", async () => {
+    const home = await makeTempDir("linger-gc-localmodels-");
+    const { store, host } = await startStore(home);
+    try {
+      const desc: LocalReleaseDescriptor = {
+        ...makeDescriptor("0.2.20", "111111111111"),
+        modules: {
+          ...makeDescriptor("0.2.20", "111111111111").modules,
+          localmodels: {
+            artifactId: "localmodels-darwin-arm64-aaaaaaaaaaaa",
+            originAppVersion: "0.2.20",
+            sha256: "a".repeat(64),
+            path: "store/localmodels/localmodels-darwin-arm64-aaaaaaaaaaaa",
+            source: "store",
+            version: "0.2.1",
+          },
+          "localmodels-python": {
+            artifactId: "localmodels-python-darwin-arm64-bbbbbbbbbbbb",
+            originAppVersion: "0.2.20",
+            sha256: "b".repeat(64),
+            path: "store/localmodels-python/localmodels-python-darwin-arm64-bbbbbbbbbbbb",
+            source: "store",
+            version: "3.12.16-r20261026.h82f48b18154f",
+          },
+        },
+      };
+      await store.writeReleaseDescriptor(desc);
+      await store.beginPending({
+        appVersion: "0.2.20",
+        releaseFile: "releases/0.2.20/release.json",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.commitPending();
+
+      const pinnedKit = path.join(
+        home,
+        "store/localmodels/localmodels-darwin-arm64-aaaaaaaaaaaa",
+      );
+      const staleKit = path.join(
+        home,
+        "store/localmodels/localmodels-darwin-arm64-deadbeef0000",
+      );
+      const pinnedPy = path.join(
+        home,
+        "store/localmodels-python/localmodels-python-darwin-arm64-bbbbbbbbbbbb",
+      );
+      await mkdir(pinnedKit, { recursive: true });
+      await mkdir(staleKit, { recursive: true });
+      await mkdir(pinnedPy, { recursive: true });
+      const oldTime = new Date(Date.now() - 48 * 60 * 60_000);
+      await utimes(pinnedKit, oldTime, oldTime);
+      await utimes(staleKit, oldTime, oldTime);
+      await utimes(pinnedPy, oldTime, oldTime);
+
+      const gc = await store.gc();
+      expect(gc.removedModules).toContain(
+        "localmodels/localmodels-darwin-arm64-deadbeef0000",
+      );
+      expect(existsSync(pinnedKit)).toBe(true);
+      expect(existsSync(pinnedPy)).toBe(true);
+      expect(existsSync(staleKit)).toBe(false);
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

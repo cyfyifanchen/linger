@@ -103,14 +103,145 @@ export function matchesBundleSpec(filePath, spec) {
   return spec.paths.some((p) => filePath === p || filePath.startsWith(`${p}/`));
 }
 
+const DISTRIBUTION_FILE_RE = /^apps\/desktop\/distribution\/[^/]+\.json$/;
+
+function canonicalJson(value) {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((key) => value[key] !== undefined)
+    .sort((a, b) => a.localeCompare(b));
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+    .join(",")}}`;
+}
+
+function splitDistributionSections(parsed) {
+  const { localmodelsTool, ...shellPart } = parsed;
+  if (
+    !localmodelsTool ||
+    typeof localmodelsTool !== "object" ||
+    Array.isArray(localmodelsTool)
+  ) {
+    return {
+      shellPart,
+      localmodelsPart: undefined,
+      pythonPart: undefined,
+      hasLocalmodelsTool: false,
+    };
+  }
+  const { pythonRuntime, ...localmodelsPart } = localmodelsTool;
+  return {
+    shellPart,
+    localmodelsPart,
+    pythonPart: pythonRuntime,
+    hasLocalmodelsTool: true,
+  };
+}
+
+/**
+ * Inspects changed `apps/desktop/distribution/*.json` files between `sinceRef`
+ * and `targetRef` to separate Shell-owned pins (`nativeSources`, `voiceTools`,
+ * `platform`, `arch`, or any other non-`localmodelsTool` field) from
+ * incremental `localmodels` and `localmodels-python` pin updates.
+ *
+ * Fails closed (`shellChanged: true`) on added/removed files, malformed JSON,
+ * git read failures, or missing `localmodelsTool`.
+ */
+export function inspectDistributionDiffs(
+  cwd,
+  sinceRef,
+  targetRef,
+  changedFiles,
+  gitExec = defaultGitExec,
+) {
+  const diffs = {};
+  for (const file of changedFiles) {
+    if (!DISTRIBUTION_FILE_RE.test(file)) continue;
+    const beforeRaw = gitExec(["show", `${sinceRef}:${file}`], {
+      cwd,
+      allowFailure: true,
+    });
+    const afterRaw = gitExec(["show", `${targetRef}:${file}`], {
+      cwd,
+      allowFailure: true,
+    });
+    if (!beforeRaw || !afterRaw) {
+      diffs[file] = {
+        shellChanged: true,
+        localmodelsChanged: false,
+        localmodelsPythonChanged: false,
+      };
+      continue;
+    }
+    let before;
+    let after;
+    try {
+      before = JSON.parse(beforeRaw);
+      after = JSON.parse(afterRaw);
+    } catch {
+      diffs[file] = {
+        shellChanged: true,
+        localmodelsChanged: false,
+        localmodelsPythonChanged: false,
+      };
+      continue;
+    }
+    if (
+      !before ||
+      typeof before !== "object" ||
+      Array.isArray(before) ||
+      !after ||
+      typeof after !== "object" ||
+      Array.isArray(after)
+    ) {
+      diffs[file] = {
+        shellChanged: true,
+        localmodelsChanged: false,
+        localmodelsPythonChanged: false,
+      };
+      continue;
+    }
+
+    const prev = splitDistributionSections(before);
+    const next = splitDistributionSections(after);
+    const shellChanged =
+      !next.hasLocalmodelsTool ||
+      canonicalJson(prev.shellPart) !== canonicalJson(next.shellPart);
+    const localmodelsChanged =
+      canonicalJson(prev.localmodelsPart) !==
+      canonicalJson(next.localmodelsPart);
+    const localmodelsPythonChanged =
+      canonicalJson(prev.pythonPart) !== canonicalJson(next.pythonPart);
+
+    diffs[file] = {
+      shellChanged,
+      localmodelsChanged,
+      localmodelsPythonChanged,
+    };
+  }
+  return diffs;
+}
+
 export function classifyChangedFiles(
   files,
-  { nativeDepsLockChanged = true } = {},
+  { nativeDepsLockChanged = true, distributionDiffs = null } = {},
 ) {
   const shellRequired = [];
   const shellAdvisory = [];
   const migrations = [];
-  const appBundles = { web: [], backend: [], "node-native-deps": [] };
+  const appBundles = {
+    web: [],
+    backend: [],
+    "node-native-deps": [],
+    localmodels: [],
+    "localmodels-python": [],
+  };
   const other = [];
 
   for (const file of files) {
@@ -125,6 +256,31 @@ export function classifyChangedFiles(
     }
     if (file.startsWith("apps/teamhub/migrations/") && file.endsWith(".sql")) {
       migrations.push(file);
+    }
+
+    if (
+      DISTRIBUTION_FILE_RE.test(file) &&
+      distributionDiffs &&
+      Object.prototype.hasOwnProperty.call(distributionDiffs, file)
+    ) {
+      const diff = distributionDiffs[file];
+      let matched = false;
+      if (diff.shellChanged) {
+        shellRequired.push(file);
+        matched = true;
+      }
+      if (diff.localmodelsChanged) {
+        appBundles.localmodels.push(file);
+        matched = true;
+      }
+      if (diff.localmodelsPythonChanged) {
+        appBundles["localmodels-python"].push(file);
+        matched = true;
+      }
+      if (!matched) {
+        other.push(file);
+      }
+      continue;
     }
 
     const isShellPath =
@@ -204,6 +360,7 @@ export function resolveUnifiedMinShellVersion({
   changedFilesSincePrevMin = [],
   prevMinTagFound = true,
   nativeDepsLockChanged = true,
+  distributionDiffs = null,
 }) {
   if (typeof releaseVersion !== "string" || !SEMVER_RE.test(releaseVersion)) {
     throw new Error(`Invalid release version: ${String(releaseVersion)}`);
@@ -250,6 +407,7 @@ export function resolveUnifiedMinShellVersion({
 
   const classified = classifyChangedFiles(changedFilesSincePrevMin, {
     nativeDepsLockChanged,
+    distributionDiffs,
   });
   if (classified.shellRequired.length > 0) {
     return {
@@ -321,6 +479,13 @@ export function resolveUnifiedMinShellFromGit({
     changedFilesSincePrevMin,
     gitExec,
   );
+  const distributionDiffs = inspectDistributionDiffs(
+    repoRoot,
+    prevMinTag,
+    ref,
+    changedFilesSincePrevMin,
+    gitExec,
+  );
 
   return resolveUnifiedMinShellVersion({
     inputMinShell: normalizedInput || "auto",
@@ -329,5 +494,6 @@ export function resolveUnifiedMinShellFromGit({
     changedFilesSincePrevMin,
     prevMinTagFound: true,
     nativeDepsLockChanged,
+    distributionDiffs,
   });
 }
