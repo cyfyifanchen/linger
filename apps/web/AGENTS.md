@@ -281,7 +281,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
   weights-preserved reassurance, NVIDIA driver dialog link when blocked by CUDA
   driver, live `staging`/`waiting_for_idle`/`restarting` progress, and
   non-destructive `rolled_back` warning with Retry while keeping the model
-  `Running`), idle models upgrade immediately without a modal, and loaded models
+  `Running`). When the current online library snapshot reports
+  `engine_auto_update_enabled: true`, routine eligible upgrades fold under an
+  engine-version disclosure with a manual action; absent or false preserves the
+  prominent action. Blockers, failures and progress remain visible, and open
+  confirmations follow live eligibility. Idle models upgrade immediately
+  without a modal, and loaded models
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.

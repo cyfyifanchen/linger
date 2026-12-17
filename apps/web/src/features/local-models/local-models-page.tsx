@@ -93,6 +93,10 @@ import {
   parseBusyAgentNames,
   UpgradeEngineDialog,
 } from "./local-model-engine-upgrade";
+import {
+  EngineAutoUpdateContext,
+  isEngineAutoUpdateEnabled,
+} from "./engine-auto-update-context";
 import { useDesktopDriverUpdate } from "./desktop-driver-update";
 import { prewarmDesktopPi } from "./desktop-pi-prewarm";
 import {
@@ -1593,7 +1597,6 @@ function Library({
     // Only an engine update blocked on the driver offers it, in the details.
     const driverReason: DriverUpdateReason | undefined =
       entry.model.engine_update?.available &&
-      !entry.model.engine_update.upgradeable &&
       entry.model.engine_update.blocked_reason === "cuda_driver_update_required"
         ? {}
         : undefined;
@@ -1976,7 +1979,13 @@ function Library({
               {sections.myModels.length > 0 ? (
                 <SettingsSection title={t(m.sectionMyModels)}>
                   <div className={cn(settingsCardClassName, "overflow-hidden")}>
-                    {sections.myModels.map((group) => renderModelGroup(group))}
+                    <EngineAutoUpdateContext.Provider
+                      value={isEngineAutoUpdateEnabled(view, offline)}
+                    >
+                      {sections.myModels.map((group) =>
+                        renderModelGroup(group),
+                      )}
+                    </EngineAutoUpdateContext.Provider>
                   </div>
                 </SettingsSection>
               ) : null}

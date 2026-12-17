@@ -26,6 +26,7 @@ import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 
+import type { LocalModelsViewWithEngineAutoUpdate } from "./engine-auto-update-context";
 import { ModelsPage } from "./local-models-page";
 import type { LocalModelsView } from "./local-models-queries";
 import {
@@ -276,10 +277,10 @@ function enableReadyPi(fixture: Fixture) {
 }
 
 function withModel(
-  view: LocalModelsView,
+  view: LocalModelsViewWithEngineAutoUpdate,
   modelId: string,
   fields: Partial<LocalModelsView["models"][number]["model"]>,
-): LocalModelsView {
+): LocalModelsViewWithEngineAutoUpdate {
   return {
     ...view,
     models: view.models.map((item) =>
@@ -295,6 +296,247 @@ afterEach(() => {
 });
 
 describe("LocalModelsPage", () => {
+  describe("installed engine updates", () => {
+    const update = {
+      available: true,
+      installed_version: "b12757-mix-ef2df21",
+      target_version: "b13171",
+      upgradeable: true,
+    };
+    const upgrade = { name: "Upgrade to b13171" };
+
+    it("keeps automatic upgrades in engine details and leaves Market downloads and Computer Details alone", async () => {
+      const view: LocalModelsViewWithEngineAutoUpdate = {
+        ...labView(),
+        engine_auto_update_enabled: true,
+      };
+      const fixture = setup([
+        withModel(view, "qwen3-coder-30b:Q4_K_M", { engine_update: update }),
+      ]);
+      await renderPage(fixture);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Qwen3 Coder 30B" }),
+      );
+      const engine = await screen.findByText("Engine · b12757-mix-ef2df21");
+      expect(engine).toBeVisible();
+      expect(engine.closest("details")).not.toHaveAttribute("open");
+      expect(screen.getByText("Engine update")).not.toBeVisible();
+      expect(screen.getByText("Upgrade to b13171")).not.toBeVisible();
+
+      const market = within(card("Gemma 3 4B"));
+      fireEvent.click(market.getByRole("button", { name: "Gemma 3 4B" }));
+      expect(
+        market.getByRole("button", { name: "Download Gemma 3 4B" }),
+      ).toBeEnabled();
+      expect(market.queryByText(/Engine/)).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      const detailsDialog = screen.getByRole("dialog", {
+        name: "lab-118 details",
+      });
+      expect(within(detailsDialog).queryByRole("switch")).toBeNull();
+      expect(
+        detailsDialog.querySelector("[data-kit-details-section]"),
+      ).toBeNull();
+      fireEvent.click(
+        within(detailsDialog).getByRole("button", { name: "Close" }),
+      );
+
+      expect(
+        fixture.runtime.server.requestsTo(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update",
+        ),
+      ).toHaveLength(0);
+
+      fireEvent.click(engine);
+      expect(engine.closest("details")).toHaveAttribute("open");
+      expect(screen.getByText("b12757-mix-ef2df21 → b13171")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", upgrade));
+      expect(
+        screen.getByRole("dialog", {
+          name: "Upgrade engine for Qwen3 Coder 30B?",
+        }),
+      ).toBeVisible();
+    });
+
+    it("keeps active progress and combined failure or rollback blockers prominent with automatic updates enabled", async () => {
+      const modelId = "qwen3-coder-30b:Q4_K_M";
+      const base: LocalModelsViewWithEngineAutoUpdate = {
+        ...labView(),
+        engine_auto_update_enabled: true,
+      };
+      const fixture = setup([
+        withModel(base, modelId, {
+          engine_update: {
+            ...update,
+            download_bytes: 100_000_000,
+            progress: {
+              done_bytes: 40_000_000,
+              step: "download",
+              total_bytes: 100_000_000,
+            },
+            upgrade_state: "staging",
+          },
+        }),
+      ]);
+      await renderPage(fixture);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Qwen3 Coder 30B" }),
+      );
+      expect(screen.getByRole("progressbar")).toBeVisible();
+      expect(document.querySelector("details")).toBeNull();
+
+      publishSnapshot(
+        fixture,
+        withModel(base, modelId, {
+          engine_update: {
+            ...update,
+            blocked_reason: "cuda_driver_update_required",
+            upgrade_state: "rolled_back",
+            upgradeable: false,
+          },
+        }),
+      );
+      expect(
+        await screen.findByText(
+          "Couldn't start b13171; reverted to b12757-mix-ef2df21.",
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText(/requires a newer NVIDIA graphics driver/i),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(document.querySelector("details")).toBeNull();
+
+      publishSnapshot(
+        fixture,
+        withModel(base, modelId, {
+          engine_update: {
+            ...update,
+            blocked_reason: "cuda_driver_update_required",
+            upgrade_state: "failed",
+            upgradeable: false,
+          },
+        }),
+      );
+      expect(
+        await screen.findByText("Engine upgrade couldn't finish."),
+      ).toBeVisible();
+      expect(
+        screen.getByText(/requires a newer NVIDIA graphics driver/i),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Update driver/i }));
+      expect(
+        await screen.findByRole("dialog", { name: /NVIDIA/i }),
+      ).toBeVisible();
+      expect(
+        fixture.runtime.server.requestsTo(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update",
+        ),
+      ).toHaveLength(0);
+    });
+
+    it("fails closed when the computer is offline even if engine_auto_update_enabled is true", async () => {
+      const modelId = "qwen3-coder-30b:Q4_K_M";
+      const offlineView: LocalModelsViewWithEngineAutoUpdate = {
+        ...labView(),
+        computer: {
+          ...labView().computer,
+          status: "offline",
+        },
+        engine_auto_update_enabled: true,
+      };
+      const fixture = setup([
+        withModel(offlineView, modelId, { engine_update: update }),
+      ]);
+      await renderPage(fixture);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Qwen3 Coder 30B" }),
+      );
+      expect(await screen.findByText("Engine update")).toBeVisible();
+      expect(document.querySelector("details")).toBeNull();
+      expect(screen.getByRole("button", upgrade)).toBeDisabled();
+    });
+
+    it.each([
+      ["finishes the upgrade", { ...update, available: false }],
+      ["omits the engine update", undefined],
+      ["withdraws upgrade eligibility", { ...update, upgradeable: false }],
+      [
+        "adds a disk blocker",
+        { ...update, blocked_reason: "insufficient_disk" },
+      ],
+      ["starts staging", { ...update, upgrade_state: "staging" }],
+    ] as const)(
+      "disables open confirmation when a snapshot %s",
+      async (_, engineUpdate) => {
+        const modelId = "qwen3-coder-30b:Q4_K_M";
+        const view = withModel(
+          { ...labView(), engine_auto_update_enabled: true },
+          modelId,
+          { engine_update: update },
+        );
+        const fixture = setup([view]);
+        await renderPage(fixture);
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Qwen3 Coder 30B" }),
+        );
+        fireEvent.click(await screen.findByText("Engine · b12757-mix-ef2df21"));
+        fireEvent.click(screen.getByRole("button", upgrade));
+        const dialog = within(screen.getByRole("dialog"));
+        const confirm = dialog.getByRole("button", upgrade);
+        expect(confirm).toBeEnabled();
+        publishSnapshot(
+          fixture,
+          withModel(view, modelId, { engine_update: engineUpdate }),
+        );
+        await waitFor(() => expect(confirm).toBeDisabled());
+        fireEvent.click(confirm);
+        expect(fixture.actions).toEqual([]);
+        fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+        expect(screen.queryByRole("dialog")).toBeNull();
+      },
+    );
+
+    it.each([
+      ["manual updates", false],
+      ["an older runtime without the preference", undefined],
+    ] as const)("keeps the direct idle upgrade for %s", async (_, enabled) => {
+      const modelId = "gemma3-27b:Q4_K_M";
+      const view = withModel(
+        { ...labView(), engine_auto_update_enabled: enabled },
+        modelId,
+        { engine_update: update },
+      );
+      const fixture = setup([view]);
+      await renderPage(fixture);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Gemma 3 27B" }),
+      );
+      expect(screen.getByRole("button", upgrade)).toBeVisible();
+      expect(document.querySelector("details")).toBeNull();
+      expect(
+        fixture.runtime.server.requestsTo(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update",
+        ),
+      ).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", upgrade));
+      await waitFor(() =>
+        expect(fixture.actions).toEqual([
+          {
+            body: { action: "upgrade_engine" },
+            computerId: "computer-lab",
+            modelId,
+          },
+        ]),
+      );
+    });
+  });
+
   it("lists every model once with its status, as the Computer reported it", async () => {
     await renderPage(setup());
     await findModels();

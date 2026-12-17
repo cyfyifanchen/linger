@@ -536,6 +536,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "This model is answering a request right now. Wait for the reply to finish or stop active tasks before upgrading.",
   refusalAgentHasActiveRuns:
     "Active Agent runs are using this model right now.",
+  engineDetails: "Engine details",
+  engineVersion: "Engine · {version}",
   engineUpgradeHeading: "Engine update",
   engineUpgradeVersionTransition: "{installed} → {target}",
   engineUpgradeActionTo: "Upgrade to {version}",

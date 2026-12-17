@@ -1645,6 +1645,8 @@
     "refusalEngineUpgradeUnsupported": "这台电脑的本地模型引擎暂不支持原地升级，请先更新本地模型引擎。",
     "refusalModelBusy": "该模型正在回复请求。请等待当前回复完成，或先停止活动任务后再升级。",
     "refusalAgentHasActiveRuns": "当前有运行中的 Agent 正在使用此模型。",
+    "engineDetails": "引擎详情",
+    "engineVersion": "引擎 · {version}",
     "engineUpgradeHeading": "引擎更新",
     "engineUpgradeVersionTransition": "{installed} → {target}",
     "engineUpgradeActionTo": "升级至 {version}",
