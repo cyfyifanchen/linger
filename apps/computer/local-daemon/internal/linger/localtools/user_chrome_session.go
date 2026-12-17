@@ -330,14 +330,38 @@ func (s *userChromeSession) close() error {
 	return nil
 }
 
+// resolveUserChromeExecutable returns the browser executable Playwright should
+// target for chrome. Linger extension connections prefer the browser binary
+// observed over Native Messaging (supporting custom Chrome locations and
+// Chromium-family browsers like Arc, Brave, Edge, and Chrome Beta/Canary),
+// then fall back to installed Chrome and other Chromium-family browsers.
+func (m *Manager) resolveUserChromeExecutable(chrome *browserConnection) string {
+	if chrome != nil && chrome.effectiveExtensionKind() == browserExtensionLinger {
+		if execPath := validatedBrowserExecutable(chrome.BrowserExecutable); execPath != "" {
+			return execPath
+		}
+		if execPath := validatedBrowserExecutable(m.reportedBrowserExecutable(chrome.InstallationID)); execPath != "" {
+			return execPath
+		}
+		if execPath := chromeExecutable(m.env); execPath != "" {
+			return execPath
+		}
+		return lingerChromiumExecutable(m.env)
+	}
+	return chromeExecutable(m.env)
+}
+
 // startUserChromeBrowser connects through the Linger or Playwright Extension
 // in the user's Chrome. Playwright opens Chrome when it is not running; the
 // Agent works in its own tab, and the extension shows that the tab is controlled.
 func (m *Manager) startUserChromeBrowser(ctx context.Context, chrome *browserConnection, launch playwrightLaunch) (*mcpClient, error) {
 	// Without an explicit path Playwright falls back to its own channel lookup,
-	// whose failure carries only prose; check the standard location here.
-	executable := chromeExecutable(m.env)
+	// whose failure carries only prose; resolve the installed or paired browser here.
+	executable := m.resolveUserChromeExecutable(chrome)
 	if executable == "" {
+		if chrome != nil && chrome.effectiveExtensionKind() == browserExtensionLinger {
+			return nil, &BrowserCommandError{"BROWSER_UNAVAILABLE", "No supported Chrome or Chromium browser executable was found on this computer", false}
+		}
 		return nil, &BrowserCommandError{"BROWSER_UNAVAILABLE", "Google Chrome was not found at its standard location", false}
 	}
 	launch.config = map[string]any{}

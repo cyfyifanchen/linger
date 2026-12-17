@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
 type fakeStatusSource struct {
@@ -385,4 +386,45 @@ func TestDesktopChannelFailsPendingRequestsAtEOF(t *testing.T) {
 		t.Fatal("the request outlived stdin")
 	}
 	<-desktop.done
+}
+
+func TestDesktopChannelHandlesApplyUnifiedLocalmodelsRPC(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	var gotReq localmodels.ApplyUnifiedKitRequest
+	desktop.channel.onApplyUnifiedLocalmodels = func(_ context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult {
+		gotReq = req
+		return localmodels.ApplyUnifiedKitResult{
+			OK:              true,
+			Version:         "0.2.0.dev1",
+			PreviousVersion: "0.1.0.dev111",
+		}
+	}
+
+	nextLine := func() map[string]any {
+		t.Helper()
+		select {
+		case line := <-desktop.lines:
+			return line
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop stdout line")
+			return nil
+		}
+	}
+
+	desktop.send(t, `{"type":"localmodels.apply_unified","id":"lm-1","app_manifest_raw":"{\"schema\":3}","app_manifest_signature":"c2ln","target":"darwin-arm64","kit_archive_path":"/tmp/kit.tgz","python_archive_path":"/tmp/py.tgz"}`)
+	resp := nextLine()
+	if resp["type"] != "localmodels.apply_unified_result" || resp["id"] != "lm-1" || resp["ok"] != true || resp["version"] != "0.2.0.dev1" {
+		t.Fatalf("unexpected apply_unified_result: %+v", resp)
+	}
+	if string(gotReq.AppManifestRaw) != `{"schema":3}` || gotReq.KitArchivePath != "/tmp/kit.tgz" || gotReq.PythonArchivePath != "/tmp/py.tgz" {
+		t.Fatalf("unexpected forwarded request: %+v", gotReq)
+	}
+
+	// Missing callback fails cleanly with error_code="unsupported".
+	desktop.channel.onApplyUnifiedLocalmodels = nil
+	desktop.send(t, `{"type":"localmodels.apply_unified","id":"lm-2","app_manifest_raw":"{}","app_manifest_signature":"c2ln","kit_archive_path":"/tmp/kit.tgz"}`)
+	unsupported := nextLine()
+	if unsupported["type"] != "localmodels.apply_unified_result" || unsupported["id"] != "lm-2" || unsupported["ok"] != false || unsupported["error_code"] != "unsupported" {
+		t.Fatalf("unexpected unsupported response: %+v", unsupported)
+	}
 }

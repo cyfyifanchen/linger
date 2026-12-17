@@ -83,17 +83,19 @@ type browserLaunchTicket struct {
 }
 
 type extensionSubscriber struct {
-	id             string
-	installationID string
-	fileAccess     bool
-	grantIDs       []string
-	events         chan map[string]any
-	done           chan struct{}
+	id                string
+	installationID    string
+	browserExecutable string
+	fileAccess        bool
+	grantIDs          []string
+	events            chan map[string]any
+	done              chan struct{}
 }
 
 type installationReport struct {
-	fileAccess bool
-	lastSeen   time.Time
+	browserExecutable string
+	fileAccess        bool
+	lastSeen          time.Time
 }
 
 type extensionGrantRef struct {
@@ -485,24 +487,55 @@ func (m *Manager) pushAttachRelayLocked(installationID string, ticket *browserLa
 	return false
 }
 
-func (m *Manager) hasLingerExtensionInstalled(profile string) bool {
+func (m *Manager) hasOnlineLingerExtension() bool {
 	now := time.Now().UTC()
 	m.pairing.mu.Lock()
-	online := len(m.pairing.subscribers) > 0
-	if !online {
-		for _, report := range m.pairing.installs {
-			if now.Sub(report.lastSeen) <= installReportMaxAge {
-				online = true
-				break
-			}
+	defer m.pairing.mu.Unlock()
+	if len(m.pairing.subscribers) > 0 {
+		return true
+	}
+	for _, report := range m.pairing.installs {
+		if now.Sub(report.lastSeen) <= installReportMaxAge {
+			return true
 		}
 	}
-	m.pairing.mu.Unlock()
-	if online {
+	return false
+}
+
+func (m *Manager) hasLingerExtensionInstalled(profile string) bool {
+	if m.hasOnlineLingerExtension() {
 		return true
 	}
 	_, _, err := findUserChromeForLinger(m.env, profile)
 	return err == nil
+}
+
+func (m *Manager) reportedBrowserExecutableLocked(installationID string) string {
+	if installationID == "" {
+		return ""
+	}
+	for _, sub := range m.pairing.subscribers {
+		if sub.installationID == installationID {
+			if execPath := validatedBrowserExecutable(sub.browserExecutable); execPath != "" {
+				return execPath
+			}
+		}
+	}
+	if report, ok := m.pairing.installs[installationID]; ok {
+		if execPath := validatedBrowserExecutable(report.browserExecutable); execPath != "" {
+			return execPath
+		}
+	}
+	return ""
+}
+
+func (m *Manager) reportedBrowserExecutable(installationID string) string {
+	if installationID == "" {
+		return ""
+	}
+	m.pairing.mu.Lock()
+	defer m.pairing.mu.Unlock()
+	return m.reportedBrowserExecutableLocked(installationID)
 }
 
 func (m *Manager) reportedFileAccess(installationID string) (bool, bool) {
@@ -624,10 +657,11 @@ func (m *Manager) handleBridgeHello(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		InstallationID string              `json:"installation_id"`
-		GrantIDs       []string            `json:"grant_ids"`
-		Grants         []extensionGrantRef `json:"grants"`
-		FileAccess     bool                `json:"file_access"`
+		InstallationID    string              `json:"installation_id"`
+		BrowserExecutable string              `json:"browser_executable"`
+		GrantIDs          []string            `json:"grant_ids"`
+		Grants            []extensionGrantRef `json:"grants"`
+		FileAccess        bool                `json:"file_access"`
 	}
 	if decodeBridgeJSON(r, &req) != nil {
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error_code": "INVALID_REQUEST"})
@@ -636,20 +670,29 @@ func (m *Manager) handleBridgeHello(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	var pendingPayload map[string]any
 	var revoked []string
+	browserExecutable := validatedBrowserExecutable(req.BrowserExecutable)
 
 	m.browserMu.Lock()
 	m.pairing.mu.Lock()
 	m.initPairingStateLocked()
 	m.prunePairingMapsLocked(now)
 	if req.InstallationID != "" {
+		prevExec := m.pairing.installs[req.InstallationID].browserExecutable
+		if browserExecutable == "" {
+			browserExecutable = prevExec
+		}
 		m.pairing.installs[req.InstallationID] = installationReport{
-			fileAccess: req.FileAccess,
-			lastSeen:   now,
+			browserExecutable: browserExecutable,
+			fileAccess:        req.FileAccess,
+			lastSeen:          now,
 		}
 		for _, sub := range m.pairing.subscribers {
 			if sub.installationID == req.InstallationID {
 				sub.fileAccess = req.FileAccess
 				sub.grantIDs = append([]string(nil), req.GrantIDs...)
+				if browserExecutable != "" {
+					sub.browserExecutable = browserExecutable
+				}
 			}
 		}
 	}
@@ -817,10 +860,11 @@ func (m *Manager) handleBridgeApprovePairing(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req struct {
-		RequestID      string `json:"request_id"`
-		InstallationID string `json:"installation_id"`
-		ExtensionID    string `json:"extension_id"`
-		FileAccess     bool   `json:"file_access"`
+		RequestID         string `json:"request_id"`
+		InstallationID    string `json:"installation_id"`
+		ExtensionID       string `json:"extension_id"`
+		BrowserExecutable string `json:"browser_executable"`
+		FileAccess        bool   `json:"file_access"`
 	}
 	if decodeBridgeJSON(r, &req) != nil || req.RequestID == "" || req.InstallationID == "" {
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error_code": "INVALID_REQUEST"})
@@ -867,9 +911,14 @@ func (m *Manager) handleBridgeApprovePairing(w http.ResponseWriter, r *http.Requ
 	pairing.InstallationID = req.InstallationID
 	pairing.cancelVerify = cancelVerify
 	fileAccess := req.FileAccess
+	browserExecutable := validatedBrowserExecutable(req.BrowserExecutable)
+	if browserExecutable == "" {
+		browserExecutable = m.reportedBrowserExecutableLocked(req.InstallationID)
+	}
 	m.pairing.installs[req.InstallationID] = installationReport{
-		fileAccess: fileAccess,
-		lastSeen:   now,
+		browserExecutable: browserExecutable,
+		fileAccess:        fileAccess,
+		lastSeen:          now,
 	}
 	profile := pairing.Profile
 	if profile == "" {
@@ -894,6 +943,7 @@ func (m *Manager) handleBridgeApprovePairing(w http.ResponseWriter, r *http.Requ
 		OwnerActorID:      pairing.OwnerActorID,
 		ExtensionKind:     browserExtensionLinger,
 		ExtensionID:       approvedExtensionID,
+		BrowserExecutable: browserExecutable,
 		Profile:           profile,
 		GrantID:           grantID,
 		InstallationID:    req.InstallationID,
@@ -1274,10 +1324,11 @@ func (m *Manager) handleBridgeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		InstallationID string              `json:"installation_id"`
-		GrantIDs       []string            `json:"grant_ids"`
-		Grants         []extensionGrantRef `json:"grants"`
-		FileAccess     bool                `json:"file_access"`
+		InstallationID    string              `json:"installation_id"`
+		BrowserExecutable string              `json:"browser_executable"`
+		GrantIDs          []string            `json:"grant_ids"`
+		Grants            []extensionGrantRef `json:"grants"`
+		FileAccess        bool                `json:"file_access"`
 	}
 	if decodeBridgeJSON(r, &req) != nil || req.InstallationID == "" {
 		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error_code": "INVALID_REQUEST"})
@@ -1288,13 +1339,15 @@ func (m *Manager) handleBridgeEvents(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	browserExecutable := validatedBrowserExecutable(req.BrowserExecutable)
 	sub := &extensionSubscriber{
-		id:             "sub-" + rand.Text(),
-		installationID: req.InstallationID,
-		fileAccess:     req.FileAccess,
-		grantIDs:       append([]string(nil), req.GrantIDs...),
-		events:         make(chan map[string]any, 32),
-		done:           make(chan struct{}),
+		id:                "sub-" + rand.Text(),
+		installationID:    req.InstallationID,
+		browserExecutable: browserExecutable,
+		fileAccess:        req.FileAccess,
+		grantIDs:          append([]string(nil), req.GrantIDs...),
+		events:            make(chan map[string]any, 32),
+		done:              make(chan struct{}),
 	}
 	m.browserMu.Lock()
 	m.pairing.mu.Lock()
@@ -1327,10 +1380,14 @@ func (m *Manager) handleBridgeEvents(w http.ResponseWriter, r *http.Request) {
 			close(existing.done)
 		}
 	}
+	if sub.browserExecutable == "" {
+		sub.browserExecutable = validatedBrowserExecutable(m.pairing.installs[req.InstallationID].browserExecutable)
+	}
 	m.pairing.subscribers[sub.id] = sub
 	m.pairing.installs[req.InstallationID] = installationReport{
-		fileAccess: req.FileAccess,
-		lastSeen:   time.Now().UTC(),
+		browserExecutable: sub.browserExecutable,
+		fileAccess:        req.FileAccess,
+		lastSeen:          time.Now().UTC(),
 	}
 	// Immediately notify the subscriber of any locally-held grants that were
 	// revoked on this Daemon (even across Daemon restarts or >24h offline).

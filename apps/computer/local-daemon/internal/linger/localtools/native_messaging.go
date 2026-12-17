@@ -287,6 +287,25 @@ type daemonStreamSlot struct {
 	inFlight    atomic.Bool
 }
 
+var detectParentBrowserExecutable = nativeMessagingParentExecutable
+
+func stampNativeBrowserExecutable(raw []byte, browserExecutable string) []byte {
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil || body == nil {
+		return raw
+	}
+	if browserExecutable != "" {
+		body["browser_executable"] = browserExecutable
+	} else {
+		delete(body, "browser_executable")
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return raw
+	}
+	return encoded
+}
+
 // RunNativeMessagingHost serves Chrome Native Messaging stdio requests and
 // persistent push subscriptions by forwarding them over each live Daemon's
 // owner-only control socket.
@@ -295,6 +314,7 @@ func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 }
 
 func runNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writer, homeDir string, onAttemptSettled func(stateDir string, token uint64, connected bool)) error {
+	browserExecutable := validatedBrowserExecutable(detectParentBrowserExecutable())
 	var writeMu sync.Mutex
 	subCtx, cancelSubs := context.WithCancel(ctx)
 	defer cancelSubs()
@@ -468,8 +488,9 @@ func runNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 				return err
 			}
 		case "subscribe":
+			stamped := stampNativeBrowserExecutable(raw, browserExecutable)
 			subMu.Lock()
-			subPayload = append([]byte(nil), raw...)
+			subPayload = append([]byte(nil), stamped...)
 			subActive = true
 			subMu.Unlock()
 			startStreams(true)
@@ -488,7 +509,7 @@ func runNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 				}()
 			})
 		case "hello":
-			reply := fanoutExtensionHello(ctx, homeDir, raw)
+			reply := fanoutExtensionHello(ctx, homeDir, stampNativeBrowserExecutable(raw, browserExecutable))
 			if err := writeNativeFrame(stdout, &writeMu, reply); err != nil {
 				return err
 			}
@@ -508,7 +529,7 @@ func runNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 				return err
 			}
 		case "approve_pairing":
-			reply := routeNativeCommand(ctx, homeDir, "/browser/pairing/approve", raw, "PAIRING_EXPIRED")
+			reply := routeNativeCommand(ctx, homeDir, "/browser/pairing/approve", stampNativeBrowserExecutable(raw, browserExecutable), "PAIRING_EXPIRED")
 			if err := writeNativeFrame(stdout, &writeMu, reply); err != nil {
 				return err
 			}

@@ -26,10 +26,19 @@ import (
 const (
 	// KitManifestSchemaVersion is the supported signed localmodels manifest schema.
 	KitManifestSchemaVersion = 2
+	// AppManifestSchemaVersion is the unified Desktop Schema 3 app-manifest.json schema.
+	AppManifestSchemaVersion = 3
+	// ActiveKitManifestKindKitV2 identifies legacy Schema 2 localmodels manifests in active.json.
+	ActiveKitManifestKindKitV2 = "kit-v2"
+	// ActiveKitManifestKindAppV3 identifies unified Schema 3 Desktop app-manifest.json records in active.json.
+	ActiveKitManifestKindAppV3 = "app-v3"
 	// DefaultKitPublicKeyID is the pinned production Ed25519 signing key identifier.
 	DefaultKitPublicKeyID = "localmodels-ed25519-2026-01"
 	// DefaultKitPublicKeySPKIBase64 is the pinned production Ed25519 SPKI DER public key.
 	DefaultKitPublicKeySPKIBase64 = "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0="
+	// DefaultDesktopUpdatePublicKeySPKIBase64 is the pinned Desktop Schema 3 Ed25519 SPKI DER public key
+	// matching UPDATE_PUBLIC_KEY in apps/desktop/src/main/update-manifest.ts.
+	DefaultDesktopUpdatePublicKeySPKIBase64 = "MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4="
 	// MaxKitManifestBytes bounds raw manifest.json payloads before verification.
 	MaxKitManifestBytes = 256 * 1024
 	// SupportedKitCLIContractMajor is the minimum CLI contract major version accepted.
@@ -193,6 +202,7 @@ type KitManifestV2 struct {
 	Rollout          KitManifestRollout           `json:"rollout"`
 	Engines          map[string]KitManifestEngine `json:"engines,omitempty"`
 	ReleaseNotes     map[string][]string          `json:"releaseNotes,omitempty"`
+	ReleaseNotesURL  string                       `json:"releaseNotesUrl,omitempty"`
 	RuntimeVersions  map[string]string            `json:"runtimeVersions"`
 	RuntimeBaselines map[string]string            `json:"runtimeBaselines"`
 	Kits             map[string]KitManifestTarget `json:"kits"`
@@ -204,6 +214,10 @@ type VerifyKitManifestOptions struct {
 	// When nil, the built-in production key registry is used. When non-nil and
 	// empty, verification fails closed.
 	PublicKeys map[string]ed25519.PublicKey
+	// DesktopPublicKey overrides the pinned Desktop Schema 3 Ed25519 public key
+	// used to verify unified app-manifest.json records (manifestKind="app-v3").
+	// When nil, ProductionDesktopUpdatePublicKey() is used.
+	DesktopPublicKey ed25519.PublicKey
 	// Target selects the platform target key in Kits (defaults to CurrentKitTarget()).
 	Target string
 	// LingerVersion is the effective Linger app version checked against
@@ -290,7 +304,8 @@ var (
 	ipv6GlobalUnicast    = netip.MustParsePrefix("2000::/3")
 	ipv6SiteLocalPrefix  = netip.MustParsePrefix("fec0::/10")
 
-	productionKitPublicKeys = mustBuildProductionKitPublicKeys()
+	productionKitPublicKeys          = mustBuildProductionKitPublicKeys()
+	productionDesktopUpdatePublicKey = mustBuildProductionDesktopUpdatePublicKey()
 )
 
 func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
@@ -301,6 +316,22 @@ func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
 	return map[string]ed25519.PublicKey{
 		DefaultKitPublicKeyID: pub,
 	}
+}
+
+func mustBuildProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	pub, err := ParseEd25519SPKIBase64(DefaultDesktopUpdatePublicKeySPKIBase64)
+	if err != nil {
+		panic("invalid built-in Desktop update Ed25519 public key: " + err.Error())
+	}
+	return pub
+}
+
+// ProductionDesktopUpdatePublicKey returns a defensive copy of the pinned
+// Desktop Schema 3 update signing public key.
+func ProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	out := make(ed25519.PublicKey, len(productionDesktopUpdatePublicKey))
+	copy(out, productionDesktopUpdatePublicKey)
+	return out
 }
 
 // ParseEd25519SPKIBase64 decodes a base64-encoded SPKI DER Ed25519 public key
@@ -479,6 +510,14 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 	for engName, eng := range m.Engines {
 		if strings.TrimSpace(engName) == "" || strings.TrimSpace(eng.Version) == "" || strings.TrimSpace(eng.Tag) == "" {
 			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest engine %q is incomplete", engName)}
+		}
+	}
+	if m.ReleaseNotesURL != "" {
+		if len(m.ReleaseNotesURL) > 512 {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: "manifest releaseNotesUrl exceeds maximum length"}
+		}
+		if err := validatePublicHTTPSURL(m.ReleaseNotesURL); err != nil {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest releaseNotesUrl: %v", err)}
 		}
 	}
 	if len(m.Kits) == 0 {
@@ -1165,4 +1204,379 @@ func IsInRollout(computerID string, rollout KitManifestRollout) bool {
 		return false
 	}
 	return RolloutBucket(computerID, rollout.Salt) < rollout.Percent
+}
+
+type desktopAppManifestV3 struct {
+	Schema          int    `json:"schema"`
+	AppVersion      string `json:"appVersion"`
+	Channel         string `json:"channel"`
+	PublishedAt     string `json:"publishedAt"`
+	ReleaseNotesURL string `json:"releaseNotesUrl,omitempty"`
+	Compat          struct {
+		MinShellVersion string `json:"minShellVersion"`
+	} `json:"compat"`
+	Bundles struct {
+		Localmodels       *desktopAppLocalmodelsBundle       `json:"localmodels,omitempty"`
+		LocalmodelsPython *desktopAppLocalmodelsPythonBundle `json:"localmodels-python,omitempty"`
+	} `json:"bundles"`
+}
+
+type desktopAppLocalmodelsBundle struct {
+	Arch        string                                   `json:"arch"`
+	Version     string                                   `json:"version"`
+	CLIContract string                                   `json:"cliContract,omitempty"`
+	Targets     map[string]desktopAppLocalmodelsArtifact `json:"targets"`
+}
+
+type desktopAppLocalmodelsArtifact struct {
+	ArtifactID       string            `json:"artifactId"`
+	Format           string            `json:"format"`
+	URL              string            `json:"url"`
+	Mirrors          []string          `json:"mirrors,omitempty"`
+	SHA256           string            `json:"sha256"`
+	Size             int64             `json:"size"`
+	Version          string            `json:"version"`
+	SourceCommit     string            `json:"sourceCommit"`
+	ManifestSHA256   string            `json:"manifestSha256"`
+	CLIContract      string            `json:"cliContract,omitempty"`
+	RuntimeVersions  map[string]string `json:"runtimeVersions,omitempty"`
+	RuntimeBaselines map[string]string `json:"runtimeBaselines,omitempty"`
+}
+
+type desktopAppLocalmodelsPythonBundle struct {
+	Arch    string                                         `json:"arch"`
+	Targets map[string]desktopAppLocalmodelsPythonArtifact `json:"targets"`
+}
+
+type desktopAppLocalmodelsPythonArtifact struct {
+	ArtifactID     string   `json:"artifactId"`
+	Format         string   `json:"format"`
+	URL            string   `json:"url"`
+	Mirrors        []string `json:"mirrors,omitempty"`
+	SHA256         string   `json:"sha256"`
+	Size           int64    `json:"size"`
+	Package        string   `json:"package"`
+	Version        string   `json:"version"`
+	ManifestSHA256 string   `json:"manifestSha256"`
+	Python         string   `json:"python"`
+}
+
+func validateDesktopManifestArtifactURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed != raw {
+		return errors.New("artifact URL must not be empty or contain surrounding whitespace")
+	}
+	if strings.HasPrefix(trimmed, "bundles/") {
+		if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "//") || strings.Contains(trimmed, "\\") || strings.HasSuffix(trimmed, "/") {
+			return errors.New("relative bundle path is invalid")
+		}
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return errors.New("malformed artifact URL")
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("artifact URL scheme %q must be https", parsed.Scheme)
+	}
+	if parsed.User != nil {
+		return errors.New("artifact URL must not embed credentials")
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return errors.New("artifact URL missing hostname")
+	}
+	return nil
+}
+
+// VerifyDesktopAppManifestLocalmodels verifies a signed Desktop Schema 3
+// app-manifest.json (.sig) against the pinned Desktop Ed25519 key, validates
+// the optional localmodels (+ optional localmodels-python) target metadata and
+// compatibility gates, and synthesizes the equivalent KitManifestV2 and
+// KitManifestTarget for unified 3+1 activation and cold-start active.json checks.
+func VerifyDesktopAppManifestLocalmodels(
+	rawBytes []byte,
+	signature string,
+	opts VerifyKitManifestOptions,
+) (KitManifestV2, KitManifestTarget, string, error) {
+	if len(rawBytes) == 0 || len(rawBytes) > MaxKitManifestBytes {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeManifestTooLarge,
+			Message: fmt.Sprintf("app manifest size must be between 1 and %d bytes", MaxKitManifestBytes),
+		}
+	}
+	if !utf8.Valid(rawBytes) {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidJSON,
+			Message: "app manifest is not valid UTF-8",
+		}
+	}
+	pubKey := productionDesktopUpdatePublicKey
+	if opts.DesktopPublicKey != nil {
+		pubKey = opts.DesktopPublicKey
+	}
+	if len(pubKey) != ed25519.PublicKeySize {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeUnknownKeyID,
+			Message: "desktop update Ed25519 public key is invalid",
+		}
+	}
+	sigBytes, err := decodeEd25519Signature(signature)
+	if err != nil {
+		return KitManifestV2{}, KitManifestTarget{}, "", err
+	}
+	if !ed25519.Verify(pubKey, rawBytes, sigBytes) {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidSignature,
+			Message: "app manifest Ed25519 signature verification failed",
+		}
+	}
+
+	var doc desktopAppManifestV3
+	if err := json.Unmarshal(rawBytes, &doc); err != nil {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidJSON,
+			Message: fmt.Sprintf("parse app manifest JSON: %v", err),
+		}
+	}
+	if doc.Schema != AppManifestSchemaVersion {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeUnsupportedSchema,
+			Message: fmt.Sprintf("unsupported app manifest schema %d", doc.Schema),
+		}
+	}
+	if !IsValidSemver(doc.AppVersion) {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidManifest,
+			Message: fmt.Sprintf("invalid appVersion %q", doc.AppVersion),
+		}
+	}
+	mappedChannel := KitChannelStable
+	switch doc.Channel {
+	case "stable":
+		mappedChannel = KitChannelStable
+	case "beta", "canary":
+		mappedChannel = KitChannelNext
+	default:
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidManifest,
+			Message: fmt.Sprintf("unsupported app manifest channel %q", doc.Channel),
+		}
+	}
+	if strings.TrimSpace(opts.LingerVersion) != "" && IsValidSemver(opts.LingerVersion) && IsValidSemver(doc.Compat.MinShellVersion) {
+		cmp, cmpErr := CompareSemver(opts.LingerVersion, doc.Compat.MinShellVersion)
+		if cmpErr == nil && cmp < 0 {
+			return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: fmt.Sprintf("Linger %s is below app manifest minShellVersion %s", opts.LingerVersion, doc.Compat.MinShellVersion),
+			}
+		}
+	}
+
+	target := strings.TrimSpace(opts.Target)
+	if target == "" {
+		target = CurrentKitTarget()
+	}
+	if doc.Bundles.Localmodels == nil || doc.Bundles.Localmodels.Arch != "per-target" {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeUnsupportedTarget,
+			Message: "app manifest does not include a localmodels bundle",
+		}
+	}
+	kitArt, ok := doc.Bundles.Localmodels.Targets[target]
+	if !ok {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeUnsupportedTarget,
+			Message: fmt.Sprintf("app manifest has no localmodels target for %q", target),
+		}
+	}
+	kitVersion := strings.TrimSpace(kitArt.Version)
+	if kitVersion == "" {
+		kitVersion = strings.TrimSpace(doc.Bundles.Localmodels.Version)
+	}
+	if !kitVersionPattern.MatchString(kitVersion) {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: fmt.Sprintf("invalid localmodels version %q", kitVersion),
+		}
+	}
+	if _, ok := ToNpmSemver(kitVersion); !ok {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: fmt.Sprintf("localmodels version %q is not comparable semver/PEP440", kitVersion),
+		}
+	}
+	if !kitHex64Pattern.MatchString(kitArt.SHA256) || !kitHex64Pattern.MatchString(kitArt.ManifestSHA256) || !kitHex40Pattern.MatchString(kitArt.SourceCommit) {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: "localmodels target metadata has invalid sha256, manifestSha256, or sourceCommit",
+		}
+	}
+	if kitArt.Size <= 0 || kitArt.Size > MaxKitArchiveBytes {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: fmt.Sprintf("localmodels target size %d out of range", kitArt.Size),
+		}
+	}
+	if err := validateDesktopManifestArtifactURL(kitArt.URL); err != nil {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: fmt.Sprintf("localmodels url: %v", err),
+		}
+	}
+	if len(kitArt.Mirrors) > MaxKitMirrors {
+		return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+			Code:    ErrCodeInvalidKit,
+			Message: fmt.Sprintf("localmodels mirrors count %d exceeds %d", len(kitArt.Mirrors), MaxKitMirrors),
+		}
+	}
+	for _, mirror := range kitArt.Mirrors {
+		if err := validateDesktopManifestArtifactURL(mirror); err != nil {
+			return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+				Code:    ErrCodeInvalidKit,
+				Message: fmt.Sprintf("localmodels mirror: %v", err),
+			}
+		}
+	}
+
+	cliContract := strings.TrimSpace(kitArt.CLIContract)
+	if cliContract == "" {
+		cliContract = strings.TrimSpace(doc.Bundles.Localmodels.CLIContract)
+	}
+	if cliContract != "" {
+		major, _, parseErr := parseMajorMinorOrSemver(cliContract)
+		if parseErr != nil || (major != SupportedKitCLIContractMajor && major != SupportedKitCLIContractMajorV4) {
+			return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleCLIContract,
+				Message: fmt.Sprintf("unsupported localmodels cliContract %q", cliContract),
+			}
+		}
+	}
+
+	if len(kitArt.RuntimeBaselines) > 0 {
+		minBaselines := opts.MinimumRuntimeBaselines
+		if minBaselines == nil {
+			minBaselines = native.MinimumVersions
+		}
+		for _, rt := range managedHarnessRuntimes {
+			minVer := strings.TrimSpace(minBaselines[rt])
+			if minVer == "" {
+				continue
+			}
+			gotVer := strings.TrimSpace(kitArt.RuntimeBaselines[rt])
+			if gotVer == "" {
+				continue
+			}
+			cmp, cmpErr := CompareSemver(gotVer, minVer)
+			if cmpErr != nil || cmp < 0 {
+				return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+					Code:    ErrCodeIncompatibleRuntimeBaseline,
+					Message: fmt.Sprintf("runtime baseline %s=%q is below minimum %s", rt, gotVer, minVer),
+				}
+			}
+		}
+	}
+
+	archiveLayout := SupportedKitArchiveLayout
+	var pyRuntime *KitManifestPythonRuntime
+	if doc.Bundles.LocalmodelsPython != nil {
+		if pyArt, hasPy := doc.Bundles.LocalmodelsPython.Targets[target]; hasPy {
+			expectedPkg := "@simplexai/localmodels-python-" + target
+			if pyArt.Package != expectedPkg ||
+				!IsValidSemver(pyArt.Version) ||
+				!kitHex64Pattern.MatchString(pyArt.SHA256) ||
+				!kitHex64Pattern.MatchString(pyArt.ManifestSHA256) ||
+				pyArt.Size <= 0 || pyArt.Size > MaxKitArchiveBytes ||
+				!safeRelativeKitPath(pyArt.Python) {
+				return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+					Code:    ErrCodeInvalidKit,
+					Message: "localmodels-python target metadata is invalid",
+				}
+			}
+			if err := validateDesktopManifestArtifactURL(pyArt.URL); err != nil {
+				return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+					Code:    ErrCodeInvalidKit,
+					Message: fmt.Sprintf("localmodels-python url: %v", err),
+				}
+			}
+			if len(pyArt.Mirrors) > MaxKitMirrors {
+				return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+					Code:    ErrCodeInvalidKit,
+					Message: fmt.Sprintf("localmodels-python mirrors count %d exceeds %d", len(pyArt.Mirrors), MaxKitMirrors),
+				}
+			}
+			for _, mirror := range pyArt.Mirrors {
+				if err := validateDesktopManifestArtifactURL(mirror); err != nil {
+					return KitManifestV2{}, KitManifestTarget{}, "", &KitManifestError{
+						Code:    ErrCodeInvalidKit,
+						Message: fmt.Sprintf("localmodels-python mirror: %v", err),
+					}
+				}
+			}
+			archiveLayout = SupportedKitArchiveLayoutV2
+			pyRuntime = &KitManifestPythonRuntime{
+				Package:        pyArt.Package,
+				Version:        pyArt.Version,
+				URL:            pyArt.URL,
+				Mirrors:        pyArt.Mirrors,
+				SHA256:         pyArt.SHA256,
+				Bytes:          pyArt.Size,
+				ManifestSHA256: pyArt.ManifestSHA256,
+				Python:         pyArt.Python,
+			}
+		}
+	}
+
+	kitTarget := KitManifestTarget{
+		URL:            kitArt.URL,
+		Mirrors:        kitArt.Mirrors,
+		SHA256:         kitArt.SHA256,
+		Bytes:          kitArt.Size,
+		SourceCommit:   kitArt.SourceCommit,
+		ManifestSHA256: kitArt.ManifestSHA256,
+		PythonRuntime:  pyRuntime,
+	}
+
+	var validatedReleaseNotesURL string
+	if rawNotes := strings.TrimSpace(doc.ReleaseNotesURL); rawNotes != "" && len(rawNotes) <= 512 {
+		if validatePublicHTTPSURL(rawNotes) == nil {
+			validatedReleaseNotesURL = rawNotes
+		}
+	}
+
+	synthesized := KitManifestV2{
+		Schema:          AppManifestSchemaVersion,
+		KeyID:           "desktop-update-ed25519",
+		Channel:         mappedChannel,
+		PublishedAt:     doc.PublishedAt,
+		Version:         kitVersion,
+		SourceCommit:    kitArt.SourceCommit,
+		ReleaseNotesURL: validatedReleaseNotesURL,
+		Compatibility: KitManifestCompatibility{
+			CLIContract:      cliContract,
+			ArchiveLayout:    archiveLayout,
+			MinLingerVersion: doc.Compat.MinShellVersion,
+		},
+		RuntimeVersions:  kitArt.RuntimeVersions,
+		RuntimeBaselines: kitArt.RuntimeBaselines,
+		Kits: map[string]KitManifestTarget{
+			target: kitTarget,
+		},
+	}
+	return synthesized, kitTarget, doc.AppVersion, nil
+}
+
+func parseMajorMinorOrSemver(raw string) (int, int, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, 0, errors.New("expected major.minor or semver")
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil || major < 0 {
+		return 0, 0, errors.New("invalid major version")
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil || minor < 0 {
+		return 0, 0, errors.New("invalid minor version")
+	}
+	return major, minor, nil
 }

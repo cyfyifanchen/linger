@@ -55,6 +55,103 @@ func chromeExecutable(env []string) string {
 	return firstFile(chrome)
 }
 
+// lingerChromiumExecutable returns Google Chrome or another Chromium-family
+// browser supported by Linger's Native Messaging host manifests.
+func lingerChromiumExecutable(env []string) string {
+	return firstFile(ChromiumBrowserCandidates(runtime.GOOS, env))
+}
+
+// ChromiumBrowserCandidates returns, in lookup order, where Google Chrome and
+// other Chromium-family browsers registered for Linger Native Messaging may be
+// installed on goos.
+func ChromiumBrowserCandidates(goos string, env []string) []string {
+	chrome, edge := BrowserCandidates(goos, env)
+	candidates := append([]string(nil), chrome...)
+	switch goos {
+	case "darwin":
+		apps := []struct{ app, bin string }{
+			{"Google Chrome Beta.app", "Google Chrome Beta"},
+			{"Google Chrome Canary.app", "Google Chrome Canary"},
+			{"Chromium.app", "Chromium"},
+			{"Microsoft Edge.app", "Microsoft Edge"},
+			{"Brave Browser.app", "Brave Browser"},
+			{"Arc.app", "Arc"},
+		}
+		for _, entry := range apps {
+			candidates = append(candidates, filepath.Join("/Applications", entry.app, "Contents", "MacOS", entry.bin))
+		}
+		if home := environmentValue(env, "HOME"); home != "" {
+			for _, entry := range apps {
+				candidates = append(candidates, filepath.Join(home, "Applications", entry.app, "Contents", "MacOS", entry.bin))
+			}
+		}
+	case "windows":
+		roots := []string{"LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"}
+		relatives := [][]string{
+			{"Google", "Chrome Beta", "Application", "chrome.exe"},
+			{"Google", "Chrome SxS", "Application", "chrome.exe"},
+			{"BraveSoftware", "Brave-Browser", "Application", "brave.exe"},
+			{"Chromium", "Application", "chrome.exe"},
+		}
+		for _, root := range roots {
+			base := environmentValue(env, root)
+			if base == "" {
+				continue
+			}
+			for _, rel := range relatives {
+				parts := append([]string{base}, rel...)
+				candidates = append(candidates, filepath.Join(parts...))
+			}
+		}
+		candidates = append(candidates, edge...)
+	case "linux":
+		candidates = append(candidates,
+			"/usr/bin/microsoft-edge",
+			"/usr/bin/microsoft-edge-stable",
+			"/usr/bin/brave-browser",
+			"/usr/bin/brave-browser-stable",
+		)
+		for _, folder := range filepath.SplitList(environmentValue(env, "PATH")) {
+			if !filepath.IsAbs(folder) {
+				continue
+			}
+			for _, name := range []string{"microsoft-edge-stable", "microsoft-edge", "brave-browser-stable", "brave-browser"} {
+				candidates = append(candidates, filepath.Join(folder, name))
+			}
+		}
+	}
+	return candidates
+}
+
+// validatedBrowserExecutable returns path when it refers to an existing
+// absolute executable file that is not a shell, init, test runner, or Linger
+// host binary.
+func validatedBrowserExecutable(path string) string {
+	cleaned := strings.TrimSpace(path)
+	if cleaned == "" || !filepath.IsAbs(cleaned) {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(cleaned))
+	switch base {
+	case "", ".", "..",
+		"go", "go.exe",
+		"sh", "bash", "zsh", "fish", "dash", "csh", "tcsh",
+		"launchd", "systemd", "init",
+		"node", "node.exe",
+		"python", "python3", "python.exe",
+		"cmd.exe", "powershell.exe", "pwsh", "pwsh.exe":
+		return ""
+	}
+	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") || strings.HasPrefix(base, "linger-computer") {
+		return ""
+	}
+	info, err := os.Stat(cleaned)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return cleaned
+}
+
 // ManagedBrowserExecutable returns the installed Google Chrome, or Microsoft
 // Edge on macOS/Windows when Chrome is absent.
 func ManagedBrowserExecutable(env []string) string {

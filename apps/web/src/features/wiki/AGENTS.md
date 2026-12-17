@@ -4,6 +4,7 @@
 - Call TeamHub through the generated client (`client.api`) and generated Personal Wiki types; do not handwrite URLs or wire DTOs in components.
 - Treat the current published Markdown Revision as derived reading state, not source evidence or Agent memory.
 - Keep selected output-file identity in the route URL and retain visible source references.
+- Preserve published Wiki page references for `useWikiDocumentLinks` to resolve against the source page key. Embedded images still use the file preview snapshot.
 - Reuse the Artifact file icon mapping, preview policy, file-type renderers, and shared read-only BlockNote Markdown renderer; do not fork file-type or document-view presentation inside Wiki.
 - Published Wiki output and provenance snapshots are always read-only. Human-owned
   Personal Wiki source files may append a new source version through TeamHub;

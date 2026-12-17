@@ -153,11 +153,6 @@ async function initPairingPage(): Promise<void> {
     "Verify that this code matches the code shown in Linger before allowing access.";
   codeBoxEl.textContent = pairing.code;
   codeBoxEl.classList.remove("hidden");
-
-  noticeEl.className = "banner warn";
-  noticeEl.textContent =
-    "Allowing lets Linger Agents on this computer open isolated tabs inside a purple Linger tab group using your signed-in Chrome sessions. You can revoke access at any time.";
-  noticeEl.classList.remove("hidden");
   actionsEl.classList.remove("hidden");
 
   cancelBtn.addEventListener("click", () => {
@@ -198,9 +193,9 @@ async function initPairingPage(): Promise<void> {
         actionsEl.classList.add("hidden");
         titleEl.textContent = "Verifying Chrome connection…";
         subtitleEl.textContent = `Testing connection with ${reply.computerName ?? pairing.computer_name}…`;
-        noticeEl.className = "banner warn";
+        noticeEl.className = "banner info";
         noticeEl.textContent =
-          "Please keep this Chrome window open for a moment.";
+          "Please keep this browser window open for a moment.";
 
         const verification = await waitForVerification(
           requestId,

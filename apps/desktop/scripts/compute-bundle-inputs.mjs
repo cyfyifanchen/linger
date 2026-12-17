@@ -22,11 +22,361 @@ const defaultRepoRoot = path.resolve(
 
 export const BUNDLE_IDS = Object.freeze(["web", "backend", "node-native-deps"]);
 
+export const LOCALMODELS_BUNDLE_IDS = Object.freeze([
+  "localmodels",
+  "localmodels-python",
+]);
+
+export const ALL_BUNDLE_IDS = Object.freeze([
+  ...BUNDLE_IDS,
+  ...LOCALMODELS_BUNDLE_IDS,
+]);
+
 export const PLATFORM_TARGETS = Object.freeze([
   "darwin-arm64",
   "win32-x64",
   "linux-x64",
 ]);
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const HEX40_RE = /^[0-9a-f]{40}$/;
+const TOOL_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
+const RUNTIME_PACKAGE_RE =
+  /^@simplexai\/localmodels-python-[a-z0-9]+-[a-z0-9]+$/;
+
+function isHttpsUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\//i.test(value)) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRelativePath(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    !value.includes("\\") &&
+    !value.includes("\0") &&
+    !value.startsWith("/") &&
+    !/^[A-Za-z]:/.test(value) &&
+    value
+      .split("/")
+      .every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+function normalizeStringRecord(value, label) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be a string map`);
+  }
+  const sorted = {};
+  for (const [k, v] of Object.entries(value).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    if (
+      typeof k !== "string" ||
+      k.length === 0 ||
+      typeof v !== "string" ||
+      v.length === 0
+    ) {
+      throw new Error(`${label} entries must be non-empty strings`);
+    }
+    sorted[k] = v;
+  }
+  return Object.keys(sorted).length > 0 ? sorted : undefined;
+}
+
+function normalizeMirrors(mirrors, label) {
+  if (mirrors === undefined) return undefined;
+  if (!Array.isArray(mirrors)) {
+    throw new Error(`${label}.mirrors must be an array`);
+  }
+  for (const url of mirrors) {
+    if (!isHttpsUrl(url)) {
+      throw new Error(
+        `${label}.mirrors contains non-https URL: ${String(url)}`,
+      );
+    }
+  }
+  return mirrors.length > 0 ? [...mirrors] : undefined;
+}
+
+function readDistributionJsonAtRef(repoRoot, target, { ref, useFs }) {
+  const relPath = `apps/desktop/distribution/${target}.json`;
+  let raw;
+  if (!useFs && ref && hasGitRef(repoRoot, ref)) {
+    try {
+      raw = execFileSync("git", ["show", `${ref}:${relPath}`], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return null;
+    }
+  } else {
+    const absPath = path.join(repoRoot, relPath);
+    if (!existsSync(absPath)) return null;
+    raw = readFileSync(absPath, "utf8");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${relPath}: ${error.message}`, {
+      cause: error,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${relPath} must contain a JSON object`);
+  }
+  return parsed;
+}
+
+/**
+ * Resolves deterministic content-addressed `localmodels` and optional
+ * `localmodels-python` bundle descriptors directly from
+ * `apps/desktop/distribution/<target>.json`. Returns `null` when no
+ * distribution files exist (e.g. minimal synthetic test repos), and fails
+ * closed on partial or malformed pins.
+ */
+export function computeLocalmodelsBundleSpecs(
+  repoRoot,
+  { ref = null, useFs = false, targets = PLATFORM_TARGETS } = {},
+) {
+  const sortedTargets = [...targets].sort((a, b) => a.localeCompare(b));
+  const found = [];
+  const missing = [];
+  for (const target of sortedTargets) {
+    const dist = readDistributionJsonAtRef(repoRoot, target, { ref, useFs });
+    if (dist === null) {
+      missing.push(target);
+    } else {
+      found.push({ target, dist });
+    }
+  }
+  if (found.length === 0) return null;
+  if (missing.length > 0) {
+    throw new Error(
+      `Incomplete apps/desktop/distribution/*.json set; missing targets: ${missing.join(", ")}`,
+    );
+  }
+
+  const localmodelsTargets = {};
+  const pythonTargets = {};
+  let sharedKitVersion = null;
+  let sharedCliContract = undefined;
+  let hasUniformCliContract = true;
+  let pythonPresentCount = 0;
+
+  const kitHash = createHash("sha256");
+  kitHash.update("bundle:localmodels\narch:per-target\n");
+
+  const pyHash = createHash("sha256");
+  pyHash.update("bundle:localmodels-python\narch:per-target\n");
+
+  for (const { target, dist } of found) {
+    const label = `apps/desktop/distribution/${target}.json#localmodelsTool`;
+    const tool = dist.localmodelsTool;
+    if (!tool || typeof tool !== "object" || Array.isArray(tool)) {
+      throw new Error(`Missing ${label}`);
+    }
+    if (
+      typeof tool.version !== "string" ||
+      !TOOL_VERSION_RE.test(tool.version)
+    ) {
+      throw new Error(`Invalid ${label}.version: ${String(tool.version)}`);
+    }
+    if (!isHttpsUrl(tool.url)) {
+      throw new Error(`Invalid ${label}.url: ${String(tool.url)}`);
+    }
+    if (typeof tool.sha256 !== "string" || !SHA256_RE.test(tool.sha256)) {
+      throw new Error(`Invalid ${label}.sha256: ${String(tool.sha256)}`);
+    }
+    if (!Number.isSafeInteger(tool.bytes) || tool.bytes <= 0) {
+      throw new Error(`Invalid ${label}.bytes: ${String(tool.bytes)}`);
+    }
+    if (
+      typeof tool.sourceCommit !== "string" ||
+      !HEX40_RE.test(tool.sourceCommit)
+    ) {
+      throw new Error(
+        `Invalid ${label}.sourceCommit: ${String(tool.sourceCommit)}`,
+      );
+    }
+    if (
+      typeof tool.manifestSha256 !== "string" ||
+      !SHA256_RE.test(tool.manifestSha256)
+    ) {
+      throw new Error(
+        `Invalid ${label}.manifestSha256: ${String(tool.manifestSha256)}`,
+      );
+    }
+    if (
+      tool.cliContract !== undefined &&
+      (typeof tool.cliContract !== "string" ||
+        !SEMVER_RE.test(tool.cliContract))
+    ) {
+      throw new Error(
+        `Invalid ${label}.cliContract: ${String(tool.cliContract)}`,
+      );
+    }
+    if (sharedKitVersion === null) {
+      sharedKitVersion = tool.version;
+    } else if (sharedKitVersion !== tool.version) {
+      throw new Error(
+        `Mismatched localmodelsTool.version across targets: expected ${sharedKitVersion}, got ${tool.version} for ${target}`,
+      );
+    }
+    if (sharedCliContract === undefined) {
+      sharedCliContract = tool.cliContract ?? null;
+    } else if (sharedCliContract !== (tool.cliContract ?? null)) {
+      hasUniformCliContract = false;
+    }
+
+    const mirrors = normalizeMirrors(tool.mirrors, label);
+    const runtimeVersions = normalizeStringRecord(
+      tool.runtimeVersions,
+      `${label}.runtimeVersions`,
+    );
+    const runtimeBaselines = normalizeStringRecord(
+      tool.runtimeBaselines,
+      `${label}.runtimeBaselines`,
+    );
+
+    localmodelsTargets[target] = {
+      artifactId: `localmodels-${target}-${tool.sha256.slice(0, 12)}`,
+      format: "tar.gz",
+      url: tool.url,
+      ...(mirrors ? { mirrors } : {}),
+      sha256: tool.sha256,
+      size: tool.bytes,
+      version: tool.version,
+      sourceCommit: tool.sourceCommit,
+      manifestSha256: tool.manifestSha256,
+      ...(tool.cliContract ? { cliContract: tool.cliContract } : {}),
+      ...(runtimeVersions ? { runtimeVersions } : {}),
+      ...(runtimeBaselines ? { runtimeBaselines } : {}),
+    };
+
+    kitHash.update(
+      `target:${target}\nversion:${tool.version}\nsha256:${tool.sha256}\nbytes:${tool.bytes}\nurl:${tool.url}\n`,
+    );
+    for (const mirror of mirrors ?? []) {
+      kitHash.update(`mirror:${mirror}\n`);
+    }
+    kitHash.update(
+      `sourceCommit:${tool.sourceCommit}\nmanifestSha256:${tool.manifestSha256}\n`,
+    );
+    if (tool.cliContract) {
+      kitHash.update(`cliContract:${tool.cliContract}\n`);
+    }
+    for (const [k, v] of Object.entries(runtimeVersions ?? {})) {
+      kitHash.update(`runtimeVersion:${k}=${v}\n`);
+    }
+    for (const [k, v] of Object.entries(runtimeBaselines ?? {})) {
+      kitHash.update(`runtimeBaseline:${k}=${v}\n`);
+    }
+
+    if (tool.pythonRuntime !== undefined) {
+      pythonPresentCount += 1;
+      const pyLabel = `${label}.pythonRuntime`;
+      const rt = tool.pythonRuntime;
+      if (!rt || typeof rt !== "object" || Array.isArray(rt)) {
+        throw new Error(`Invalid ${pyLabel}`);
+      }
+      if (
+        typeof rt.package !== "string" ||
+        !RUNTIME_PACKAGE_RE.test(rt.package)
+      ) {
+        throw new Error(`Invalid ${pyLabel}.package: ${String(rt.package)}`);
+      }
+      if (typeof rt.version !== "string" || !TOOL_VERSION_RE.test(rt.version)) {
+        throw new Error(`Invalid ${pyLabel}.version: ${String(rt.version)}`);
+      }
+      if (!isHttpsUrl(rt.url)) {
+        throw new Error(`Invalid ${pyLabel}.url: ${String(rt.url)}`);
+      }
+      if (typeof rt.sha256 !== "string" || !SHA256_RE.test(rt.sha256)) {
+        throw new Error(`Invalid ${pyLabel}.sha256: ${String(rt.sha256)}`);
+      }
+      if (!Number.isSafeInteger(rt.bytes) || rt.bytes <= 0) {
+        throw new Error(`Invalid ${pyLabel}.bytes: ${String(rt.bytes)}`);
+      }
+      if (
+        typeof rt.manifestSha256 !== "string" ||
+        !SHA256_RE.test(rt.manifestSha256)
+      ) {
+        throw new Error(
+          `Invalid ${pyLabel}.manifestSha256: ${String(rt.manifestSha256)}`,
+        );
+      }
+      if (!isSafeRelativePath(rt.python)) {
+        throw new Error(`Invalid ${pyLabel}.python: ${String(rt.python)}`);
+      }
+      const pyMirrors = normalizeMirrors(rt.mirrors, pyLabel);
+
+      pythonTargets[target] = {
+        artifactId: `localmodels-python-${target}-${rt.sha256.slice(0, 12)}`,
+        format: "tar.gz",
+        url: rt.url,
+        ...(pyMirrors ? { mirrors: pyMirrors } : {}),
+        sha256: rt.sha256,
+        size: rt.bytes,
+        package: rt.package,
+        version: rt.version,
+        manifestSha256: rt.manifestSha256,
+        python: rt.python,
+      };
+
+      pyHash.update(
+        `target:${target}\npackage:${rt.package}\nversion:${rt.version}\nsha256:${rt.sha256}\nbytes:${rt.bytes}\nurl:${rt.url}\n`,
+      );
+      for (const mirror of pyMirrors ?? []) {
+        pyHash.update(`mirror:${mirror}\n`);
+      }
+      pyHash.update(
+        `manifestSha256:${rt.manifestSha256}\npython:${rt.python}\n`,
+      );
+    }
+  }
+
+  if (pythonPresentCount > 0 && pythonPresentCount !== found.length) {
+    throw new Error(
+      "Incomplete localmodelsTool.pythonRuntime across apps/desktop/distribution/*.json targets",
+    );
+  }
+
+  const result = {
+    localmodels: {
+      bundleId: "localmodels",
+      arch: "per-target",
+      inputHash: kitHash.digest("hex"),
+      fileCount: found.length,
+      version: sharedKitVersion,
+      ...(hasUniformCliContract && sharedCliContract
+        ? { cliContract: sharedCliContract }
+        : {}),
+      targets: localmodelsTargets,
+    },
+  };
+
+  if (pythonPresentCount === found.length) {
+    result["localmodels-python"] = {
+      bundleId: "localmodels-python",
+      arch: "per-target",
+      inputHash: pyHash.digest("hex"),
+      fileCount: found.length,
+      targets: pythonTargets,
+    };
+  }
+
+  return result;
+}
 
 // Source ownership table for the 2+1 bundle architecture:
 //   - web (noarch): frontend SPA + static-host
@@ -295,11 +645,33 @@ export function computeBundleInputHash(
   {
     ref = null,
     target = null,
+    targets = PLATFORM_TARGETS,
     toolchain = {},
     lockfileText = null,
     useFs = false,
   } = {},
 ) {
+  if (LOCALMODELS_BUNDLE_IDS.includes(bundleId)) {
+    const resolved = computeLocalmodelsBundleSpecs(repoRoot, {
+      ref,
+      useFs,
+      targets: target ? [target] : targets,
+    });
+    const entry = resolved?.[bundleId];
+    if (!entry) {
+      throw new Error(
+        `Cannot compute ${bundleId} inputHash: apps/desktop/distribution/*.json pins are absent`,
+      );
+    }
+    return {
+      bundleId: entry.bundleId,
+      arch: entry.arch,
+      inputHash: entry.inputHash,
+      fileCount: entry.fileCount,
+      ...(entry.version ? { version: entry.version } : {}),
+    };
+  }
+
   const spec = BUNDLE_INPUT_SPECS[bundleId];
   if (!spec) throw new Error(`Unknown bundle id: ${bundleId}`);
 
@@ -418,6 +790,43 @@ export function planBundleBuilds(
     };
   }
 
+  const localmodelsSpecs = computeLocalmodelsBundleSpecs(repoRoot, {
+    ref,
+    useFs,
+    targets,
+  });
+  if (localmodelsSpecs) {
+    for (const bundleId of LOCALMODELS_BUNDLE_IDS) {
+      const resolved = localmodelsSpecs[bundleId];
+      if (!resolved) continue;
+      const prevEntry = prevManifest?.bundles?.[bundleId];
+      const sameInput =
+        prevEntry !== undefined &&
+        prevEntry.inputHash === resolved.inputHash &&
+        targets.every(
+          (t) =>
+            Boolean(prevEntry.targets?.[t]?.sha256) &&
+            prevEntry.targets[t].sha256 === resolved.targets[t]?.sha256 &&
+            prevEntry.targets[t]?.url === resolved.targets[t]?.url &&
+            prevEntry.targets[t]?.manifestSha256 ===
+              resolved.targets[t]?.manifestSha256,
+        );
+
+      plan[bundleId] = {
+        bundleId,
+        arch: "per-target",
+        action: sameInput ? "REUSED" : "EXTERNAL",
+        external: true,
+        inputHash: resolved.inputHash,
+        fileCount: resolved.fileCount,
+        ...(resolved.version ? { version: resolved.version } : {}),
+        ...(resolved.cliContract ? { cliContract: resolved.cliContract } : {}),
+        targets: resolved.targets,
+        ...(sameInput ? { inherited: prevEntry } : {}),
+      };
+    }
+  }
+
   return {
     schema: 1,
     ref: useFs ? "worktree" : ref,
@@ -426,6 +835,9 @@ export function planBundleBuilds(
     bundles: plan,
     toBuild: Object.values(plan)
       .filter((b) => b.action === "BUILD")
+      .map((b) => b.bundleId),
+    external: Object.values(plan)
+      .filter((b) => b.action === "EXTERNAL")
       .map((b) => b.bundleId),
     reused: Object.values(plan)
       .filter((b) => b.action === "REUSED")

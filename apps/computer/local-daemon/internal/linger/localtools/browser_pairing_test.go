@@ -1930,3 +1930,199 @@ func TestStartBrowserPairingClearsCorruptConnectionFile(t *testing.T) {
 		t.Fatalf("expected status poll to preserve pending pairing, got %+v", polled)
 	}
 }
+
+func TestResolveUserChromeExecutableSupportsNativeHostAndChromiumBrowsers(t *testing.T) {
+	dir := t.TempDir()
+	customBrowser := filepath.Join(dir, "CustomBrowsers", "Arc.app", "Contents", "MacOS", "Arc")
+	if err := os.MkdirAll(filepath.Dir(customBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(customBrowser, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	liveBrowser := filepath.Join(dir, "LiveBrowsers", "Google Chrome Canary")
+	if err := os.MkdirAll(filepath.Dir(liveBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveBrowser, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shellFake := filepath.Join(dir, "zsh")
+	if err := os.WriteFile(shellFake, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := validatedBrowserExecutable(customBrowser); got != customBrowser {
+		t.Fatalf("validatedBrowserExecutable(%q) = %q, want %q", customBrowser, got, customBrowser)
+	}
+	for _, invalid := range []string{"", "relative/chrome", dir, filepath.Join(dir, "missing"), shellFake} {
+		if got := validatedBrowserExecutable(invalid); got != "" {
+			t.Fatalf("validatedBrowserExecutable(%q) = %q, want empty", invalid, got)
+		}
+	}
+
+	m := newPairingTestManager(t, t.TempDir(), t.TempDir(), "comp-alt", "Alt Browser Mac")
+	m.pairing.mu.Lock()
+	m.initPairingStateLocked()
+	m.pairing.installs["inst-alt"] = installationReport{
+		browserExecutable: liveBrowser,
+		fileAccess:        true,
+		lastSeen:          time.Now().UTC(),
+	}
+	m.pairing.mu.Unlock()
+
+	// 1. Saved BrowserExecutable on the Linger connection takes precedence.
+	connWithSaved := &browserConnection{
+		ExtensionKind:     browserExtensionLinger,
+		InstallationID:    "inst-alt",
+		BrowserExecutable: customBrowser,
+		Profile:           "Default",
+	}
+	if got := m.resolveUserChromeExecutable(connWithSaved); got != customBrowser {
+		t.Fatalf("resolveUserChromeExecutable(saved) = %q, want %q", got, customBrowser)
+	}
+
+	// 2. When BrowserExecutable is unset or missing, fall back to the live
+	// Native Messaging installation's reported browser executable.
+	connWithMissingSaved := &browserConnection{
+		ExtensionKind:     browserExtensionLinger,
+		InstallationID:    "inst-alt",
+		BrowserExecutable: filepath.Join(dir, "removed-browser"),
+		Profile:           "Default",
+	}
+	if got := m.resolveUserChromeExecutable(connWithMissingSaved); got != liveBrowser {
+		t.Fatalf("resolveUserChromeExecutable(reported) = %q, want %q", got, liveBrowser)
+	}
+
+	// 3. Legacy Playwright connections continue to require standard Chrome only.
+	legacyConn := &browserConnection{
+		ExtensionKind:     browserExtensionPlaywright,
+		BrowserExecutable: customBrowser,
+		Profile:           "Default",
+	}
+	if got, want := m.resolveUserChromeExecutable(legacyConn), chromeExecutable(m.env); got != want {
+		t.Fatalf("resolveUserChromeExecutable(playwright) = %q, want %q", got, want)
+	}
+
+	// 4. ChromiumBrowserCandidates includes Chromium-family browsers on macOS/Windows/Linux.
+	macHome := t.TempDir()
+	macCandidates := ChromiumBrowserCandidates("darwin", []string{"HOME=" + macHome})
+	for _, want := range []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Arc.app/Contents/MacOS/Arc",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		filepath.Join(macHome, "Applications", "Google Chrome Canary.app", "Contents", "MacOS", "Google Chrome Canary"),
+	} {
+		if !slices.Contains(macCandidates, want) {
+			t.Fatalf("macOS ChromiumBrowserCandidates missing %q", want)
+		}
+	}
+}
+
+func TestNativeMessagingPairingPropagatesParentBrowserExecutable(t *testing.T) {
+	dir := t.TempDir()
+	customBrowser := filepath.Join(dir, "CustomChrome", "Google Chrome")
+	if err := os.MkdirAll(filepath.Dir(customBrowser), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(customBrowser, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Untrusted browser_executable in stdin JSON is stripped when OS detection
+	// yields empty, and overwritten with the OS-detected executable when present.
+	spoofed := []byte(`{"type":"hello","installation_id":"inst-1","browser_executable":"/evil/bin"}`)
+	if stripped := stampNativeBrowserExecutable(spoofed, ""); strings.Contains(string(stripped), "browser_executable") {
+		t.Fatalf("expected spoofed browser_executable to be stripped, got %s", stripped)
+	}
+	stamped := stampNativeBrowserExecutable(spoofed, customBrowser)
+	var parsed map[string]any
+	if err := json.Unmarshal(stamped, &parsed); err != nil || parsed["browser_executable"] != customBrowser {
+		t.Fatalf("expected OS-detected browser_executable %q, got %s (err=%v)", customBrowser, stamped, err)
+	}
+
+	// End-to-end: pairing approval through the bridge persists BrowserExecutable
+	// onto the verified browserConnection and launches Playwright with it even
+	// when standard Chrome is not mocked in m.env.
+	stateDir := t.TempDir()
+	homeDir := t.TempDir()
+	m := newPairingTestManager(t, stateDir, homeDir, "comp-custom", "Custom Browser Mac")
+	var verifiedConn *browserConnection
+	verified := make(chan struct{})
+	m.verifyUserChromeFn = func(_ context.Context, conn *browserConnection) error {
+		verifiedConn = conn
+		close(verified)
+		return nil
+	}
+
+	started, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "start_pairing", "", "")
+	if err != nil || started.Pairing == nil {
+		t.Fatalf("start_pairing failed: status=%+v err=%v", started, err)
+	}
+
+	// Report hello with custom browser executable; everydayChrome must now be true.
+	helloBody, _ := json.Marshal(map[string]any{
+		"installation_id":    "inst-custom",
+		"browser_executable": customBrowser,
+		"file_access":        true,
+	})
+	recHello := httptest.NewRecorder()
+	m.BrowserBridgeHandler().ServeHTTP(recHello, httptest.NewRequest(http.MethodPost, "/browser/extension-hello", bytes.NewReader(helloBody)))
+	if recHello.Code != http.StatusOK {
+		t.Fatalf("extension-hello failed: %d %s", recHello.Code, recHello.Body.String())
+	}
+	if !m.everydayChrome() {
+		t.Fatal("expected everydayChrome() to be true when a Linger extension is online")
+	}
+
+	// Approve without repeating browser_executable; daemon inherits it from install report.
+	approveBody, _ := json.Marshal(map[string]any{
+		"request_id":      started.Pairing.RequestID,
+		"installation_id": "inst-custom",
+		"extension_id":    LingerDevExtensionID,
+		"file_access":     true,
+	})
+	recApprove := httptest.NewRecorder()
+	m.BrowserBridgeHandler().ServeHTTP(recApprove, httptest.NewRequest(http.MethodPost, "/browser/pairing/approve", bytes.NewReader(approveBody)))
+	if recApprove.Code != http.StatusOK {
+		t.Fatalf("pairing/approve failed: %d %s", recApprove.Code, recApprove.Body.String())
+	}
+	select {
+	case <-verified:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pairing verification")
+	}
+	if verifiedConn == nil || verifiedConn.BrowserExecutable != customBrowser {
+		t.Fatalf("expected verified candidate BrowserExecutable=%q, got %+v", customBrowser, verifiedConn)
+	}
+
+	// Confirm the Playwright launch receives the custom browser executable.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "launch.json")
+	launchMgr := &Manager{
+		options: Options{NodePath: executable, PlaywrightEntry: "/bundle/playwright-mcp/cli.js"},
+		env:     []string{"LINGER_LOCAL_TOOL_FIXTURE=record-launch", "LINGER_LOCAL_TOOL_MARKER=" + marker},
+	}
+	op := &operation{manager: launchMgr, spec: provider.OperationSpec{WorkingDirectory: t.TempDir()}, directory: t.TempDir(), cancel: func() {}}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client, err := op.startUserChromeBrowser(ctx, verifiedConn)
+	if err != nil {
+		t.Fatalf("startUserChromeBrowser with custom browser executable failed: %v", err)
+	}
+	t.Cleanup(func() { _ = client.close(); op.releaseDirectories() })
+	var launch struct {
+		Args []string `json:"args"`
+	}
+	encoded, err := os.ReadFile(marker)
+	if err != nil || json.Unmarshal(encoded, &launch) != nil {
+		t.Fatalf("launch marker not recorded: %v", err)
+	}
+	if !slices.Contains(launch.Args, customBrowser) {
+		t.Fatalf("expected Playwright launch args to include %q, got %q", customBrowser, launch.Args)
+	}
+}

@@ -428,9 +428,25 @@ describe("LocalModelsPage", () => {
   });
 
   it("shows the Computer's pools and hardware in Details", async () => {
-    await renderPage(setup());
+    const fixture = setup();
+    let kitUpdateRequests = 0;
+    fixture.runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/kit-update",
+      ({ params }) => {
+        kitUpdateRequests += 1;
+        return {
+          computer_id: params.computerId,
+          online: true,
+          supported: true,
+          viewer_is_owner: true,
+        };
+      },
+    );
+    await renderPage(fixture);
     await findModels();
 
+    expect(document.querySelector("[data-kit-update-banner]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     const dialog = screen.getByRole("dialog", { name: "lab-118 details" });
     expect(
@@ -441,6 +457,17 @@ describe("LocalModelsPage", () => {
     // A foundation component holds memory but is not a model row.
     expect(dialog).toHaveTextContent("Qwen3 Embedding");
     expect(dialog).toHaveTextContent("412 GB");
+    // All package updates flow through the unified Desktop 3+1 updater; Details
+    // must not render any separate runtime/kit update UI or query /kit-update.
+    expect(dialog.querySelector("[data-kit-details-section]")).toBeNull();
+    expect(within(dialog).queryByRole("switch")).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /Check for updates/i }),
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /Roll back/i }),
+    ).toBeNull();
+    expect(kitUpdateRequests).toBe(0);
   });
 
   it("shows memory other apps use in a pool's bar", async () => {
@@ -2855,7 +2882,7 @@ describe("Model source", () => {
     );
   });
 
-  it("shows Switch on loaded and idle local models when BYOK is active and keeps Start/Stop controls", async () => {
+  function sourceSwitchFixture(directPi: boolean, mode: "byok" | "local") {
     const small = localModel({
       id: "spark-4b:Q4_K_M",
       memory_bytes: gb(4),
@@ -2879,16 +2906,27 @@ describe("Model source", () => {
     enableReadyPi(fixture);
     withSource(fixture, {
       ...byokStatus,
-      direct_pi: true,
-      mode: "byok",
+      ...(directPi ? { direct_pi: true } : {}),
+      mode,
       runtime: "pi",
-      runtime_model: "localmodels-byok/vendor/model",
+      // In local mode the Computer still records the stopped Qwen, which no
+      // Agent uses.
+      runtime_model:
+        mode === "local" ? standby.pi_model : "localmodels-byok/vendor/model",
     });
+    return fixture;
+  }
+
+  // A Computer in BYOK mode opens on the BYOK tab.
+  async function openLocalModels(fixture: Fixture, mode: "byok" | "local") {
     await renderPage(fixture);
-
-    fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
+    if (mode === "byok") {
+      fireEvent.click(await screen.findByRole("tab", { name: "Local model" }));
+    }
     await findModels();
+  }
 
+  function expectUseInPlaceOfStart() {
     expect(
       within(card("Spark 4B")).getByRole("button", {
         name: "Use Spark 4B",
@@ -2904,10 +2942,64 @@ describe("Model source", () => {
       }),
     ).toBeVisible();
     expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", {
+        name: "Start Qwen3.8 27B",
+      }),
+    ).toBeNull();
+  }
+
+  it("offers only Start/Stop on a direct-Pi Computer in local mode, whose Agents pick models in Runtime settings", async () => {
+    await openLocalModels(sourceSwitchFixture(true, "local"), "local");
+
+    expect(
+      within(card("Spark 4B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    expect(
+      within(card("Spark 4B")).getByRole("button", { name: "Stop Spark 4B" }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", { name: /^Use /u }),
+    ).toBeNull();
+    // The recorded runtime_model is not an Agent using Qwen, so it starts
+    // rather than resumes.
+    expect(
       within(card("Qwen3.8 27B")).getByRole("button", {
         name: "Start Qwen3.8 27B",
       }),
     ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).queryByRole("button", {
+        name: "Resume Qwen3.8 27B",
+      }),
+    ).toBeNull();
+  });
+
+  it("offers Use beside Start on a direct-Pi Computer in BYOK mode, so it can return to local models or load one without moving every Agent", async () => {
+    await openLocalModels(sourceSwitchFixture(true, "byok"), "byok");
+
+    expect(
+      within(card("Spark 4B")).getByRole("button", {
+        name: "Use Spark 4B",
+      }),
+    ).toBeVisible();
+    expect(
+      within(card("Spark 4B")).getByRole("button", { name: "Stop Spark 4B" }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).getByRole("button", {
+        name: "Use Qwen3.8 27B",
+      }),
+    ).toBeVisible();
+    expect(
+      within(card("Qwen3.8 27B")).getByRole("button", {
+        name: "Start Qwen3.8 27B",
+      }),
+    ).toBeVisible();
+  });
+
+  it("offers Use in place of Start on an older Computer without direct Pi when BYOK is active", async () => {
+    await openLocalModels(sourceSwitchFixture(false, "byok"), "byok");
+    expectUseInPlaceOfStart();
   });
 
   it("hides Recheck memory and Switch when read-only or offline while keeping one status notice", async () => {
@@ -5672,6 +5764,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     const withSourceMode = (
       fixture: Fixture,
       mode: "local" | "byok" | "subscription",
+      directPi = false,
     ) => {
       fixture.runtime.server
         .on("GET", modelSourcePath, ({ params }) =>
@@ -5692,6 +5785,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
                       protocol: "openai-chat",
                     }
                   : { configured: false, key_saved: false },
+              ...(directPi ? { direct_pi: true } : {}),
               mode,
               runtime: mode === "subscription" ? "codex" : "pi",
             },
@@ -5783,7 +5877,8 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         pools: [memoryPool("unified", 16)],
       }),
     ]);
-    withSourceMode(loadFixture, "subscription");
+    // An older Computer offers Use in place of Start.
+    withSourceMode(loadFixture, "subscription", true);
     await renderPage(loadFixture);
     await findModels();
     expect(loadPrewarm).not.toHaveBeenCalled();
@@ -5995,7 +6090,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       computer_id: "computer-mac",
       online: true,
       status: {
-        direct_pi: true,
         mode: "local",
         runtime: "pi",
         runtime_model: llamaModel.pi_model,
@@ -6008,7 +6102,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: "computer-mac",
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: polyModel.pi_model,
@@ -6240,7 +6333,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       computer_id: "computer-mac",
       online: true,
       status: {
-        direct_pi: true,
         mode: "local",
         runtime: "pi",
         runtime_model: llamaModel.pi_model,
@@ -6253,7 +6345,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: "computer-mac",
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: otherLoaded.pi_model,
@@ -6430,7 +6521,6 @@ describe("Featured Inkling 2 Mini spotlight", () => {
         computer_id: params.computerId,
         online: true,
         status: {
-          direct_pi: true,
           mode: "local",
           runtime: "pi",
           runtime_model: llamaLoaded.pi_model,

@@ -1,12 +1,15 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import {
   ManifestError,
   channelFeedUrls,
   evaluateShellCompatibility,
   isInRolloutBucket,
+  localmodelsPythonTargetFor,
+  localmodelsTargetFor,
   rolloutBucketFor,
   shellArchivePackageFor,
   shellPackageFor,
@@ -210,5 +213,110 @@ describe("Schema 3 update manifest & compatibility gates", () => {
     expect(isInRolloutBucket("install-uuid-12345", bucket + 1)).toBe(true);
     expect(isInRolloutBucket("install-uuid-12345", bucket)).toBe(false);
     expect(isInRolloutBucket("install-uuid-12345", 0, true)).toBe(true);
+  });
+
+  it("verifies signed 3+1 manifests with optional localmodels bundles, stays forward-compatible with legacy 2+1 parsers, and rejects invalid localmodels fields", () => {
+    const { privateKey, publicPem } = makeKeys();
+    const manifest = makeManifestV3({
+      bundles: {
+        ...makeManifestV3().bundles,
+        localmodels: {
+          arch: "per-target",
+          originAppVersion: "0.3.0",
+          inputHash: "4".repeat(64),
+          version: "0.2.0",
+          cliContract: "4.0.0",
+          targets: {
+            "darwin-arm64": {
+              artifactId: "localmodels-darwin-arm64-111111111111",
+              format: "tar.gz",
+              url: "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz",
+              mirrors: [
+                "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.2.0.tgz",
+              ],
+              sha256: "1".repeat(64),
+              size: 2_189_594,
+              version: "0.2.0",
+              sourceCommit: "a".repeat(40),
+              manifestSha256: "2".repeat(64),
+              cliContract: "4.0.0",
+              runtimeVersions: { pi: "1.5.2" },
+              runtimeBaselines: { pi: "1.2.0" },
+            },
+          },
+        },
+        "localmodels-python": {
+          arch: "per-target",
+          originAppVersion: "0.2.5",
+          inputHash: "5".repeat(64),
+          targets: {
+            "darwin-arm64": {
+              artifactId: "localmodels-python-darwin-arm64-333333333333",
+              format: "tar.gz",
+              url: "https://releases.heylinger.com/cli/localmodels/python/3.12.16-r20261026.h82f48b18154f/darwin-arm64.tgz",
+              sha256: "3".repeat(64),
+              size: 11_374_357,
+              package: "@simplexai/localmodels-python-darwin-arm64",
+              version: "3.12.16-r20261026.h82f48b18154f",
+              manifestSha256: "4".repeat(64),
+              python: "python/bin/python3.12",
+            },
+          },
+        },
+      },
+    });
+    const bytes = Buffer.from(JSON.stringify(manifest));
+    const sig = sign(null, bytes, privateKey).toString("base64");
+
+    const parsed = verifyAppManifestV3(bytes, sig, publicPem);
+    expect(parsed.bundles.localmodels?.version).toBe("0.2.0");
+    expect(localmodelsTargetFor(parsed, "darwin-arm64")?.sourceCommit).toBe(
+      "a".repeat(40),
+    );
+    expect(localmodelsPythonTargetFor(parsed, "darwin-arm64")?.python).toBe(
+      "python/bin/python3.12",
+    );
+
+    // Legacy 2+1 Zod schema (without localmodels keys) strips unknown keys cleanly.
+    const legacyBundlesSchema = z.object({
+      schema: z.literal(3),
+      bundles: z.object({
+        web: z.object({ arch: z.literal("noarch") }),
+        backend: z.object({ arch: z.literal("per-target") }),
+        "node-native-deps": z.object({ arch: z.literal("per-target") }),
+      }),
+    });
+    const legacyParsed = legacyBundlesSchema.parse(
+      JSON.parse(bytes.toString("utf8")),
+    );
+    expect(Object.keys(legacyParsed.bundles)).toEqual([
+      "web",
+      "backend",
+      "node-native-deps",
+    ]);
+
+    // Reject path traversal in localmodels-python.python.
+    const badPython = structuredClone(manifest);
+    badPython.bundles["localmodels-python"]!.targets["darwin-arm64"]!.python =
+      "../python/bin/python3";
+    const badPythonBytes = Buffer.from(JSON.stringify(badPython));
+    const badPythonSig = sign(null, badPythonBytes, privateKey).toString(
+      "base64",
+    );
+    expect(() =>
+      verifyAppManifestV3(badPythonBytes, badPythonSig, publicPem),
+    ).toThrow(ManifestError);
+
+    // Reject malformed sourceCommit in localmodels.
+    const badCommit = structuredClone(manifest);
+    badCommit.bundles.localmodels!.targets["darwin-arm64"]!.sourceCommit =
+      "not-a-40-hex-commit";
+    const badCommitBytes = Buffer.from(JSON.stringify(badCommit));
+    const badCommitSig = sign(null, badCommitBytes, privateKey).toString(
+      "base64",
+    );
+    expect(() =>
+      verifyAppManifestV3(badCommitBytes, badCommitSig, publicPem),
+    ).toThrow(ManifestError);
   });
 });

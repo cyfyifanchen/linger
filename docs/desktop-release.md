@@ -4,7 +4,7 @@ Linger desktop releases are published in the public
 [simplexai-labs/linger](https://github.com/simplexai-labs/linger) repository:
 pushing a `desktop-v<version>` tag there runs GitHub Actions
 ([`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)),
-which builds the packages for macOS (Apple silicon and Intel), Linux x64 and Windows x64 and
+which builds the packages for Apple silicon, Linux x64 and Windows x64 and
 publishes them as the GitHub Release of that tag. The workflow calls
 [`scripts/ci/desktop-release.sh`](../scripts/ci/desktop-release.sh), so the
 same steps also run on a developer machine.
@@ -59,10 +59,12 @@ monotonic sequence:
 - **Automatic `min_shell_version` with manual override**:
   [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
   automatically bumps `compat.minShellVersion` to `<X.Y.Z>` when shell files
+  (including `nativeSources` or `voiceTools` in `apps/desktop/distribution/*.json`)
   changed since the previous `minShellVersion`, and inherits the previous
-  `minShellVersion` otherwise so compatible installed clients take lightweight
-  `2+1` hot-updates instead of downloading full installers. Dispatch
-  `desktop-release.yml` manually with `min_shell_version=A.B.C` and
+  `minShellVersion` otherwise (including `localmodelsTool`-only pin updates in
+  `apps/desktop/distribution/*.json`) so compatible installed clients take
+  lightweight incremental updates instead of downloading full installers.
+  Dispatch `desktop-release.yml` manually with `min_shell_version=A.B.C` and
   `publish=true` if you need to override it.
 - **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2
   transition releases after switching `stable` clients to
@@ -118,10 +120,10 @@ signing/update secrets before fan-out. When `publish=true`, `plan-bundles` and
 three parallel `2+1` bundle jobs (`build-bundle-web`,
 `build-bundle-node-native-deps`, `build-bundle-backend`, sharing
 [`.github/actions/app-bundle-build`](../.github/actions/app-bundle-build/action.yml)
-with `app-release.yml`) run alongside the installer builds (`build` for
-`darwin-arm64`, `darwin-x64`, `linux-x64`, and `build-win32` for `win32-x64`),
-which run on `ubuntu-24.04` (the macOS and Windows runners have no Docker), pull
-the prebuilt `dmgtool` and `wintool` images from GHCR (published by
+with `app-release.yml`) run alongside the three installer builds (`build` and
+`build-win32`), which run on `ubuntu-24.04` (the macOS and Windows runners have
+no Docker), pull the prebuilt `dmgtool` and `wintool` images from GHCR
+(published by
 [`.github/workflows/desktop-packaging-images.yml`](../.github/workflows/desktop-packaging-images.yml)
 whenever a packaging Dockerfile changes, with automatic fallback to local
 `docker build`), notarize and staple `Linger.app` (`Contents/CodeResources`)
@@ -248,8 +250,8 @@ on the branch that pins it
 ([`.github/workflows/sign-macos-native-archives.yml`](../.github/workflows/sign-macos-native-archives.yml)).
 It uses the `MACOS_DEVELOPER_ID_*` secrets, uploads each signed archive to
 `native-deps` beside the original under the name with its new sha256, and
-keeps the updated `distribution/darwin-*.json` files as the `distribution`
-artifact. Commit those files on the branch; the run's summary gives the command:
+keeps the updated `distribution/darwin-arm64.json` as the `distribution`
+artifact. Commit that file on the branch; the run's summary gives the command:
 
 ```sh
 gh run download <run-id> -n distribution -D apps/desktop/distribution
@@ -344,20 +346,18 @@ linked; verify the file bytes and Agent logs separately with
 
 ## Release Files
 
-| File                                                               | Contents                                                                            |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                  |
-| `Linger-<version>-macos-x64.dmg`                                   | macOS 14.0 or later, Intel                                                          |
-| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                            |
-| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                      |
-| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                        |
-| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS Apple silicon app the updater swaps in                                        |
-| `Linger-<version>-macos-x64.app.tar.gz`                            | macOS Intel app the updater swaps in                                                |
-| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed          |
-| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages` and `2+1` bundle digests) |
-| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients            |
-| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed               |
-| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                         |
+| File                                                               | Contents                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                                                                                                                                 |
+| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                                                                                                                                           |
+| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                                                                                                                                     |
+| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                                                                                                                                       |
+| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                                                                                                                                     |
+| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed                                                                                                                         |
+| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
+| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
+| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in
@@ -395,11 +395,6 @@ with its size and SHA-256:
   "packages": {
     "darwin-arm64": {
       "file": "Linger-0.16.36-macos-arm64.app.tar.gz",
-      "sha256": "…",
-      "size": 123
-    },
-    "darwin-x64": {
-      "file": "Linger-0.16.36-macos-x64.app.tar.gz",
       "sha256": "…",
       "size": 123
     },
@@ -507,8 +502,8 @@ scripts/ci/desktop-release.sh checksums .linger-runtime/desktop-release/assets 0
 
 With the archives already in `LINGER_NATIVE_POSTGRES_DIR` (default
 `~/.cache/linger-desktop`), `LINGER_NATIVE_DEPS_URL` is not needed.
-`manifest` needs both macOS app archives, the Linux archive and the setup program
-of that version; `checksums` refuses a folder without both macOS DMGs, the Linux
+`manifest` needs the macOS app archive, the Linux archive and the setup program
+of that version; `checksums` refuses a folder without the DMG, the Linux
 archive and the setup program.
 
 ## Packaging Details
@@ -652,7 +647,7 @@ image, most of it Node.js and the universal Cua driver.
 
 ### Release
 
-Each desktop target (`darwin-arm64`, `darwin-x64`, `linux-x64`, `win32-x64`) gets its own distribution
+Each desktop target (`darwin-arm64`, `linux-x64`) gets its own distribution
 file and build. For one release:
 
 1. Make the source package as above and upload it. On a host of each target,
@@ -686,7 +681,7 @@ file and build. For one release:
 
 Official releases come from the public simplexai-labs/linger repository: a
 `desktop-v<version>` tag pushed there runs steps 4 and the packaging for
-`darwin-arm64`, `darwin-x64`, `linux-x64` and `win32-x64` in GitHub Actions and publishes a
+`darwin-arm64`, `linux-x64` and `win32-x64` in GitHub Actions and publishes a
 linger GitHub Release with `SHA256SUMS.txt`; see
 [How the workflow runs](#how-the-workflow-runs). The workflow
 fetches the bundled archives from the assets of the `native-deps` prerelease
@@ -700,8 +695,8 @@ older macOS refuses to open the app, and `MIN_MACOS` in
 `apps/desktop/src/main/local-server.ts` keeps the same value: LocalServer
 refuses to fetch Node.js or run the installer on an older macOS and says
 "Linger needs macOS 14.0 or later" instead. `prepare-native-postgres.mjs`
-pins `MACOSX_DEPLOYMENT_TARGET=14.0` on macOS so PostgreSQL's minimum stays
-14.0 regardless of the host macOS version. Check every Mach-O file of a new pinned binary
+sets no `MACOSX_DEPLOYMENT_TARGET`, so PostgreSQL's minimum is the macOS of
+the host that built it. Check every Mach-O file of a new pinned binary
 (`otool -l`, `minos`) before raising or lowering the value in both places.
 
 The Developer ID signature carries the hardened runtime, which needs an
@@ -765,7 +760,7 @@ the archive, outside the app's signature, like PostgreSQL; their Mach-O files
 are signed with the Developer ID before the archive is pinned (see
 [Bundled archives](#bundled-archives)).
 
-A build with a source package for `win32-x64`, `linux-x64`, `darwin-arm64` or `darwin-x64`
+A build with a source package for `win32-x64`, `linux-x64` or `darwin-arm64`
 also ships TeamHub prebuilt (`scripts/build-teamhub.mjs`): build.mjs
 cross-compiles `teamhub`, `migrate` and `account` from that package (`go` in
 PATH, `CGO_ENABLED=0`) into `dist/installer/native/teamhub-<target>/` with a
@@ -811,6 +806,7 @@ checkouts without bundled services can still install from source). Model data
 (Voice) is not bundled: Node Services downloads it on first use. Dependencies
 the services never load are left out too: officeparser imports its OCR
 engine, tesseract.js, only for OCR, which document extraction never asks for.
+Intel Macs have none of this and install from the network.
 
 ## Prerelease 2+1 App Bundle Releases (`beta` / `canary`)
 
@@ -856,202 +852,3 @@ gh workflow run app-release.yml --ref main \
   and GitHub Release Markdown notes (`scripts/ci/changelog.mjs render-notes`).
   Running `scripts/ci/desktop-release.sh publish desktop-v<version>` without
   `--notes-file` renders the release notes directly from that catalog.
-
-## Linger Canary
-
-**Linger Canary** (`LINGER_FLAVOR=canary`) is a fully isolated pre-release
-flavor for internal and early-access testing before cutting an official
-`desktop-v*` release from `main`. Canary builds are defined in
-[`apps/desktop/flavors.json`](../apps/desktop/flavors.json), packaged by the
-same scripts, tested by the same three-platform smoke suites, and hosted on
-Cloudflare R2 at `https://canary.heylinger.com` — **never** on GitHub Releases
-and never sharing an update signing key or local runtime state with stable
-`Linger`.
-
-### Side-by-side isolation summary
-
-| Layer                                | Stable (`Linger`)                                        | Canary (`Linger Canary`)                                                                                            |
-| ------------------------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| macOS app & bundle ID                | `Linger.app` (`com.simplexai.linger.desktop.preview`)    | `Linger Canary.app` (`com.simplexai.linger.desktop.canary`)                                                         |
-| Windows install dir, registry, AUMID | `%LOCALAPPDATA%\Programs\Linger`                         | `%LOCALAPPDATA%\Programs\Linger Canary` (`Linger Canary.lnk`, separate Uninstall key & AUMID)                       |
-| Linux desktop entry & archive        | `linger.desktop`, `Linger-<ver>-linux-x64.tar.gz`        | `linger-canary.desktop`, `Linger-Canary-<ver>-linux-x64.tar.gz`                                                     |
-| Electron `userData`                  | `Linger`                                                 | `Linger Canary`                                                                                                     |
-| Local stack home & PostgreSQL        | `~/.simplexai`                                           | `~/.linger-canary`                                                                                                  |
-| Default workspace                    | `~/Linger`                                               | `~/Linger Canary`                                                                                                   |
-| Default Computer name                | `<hostname>`                                             | `<hostname> (Canary)`                                                                                               |
-| Web port & LAN bind                  | `3000+`, `:7787`                                         | `3100+`, `:7797`                                                                                                    |
-| Session cookie                       | `teamhub_session`                                        | `teamhub_session_canary`                                                                                            |
-| Legacy Simplex migration             | Enabled                                                  | Disabled                                                                                                            |
-| Auto-updater feed & key              | GitHub Releases (`UPDATE_PUBLIC_KEY`) + V2 BundleUpdater | `https://canary.heylinger.com` (`DESKTOP_CANARY_UPDATE_KEY_PEM`), Shell updater only (`enableBundleUpdater: false`) |
-
-### One-time Cloudflare R2 and secrets setup
-
-1. Create a Cloudflare R2 bucket (for example `linger-canary`) and attach the
-   custom domain `canary.heylinger.com` (public read access, TLS enabled).
-2. Generate a dedicated Ed25519 key pair for Canary updates (never reuse
-   `DESKTOP_UPDATE_KEY_PEM`):
-
-   ```sh
-   openssl genpkey -algorithm ED25519 -out canary-update.pem
-   ```
-
-3. Add these GitHub Actions secrets on `simplexai-labs/linger` (Settings →
-   Secrets and variables → Actions):
-
-   | Secret                          | Purpose                                                                                                                                                          |
-   | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `DESKTOP_CANARY_UPDATE_KEY_PEM` | Private Ed25519 PEM for signing Canary `manifest.json`; the workflow derives and embeds the matching SPKI public key at compile time and refuses the stable key. |
-   | `CANARY_R2_ENDPOINT`            | Cloudflare R2 S3-compatible endpoint (`https://<account-id>.r2.cloudflarestorage.com`).                                                                          |
-   | `CANARY_R2_BUCKET`              | Target R2 bucket name (for example `linger-canary`).                                                                                                             |
-   | `CANARY_R2_ACCESS_KEY_ID`       | R2 API token access key ID with Object Read & Write on `CANARY_R2_BUCKET`.                                                                                       |
-   | `CANARY_R2_SECRET_ACCESS_KEY`   | Matching R2 API token secret access key.                                                                                                                         |
-
-   Optionally set repository variable `CANARY_FEED_URL` if testing another
-   domain (defaults to `https://canary.heylinger.com`). The workflow forwards
-   it into `DESKTOP_UPDATE_FEED_URL` during compilation and packaging so built
-   Canary clients, update feeds, and the R2 portal all stay aligned on the same
-   HTTPS origin (without interfering with runtime `LINGER_UPDATE_FEED_URL`
-   overrides used during local update testing).
-
-### Team collaboration workflow (`main` → `canary` → stable release)
-
-The primary goal of Canary is to validate changes already merged into `main` in
-a real packaged desktop app before cutting an official `desktop-v*` release:
-
-1. **Normal development stays on `main`**: Every contributor opens PRs against
-   `main` as usual (`main` remains the single source of truth for code review,
-   CI checks, and database migration ordering).
-2. **Pre-release Canary cut (tag-triggered on the `canary` branch)**:
-   Canary packaging lives on the `canary` branch (`main` stays free of Canary
-   packaging commits). Rebase `canary` onto `origin/main` (`git checkout canary && git rebase origin/main && git push --force-with-lease origin canary`), then push an annotated
-   `desktop-canary-v<X.Y.Z>-canary.<N>` tag (matching `main`'s `desktop-v<X.Y.Z>`
-   convention with the upcoming target release version and incrementing `<N>`):
-
-   ```sh
-   git tag -a desktop-canary-v0.2.4-canary.1 -m "- Verify side-by-side install and self-update"
-   git push origin desktop-canary-v0.2.4-canary.1
-   ```
-
-   - Pushing `desktop-canary-v*` automatically triggers
-     [`.github/workflows/canary-release.yml`](../.github/workflows/canary-release.yml)
-     without needing the workflow file on `main` and without triggering
-     `desktop-release.yml` (`desktop-v*`).
-   - The workflow builds macOS arm64 (signed & notarized), Windows x64, and
-     Linux x64 with `LINGER_FLAVOR=canary`, runs all three smoke suites, signs
-     `manifest.json` with `DESKTOP_CANARY_UPDATE_KEY_PEM`, uploads versioned
-     files under `download/desktop-v0.2.4-canary.1/` first, updates
-     `latest/download/*`, `changelog.json`, `releases.json`, and `index.html` on
-     `https://canary.heylinger.com/` (rendering the annotated tag message under
-     `QA Focus Notes`), and then runs
-     `scripts/ci/canary-r2-publish.mjs prune --keep 4` to delete older
-     `download/desktop-v*/` prefixes (always keeping the newly published version
-     plus up to 3 recent versions so total bucket usage stays comfortably inside
-     Cloudflare R2's 10 GB/month free storage tier, while `releases.json`
-     `publishedVersions` continues preventing version-number reuse).
-   - Existing Canary testers auto-update automatically; new testers download
-     directly from `https://canary.heylinger.com/`.
-
-3. **Fix regressions on `main`, rebase `canary`, and tag `<N+1>`**: If QA finds a
-   defect in `0.2.4-canary.1`, merge the fix PR into `main`, rebase `canary`
-   onto `origin/main`, push `canary`, and tag `desktop-canary-v0.2.4-canary.2`.
-4. **Promote to official release**: Once the latest `0.2.4-canary.N` passes QA,
-   tag `desktop-v0.2.4` on the exact verified commit on `main` and publish the
-   official release via
-   [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml).
-
-#### Optional: previewing an unmerged PR on Canary
-
-When a contributor wants internal testers to try a high-risk PR before merging
-to `main`:
-
-- Merge or cherry-pick the feature branch onto a temporary test commit on top of
-  `canary`, push `canary`, and push an annotated `desktop-canary-v0.2.4-canary.N`
-  tag; once the trial concludes, drop only the preview commits and rebase every
-  other `canary`-only commit onto `origin/main`, then
-  `git push --force-with-lease origin canary`. Those other commits carry the
-  Canary flavor, this release pipeline, and its release guards, none of which
-  `main` has, so dropping one silently removes that behavior. Before pushing,
-  compare `git log --oneline origin/main..canary` with the previous `canary`
-  and confirm that only the preview commits are gone.
-- A preview PR must not carry SQL migrations: land the migration on `main`
-  first, then preview the rest on Canary. goose skips a version it has
-  already recorded and refuses an unapplied version below the highest applied
-  one, so a migration shipped ahead of `main` breaks Canary databases once
-  `main` gains another migration.
-- **Database migration, concurrency, and version-immutability guardrails**:
-  Never reuse or downgrade a `-canary.<N>` version number. All
-  `publish=true` runs of `.github/workflows/canary-release.yml` serialize on a
-  single channel-wide concurrency group (`canary-desktop-release-publish`), and
-  both `prepare` and `publish-r2` run `scripts/ci/canary-r2-publish.mjs check-migrations`
-  before building and again immediately before uploading:
-  - Enforces that `HEAD` contains every active post-baseline migration from
-    `origin/main` (preventing Goose out-of-order gaps when `main` advances
-    before a Canary cut).
-  - Rejects any migration SQL in `HEAD` that `origin/main` lacks or holds with
-    different bytes, even above `main`'s highest version.
-  - Fetches `${CANARY_FEED_URL}/releases.json` fail-closed (only a verified
-    HTTP `404` counts as a first-ever publish; timeouts, `5xx`, or malformed
-    JSON abort the release) and verifies `HEAD` preserves all migrations from
-    the previously published Canary commit unless `allow_migration_reset=true`
-    is explicitly passed after notifying testers to reset `~/.linger-canary`.
-  - Refuses overwriting an already-published Canary version across both
-    `releases.json` / `manifest.json` HTTP checks and direct R2 prefix
-    inspection (`download/desktop-v<version>/`, permitting retries only when
-    `SHA256SUMS.txt` matches identically).
-
-### Operational guardrails
-
-- **Protect the `canary` branch and `canary-release` GitHub Environment**: Add a
-  GitHub branch ruleset on `canary` limiting direct pushes and force-pushes to
-  release maintainers. Maintainers still need force-with-lease permission to
-  reset `canary` back to `origin/main` after any temporary unmerged PR preview,
-  while preventing accidental unreviewed pushes or migration collisions. The
-  publishing jobs (`prepare-publish` and `publish-r2`) run inside the protected
-  `canary-release` GitHub Environment whose deployment policy restricts
-  execution to `desktop-canary-v*` tags and `canary` (and where repository
-  admins can also scope the 5 Canary secrets directly).
-- **Cross-flavor data directory protection**: Desktop writes a `.linger-flavor`
-  marker into each local installation home and refuses (in setup folder picking,
-  background pre-staging, install, and startup) to take over a sibling flavor's
-  default directory (`~/.simplexai` vs `~/.linger-canary`), a directory marked
-  for another flavor, or an unmarked pre-existing stable installation.
-- **Do not set user-level `LINGER_HOME` or `LINGER_DESKTOP_USER_DATA` on Windows
-  test machines**: Explicit environment variables override flavor defaults in
-  both Stable and Canary. A machine- or user-wide `LINGER_HOME` or
-  `LINGER_DESKTOP_USER_DATA` variable on Windows will force both apps onto the
-  same directory and break isolation.
-- **Side-by-side local resource footprint**: Running Stable and Canary
-  simultaneously runs two PostgreSQL instances, two Node Services processes,
-  and two LiveKit servers. Avoid running heavy local LLM inference on both
-  instances at the same time on machines with constrained RAM or GPU VRAM.
-
-### Pre-release acceptance checklist
-
-Before approving a Canary cycle or shipping Canary infrastructure changes:
-
-1. **Side-by-side coexistence (macOS / Windows / Linux)**: Install `Linger Canary`
-   beside an existing stable `Linger` installation and launch both at once.
-   Verify distinct app icons, amber top-right tray pip on Canary, `Linger Canary`
-   window titlebar, separate ports (`3000` vs `3100+`), separate cookies
-   (`teamhub_session` vs `teamhub_session_canary`), separate homes
-   (`~/.simplexai` vs `~/.linger-canary`), and zero modification of stable's
-   database, workspace, or enrollment.
-2. **Distinct computer identity**: Verify Canary enrolls with default display
-   name `<hostname> (Canary)` so remote TeamHub and a shared Chrome extension
-   clearly distinguish it from stable `<hostname>`.
-3. **Reverse signature verification**: Confirm Canary rejects a `manifest.json`
-   signed by `DESKTOP_UPDATE_KEY_PEM` (stable), and stable rejects a
-   `manifest.json` signed by `DESKTOP_CANARY_UPDATE_KEY_PEM` (canary).
-4. **macOS Keychain & credential isolation**: On macOS, verify signing in,
-   enrolling, and quitting `Linger Canary` (`com.simplexai.linger.desktop.canary`)
-   leaves stable `Linger` (`com.simplexai.linger.desktop.preview`) credentials,
-   Keychain entries, and TCC permissions intact.
-5. **Shared Chrome extension coexistence & self-healing recovery**: With the
-   current shared Chrome extension installed, verify switching active sessions
-   between Stable and Canary works cleanly, and quitting or restarting one app
-   leaves the other app's browser automation recoverable without manual
-   reinstallation.
-6. **Canary self-update**: Install `0.2.4-canary.1`, publish `0.2.4-canary.2`
-   to `https://canary.heylinger.com`, verify in-app update download/signature
-   verification/restart succeeds, and confirm stable `Linger` receives no
-   Canary update prompt.

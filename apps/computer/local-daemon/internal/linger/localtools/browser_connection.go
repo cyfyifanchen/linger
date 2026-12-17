@@ -47,6 +47,7 @@ type browserConnection struct {
 	OwnerActorID      string    `json:"owner_actor_id"`
 	ExtensionKind     string    `json:"extension_kind,omitempty"`
 	ExtensionID       string    `json:"extension_id,omitempty"`
+	BrowserExecutable string    `json:"browser_executable,omitempty"`
 	Profile           string    `json:"profile"`
 	Token             string    `json:"extension_token,omitempty"`
 	GrantID           string    `json:"grant_id,omitempty"`
@@ -117,9 +118,10 @@ func (m *Manager) userChromeSupported() bool {
 }
 
 // everydayChrome reports whether Google Chrome is installed on this native
-// desktop and can be connected through the Linger or Playwright Extension.
+// desktop (or a Linger browser extension is already online over Native
+// Messaging) and can be connected through the Linger or Playwright Extension.
 func (m *Manager) everydayChrome() bool {
-	return m.userChromeSupported() && chromeExecutable(m.env) != ""
+	return m.userChromeSupported() && (chromeExecutable(m.env) != "" || m.hasOnlineLingerExtension())
 }
 
 // everydayChromeForOwner reports whether browser calls for this owner should

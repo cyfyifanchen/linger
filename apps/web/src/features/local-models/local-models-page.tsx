@@ -78,7 +78,6 @@ import {
   isFeaturedSpotlightDismissed,
 } from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
-import { LocalModelsKitUpdateBanner } from "./local-models-kit-update";
 import { ModelRow } from "./local-model-row";
 import { useAutoDownloadSource } from "./use-auto-download-source";
 import {
@@ -871,38 +870,31 @@ function ComputerModels({
               />
             </>
           ) : view ? (
-            <>
-              <LocalModelsKitUpdateBanner
-                computerId={computerId}
-                offline={offline}
-                tenantId={tenantId}
-              />
-              <Library
-                blocker={blocker}
-                computer={computer}
-                dialog={dialog}
-                isLocalDesktop={isLocalDesktop}
-                offline={offline}
-                onLocalModelIntent={() => triggerPiPrewarm("local")}
-                onRefresh={recheckMemory}
-                onSwitchToByok={status ? () => changeTab("byok") : undefined}
-                onUseForAgents={(modelId) => {
-                  triggerPiPrewarm("local");
-                  switcher.request({ local_model_id: modelId, mode: "local" });
-                }}
-                rechecking={refresh.isPending}
-                setDialog={setDialog}
-                status={status}
-                switching={switching}
-                switchingModelId={
-                  switcher.pending?.mode === "local"
-                    ? switcher.pending.local_model_id
-                    : undefined
-                }
-                tenantId={tenantId}
-                view={view}
-              />
-            </>
+            <Library
+              blocker={blocker}
+              computer={computer}
+              dialog={dialog}
+              isLocalDesktop={isLocalDesktop}
+              offline={offline}
+              onLocalModelIntent={() => triggerPiPrewarm("local")}
+              onRefresh={recheckMemory}
+              onSwitchToByok={status ? () => changeTab("byok") : undefined}
+              onUseForAgents={(modelId) => {
+                triggerPiPrewarm("local");
+                switcher.request({ local_model_id: modelId, mode: "local" });
+              }}
+              rechecking={refresh.isPending}
+              setDialog={setDialog}
+              status={status}
+              switching={switching}
+              switchingModelId={
+                switcher.pending?.mode === "local"
+                  ? switcher.pending.local_model_id
+                  : undefined
+              }
+              tenantId={tenantId}
+              view={view}
+            />
           ) : query.isError ? (
             <EmptyState
               action={
@@ -1567,7 +1559,10 @@ function Library({
     void desktopDriver?.api.clearInstallState?.().catch(() => undefined);
   }
 
+  // A direct-Pi Computer's Agents name their models themselves, so its
+  // recorded runtime_model says nothing about which model they use.
   const isModelSelected = (entry: ModelEntry) =>
+    status?.direct_pi !== true &&
     status?.mode === "local" &&
     (entry.status === "loaded" || entry.status === "idle") &&
     Boolean(
@@ -1576,10 +1571,16 @@ function Library({
         entry.model.id === status.runtime_model),
     );
 
+  // A direct-Pi Computer in local mode assigns models per Agent in Runtime
+  // settings; Use stays where it switches the Computer back from BYOK or a
+  // subscription, beside Start, which loads a model for the Agents that name
+  // it without moving the rest, and on older Computers whose Agents follow
+  // one model.
   const canUseModelForAgents = (entry: ModelEntry) =>
     !offline &&
     !readOnly &&
     Boolean(status) &&
+    (status?.direct_pi !== true || status.mode !== "local") &&
     (entry.status === "loaded" ||
       (entry.status === "idle" && entry.model.fit !== "none")) &&
     !isModelSelected(entry);
@@ -1635,6 +1636,7 @@ function Library({
         requested={requests.get(modelId)}
         selectedForAgents={selectedForAgents}
         switchingForAgents={switchingModelId === modelId}
+        useReplacesStart={status?.direct_pi !== true}
         view={view}
       />
     );
@@ -2030,11 +2032,7 @@ function Library({
       )}
 
       {dialog?.kind === "advanced" ? (
-        <AdvancedDialog
-          onClose={() => setDialog(null)}
-          tenantId={tenantId}
-          view={view}
-        />
+        <AdvancedDialog onClose={() => setDialog(null)} view={view} />
       ) : null}
       {dialog?.kind === "updateDriver" ? (
         <UpdateDriverDialog

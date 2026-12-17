@@ -1,6 +1,7 @@
 import { Spinner } from "@/components/ui/spinner";
 import { lazy, Suspense, useEffect } from "react";
 
+import type { ReadOnlyBlockNoteDocumentProps } from "@/components/read-only-blocknote-document";
 import { ReadOnlyBlockNoteDocumentLoader } from "@/components/read-only-blocknote-document-loader";
 import type { ReadOnlyMarkdownPresentation } from "@/components/read-only-markdown-presentation";
 import { translate } from "@/i18n/language";
@@ -31,6 +32,7 @@ type ArtifactContentRendererLoaderProps = Omit<
   mediaType?: string;
   onError?: (message: string) => void;
   presentation?: ReadOnlyMarkdownPresentation;
+  resolveLink?: ReadOnlyBlockNoteDocumentProps["resolveLink"];
   sourceSizeBytes?: number;
 };
 
@@ -46,6 +48,7 @@ export function ArtifactContentRendererLoader({
         assetBaseUrl={props.previewUrl}
         markdown={props.textContent ?? ""}
         presentation={props.presentation}
+        resolveLink={props.resolveLink}
       />
     );
   }

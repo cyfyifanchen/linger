@@ -234,6 +234,7 @@ export function ModelRow({
   requested,
   selectedForAgents = false,
   switchingForAgents = false,
+  useReplacesStart = false,
   view,
   ...handlers
 }: Handlers & {
@@ -253,6 +254,11 @@ export function ModelRow({
   /** Whether this model is currently selected as the Computer's active local model. */
   selectedForAgents?: boolean;
   switchingForAgents?: boolean;
+  /**
+   * Agents follow only the Computer's one model, and Use loads it when they
+   * need it, so Start beside Use on a stopped model would only repeat it.
+   */
+  useReplacesStart?: boolean;
   view: LocalModelsView;
 }) {
   const t = useT();
@@ -345,7 +351,7 @@ export function ModelRow({
 
   // The button's word, what it does, the action it asks for, and its name
   // with the model for assistive technology.
-  const action = (
+  const statusAction = (
     {
       available: [
         m.actionDownload,
@@ -391,6 +397,10 @@ export function ModelRow({
     !selectedForAgents &&
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
+  const action =
+    showsSwitchButton && useReplacesStart && status === "idle"
+      ? null
+      : statusAction;
   // Keep metadata pills on the second header row when a secondary CTA shares
   // the action bar, so the model title keeps room on dual-engine hosts.
   const inlineMeta = hasMeta && !showsSwitchButton;

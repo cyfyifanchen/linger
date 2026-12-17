@@ -151,6 +151,9 @@ func (p *HeadlessPool) acquireSearch(ctx context.Context) (func(), error) {
 }
 
 func (p *HeadlessPool) acquireLane(ctx context.Context, lane chan struct{}) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case lane <- struct{}{}:
 	case <-ctx.Done():
@@ -213,6 +216,9 @@ func (p *HeadlessPool) ensureBrowser(ctx context.Context) (*headlessInstance, er
 
 	p.startMu.Lock()
 	defer p.startMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	p.mu.Lock()
 	if p.closed {
@@ -355,6 +361,9 @@ func headlessBrowserArgs(profileDir, proxyURL string) []string {
 }
 
 func startHeadlessBrowser(ctx context.Context, env []string, proxyURL string) (*headlessInstance, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	executable := discoverBrowserExecutable(env)
 	if executable == "" {
 		return nil, ErrBrowserUnavailable

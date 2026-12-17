@@ -497,8 +497,10 @@ jobs:
           build_web="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
           build_backend="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
           build_node_native_deps="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
+          localmodels_action="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.localmodels?.action ?? "NONE"' "$plan_dir/plan.json")"
+          localmodels_python_action="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["localmodels-python"]?.action ?? "NONE"' "$plan_dir/plan.json")"
 
-          echo "Unified 2+1 plan: version=$VERSION min_shell=$min_shell ($min_shell_reason) web=$build_web backend=$build_backend node_native_deps=$build_node_native_deps has_prev=$has_prev"
+          echo "Unified bundle plan: version=$VERSION min_shell=$min_shell ($min_shell_reason) web=$build_web backend=$build_backend node_native_deps=$build_node_native_deps localmodels=$localmodels_action localmodels_python=$localmodels_python_action has_prev=$has_prev"
           {
             echo "min_shell_version=$min_shell"
             echo "min_shell_reason=$min_shell_reason"

@@ -11,8 +11,17 @@
   Computer tools, and the bundled Pi runtime.
 - The Desktop app (`apps/desktop`) ships the same Daemon and runs it as its
   child. A `desktop` config section selects Desktop mode: no
-  self-update, shutdown when stdin closes, status lines on stdout, and the
-  app's TeamHub CLI directory.
+  self-update, shutdown when stdin closes, status lines on stdout, the
+  `localmodels.apply_unified` / `localmodels.apply_unified_result` stdio RPC
+  for unified 3+1 `localmodels` hot-swaps (`KitUpdater.ApplyUnified` verifies
+  signed Schema 3 `app-manifest.json` records persisted as `manifestKind: "app-v3"`
+  in `<toolsRoot>/active.json`, drains active CLI jobs and inference calls,
+  runs isolated smoke tests + live `kit migrate` + `library status` verification,
+  rolls back and records `rejected.json` on failure, and asynchronously triggers
+  sequential idle `--stage-only` engine pre-warming), and the app's TeamHub CLI
+  directory. Independent periodic `v4/stable` `KitUpdater` polling is disabled
+  in daemon mode while preserving zero-upload HTTP hardening, isolated smoke
+  checks, and manual CLI commands.
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.
@@ -57,38 +66,102 @@
     stale or incompatible records on startup while leaving
     `LINGER_LOCALMODELS_DEV_*` untouched. `Library`, `ModelSource`,
     `SpeechLibrary`, and `TtsLibrary` share one lock-free atomic `ToolHandle` so
-    in-process kit swaps bump the tool generation and automatically invalidate
-    cached Speech/TTS support probes and TTS voice lists without restarting the
-    Daemon. `KitUpdater` performs silent background metadata-only checks (90 s
-    initial delay plus bounded jitter, 6 h interval; disabled under
-    `LINGER_LOCALMODELS_DEV_*`) against signed channel feeds with region-ordered
-    npm dist-tag fallback, never auto-downloading or auto-applying without an
-    explicit trigger. On apply, it downloads via region-ordered mirrors over
-    `netguard`-hardened HTTPS with exact SHA-256 verification, unpacks safely
-    with POSIX `0700`/`0600` permissions (Windows owner-only private ACLs) and
-    PEP 552 `.pyc` source mtime preservation, runs isolated pre-activation smoke
-    checks (`capabilities --json` and `library status --json`), waits only for
-    active CLI download/load/unload jobs (`ActiveJobCount`) without disturbing
-    active LLM inference leases, persists the verified bundled baseline in
+    in-process kit swaps bump the tool generation, automatically invalidate
+    cached Speech/TTS support probes and TTS voice lists, and asynchronously
+    refresh wired `SpeechLibrary`/`TtsLibrary` publishers without restarting the
+    Daemon. `KitUpdater` (`kit_updater.go`, `kit_auto_update.go`) performs
+    background channel polling (90 s initial delay plus bounded jitter, 6 h
+    interval; disabled under `LINGER_LOCALMODELS_DEV_*`) against signed channel
+    feeds (probing `channels/v4/<ch>/` first, falling back to root
+    `channels/<ch>/` only when v4 is absent or ineligible for non-kill-switch
+    reasons such as partial rollout exclusion or a higher version floor — never
+    bypassing an explicit `rollout.percent == 0` kill-switch or a locally
+    rejected version in `rejected.json` — and going straight to region-ordered
+    npm dist-tag fallback on transport/5xx errors; optional
+    `LINGER_LOCALMODELS_KIT_FEED_URL` overrides the default feed URL). Every
+    outbound HTTP request is a strictly read-only HTTPS `GET` with constant
+    `User-Agent: linger-computer-daemon`, no cookie jar, no client-added query
+    strings, and redirect `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For`
+    stripping; `computerID` is used strictly locally in `IsInRollout` SHA-256
+    bucketing. When automatic runtime updates are enabled (persisted default
+    `true` in `0600` `<toolsRoot>/auto-update.json`; overridable via
+    `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls silently apply
+    ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits through the
+    same verification, smoke-test, job-quiesced hot-swap, and automatic-rollback
+    pipeline, with deterministic per-`<version>:<sha256>` retry backoff and
+    failure suppression to prevent retry loops; turning the toggle off falls
+    back strictly to metadata-only checks plus manual apply. On apply, it reuses
+    any already-verified shared Python runtime for `npm-package-v2` kits
+    (downloading only the thin kit on cache hit) or downloads via region-ordered
+    mirrors over `netguard`-hardened HTTPS with exact SHA-256 verification,
+    unpacks safely with POSIX `0700`/`0600` permissions (Windows owner-only
+    private ACLs) and PEP 552 `.pyc` source mtime preservation, runs isolated
+    pre-activation smoke checks (`capabilities --json`, `library status --json`
+    validated through `mapStatusWithSpecs` with non-nil host metadata and
+    rejection of total model-row wipeouts, plus `speech status --json` /
+    `tts status --json` when declared in `capabilities`), waits only for active
+    CLI download/load/unload jobs (`ActiveJobCount`) without disturbing active
+    LLM inference leases, persists the verified bundled baseline in
     `<toolsRoot>/bundled.json` (`linger.localmodels-bundled/v1`) before the
     first bundled-to-active swap so restarts, rollbacks, incompatible/corrupt
     `active.json` retirements, and kit GC never lose the baseline, atomically
-    updates `active.json`, `computer.json`
-    (`computerconfig.UpdateLocalModelsTool`), and `ToolHandle`, runs
-    `kit migrate --base-dir <dir> --json`, and verifies live `Library.Refresh`
-    — rolling back automatically to the prior kit and recording
-    `<version>:<sha256>` in `rejected.json` on genuine live failure (while
-    aborting and restoring cleanly without blacklisting when `StopAll` or
-    cancellation interrupts activation). The
-    owner-only control socket exposes `GET /localmodels/kit-update` and
-    `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`),
-    and `linger-computer-daemon localmodels update` delegates to a live Daemon
-    when reachable or runs standalone when offline. Over the Runner Gateway
+    updates `active.json` and `computer.json`
+    (`computerconfig.UpdateLocalModelsTool`), runs
+    `kit migrate --base-dir <dir> --json` against the candidate kit before
+    exposing it on `ToolHandle`, and validates a single live `library status`
+    under `Library.refreshMu` before swapping `ToolHandle` and committing Pi
+    state (so total row-mapping failures, literal empty catalogs on previously
+    populated libraries, or concurrent refreshes never mutate Pi `models.json`
+    or `pi-catalog.json` or spawn duplicate status calls inside the verify
+    timeout) — rolling back automatically to the prior kit and recording
+    `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
+    (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
+    verification failure (including a previously populated library silently
+    dropping to 0 models or a cold library dropping all raw model rows), while
+    preserving active LLM inference leases and aborting/restoring cleanly
+    without blacklisting when `StopAll` or cancellation interrupts activation.
+    The owner-only control socket exposes `GET /localmodels/kit-update` and
+    `POST /localmodels/kit-update` (`check`, `apply`, `rollback`, `dismiss`,
+    `set_auto_update`), and `linger-computer-daemon localmodels update`
+    delegates to a live Daemon when reachable or runs standalone when offline.
+    Over the Runner Gateway
     (`internal/daemon/local_models_kit.go`), the Daemon publishes sanitized
     `runner.local_models_kit` status frames (on welcome, immediately on state
     changes, and throttled every 1.5s while downloading) and handles
     owner-verified `execute` `local_models_kit` commands only after
-    `runner.welcome.service_features` names `local_models_kit_update`.
+    `runner.welcome.service_features` names `local_models_kit_update`, includes
+    installed per-engine runtime versions (`current_engines`, read from verified
+    `active.json` manifest engines or passively from
+    `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
+    `engines*.json` locks via `kit_engines.go`) only when
+    `local_models_kit_current_engines` is advertised, and includes silent
+    auto-update preference/audit fields (`auto_update_enabled`,
+    `auto_update_env_forced`, `auto_updated`, `auto_updated_at`,
+    `previous_version`, `rollback_available`, `release_notes_url`,
+    `auto_update_skip_reason`, `auto_update_last_error`) only when
+    `local_models_kit_auto_update` is advertised.
+  - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
+    `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
+    `target_engine`, and `engine_update` drift fields from `library status --json`
+    (stripping `engine_update` and downgrading `ENGINE_UPGRADE_UNSUPPORTED` /
+    `MODEL_BUSY` refusals unless `runner.welcome.service_features` names
+    `local_models_engine_upgrade`), gates `ActionUpgradeEngine` on kit capability
+    (`engineUpgrade` in `tool.json` / `compatibility.json` or `cliContract >= 3.2`,
+    refusing older kits with `ENGINE_UPGRADE_UNSUPPORTED`), runs two-phase
+    `localmodels library upgrade --model <id> --stage-only` followed by an atomic
+    `activeLeases` re-check before swapping loaded models (or single-phase swap
+    for `idle` models and `force_terminate: true`), overlays live `staging` /
+    `waiting_for_idle` / `restarting` state while advancing `observed_at` and
+    preserving `model.State = "loaded"`, defers loaded-model swaps when
+    `activeLeases > 0` either initially (`defer_until_idle`) or if a Run arrives
+    during staging (launching automatically when the final `AcquireUse` lease
+    releases, and allowing `cancel` to clear a queued deferral), holds
+    `EnsureLoaded` during the `restarting` swap phase, invalidates
+    `concurrency_probe` and `prefix_warmup` caches, unconditionally calls
+    `Refresh` and `runtimeChanged()` on completion, and preserves
+    `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
+    rollback (clearing stale notices whenever `engine_update` is absent or no
+    longer available).
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to

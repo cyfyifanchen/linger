@@ -412,6 +412,7 @@ func TestBuildDaemonKitUpdaterEnforcesRawLingerAppVersion(t *testing.T) {
 		lmState,
 		resolveLingerAppVersion(rawEnv),
 		resolveKitFeedURL(rawEnv),
+		resolveKitAutoUpdateOverride(rawEnv),
 		providerEnv,
 		nil,
 		nil,
@@ -850,4 +851,48 @@ func buildRunnableCLIKitTarball(t *testing.T, version, npmVer, commit string) (a
 	archiveBytes = buf.Bytes()
 	aSum := sha256.Sum256(archiveBytes)
 	return archiveBytes, hex.EncodeToString(aSum[:]), manifestSHA
+}
+
+func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
+	home := t.TempDir()
+	toolsRoot := filepath.Join(home, "tools", "localmodels")
+	lmState := filepath.Join(home, "runtime", "localmodels", "state")
+	lmBase := filepath.Join(home, "runtime", "localmodels", "models")
+	for _, dir := range []string{toolsRoot, lmState, lmBase} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1SHA := strings.Repeat("7", 64)
+	_, pyPath, modDir := createRunnableCLIKitDir(t, toolsRoot, v1SHA, "0.1.0-dev.111", strings.Repeat("1", 40))
+	bundledTool := &localmodels.Tool{
+		Python:          pyPath,
+		ModuleDirectory: modDir,
+		StateDirectory:  lmState,
+		BaseDirectory:   lmBase,
+	}
+	handle := localmodels.NewToolHandle(bundledTool)
+	opts := buildDaemonKitUpdaterOptions(
+		computerconfig.Config{ComputerID: "comp-unified"},
+		"",
+		handle,
+		bundledTool,
+		lmState,
+		"0.2.8",
+		"",
+		nil,
+		map[string]string{},
+		nil,
+		nil,
+		nil,
+	)
+	if !opts.DisableAutoCheck || !opts.DisableAutoUpdate {
+		t.Fatalf("expected buildDaemonKitUpdaterOptions to disable independent periodic polling and auto-apply, got DisableAutoCheck=%v DisableAutoUpdate=%v", opts.DisableAutoCheck, opts.DisableAutoUpdate)
+	}
+	updater := localmodels.NewKitUpdater(opts)
+	defer updater.Close()
+	st := updater.Status()
+	if st.AutoCheckEnabled || st.AutoUpdateEnabled {
+		t.Fatalf("expected AutoCheckEnabled=false and AutoUpdateEnabled=false in unified mode, got %+v", st)
+	}
 }
