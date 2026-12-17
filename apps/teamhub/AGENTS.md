@@ -623,7 +623,12 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   the Computers page's 60-second rule (`LOCAL_COMPUTER_OFFLINE`). `POST .../local-models`
   (`refreshLocalComputerModels`) forwards an empty-model `refresh` command through
   the same owner/online gate, while `POST .../local-models/{modelId}/actions` acts on
-  one model (`refresh` stays invalid there). A connected Computer that has not
+  one model (`refresh` stays invalid there). Only the online Computer's owner
+  can call `POST .../local-models/close-apps` (`closeLocalComputerApps`) with a
+  snapshot ID and opaque app IDs. The Computer returns per-app outcomes and
+  refreshes the snapshot in the background. For other viewers TeamHub strips
+  `snapshot_id` and `snapshot_expires_at` and exposes only `name` and `bytes`
+  for each external holder. A connected Computer that has not
   decided within the action's 30 seconds answers 504
   `LOCAL_MODEL_ACTION_UNCONFIRMED`: it may still act, and the snapshots show
   the outcome. The Computer's refusal codes map to `LocalModelsErrorCode` in

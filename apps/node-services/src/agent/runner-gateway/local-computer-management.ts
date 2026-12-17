@@ -35,6 +35,8 @@ import type {
   ByokTestResult,
   ComputerPermissionStatus,
   LocalModel,
+  LocalModelsCloseAppsMode,
+  LocalModelsCloseAppsResult,
   LocalModelsSnapshot,
   ModelSourceStatus,
   RuntimeSetupStatus,
@@ -203,6 +205,12 @@ export function supportsProviderPrepareWarmPrefix(
   );
 }
 
+// The first release that decodes `execute:local_models_close_apps` to close
+// selected external desktop apps and reports memory-reclaim snapshot metadata
+// once welcomed with `local_models_memory_reclaim`. An older Computer closes
+// the connection on a command kind it cannot decode.
+export const FIRST_LOCAL_MODELS_CLOSE_APPS_COMPUTER_VERSION = "0.81.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -320,6 +328,10 @@ export interface LocalComputerManagement {
   actOnLocalModels?(
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck>;
+
+  closeLocalModelsApps?(
+    command: LocalModelsCloseAppsCommand,
+  ): Promise<LocalModelsCloseAppsResult>;
 
   actOnLocalModelsKit?(
     command: LocalModelsKitActionCommand,
@@ -672,6 +684,29 @@ export class LocalDownloadSourceError extends Error {
   ) {
     super(message);
     this.name = "LocalDownloadSourceError";
+  }
+}
+
+/** Closes selected external apps from a local-models snapshot to free memory. */
+export interface LocalModelsCloseAppsCommand {
+  readonly tenantId: string;
+  readonly ownerActorId: string;
+  readonly computerId: string;
+  readonly snapshotId: string;
+  readonly appIds: readonly string[];
+  readonly mode: LocalModelsCloseAppsMode;
+  readonly signal?: AbortSignal;
+}
+
+/** The Computer refused a close-apps command or did not answer in time. */
+export class LocalModelsCloseAppsError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+    this.name = "LocalModelsCloseAppsError";
   }
 }
 

@@ -258,8 +258,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `unload_first`), names them, and hands their non-busy Agents over once the
   new model loads (`Free up memory for {name}?`, `Stop and start`). When
   unloading cannot free enough it says `Not enough memory` with the need and
-  the free memory, and offers only `Start anyway` (`force: true`) when the
-  Computer allows it. Recheck memory stays in the page header.
+  the free memory. On an online Computer, the owner can choose `Free up memory…`
+  to ask selected apps to close. Force close requires a separate confirmation
+  for apps still running from that snapshot. Start becomes available when the
+  refreshed planner admits the model. `Start anyway` (`force: true`) is also
+  available when the Computer allows it. Recheck memory stays in the page header.
   Settings › Models shows no model folder or file path and does not call
   `window.lingerDesktop.localModelsStorage`; `On disk` prefers
   `model.storage.disk_bytes`. Manual download source selection is hidden on
