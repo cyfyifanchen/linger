@@ -116,7 +116,7 @@ func buildSignedTestManifest(t *testing.T, signer testKitSigner, channel, versio
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": minLinger,
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{
@@ -202,7 +202,7 @@ func TestActiveKitWriteReadAndTamperRejection(t *testing.T) {
 	verified, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{
 		PublicKeys:    signer.publicKeys(),
 		LingerVersion: "0.2.5",
-		DaemonVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
 	})
 	if err != nil {
 		t.Fatalf("ReadVerifiedActiveKit failed: %v", err)
@@ -222,8 +222,12 @@ func TestActiveKitWriteReadAndTamperRejection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(kitDir, "tool.json"), []byte(`{"tampered":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{PublicKeys: signer.publicKeys()}); err == nil {
-		t.Fatal("expected ReadVerifiedActiveKit to reject tampered tool.json")
+	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}); err == nil || IsCompatibilityError(err) || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("expected ReadVerifiedActiveKit to reject tampered tool.json with checksum error, got %v", err)
 	}
 }
 
@@ -259,8 +263,12 @@ func TestActiveKitSymlinkRejection(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WriteActiveKitRecord failed: %v", err)
 	}
-	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{PublicKeys: signer.publicKeys()}); err == nil {
-		t.Fatal("expected symlinked kitDir to be rejected")
+	if _, err := ReadVerifiedActiveKit(toolsRoot, VerifyKitManifestOptions{
+		PublicKeys:    signer.publicKeys(),
+		LingerVersion: "0.2.5",
+		DaemonVersion: "0.79.0",
+	}); err == nil || IsCompatibilityError(err) || (!strings.Contains(err.Error(), "symlink") && !strings.Contains(err.Error(), "symbolic link")) {
+		t.Fatalf("expected symlinked kitDir to be rejected with symlink error, got %v", err)
 	}
 }
 
@@ -305,7 +313,7 @@ func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -328,7 +336,7 @@ func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -340,12 +348,41 @@ func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
 		t.Fatalf("active.json was deleted unexpectedly: %v", err)
 	}
 
+	// 2b. Missing or dev host versions fail closed to bundled WITHOUT deleting active.json.
+	resMissingLinger := ResolveEffectiveKit(toolsRoot, bundledTool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			DaemonVersion: "0.79.0",
+		},
+		RetireStale: true,
+	})
+	if resMissingLinger.Origin != KitOriginBundled || resMissingLinger.RetiredStale || resMissingLinger.Reason != "active_incompatible" {
+		t.Fatalf("expected non-destructive fail-closed on missing LingerVersion, got %+v", resMissingLinger)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("missing LingerVersion unexpectedly retired active.json: %v", err)
+	}
+	resDevDaemon := ResolveEffectiveKit(toolsRoot, bundledTool, ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: VerifyKitManifestOptions{
+			PublicKeys:    signer.publicKeys(),
+			LingerVersion: "0.2.5",
+			DaemonVersion: "dev",
+		},
+		RetireStale: true,
+	})
+	if resDevDaemon.Origin != KitOriginBundled || resDevDaemon.RetiredStale || resDevDaemon.Reason != "active_incompatible" {
+		t.Fatalf("expected non-destructive fail-closed on dev DaemonVersion, got %+v", resDevDaemon)
+	}
+	if _, err := os.Stat(ActiveKitFilePath(toolsRoot)); err != nil {
+		t.Fatalf("dev DaemonVersion unexpectedly retired active.json: %v", err)
+	}
+
 	// 3. Incompatible active kit (Linger below minLingerVersion) -> retire and fall back.
 	resIncompat := ResolveEffectiveKit(toolsRoot, bundledTool, ResolveEffectiveKitOptions{
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.0",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -380,7 +417,7 @@ func TestResolveEffectiveKitPrecedenceAndRetirement(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -575,6 +612,7 @@ func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T)
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 	})
@@ -601,6 +639,7 @@ func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T)
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -620,6 +659,7 @@ func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T)
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 	})
@@ -642,6 +682,7 @@ func TestBundledBaselinePersistsAcrossRetirementCorruptionAndPrune(t *testing.T)
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelNext,
 		RetireStale:   true,
@@ -748,7 +789,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 				VerifyKitManifestOptions: VerifyKitManifestOptions{
 					PublicKeys:    signer.publicKeys(),
 					LingerVersion: "0.2.5",
-					DaemonVersion: "0.2.5",
+					DaemonVersion: "0.79.0",
 				},
 				RetireStale: true,
 			})
@@ -772,7 +813,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 			VerifyKitManifestOptions: VerifyKitManifestOptions{
 				PublicKeys:    signer.publicKeys(),
 				LingerVersion: "0.2.5",
-				DaemonVersion: "0.2.5",
+				DaemonVersion: "0.79.0",
 			},
 			UpdateChannel: desktopCh,
 			RetireStale:   true,
@@ -785,7 +826,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelStable,
 		RetireStale:   true,
@@ -801,7 +842,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelStable,
 		RetireStale:   true,
@@ -814,7 +855,7 @@ func TestResolveEffectiveKitChannelPolicyAndExplicitOptIn(t *testing.T) {
 		VerifyKitManifestOptions: VerifyKitManifestOptions{
 			PublicKeys:    signer.publicKeys(),
 			LingerVersion: "0.2.5",
-			DaemonVersion: "0.2.5",
+			DaemonVersion: "0.79.0",
 		},
 		UpdateChannel: KitChannelStable,
 		RetireStale:   true,
@@ -860,7 +901,7 @@ func TestResolveEffectiveKitMatchesConfiguredStableDevAndUnsolicitedNext(t *test
 			VerifyKitManifestOptions: VerifyKitManifestOptions{
 				PublicKeys:    signer.publicKeys(),
 				LingerVersion: "0.2.5",
-				DaemonVersion: "0.2.5",
+				DaemonVersion: "0.79.0",
 			},
 			RetireStale: true,
 		})
@@ -892,7 +933,7 @@ func TestResolveEffectiveKitMatchesConfiguredStableDevAndUnsolicitedNext(t *test
 			VerifyKitManifestOptions: VerifyKitManifestOptions{
 				PublicKeys:    signer.publicKeys(),
 				LingerVersion: "0.2.5",
-				DaemonVersion: "0.2.5",
+				DaemonVersion: "0.79.0",
 			},
 			RetireStale: true,
 		})
@@ -903,4 +944,30 @@ func TestResolveEffectiveKitMatchesConfiguredStableDevAndUnsolicitedNext(t *test
 			t.Fatalf("expected active.json retired for unsolicited next kit, stat err=%v", err)
 		}
 	})
+}
+
+func TestHostCompatRecordReadWrite(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "daemon-state")
+	if err := WriteHostCompatRecord(stateDir, "not-semver"); err == nil {
+		t.Fatal("expected WriteHostCompatRecord to reject invalid semver")
+	}
+	if err := WriteHostCompatRecord(stateDir, "0.2.5"); err != nil {
+		t.Fatalf("WriteHostCompatRecord failed: %v", err)
+	}
+	rec, err := ReadHostCompatRecord(stateDir)
+	if err != nil {
+		t.Fatalf("ReadHostCompatRecord failed: %v", err)
+	}
+	if rec.Schema != HostCompatRecordSchema || rec.LingerVersion != "0.2.5" {
+		t.Fatalf("unexpected HostCompatRecord: %+v", rec)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(HostCompatFilePath(stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("host-compat file mode = %04o, want 0600", mode)
+		}
+	}
 }

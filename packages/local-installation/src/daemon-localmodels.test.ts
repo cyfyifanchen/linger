@@ -123,6 +123,62 @@ describe("stopLocalmodelsWithDaemon", () => {
     expect(logs.some((line) => line.includes("delegated=true"))).toBe(true);
   });
 
+  it("resolves the active kit with an unknown Shell version so --stop never downgrades it", async () => {
+    const home = await makeHome();
+    const run = vi.fn(async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        schema: "localmodels.daemon-stop/v1",
+        ok: true,
+        delegated: false,
+        used_full_shutdown: true,
+        resumable_models: [],
+        unloaded_models: [],
+        stopped_sidecars: [],
+        errors: [],
+      }),
+      stderr: "",
+    }));
+    installedPinnedToolSpy.mockResolvedValueOnce({
+      python: "/kit/python",
+      moduleDir: "/kit/mod",
+      sourceCommit: "a".repeat(40),
+    });
+
+    const prevAmbientLingerVersion = process.env.LINGER_APP_VERSION;
+    process.env.LINGER_APP_VERSION = "0.0.1";
+    try {
+      await stopLocalmodelsWithDaemon(
+        home,
+        {
+          signal: new AbortController().signal,
+          daemonExecutable: "/bin/linger-computer-daemon",
+          env: { PATH: "/usr/bin" },
+          log: () => {},
+        },
+        { run },
+      );
+    } finally {
+      if (prevAmbientLingerVersion === undefined) {
+        delete process.env.LINGER_APP_VERSION;
+      } else {
+        process.env.LINGER_APP_VERSION = prevAmbientLingerVersion;
+      }
+    }
+
+    expect(installedPinnedToolSpy).toHaveBeenLastCalledWith(
+      home,
+      undefined,
+      expect.objectContaining({
+        lingerVersion: "",
+        allowMissingLingerVersion: true,
+      }),
+    );
+    const [, args] = run.mock.calls[0] as unknown as [string, string[]];
+    expect(args).toContain("--python");
+    expect(args).toContain("/kit/python");
+  });
+
   it("rethrows kit verification failures with LOCALMODELS_KIT_VERIFICATION_FAILED without spawning daemon", async () => {
     const home = await makeHome();
     const run = vi.fn();

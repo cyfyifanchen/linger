@@ -20,6 +20,7 @@ type desktopAppManifestV3 struct {
 	ReleaseNotesURL string `json:"releaseNotesUrl,omitempty"`
 	Compat          struct {
 		MinShellVersion string `json:"minShellVersion"`
+		MaxShellVersion string `json:"maxShellVersion,omitempty"`
 	} `json:"compat"`
 	Bundles struct {
 		Localmodels       *desktopAppLocalmodelsBundle       `json:"localmodels,omitempty"`
@@ -175,12 +176,53 @@ func verifyDesktopAppManifestEnvelope(
 			Message: fmt.Sprintf("unsupported app manifest channel %q", doc.Channel),
 		}
 	}
-	if strings.TrimSpace(opts.LingerVersion) != "" && IsValidSemver(opts.LingerVersion) && IsValidSemver(doc.Compat.MinShellVersion) {
-		cmp, cmpErr := CompareSemver(opts.LingerVersion, doc.Compat.MinShellVersion)
-		if cmpErr == nil && cmp < 0 {
+	minShell := strings.TrimSpace(doc.Compat.MinShellVersion)
+	if minShell == "" || !IsValidSemver(minShell) {
+		return desktopAppManifestV3{}, "", &KitManifestError{
+			Code:    ErrCodeIncompatibleLingerVersion,
+			Message: fmt.Sprintf("app manifest minShellVersion %q must be valid semver", minShell),
+		}
+	}
+	// Validate maxShellVersion syntax and ordering when present, but do NOT
+	// compare LingerVersion (release.appVersion) against maxShellVersion: in
+	// Desktop V2 3+1 releases, maxShellVersion bounds the Electron Shell version
+	// (enforced by BundleUpdater.evaluateShellCompatibility), whereas
+	// LINGER_APP_VERSION advances to release.appVersion on hot updates.
+	maxShell := strings.TrimSpace(doc.Compat.MaxShellVersion)
+	if maxShell != "" {
+		if !IsValidSemver(maxShell) {
 			return desktopAppManifestV3{}, "", &KitManifestError{
 				Code:    ErrCodeIncompatibleLingerVersion,
-				Message: fmt.Sprintf("Linger %s is below app manifest minShellVersion %s", opts.LingerVersion, doc.Compat.MinShellVersion),
+				Message: fmt.Sprintf("app manifest maxShellVersion %q must be valid semver", maxShell),
+			}
+		}
+		if cmp, cmpErr := CompareSemver(maxShell, minShell); cmpErr != nil || cmp < 0 {
+			return desktopAppManifestV3{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: "app manifest maxShellVersion must be >= minShellVersion",
+			}
+		}
+	}
+	lingerVersion := strings.TrimSpace(opts.LingerVersion)
+	if lingerVersion == "" {
+		if !opts.AllowMissingLingerVersion {
+			return desktopAppManifestV3{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: "current Linger version is missing",
+			}
+		}
+	} else {
+		if !IsValidSemver(lingerVersion) {
+			return desktopAppManifestV3{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: fmt.Sprintf("current Linger version %q is not valid semver", lingerVersion),
+			}
+		}
+		cmp, cmpErr := CompareSemver(lingerVersion, minShell)
+		if cmpErr != nil || cmp < 0 {
+			return desktopAppManifestV3{}, "", &KitManifestError{
+				Code:    ErrCodeIncompatibleLingerVersion,
+				Message: fmt.Sprintf("Linger %s is below app manifest minShellVersion %s", lingerVersion, minShell),
 			}
 		}
 	}
@@ -398,7 +440,7 @@ func VerifyDesktopAppManifestLocalmodels(
 		Compatibility: KitManifestCompatibility{
 			CLIContract:      cliContract,
 			ArchiveLayout:    archiveLayout,
-			MinLingerVersion: doc.Compat.MinShellVersion,
+			MinLingerVersion: strings.TrimSpace(doc.Compat.MinShellVersion),
 		},
 		RuntimeVersions:  kitArt.RuntimeVersions,
 		RuntimeBaselines: kitArt.RuntimeBaselines,

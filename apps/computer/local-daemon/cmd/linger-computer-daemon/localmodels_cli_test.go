@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	lingercontrol "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/control"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -55,6 +56,58 @@ func (c *stubLocalModelsStopController) StopLocalModels(_ context.Context, opts 
 		return nil, lingercontrol.ErrLocalModelsStateMismatch
 	}
 	return c.result, nil
+}
+
+func TestResolveHeadlessLocalModelsCompat(t *testing.T) {
+	recordedHome := t.TempDir()
+	if err := localmodels.WriteHostCompatRecord(recordedHome, "0.2.5"); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name           string
+		environment    map[string]string
+		hasConfig      bool
+		desktopMode    bool
+		daemonStateDir string
+		wantVersion    string
+		wantAllow      bool
+	}{
+		{
+			name:        "headless without a Shell version resolves the active kit",
+			environment: map[string]string{},
+			wantAllow:   true,
+		},
+		{
+			name:           "headless reads the version the Daemon recorded",
+			environment:    map[string]string{},
+			daemonStateDir: recordedHome,
+			wantVersion:    "0.2.5",
+			wantAllow:      true,
+		},
+		{
+			name:        "desktop without a Shell version stays strict",
+			environment: map[string]string{},
+			hasConfig:   true,
+			desktopMode: true,
+			wantAllow:   false,
+		},
+		{
+			name:        "desktop uses the Shell environment version",
+			environment: map[string]string{"LINGER_APP_VERSION": "0.2.6"},
+			hasConfig:   true,
+			desktopMode: true,
+			wantVersion: "0.2.6",
+			wantAllow:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			version, allow := resolveHeadlessLocalModelsCompat(tc.environment, tc.hasConfig, tc.desktopMode, tc.daemonStateDir)
+			if version != tc.wantVersion || allow != tc.wantAllow {
+				t.Fatalf("resolveHeadlessLocalModelsCompat() = (%q, %v), want (%q, %v)", version, allow, tc.wantVersion, tc.wantAllow)
+			}
+		})
+	}
 }
 
 func TestRunLocalModelsStopCLIDelegatesToLiveDaemon(t *testing.T) {
@@ -253,6 +306,9 @@ func TestRunLocalModelsStopCLIOfflineHonorsConfigUpdateChannel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fake kit marker")
 	}
+	prevRelease := transport.ReleaseVersion
+	transport.ReleaseVersion = "0.79.0"
+	t.Cleanup(func() { transport.ReleaseVersion = prevRelease })
 	seed := bytes.Repeat([]byte{0x72}, ed25519.SeedSize)
 	priv := ed25519.NewKeyFromSeed(seed)
 	pub := priv.Public().(ed25519.PublicKey)
@@ -330,7 +386,7 @@ func TestRunLocalModelsStopCLIOfflineHonorsConfigUpdateChannel(t *testing.T) {
 			"archiveLayout":    "npm-package-v1",
 			"minLingerVersion": "0.2.2",
 			"maxLingerVersion": nil,
-			"minDaemonVersion": "0.2.2",
+			"minDaemonVersion": "0.79.0",
 			"kitPythonMinor":   "3.12",
 			"maxCatalogModels": 256,
 			"diskSchemas": map[string]string{

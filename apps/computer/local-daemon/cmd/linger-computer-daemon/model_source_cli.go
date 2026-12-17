@@ -138,7 +138,13 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			StateDirectory:  stateDir,
 			BaseDirectory:   baseDir,
 		}
-		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, false)
+		// The stateless CLI has no Desktop shell to compare against; resolve the
+		// active kit and let the Daemon enforce the kit's own compatibility.
+		lingerVersion, allowMissingLinger := resolveHeadlessLocalModelsCompat(environment, false, false, "")
+		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, startupLocalModelsOptions{
+			allowMissingLingerVersion: allowMissingLinger,
+			lingerVersionOverride:     lingerVersion,
+		})
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,

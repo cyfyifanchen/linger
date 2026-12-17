@@ -189,6 +189,7 @@ type KitUpdaterOptions struct {
 	BaseDirectory             string
 	ComputerID                string
 	LingerVersion             string
+	AllowMissingLingerVersion bool
 	DaemonVersion             string
 	Target                    string
 	Environment               map[string]string
@@ -303,6 +304,7 @@ type KitUpdater struct {
 	baseDir                   string
 	computerID                string
 	lingerVersion             string
+	allowMissingLingerVersion bool
 	daemonVersion             string
 	target                    string
 	environment               map[string]string
@@ -517,6 +519,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		baseDir:                   baseDir,
 		computerID:                strings.TrimSpace(opts.ComputerID),
 		lingerVersion:             strings.TrimSpace(opts.LingerVersion),
+		allowMissingLingerVersion: opts.AllowMissingLingerVersion,
 		daemonVersion:             strings.TrimSpace(opts.DaemonVersion),
 		target:                    target,
 		environment:               envCopy,
@@ -3006,13 +3009,14 @@ func cloneReleaseNotes(notes map[string][]string) map[string][]string {
 
 func (u *KitUpdater) verifyManifestOptions() VerifyKitManifestOptions {
 	return VerifyKitManifestOptions{
-		PublicKeys:              u.publicKeys,
-		DesktopPublicKey:        u.desktopPublicKey,
-		Target:                  u.target,
-		LingerVersion:           u.lingerVersion,
-		DaemonVersion:           u.daemonVersion,
-		MaxCatalogModelsCap:     u.maxCatalogModelsCap,
-		MinimumRuntimeBaselines: u.minimumRuntimeBaselines,
+		PublicKeys:                u.publicKeys,
+		DesktopPublicKey:          u.desktopPublicKey,
+		Target:                    u.target,
+		LingerVersion:             u.lingerVersion,
+		AllowMissingLingerVersion: u.allowMissingLingerVersion,
+		DaemonVersion:             u.daemonVersion,
+		MaxCatalogModelsCap:       u.maxCatalogModelsCap,
+		MinimumRuntimeBaselines:   u.minimumRuntimeBaselines,
 	}
 }
 
