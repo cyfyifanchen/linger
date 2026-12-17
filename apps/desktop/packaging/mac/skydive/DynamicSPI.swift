@@ -75,6 +75,7 @@ public final class DynamicSPI: @unchecked Sendable {
     private var keyArrayAttributes: CFString?
     private var keyTruncateStrings: CFString?
     private var keyMaxArrayCount: CFString?
+    private var keyMaxDepth: CFString?
     private var keySkipInspection: CFString?
 
     public init(config: SkydiveSPIConfig = SkydiveSPIConfig()) {
@@ -165,28 +166,97 @@ public final class DynamicSPI: @unchecked Sendable {
         return 1
     }
 
+    /// Default array-typed attributes traversed by `AXUIElementCopyHierarchy` (`AXCHAA`).
+    /// MUST be passed as a `CFArray` of attribute names, NEVER as a `CFBoolean`!
+    public static let defaultHierarchyArrayAttributes: [String] = [
+        kAXChildrenAttribute as String,
+    ]
+
+    /// Builds the typed options dictionary for `AXUIElementCopyHierarchy`.
+    /// Enforces exact CF value types expected by `HIServices._XCopyHierarchy`:
+    /// - `AXCHAA` (`keyArrayAttributes`): `CFArray` of attribute names (NEVER `CFBoolean`).
+    /// - `AXTRUNC` (`keyTruncateStrings`): `CFNumber` (`NSNumber`).
+    /// - `AXCHMAC` (`keyMaxArrayCount`): `CFNumber` (`NSNumber`).
+    /// - `AXCHMD` (`keyMaxDepth`): `CFNumber` (`NSNumber`).
+    public static func buildHierarchyOptions(
+        keyArrayAttributes: CFString?,
+        keyTruncateStrings: CFString?,
+        keyMaxArrayCount: CFString?,
+        keyMaxDepth: CFString?,
+        arrayAttributes: [String] = DynamicSPI.defaultHierarchyArrayAttributes,
+        truncateStrings: Int = 160,
+        maxArrayCount: Int = 96,
+        maxDepth: Int = 12
+    ) -> [CFString: Any] {
+        var options: [CFString: Any] = [:]
+        if let keyArrayAttributes, !arrayAttributes.isEmpty {
+            options[keyArrayAttributes] = arrayAttributes as CFArray
+        }
+        if let keyTruncateStrings, truncateStrings > 0 {
+            options[keyTruncateStrings] = NSNumber(value: truncateStrings)
+        }
+        if let keyMaxArrayCount, maxArrayCount > 0 {
+            options[keyMaxArrayCount] = NSNumber(value: maxArrayCount)
+        }
+        if let keyMaxDepth, maxDepth > 0 {
+            options[keyMaxDepth] = NSNumber(value: maxDepth)
+        }
+        return options
+    }
+
+    /// Unwraps a per-element attribute dictionary returned by `AXUIElementCopyHierarchy`.
+    /// On macOS, HIServices wraps each attribute entry as `{ "value": <val>, "count"?: Int }`
+    /// or `{ "error": <AXError> }`. Also accepts flat `{ attrName: <val> }` maps cleanly.
+    public static func unwrapHierarchyAttributeMap(_ raw: [AnyHashable: Any]) -> [String: Any] {
+        var unwrapped: [String: Any] = [:]
+        unwrapped.reserveCapacity(raw.count)
+        for (rawKey, rawVal) in raw {
+            guard let attrName = rawKey as? String else { continue }
+            if let wrapper = rawVal as? [AnyHashable: Any] {
+                if let val = wrapper["value"] {
+                    unwrapped[attrName] = val
+                }
+                // Entries with only `"error"` (no `"value"`) are omitted cleanly.
+            } else {
+                unwrapped[attrName] = rawVal
+            }
+        }
+        return unwrapped
+    }
+
     /// Executes 1-IPC `AXUIElementCopyHierarchy` using ONLY non-value structural attributes
-    /// (P0.5) and validates the result dictionary shape on first invocation (P0.8d).
+    /// (P0.5), unwraps HIServices `{ "value": ... }` attribute boxes into a typed
+    /// `[AXUIElement: [String: Any]]` map (preserving `CFEqual`/`CFHash` lookup), and
+    /// validates the result dictionary shape on first invocation (P0.8d).
     /// Permanently disables hierarchy SPI for the process lifetime on any shape mismatch.
     public func copySafeHierarchy(
         root: AXUIElement,
         attributes: [String] = DynamicSPI.safeHierarchyAttributes,
+        arrayAttributes: [String] = DynamicSPI.defaultHierarchyArrayAttributes,
         maxArrayCount: Int = 96,
-        truncateStrings: Int = 160
-    ) -> [AnyHashable: Any]? {
+        truncateStrings: Int = 160,
+        maxDepth: Int = 12
+    ) -> [AXUIElement: [String: Any]]? {
         guard ensureLoadedIfEnabled() else { return nil }
-        let (fn, disabled, kArr, kTrunc, kMax) = lock.withLock {
-            (axCopyHierarchyFn, hierarchyPermanentlyDisabled, keyArrayAttributes, keyTruncateStrings, keyMaxArrayCount)
+        let (fn, disabled, kArr, kTrunc, kMax, kDepth) = lock.withLock {
+            (axCopyHierarchyFn, hierarchyPermanentlyDisabled, keyArrayAttributes, keyTruncateStrings, keyMaxArrayCount, keyMaxDepth)
         }
         guard !disabled, let fn else { return nil }
 
         let safeAttrs = Self.sanitizedHierarchyAttributes(attributes)
         guard !safeAttrs.isEmpty else { return nil }
+        let safeArrayAttrs = Self.sanitizedHierarchyAttributes(arrayAttributes)
 
-        var optionsDict: [CFString: Any] = [:]
-        if let kArr { optionsDict[kArr] = true }
-        if let kTrunc { optionsDict[kTrunc] = NSNumber(value: truncateStrings) }
-        if let kMax { optionsDict[kMax] = NSNumber(value: maxArrayCount) }
+        let optionsDict = Self.buildHierarchyOptions(
+            keyArrayAttributes: kArr,
+            keyTruncateStrings: kTrunc,
+            keyMaxArrayCount: kMax,
+            keyMaxDepth: kDepth,
+            arrayAttributes: safeArrayAttrs,
+            truncateStrings: truncateStrings,
+            maxArrayCount: maxArrayCount,
+            maxDepth: maxDepth
+        )
         let cfOptions: CFDictionary? = optionsDict.isEmpty ? nil : (optionsDict as CFDictionary)
 
         var outUnmanaged: Unmanaged<CFDictionary>?
@@ -195,57 +265,98 @@ public final class DynamicSPI: @unchecked Sendable {
             return nil
         }
         // Copy function transfers +1 ownership to caller (P0.8a).
-        let dict = unmanagedDict.takeRetainedValue() as NSDictionary
-        guard let swiftDict = dict as? [AnyHashable: Any] else {
-            markHierarchyPermanentlyDisabled()
+        let cfDict: CFDictionary = unmanagedDict.takeRetainedValue()
+        let count = CFDictionaryGetCount(cfDict)
+        guard count > 0 else {
             return nil
+        }
+
+        // Extract raw CFDictionary keys/values directly so AXUIElement keys keep
+        // true CFHash/CFEqual semantics instead of AnyHashable NSObject bridging.
+        var rawKeys = [UnsafeRawPointer?](repeating: nil, count: count)
+        var rawVals = [UnsafeRawPointer?](repeating: nil, count: count)
+        CFDictionaryGetKeysAndValues(cfDict, &rawKeys, &rawVals)
+
+        var typed: [AXUIElement: [String: Any]] = [:]
+        typed.reserveCapacity(count)
+        var nonElementKeys = 0
+        for i in 0..<count {
+            guard let kPtr = rawKeys[i], let vPtr = rawVals[i] else { continue }
+            let cfKey = Unmanaged<CFTypeRef>.fromOpaque(kPtr).takeUnretainedValue()
+            guard CFGetTypeID(cfKey) == AXUIElementGetTypeID() else {
+                nonElementKeys += 1
+                continue
+            }
+            let cfVal = Unmanaged<CFTypeRef>.fromOpaque(vPtr).takeUnretainedValue()
+            guard let rawAttrMap = cfVal as? [AnyHashable: Any] else {
+                nonElementKeys += 1
+                continue
+            }
+            let element = unsafeBitCast(cfKey, to: AXUIElement.self)
+            let unwrapped = Self.unwrapHierarchyAttributeMap(rawAttrMap)
+            if !unwrapped.isEmpty {
+                typed[element] = unwrapped
+            }
         }
 
         let needsShapeCheck = lock.withLock { !hierarchyShapeVerified }
         if needsShapeCheck {
-            if Self.validateHierarchyShape(swiftDict, rootElement: root) {
+            let valid = nonElementKeys == 0 && Self.validateTypedHierarchyShape(typed, rootElement: root)
+            if valid {
                 lock.withLock { hierarchyShapeVerified = true }
             } else {
                 markHierarchyPermanentlyDisabled()
                 return nil
             }
         }
-        return swiftDict
+        return typed
     }
 
-    /// Validates the runtime dictionary shape returned by `AXUIElementCopyHierarchy` (P0.8d).
-    /// On macOS, the dictionary maps `AXUIElement` keys to `[String: Any]` attribute maps
-    /// (or nested value/error wrapper dicts). Rejects empty or non-AXUIElement-keyed results.
+    /// Validates a typed `[AXUIElement: [String: Any]]` hierarchy result (P0.8d).
+    public static func validateTypedHierarchyShape(
+        _ dict: [AXUIElement: [String: Any]],
+        rootElement: AXUIElement? = nil
+    ) -> Bool {
+        guard !dict.isEmpty else { return false }
+        let sawValidRole = dict.values.contains { attrs in
+            if let role = attrs[kAXRoleAttribute as String] as? String, !role.isEmpty {
+                return true
+            }
+            return false
+        }
+        guard sawValidRole else { return false }
+        if let rootElement, dict[rootElement] == nil {
+            var childRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(rootElement, kAXChildrenAttribute as CFString, &childRef) == .success,
+               let children = childRef as? [AXUIElement], !children.isEmpty {
+                let hasOverlap = children.prefix(8).contains { dict[$0] != nil }
+                if !hasOverlap { return false }
+            }
+        }
+        return true
+    }
+
+    /// Validates a generic `[AnyHashable: Any]` dictionary shape returned by `AXUIElementCopyHierarchy` (P0.8d).
+    /// Rejects empty, non-AXUIElement-keyed, or role-less results.
     public static func validateHierarchyShape(
         _ dict: [AnyHashable: Any],
         rootElement: AXUIElement? = nil
     ) -> Bool {
         guard !dict.isEmpty else { return false }
-        var validEntries = 0
+        var typed: [AXUIElement: [String: Any]] = [:]
+        typed.reserveCapacity(dict.count)
         for (key, value) in dict {
-            let cfKey = key as CFTypeRef
+            let cfKey = key.base as CFTypeRef
             guard CFGetTypeID(cfKey) == AXUIElementGetTypeID() else {
                 return false
             }
-            guard value is [AnyHashable: Any] else {
+            guard let attrDict = value as? [AnyHashable: Any] else {
                 return false
             }
-            validEntries += 1
-            if validEntries >= 4 { break }
+            let element = unsafeBitCast(cfKey, to: AXUIElement.self)
+            typed[element] = unwrapHierarchyAttributeMap(attrDict)
         }
-        guard validEntries > 0 else { return false }
-        if let rootElement {
-            // Confirm root element itself or at least one child matches a public sample.
-            if dict[rootElement] == nil {
-                var childRef: CFTypeRef?
-                if AXUIElementCopyAttributeValue(rootElement, kAXChildrenAttribute as CFString, &childRef) == .success,
-                   let children = childRef as? [AXUIElement], !children.isEmpty {
-                    let hasOverlap = children.prefix(8).contains { dict[$0] != nil }
-                    if !hasOverlap { return false }
-                }
-            }
-        }
-        return true
+        return validateTypedHierarchyShape(typed, rootElement: rootElement)
     }
 
     /// Marks hierarchy SPI permanently disabled for this process lifetime (public fallback only).
@@ -280,6 +391,7 @@ public final class DynamicSPI: @unchecked Sendable {
             keyArrayAttributes = resolveCFStringConstant(hi, "kAXUIElementCopyHierarchyArrayAttributesKey")
             keyTruncateStrings = resolveCFStringConstant(hi, "kAXUIElementCopyHierarchyTruncateStringsKey")
             keyMaxArrayCount = resolveCFStringConstant(hi, "kAXUIElementCopyHierarchyMaxArrayCountKey")
+            keyMaxDepth = resolveCFStringConstant(hi, "kAXUIElementCopyHierarchyMaxDepthKey")
             keySkipInspection = resolveCFStringConstant(hi, "kAXUIElementCopyHierarchySkipInspectionForAttributesKey")
         }
 

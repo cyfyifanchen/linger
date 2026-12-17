@@ -746,12 +746,9 @@ public final class AXSnapshotBuilder: @unchecked Sendable {
         var batchCache: [AXUIElement: [String: Any]] = [:]
         if DynamicSPI.shared.isEnabled() {
             for win in rootElements.prefix(2) {
-                if let rawDict = DynamicSPI.shared.copySafeHierarchy(root: win) {
-                    for (k, v) in rawDict {
-                        let cfKey = k as CFTypeRef
-                        guard CFGetTypeID(cfKey) == AXUIElementGetTypeID(),
-                              let attrMap = v as? [String: Any] else { continue }
-                        batchCache[cfKey as! AXUIElement] = attrMap
+                if let hierarchy = DynamicSPI.shared.copySafeHierarchy(root: win) {
+                    for (element, attrs) in hierarchy {
+                        batchCache[element] = attrs
                     }
                 }
             }
