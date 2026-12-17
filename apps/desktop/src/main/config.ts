@@ -200,6 +200,7 @@ const desktopConfig = z.object({
         .enum(["off", "local-live", "xai-live", "push-to-talk"])
         .optional()
         .catch(undefined),
+      voiceModeExplicit: z.boolean().optional().catch(undefined),
       xaiVoice: z.string().min(1).max(64).optional().catch(undefined),
       voiceSttEnabled: z.boolean().optional().catch(undefined),
       launcherShortcut: z.string().min(1).optional().catch(undefined),

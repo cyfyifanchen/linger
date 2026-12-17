@@ -21,6 +21,8 @@ export const skydiveMessages = defineMessages("skydive", {
   essentialShortcutDesc: "Toggle Skydive open or closed.",
   essentialOpenWithVoice: "Open with voice",
   essentialOpenWithVoiceDesc: "Start listening when Skydive opens.",
+  essentialOpenWithVoiceReusingXaiDesc:
+    "Start listening with Grok Live (reusing your xAI key from Linger Voice settings).",
   essentialVoiceMode: "Voice mode",
   essentialVoiceModeDesc:
     "Choose local on-device voice, xAI Grok Live, push-to-talk, or off.",

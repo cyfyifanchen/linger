@@ -1433,7 +1433,7 @@ export class CodexCliModelAdapter implements ModelAdapter {
     // Keep the same wall-clock deadline and all existing early-stop guards.
     this.canRefreshObservation = this.#streamText && this.supportsVision;
     this.canFollow = this.#streamText && this.supportsVision;
-    if (this.canRefreshObservation) this.defaultActionTurns = 16;
+    if (this.canRefreshObservation) this.defaultActionTurns = 32;
   }
 
   prepare(context: PlanningContext): void {

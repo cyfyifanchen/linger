@@ -72,7 +72,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         authToken: String,
         appVersion: String = "0.1.0",
         shouldExitOnStop: Bool = true,
-        allowDemoCapture: Bool = false
+        allowDemoCapture: Bool = true
     ) {
         self.shouldExitOnStop = shouldExitOnStop
         self.socketClient = ControlSocketClient(
@@ -527,17 +527,19 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         if let bundle = front?.bundleIdentifier {
             data["target_bundle_id"] = .string(bundle)
         }
-        // The display may be stationary after a stop or a switch to another
-        // process with the same bundle. Require a new image of this target.
-        if mode != .dryRun, let front, front.processIdentifier != getpid(),
-           front.bundleIdentifier != nil, CGPreflightScreenCaptureAccess() {
+        // Always request a fresh still frame when Screen Recording is granted so a
+        // stationary screen (or recovery after SecureInput / protected app) never starves.
+        if mode != .dryRun, CGPreflightScreenCaptureAccess() {
             let submitted = SkydiveProtocolConstants.monotonicNowMs()
             stateLock.withLock { axObservations.reset(after: submitted) }
-            data["target_pid"] = .int(Int64(front.processIdentifier))
-            data["submitted_monotonic_ms"] = .double(submitted)
+            if let front, front.processIdentifier != getpid(), front.bundleIdentifier != nil {
+                data["target_pid"] = .int(Int64(front.processIdentifier))
+                data["submitted_monotonic_ms"] = .double(submitted)
+            }
             captureManager.setReadingLabels(false)
             captureManager.requestPostActionFrame(after: submitted)
         }
+        overlayController.clearReplyBubble()
         socketClient.sendText(type: "input.text", data: data)
     }
 
@@ -631,7 +633,8 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             let text = envelope.data["text"]?.stringValue ?? ""
             let speak = envelope.data["speak"]?.boolValue ?? true
             if !text.isEmpty {
-                overlayController.updateState(.working, label: text, detail: nil)
+                // Keep the 42pt capsule uncluttered; display conversational replies outside in the Reply Bubble.
+                overlayController.showReplyBubble(text, isError: false)
                 if speak {
                     speechManager.speak(text)
                 }
@@ -1504,13 +1507,27 @@ public enum SkydiveAppMain {
         args: [String],
         environment: [String: String]
     ) -> Bool {
+        if args.contains("--hide-from-screen-sharing") || args.contains("--hide-from-capture") {
+            return false
+        }
+        if let hideRaw = environment["SKYDIVE_HIDE_FROM_SCREEN_SHARING"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           hideRaw == "1" || hideRaw == "true" || hideRaw == "yes" {
+            return false
+        }
         if args.contains("--allow-demo-capture") {
             return true
         }
-        let raw = environment["SKYDIVE_ALLOW_DEMO_CAPTURE"]?
+        if let raw = environment["SKYDIVE_ALLOW_DEMO_CAPTURE"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return raw == "1" || raw == "true" || raw == "yes"
+            .lowercased(),
+           !raw.isEmpty {
+            return raw == "1" || raw == "true" || raw == "yes"
+        }
+        // Visible to screen sharing / remote desktop by default; ScreenCaptureManager
+        // excludes this companion app from VLM capture via SCContentFilter.
+        return true
     }
 
     private static func argValue(_ flag: String, in args: [String]) -> String? {

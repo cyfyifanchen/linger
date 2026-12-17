@@ -469,6 +469,14 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
                 onUpdate={(id, value) => void handleUpdateSetting(id, value)}
                 openWithVoiceControl={openWithVoiceControl}
                 providerControl={providerControl}
+                reusingLingerXaiVoiceKey={
+                  voiceModeControl?.value === "xai-live" &&
+                  Boolean(
+                    voiceModeControl.hint?.startsWith(
+                      "[Reusing Linger Voice Key]",
+                    ),
+                  )
+                }
                 savingControlId={savingControlId}
                 shortcutControl={shortcutControl}
               />
@@ -666,6 +674,7 @@ function SkydiveEssentialsCard({
   onUpdate,
   openWithVoiceControl,
   providerControl,
+  reusingLingerXaiVoiceKey,
   savingControlId,
   shortcutControl,
 }: {
@@ -673,6 +682,7 @@ function SkydiveEssentialsCard({
   onUpdate: (id: string, value: string) => void;
   openWithVoiceControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
+  reusingLingerXaiVoiceKey: boolean;
   savingControlId: string | null;
   shortcutControl: SkydiveSettingControl | undefined;
 }) {
@@ -706,7 +716,11 @@ function SkydiveEssentialsCard({
       {openWithVoiceControl ? (
         <SettingRow
           data-skydive-control={openWithVoiceControl.id}
-          description={t(m.essentialOpenWithVoiceDesc)}
+          description={
+            reusingLingerXaiVoiceKey
+              ? t(m.essentialOpenWithVoiceReusingXaiDesc)
+              : t(m.essentialOpenWithVoiceDesc)
+          }
           label={t(m.essentialOpenWithVoice)}
         >
           <input

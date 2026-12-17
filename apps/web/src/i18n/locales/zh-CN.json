@@ -4724,6 +4724,7 @@
     "essentialShortcutDesc": "打开或关闭 Skydive 悬浮胶囊。",
     "essentialOpenWithVoice": "打开时启用语音",
     "essentialOpenWithVoiceDesc": "唤起 Skydive 时自动开始语音聆听。",
+    "essentialOpenWithVoiceReusingXaiDesc": "唤起时自动连接 Grok Live（已复用 Linger 语音设置中的 xAI Key）。",
     "essentialVoiceMode": "语音模式",
     "essentialVoiceModeDesc": "选择本地语音、xAI Grok 实时语音、按键说话或关闭。",
     "localVoiceCloudPlannerNotice": "本地实时语音会将麦克风音频与语音合成保留在本机，但转写文本与屏幕画面仍会发送给当前选择的云端规划模型（除非切换为本地视觉模型）。",

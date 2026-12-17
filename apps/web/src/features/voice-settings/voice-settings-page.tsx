@@ -37,6 +37,7 @@ import {
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { voiceKeyMessages } from "@/features/rooms/voice-control/voice-key.messages";
 import { accountSettingsMessages } from "@/features/settings/account-settings.messages";
+import { getSkydiveBridge } from "@/features/skydive/skydive-bridge";
 import { ProviderKeySettingRow } from "@/features/settings/api-keys-settings";
 import {
   SettingRow,
@@ -627,6 +628,11 @@ function VoiceProviderKeyDialog({
         }),
       );
       await refreshVoiceMediaPolicy(client, tenantId);
+      if (provider === "xai") {
+        void getSkydiveBridge()
+          ?.getSettings()
+          .catch(() => undefined);
+      }
     },
   });
 

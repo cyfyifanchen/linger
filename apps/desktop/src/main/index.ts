@@ -107,6 +107,7 @@ import {
   SKYDIVE_SECRETS_FILENAME,
   SkydiveModelBridge,
   SkydiveSecretStore,
+  fetchLocalTeamHubVoiceKeys,
 } from "./skydive-model-bridge.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
@@ -1009,6 +1010,13 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       secretStore: skydiveSecrets,
       home: () => localServer.home,
       codexRuntime: () => skydiveCodexRuntime(config.get()),
+      resolveSharedVoiceKeys: async () => {
+        const ports = await localServer.localPorts().catch(() => undefined);
+        return fetchLocalTeamHubVoiceKeys({
+          home: localServer.home,
+          teamHubPort: ports?.teamhub,
+        });
+      },
     }),
     resolveVoiceProxyUrl: () =>
       resolveHttpsProxyUrl(
@@ -1121,6 +1129,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       extraSecrets: () => [
         ...skydiveSecrets.listAllSecretValues(),
         ...skydive.activeProxySecrets(),
+        ...skydive.activeSharedVoiceSecrets(),
       ],
     }),
     setup,

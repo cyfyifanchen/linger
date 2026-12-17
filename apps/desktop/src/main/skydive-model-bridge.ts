@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { parseEnv } from "node:util";
 
+import { serviceCredential } from "@linger/service-kit/node";
 import {
   OpenAiCompatibleSttAdapter,
   OpenAiCompatibleTtsAdapter,
@@ -705,10 +707,135 @@ class UnconfiguredModelAdapter implements ModelAdapter {
   }
 }
 
+export interface SkydiveSharedVoiceKeys {
+  readonly xaiApiKey?: string;
+  readonly openaiApiKey?: string;
+  readonly sonioxApiKey?: string;
+}
+
+const teamHubVoiceKeysSchema = z.object({
+  xai_api_key: z.string().optional(),
+  openai_api_key: z.string().optional(),
+  soniox_api_key: z.string().optional(),
+});
+
+function isXaiHostUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "api.x.ai" || host.endsWith(".x.ai");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetches Linger's configured voice provider keys (e.g. the xAI Grok Live key
+ * saved in `Settings -> Voice` or `<home>/instances/<instance>/user.env`) from
+ * local TeamHub's `/internal/v1/voice/provider-keys` endpoint using the
+ * derived `voice-runtime` service credential. Fails closed to `{}` and never
+ * logs key material.
+ */
+export async function fetchLocalTeamHubVoiceKeys(options: {
+  readonly home: string | undefined;
+  readonly instance?: string;
+  readonly teamHubPort?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
+}): Promise<SkydiveSharedVoiceKeys> {
+  if (!options.home) return {};
+  const instanceName = options.instance ?? "desktop";
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(instanceName)) return {};
+  const instanceDir = path.join(options.home, "instances", instanceName);
+
+  let envXai: string | undefined;
+  let envOpenai: string | undefined;
+  let envSoniox: string | undefined;
+  const rawUserEnv = readContainedRegularFile(
+    path.join(instanceDir, "user.env"),
+    instanceDir,
+    MAX_STATE_FILE_BYTES,
+  );
+  if (rawUserEnv) {
+    try {
+      const parsed = parseEnv(rawUserEnv);
+      envXai = parsed.XAI_API_KEY?.trim() || undefined;
+      envOpenai = parsed.OPENAI_LIVE_API_KEY?.trim() || undefined;
+      envSoniox = parsed.SONIOX_API_KEY?.trim() || undefined;
+    } catch {
+      // Ignore malformed user.env.
+    }
+  }
+
+  let thXai: string | undefined;
+  let thOpenai: string | undefined;
+  let thSoniox: string | undefined;
+  const port = options.teamHubPort;
+  if (
+    port !== undefined &&
+    Number.isSafeInteger(port) &&
+    port >= 1024 &&
+    port <= 65535
+  ) {
+    const rawServicesEnv = readContainedRegularFile(
+      path.join(instanceDir, "services.env"),
+      instanceDir,
+      MAX_STATE_FILE_BYTES,
+    );
+    let token: string | undefined;
+    if (rawServicesEnv) {
+      try {
+        const parsed = parseEnv(rawServicesEnv);
+        token = serviceCredential("voice-runtime", {
+          LINGER_SECRET_SEED: parsed.LINGER_SECRET_SEED,
+        });
+      } catch {
+        token = undefined;
+      }
+    }
+    if (token) {
+      const fetchFn = options.fetchImpl ?? loopbackFetch;
+      try {
+        const res = await fetchFn(
+          `http://127.0.0.1:${port}/internal/v1/voice/provider-keys`,
+          {
+            method: "GET",
+            headers: { authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(options.timeoutMs ?? 1_500),
+          },
+        );
+        if (res.ok) {
+          const parsed = teamHubVoiceKeysSchema.safeParse(
+            await res.json().catch(() => undefined),
+          );
+          if (parsed.success) {
+            thXai = parsed.data.xai_api_key?.trim() || undefined;
+            thOpenai = parsed.data.openai_api_key?.trim() || undefined;
+            thSoniox = parsed.data.soniox_api_key?.trim() || undefined;
+          }
+        } else {
+          await res.body?.cancel().catch(() => undefined);
+        }
+      } catch {
+        // Fail closed when local TeamHub is unreachable or starting up.
+      }
+    }
+  }
+
+  const xaiApiKey = envXai || thXai;
+  const openaiApiKey = envOpenai || thOpenai;
+  const sonioxApiKey = envSoniox || thSoniox;
+  return {
+    ...(xaiApiKey ? { xaiApiKey } : {}),
+    ...(openaiApiKey ? { openaiApiKey } : {}),
+    ...(sonioxApiKey ? { sonioxApiKey } : {}),
+  };
+}
+
 export interface SkydiveModelBridgeOptions {
   readonly secretStore: SkydiveSecretStore;
   readonly home?: () => string | undefined;
   readonly codexRuntime?: () => SkydiveCodexRuntime;
+  readonly resolveSharedVoiceKeys?: () => Promise<SkydiveSharedVoiceKeys>;
 }
 
 export interface ResolveVoiceConfigOptions {
@@ -784,15 +911,71 @@ export class SkydiveModelBridge {
   readonly #secretStore: SkydiveSecretStore;
   readonly #home: (() => string | undefined) | undefined;
   readonly #codexRuntime: () => SkydiveCodexRuntime;
+  readonly #resolveSharedVoiceKeys:
+    | (() => Promise<SkydiveSharedVoiceKeys>)
+    | undefined;
+  #cachedSharedVoiceKeys: SkydiveSharedVoiceKeys = {};
 
   constructor(options: SkydiveModelBridgeOptions) {
     this.#secretStore = options.secretStore;
     this.#home = options.home;
     this.#codexRuntime = options.codexRuntime ?? skydiveCodexRuntime;
+    this.#resolveSharedVoiceKeys = options.resolveSharedVoiceKeys;
   }
 
   discoverLocalState(): DiscoveredLocalModelsState {
     return discoverLocalModelsState(this.#home?.());
+  }
+
+  async refreshSharedVoiceKeys(): Promise<SkydiveSharedVoiceKeys> {
+    if (!this.#resolveSharedVoiceKeys) {
+      return this.#cachedSharedVoiceKeys;
+    }
+    try {
+      const next = await this.#resolveSharedVoiceKeys();
+      this.#cachedSharedVoiceKeys = next;
+      return next;
+    } catch {
+      return this.#cachedSharedVoiceKeys;
+    }
+  }
+
+  hasEffectiveXaiKey(): boolean {
+    return (
+      this.#secretStore.hasSecret("xai") ||
+      Boolean(this.#cachedSharedVoiceKeys.xaiApiKey)
+    );
+  }
+
+  getReusedVoiceKeyProvider(): "xai" | "openai" | undefined {
+    if (
+      !this.#secretStore.hasSecret("xai") &&
+      this.#cachedSharedVoiceKeys.xaiApiKey
+    ) {
+      return "xai";
+    }
+    if (
+      !this.#secretStore.hasSecret("openai") &&
+      this.#cachedSharedVoiceKeys.openaiApiKey
+    ) {
+      return "openai";
+    }
+    return undefined;
+  }
+
+  activeSharedSecretValues(): string[] {
+    const out: string[] = [];
+    for (const raw of [
+      this.#cachedSharedVoiceKeys.xaiApiKey,
+      this.#cachedSharedVoiceKeys.openaiApiKey,
+      this.#cachedSharedVoiceKeys.sonioxApiKey,
+    ]) {
+      const trimmed = raw?.trim();
+      if (trimmed && trimmed.length >= 4) {
+        out.push(trimmed);
+      }
+    }
+    return out;
   }
 
   setSecret(provider: SkydiveSecretProvider, apiKey: string): void {
@@ -842,11 +1025,16 @@ export class SkydiveModelBridge {
         const storedKey = this.#secretStore.getSecret("openai-compatible");
         const explicitUrl = settings.baseUrl.trim();
         if (explicitUrl.length > 0) {
+          const xaiFallbackKey =
+            !storedKey && isXaiHostUrl(explicitUrl)
+              ? (this.#secretStore.getSecret("xai") ??
+                this.#cachedSharedVoiceKeys.xaiApiKey)
+              : undefined;
           return {
             provider: "openai-compatible",
             model,
             baseUrl: explicitUrl,
-            apiKey: storedKey,
+            apiKey: storedKey ?? xaiFallbackKey,
             supportsVision: settings.supportsVision,
           };
         }
@@ -966,7 +1154,9 @@ export class SkydiveModelBridge {
     }
 
     if (effectiveMode === "xai-live") {
-      const xaiKey = this.#secretStore.getSecret("xai");
+      const xaiKey =
+        this.#secretStore.getSecret("xai") ||
+        this.#cachedSharedVoiceKeys.xaiApiKey;
       if (!xaiKey) {
         return {
           voiceMode: "xai-live",
@@ -1000,7 +1190,9 @@ export class SkydiveModelBridge {
           : {}),
       };
     }
-    const openaiKey = this.#secretStore.getSecret("openai");
+    const openaiKey =
+      this.#secretStore.getSecret("openai") ||
+      this.#cachedSharedVoiceKeys.openaiApiKey;
     if (openaiKey) {
       return {
         voiceMode: "push-to-talk",
@@ -1031,6 +1223,12 @@ export class SkydiveModelBridge {
   ): Promise<SkydiveVoiceRuntimeConfig> {
     if (settings.voiceMode === "off") {
       return { voiceMode: "off", handsFree: false };
+    }
+    if (
+      settings.voiceMode === "xai-live" ||
+      settings.voiceMode === "push-to-talk"
+    ) {
+      await this.refreshSharedVoiceKeys();
     }
     if (options?.probeSidecarHealth === false) {
       return this.resolveVoiceConfig(settings, options);
@@ -1100,7 +1298,9 @@ export class SkydiveModelBridge {
         ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
       };
     }
-    const openaiKey = this.#secretStore.getSecret("openai");
+    const openaiKey =
+      this.#secretStore.getSecret("openai") ||
+      this.#cachedSharedVoiceKeys.openaiApiKey;
     if (openaiKey) {
       return {
         voiceMode: "push-to-talk",

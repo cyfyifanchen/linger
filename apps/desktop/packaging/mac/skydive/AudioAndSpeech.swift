@@ -27,6 +27,7 @@ public struct VoiceActivityEndpointDetector: Sendable {
     public let idleWatchdogChunks: Int
 
     public private(set) var inSpeech: Bool = false
+    public private(set) var noiseFloor: Double = 0.08
     private var speechOnsetChunks: Int = 0
     private var utteranceChunks: Int = 0
     private var trailingSilenceChunks: Int = 0
@@ -38,7 +39,8 @@ public struct VoiceActivityEndpointDetector: Sendable {
         minSpeechChunks: Int = 3,
         silenceCommitChunks: Int = 30,
         maxUtteranceChunks: Int = 625,
-        idleWatchdogChunks: Int = 500
+        idleWatchdogChunks: Int = 500,
+        initialNoiseFloor: Double = 0.08
     ) {
         self.speechStartThreshold = speechStartThreshold
         self.speechContinueThreshold = speechContinueThreshold
@@ -46,6 +48,7 @@ public struct VoiceActivityEndpointDetector: Sendable {
         self.silenceCommitChunks = max(1, silenceCommitChunks)
         self.maxUtteranceChunks = max(10, maxUtteranceChunks)
         self.idleWatchdogChunks = max(10, idleWatchdogChunks)
+        self.noiseFloor = max(0.04, min(0.45, initialNoiseFloor))
     }
 
     public mutating func reset() {
@@ -57,8 +60,12 @@ public struct VoiceActivityEndpointDetector: Sendable {
     }
 
     public mutating func processLevel(_ level: Double) -> VADEvent {
+        let clamped = max(0.0, min(1.0, level))
+        let effectiveStart = max(speechStartThreshold, min(0.75, noiseFloor + 0.12))
+        let effectiveContinue = max(speechContinueThreshold, min(0.65, noiseFloor + 0.06))
+
         if !inSpeech {
-            if level >= speechStartThreshold {
+            if clamped >= effectiveStart {
                 speechOnsetChunks += 1
                 idleChunks = 0
                 if speechOnsetChunks >= minSpeechChunks {
@@ -71,6 +78,9 @@ public struct VoiceActivityEndpointDetector: Sendable {
                 return .none
             }
             speechOnsetChunks = 0
+            // Adapt ambient noise floor during non-speech so real MacBook room/AC noise
+            // never prevents silence endpointing.
+            noiseFloor = max(0.04, min(0.45, noiseFloor * 0.92 + min(clamped, noiseFloor + 0.12) * 0.08))
             idleChunks += 1
             if idleChunks >= idleWatchdogChunks {
                 idleChunks = 0
@@ -84,7 +94,7 @@ public struct VoiceActivityEndpointDetector: Sendable {
             reset()
             return .utteranceEnded(reason: "max_utterance")
         }
-        if level < speechContinueThreshold {
+        if clamped < effectiveContinue {
             trailingSilenceChunks += 1
             if trailingSilenceChunks >= silenceCommitChunks {
                 reset()
@@ -154,9 +164,12 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
     public typealias UnavailableHandler = @Sendable (String) -> Void
 
     private let lock = NSLock()
+    private let timerQueue = DispatchQueue(label: "com.heylinger.skydive.speech.timer", qos: .userInitiated)
     private var recognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var transcriptCommitTimer: DispatchWorkItem?
+    private let transcriptSilenceTimeout: TimeInterval = 1.35
     private var isListening = false
     private var isPausedForTTS = false
     private var generation: UInt64 = 0
@@ -240,16 +253,19 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
     }
 
     public func pauseForTTS() {
-        let (oldReq, oldTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+        let (oldReq, oldTask, oldTimer) = lock.withLock {
+            () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, DispatchWorkItem?) in
             isPausedForTTS = true
             generation &+= 1
             latestTranscript = ""
             submittedForGeneration = true
-            let pair = (recognitionRequest, recognitionTask)
+            let tuple = (recognitionRequest, recognitionTask, transcriptCommitTimer)
             recognitionRequest = nil
             recognitionTask = nil
-            return pair
+            transcriptCommitTimer = nil
+            return tuple
         }
+        oldTimer?.cancel()
         oldReq?.endAudio()
         oldTask?.cancel()
     }
@@ -269,20 +285,22 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
     /// and optionally restarts recognition for the next utterance while the mic stays open.
     @discardableResult
     public func finishCurrentUtterance(restartAfter: Bool) -> String? {
-        let (transcript, oldReq, oldTask, shouldRestart) = lock.withLock {
-            () -> (String, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, Bool) in
+        let (transcript, oldReq, oldTask, oldTimer, shouldRestart) = lock.withLock {
+            () -> (String, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, DispatchWorkItem?, Bool) in
             let text = submittedForGeneration
                 ? ""
                 : latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             submittedForGeneration = true
             latestTranscript = ""
             generation &+= 1
-            let pair = (recognitionRequest, recognitionTask)
+            let tuple = (recognitionRequest, recognitionTask, transcriptCommitTimer)
             recognitionRequest = nil
             recognitionTask = nil
+            transcriptCommitTimer = nil
             let restart = restartAfter && isListening && !isPausedForTTS
-            return (text, pair.0, pair.1, restart)
+            return (text, tuple.0, tuple.1, tuple.2, restart)
         }
+        oldTimer?.cancel()
         oldReq?.endAudio()
         oldTask?.cancel()
         if !transcript.isEmpty {
@@ -298,19 +316,42 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
         if commitPending {
             _ = finishCurrentUtterance(restartAfter: false)
         }
-        let (oldReq, oldTask) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+        let (oldReq, oldTask, oldTimer) = lock.withLock {
+            () -> (SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?, DispatchWorkItem?) in
             isListening = false
             isPausedForTTS = false
             generation &+= 1
             latestTranscript = ""
             submittedForGeneration = true
-            let pair = (recognitionRequest, recognitionTask)
+            let tuple = (recognitionRequest, recognitionTask, transcriptCommitTimer)
             recognitionRequest = nil
             recognitionTask = nil
-            return pair
+            transcriptCommitTimer = nil
+            return tuple
         }
+        oldTimer?.cancel()
         oldReq?.endAudio()
         oldTask?.cancel()
+    }
+
+    private func scheduleTranscriptInactivityCommit(for expectedGen: UInt64) {
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let shouldCommit = self.lock.withLock {
+                self.generation == expectedGen && !self.submittedForGeneration && !self.latestTranscript.isEmpty
+            }
+            if shouldCommit {
+                let keepListening = self.lock.withLock { self.isListening && !self.isPausedForTTS }
+                _ = self.finishCurrentUtterance(restartAfter: keepListening)
+            }
+        }
+        let prev = lock.withLock { () -> DispatchWorkItem? in
+            let old = transcriptCommitTimer
+            transcriptCommitTimer = item
+            return old
+        }
+        prev?.cancel()
+        timerQueue.asyncAfter(deadline: .now() + transcriptSilenceTimeout, execute: item)
     }
 
     private func beginRecognitionTask() {
@@ -380,6 +421,12 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
                 }
                 guard isCurrent else { return }
                 if shouldEmitFinal {
+                    let oldTimer = self.lock.withLock { () -> DispatchWorkItem? in
+                        let t = self.transcriptCommitTimer
+                        self.transcriptCommitTimer = nil
+                        return t
+                    }
+                    oldTimer?.cancel()
                     self.onFinalTranscript?(text)
                     let stillActive = self.lock.withLock { self.isListening && !self.isPausedForTTS }
                     if stillActive {
@@ -387,6 +434,7 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
                     }
                 } else if !text.isEmpty {
                     self.onPartialTranscript?(text)
+                    self.scheduleTranscriptInactivityCommit(for: myGen)
                 }
             }
             if error != nil {

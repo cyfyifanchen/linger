@@ -645,6 +645,13 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     private var confirmTimer: Timer?
     private var isConfirmHovered = false
 
+    // Floating Reply Bubble (rendered OUTSIDE the capsule, Codex-style)
+    private var replyShadowView: NSView?
+    private var replyBubbleView: NSVisualEffectView?
+    private var replyLabel: NSTextField?
+    private var replyHideWorkItem: DispatchWorkItem?
+    private var currentReplyText: String?
+
     // Shared control status banner
     private var bannerView: NSVisualEffectView?
     private var bannerLabel: NSTextField?
@@ -780,6 +787,86 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         }
     }
 
+    /// Computes a clamped panel-local origin for the external Reply Bubble so it sits
+    /// cleanly OUTSIDE the capsule (above by default with `gap` spacing, flipping below
+    /// near the top screen edge, clamped horizontally inside `visibleBounds`).
+    public static func clampedReplyOrigin(
+        capsuleFrame: CGRect,
+        replySize: CGSize,
+        visibleBounds: CGRect,
+        margin: CGFloat = 16.0,
+        gap: CGFloat = 10.0
+    ) -> CGPoint {
+        clampedConfirmOrigin(
+            capsuleFrame: capsuleFrame,
+            confirmSize: replySize,
+            visibleBounds: visibleBounds,
+            margin: margin,
+            gap: gap
+        )
+    }
+
+    /// Computes a clean multi-line size for the external frosted-glass Reply Bubble.
+    public static func replyBubbleSize(
+        for text: String,
+        maxWidth: CGFloat = 396.0,
+        minWidth: CGFloat = 140.0,
+        maxHeight: CGFloat = 220.0
+    ) -> CGSize {
+        let horizontalPad: CGFloat = 14.0
+        let verticalPad: CGFloat = 10.0
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            return CGSize(width: minWidth, height: 38.0)
+        }
+        let font = NSFont.systemFont(ofSize: 13.0, weight: .regular)
+        let innerMaxWidth = max(80.0, maxWidth - horizontalPad * 2.0)
+        let bounding = (clean as NSString).boundingRect(
+            with: NSSize(width: innerMaxWidth, height: maxHeight - verticalPad * 2.0),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        let width = max(minWidth, min(maxWidth, ceil(bounding.width) + horizontalPad * 2.0 + 4.0))
+        let height = max(38.0, min(maxHeight, ceil(bounding.height) + verticalPad * 2.0 + 2.0))
+        return CGSize(width: width, height: height)
+    }
+
+    /// Extracts an external reply sentence when a status update carries conversational
+    /// text (`done`/`error` explanations or long multi-word sentences) so the 42pt
+    /// capsule itself stays strictly uncluttered.
+    public static func externalReplyText(
+        for state: BuddyState,
+        label: String,
+        detail: String?
+    ) -> String? {
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let genericStatuses: Set<String> = [
+            "", "idle", "done", "error", "working", "working…", "thinking", "thinking…",
+            "listening", "listening…", "waiting", "waiting…", "paused", "stopped",
+            "skydive ready", "ask skydive…", "checking safety...", "stopped (esc × 2)",
+        ]
+        let lowerLabel = cleanLabel.lowercased()
+        let labelIsGeneric = genericStatuses.contains(lowerLabel)
+
+        switch state {
+        case .done, .error:
+            if !labelIsGeneric && !cleanDetail.isEmpty && cleanDetail != cleanLabel {
+                return "\(cleanLabel)\n\(cleanDetail)"
+            }
+            if !labelIsGeneric {
+                return cleanLabel
+            }
+            return cleanDetail.isEmpty ? nil : cleanDetail
+        case .working, .thinking, .waiting, .listening, .paused, .idle:
+            // Keep short 1-2 word action states inside the capsule; move full sentences outside.
+            if !labelIsGeneric && (cleanLabel.count > 26 || cleanLabel.contains("\n")) {
+                return cleanLabel
+            }
+            return nil
+        }
+    }
+
     public static func compactStatusDisplay(
         for state: BuddyState,
         label: String,
@@ -789,11 +876,8 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             return ("Ask Skydive…", true)
         }
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !cleanLabel.isEmpty {
-            if !cleanDetail.isEmpty && cleanLabel.count <= 14 {
-                return ("\(cleanLabel) · \(cleanDetail)", false)
-            }
+        let hasExternal = externalReplyText(for: state, label: label, detail: detail) != nil
+        if !hasExternal && !cleanLabel.isEmpty && cleanLabel.count <= 26 {
             return (cleanLabel, false)
         }
         switch state {
@@ -808,7 +892,10 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         }
     }
 
-    public init(allowDemoCapture: Bool = false) {
+    /// Defaults to `allowDemoCapture = true` (`.readOnly`) so remote desktop tools
+    /// (e.g. UU Remote, Screen Sharing) and recordings see the capsule while
+    /// `ScreenCaptureManager` excludes `LingerSkydive.app` from VLM frames via `SCContentFilter`.
+    public init(allowDemoCapture: Bool = true) {
         self.allowDemoCapture = allowDemoCapture
         super.init()
     }
@@ -862,6 +949,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.dragStartMouseScreenPoint = nil
                 self.setComposerOpen(false)
                 self.capsuleShadowView?.isHidden = true
+                self.hideReplyBubbleImmediate()
                 self.inkView?.clearAll()
                 self.cursorView?.hideCursor()
                 self.dismissConfirmPill(sendResponse: false)
@@ -898,6 +986,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.setComposerOpen(false)
                 self.isVisible = false
                 self.capsuleShadowView?.isHidden = true
+                self.hideReplyBubbleImmediate()
                 self.inkView?.clearAll()
                 self.cursorView?.hideCursor()
                 self.dismissConfirmPill(sendResponse: false)
@@ -933,6 +1022,25 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             }
             self.refreshStatusAppearance()
             self.layoutCapsuleContents(animated: self.isVisible)
+            if let replyText = Self.externalReplyText(for: state, label: label, detail: detail) {
+                self.presentReplyBubble(replyText, isError: state == .error)
+            } else if state == .thinking {
+                self.hideReplyBubbleImmediate()
+            }
+        }
+    }
+
+    public func showReplyBubble(_ text: String, isError: Bool = false) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.buildPanelIfNeeded()
+            self.presentReplyBubble(text, isError: isError)
+        }
+    }
+
+    public func clearReplyBubble() {
+        DispatchQueue.main.async { [weak self] in
+            self?.hideReplyBubbleImmediate()
         }
     }
 
@@ -972,6 +1080,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             self.isConfirmHovered = false
             self.confirmTitleLabel?.stringValue = payload.summary
             self.confirmCountdownLabel?.stringValue = "\(self.confirmRemainingSeconds)s"
+            self.hideReplyBubbleImmediate()
             self.repositionConfirmPill()
             self.confirmShadowView?.isHidden = false
             self.panel?.allowsKeyWindow = true
@@ -1239,6 +1348,10 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         confirmContainer.isHidden = true
         root.addSubview(confirmContainer)
 
+        let replyContainer = buildReplyBubble()
+        replyContainer.isHidden = true
+        root.addSubview(replyContainer)
+
         let banner = buildBannerView()
         banner.isHidden = true
         root.addSubview(banner)
@@ -1250,6 +1363,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         self.cursorView = cursor
         self.capsuleShadowView = capsuleContainer
         self.confirmShadowView = confirmContainer
+        self.replyShadowView = replyContainer
         self.bannerView = banner
 
         installMouseMonitors()
@@ -1404,6 +1518,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             ))
             CATransaction.commit()
             self.repositionConfirmPill()
+            self.repositionReplyBubble()
         }
         capsule.onDragEnded = { [weak self] _, didDrag in
             guard let self else { return }
@@ -1520,6 +1635,79 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         self.confirmTitleLabel = title
         self.confirmCountdownLabel = countdown
         return shadowWrapper
+    }
+
+    private func buildReplyBubble() -> NSView {
+        let initialSize = CGSize(width: 280, height: 42)
+        let shadowWrapper = NSView(frame: NSRect(origin: .zero, size: initialSize))
+        shadowWrapper.wantsLayer = true
+        shadowWrapper.layer?.masksToBounds = false
+        shadowWrapper.layer?.shadowColor = NSColor.black.cgColor
+        shadowWrapper.layer?.shadowOpacity = 0.24
+        shadowWrapper.layer?.shadowRadius = 16
+        shadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        let bubble = NSVisualEffectView(frame: shadowWrapper.bounds)
+        bubble.autoresizingMask = [.width, .height]
+        bubble.blendingMode = .behindWindow
+        bubble.material = .hudWindow
+        bubble.state = .active
+        bubble.wantsLayer = true
+        bubble.layer?.cornerRadius = 14
+        bubble.layer?.masksToBounds = true
+        bubble.layer?.borderWidth = 1.0
+        bubble.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.font = NSFont.systemFont(ofSize: 13.0, weight: .regular)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 8
+        label.frame = NSRect(x: 14, y: 10, width: initialSize.width - 28, height: initialSize.height - 20)
+
+        bubble.addSubview(label)
+        shadowWrapper.addSubview(bubble)
+
+        self.replyBubbleView = bubble
+        self.replyLabel = label
+        return shadowWrapper
+    }
+
+    private func presentReplyBubble(_ text: String, isError: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard confirmShadowView?.isHidden != false else { return }
+        guard let shadow = replyShadowView, let bubble = replyBubbleView, let label = replyLabel else { return }
+
+        replyHideWorkItem?.cancel()
+        currentReplyText = trimmed
+        label.stringValue = trimmed
+        label.textColor = isError ? .systemOrange : .labelColor
+        bubble.layer?.borderColor = (isError
+            ? NSColor.systemOrange.withAlphaComponent(0.45)
+            : NSColor.white.withAlphaComponent(0.16)).cgColor
+
+        let size = Self.replyBubbleSize(for: trimmed)
+        shadow.setFrameSize(size)
+        bubble.frame = shadow.bounds
+        label.frame = NSRect(x: 14, y: 10, width: max(40, size.width - 28), height: max(18, size.height - 20))
+        repositionReplyBubble()
+        shadow.isHidden = false
+        panel?.orderFrontRegardless()
+
+        let duration = max(6.5, min(14.0, Double(trimmed.count) * 0.08 + 5.0))
+        let item = DispatchWorkItem { [weak self] in
+            self?.hideReplyBubbleImmediate()
+        }
+        replyHideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+    }
+
+    private func hideReplyBubbleImmediate() {
+        replyHideWorkItem?.cancel()
+        replyHideWorkItem = nil
+        currentReplyText = nil
+        replyShadowView?.isHidden = true
     }
 
     private func buildBannerView() -> NSVisualEffectView {
@@ -1741,8 +1929,30 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         }
 
         repositionConfirmPill()
+        repositionReplyBubble()
         repositionBanner()
         refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+    }
+
+    private func repositionReplyBubble() {
+        guard let panel, let capsule = capsuleShadowView, let reply = replyShadowView else { return }
+        let capsuleMidScreen = CGPoint(
+            x: panel.frame.origin.x + capsule.frame.midX,
+            y: panel.frame.origin.y + capsule.frame.midY
+        )
+        let screenVisible = screenVisibleFrame(for: capsuleMidScreen)
+        let localVisible = CGRect(
+            x: screenVisible.origin.x - panel.frame.origin.x,
+            y: screenVisible.origin.y - panel.frame.origin.y,
+            width: screenVisible.width,
+            height: screenVisible.height
+        )
+        let origin = Self.clampedReplyOrigin(
+            capsuleFrame: capsule.frame,
+            replySize: reply.frame.size,
+            visibleBounds: localVisible
+        )
+        reply.setFrameOrigin(origin)
     }
 
     private func repositionConfirmPill() {
@@ -1902,6 +2112,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         field.stringValue = ""
         virtualComposerBuffer.clear()
         capsuleAvoidanceY = nil
+        hideReplyBubbleImmediate()
         setComposerOpen(false)
         onSubmitText?(text)
     }

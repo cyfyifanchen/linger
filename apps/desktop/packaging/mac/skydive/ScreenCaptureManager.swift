@@ -629,6 +629,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
     private var backgroundTarget: BackgroundCaptureTarget?
     private var targetUnavailable = false
     private var targetMonitor: DispatchSourceTimer?
+    private var suppressionRecoveryTimer: DispatchSourceTimer?
     private var activeCaptureRect: CGRect?
     private var activeTargetAppPID: pid_t?
     private var activeTargetAppBundleID: String?
@@ -873,6 +874,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         isRunning = false
         readingLabels = false
         updateTargetMonitorLocked()
+        cancelSuppressionRecoveryLocked()
         targetUnavailable = false
         backgroundTarget = nil
         let existing = stream
@@ -900,12 +902,20 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
     // Vision can still be reading a frame when the frontmost app changes.
     // Use the same time fence at receipt and publication, including A → B → A.
     func foregroundChanged(at timeMs: Double) {
-        stateLock.withLock {
-            guard isRunning, backgroundTarget == nil else { return }
+        let pending: StillFrameRequest? = stateLock.withLock {
+            guard isRunning, backgroundTarget == nil else { return nil }
             clearFrameLocked()
-            _ = postActionFrames.request(after: timeMs)
+            guard postActionFrames.request(after: timeMs) else { return nil }
+            return postActionFrames.pending
         }
         forceNextKeyframe()
+        if let pending {
+            // An idle SCStream emits no frames on a stationary window after switching
+            // away from a protected app; trigger a fresh still capture immediately.
+            captureQueue.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in
+                self?.captureStill(pending)
+            }
+        }
     }
 
     public func forceNextKeyframe() {
@@ -1382,6 +1392,29 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         return applyPrivacyDecision(decision, bundleID: suppressedBundle)
     }
 
+    private func startSuppressionRecoveryLocked() {
+        guard isRunning, backgroundTarget == nil, suppressionRecoveryTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: captureQueue)
+        timer.schedule(deadline: .now() + .milliseconds(400), repeating: .milliseconds(400), leeway: .milliseconds(80))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let stillSuppressed = self.stateLock.withLock { self.isRunning && self.lastSuppressedReason != nil }
+            guard stillSuppressed else {
+                self.stateLock.withLock { self.cancelSuppressionRecoveryLocked() }
+                return
+            }
+            let front = self.readFrontmostAndCursor()
+            _ = self.captureAllowed(frontBundle: front.bundleID)
+        }
+        suppressionRecoveryTimer = timer
+        timer.resume()
+    }
+
+    private func cancelSuppressionRecoveryLocked() {
+        suppressionRecoveryTimer?.cancel()
+        suppressionRecoveryTimer = nil
+    }
+
     func applyPrivacyDecision(_ decision: PrivacyGateDecision, bundleID suppressedBundle: String?) -> Bool {
         switch decision {
         case .suppressed(let reason):
@@ -1390,6 +1423,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
                 lastSuppressedReason = reason
                 lastSuppressedBundleID = suppressedBundle
                 clearFrameLocked()
+                startSuppressionRecoveryLocked()
                 return changed
             }
             if shouldEmit {
@@ -1397,10 +1431,22 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
             }
             return false
         case .allowed:
-            stateLock.withLock {
-                if lastSuppressedReason != nil { diffDetector.reset() }
+            let recoveredRequest: StillFrameRequest? = stateLock.withLock { () -> StillFrameRequest? in
+                let wasSuppressed = lastSuppressedReason != nil
+                cancelSuppressionRecoveryLocked()
                 lastSuppressedReason = nil
                 lastSuppressedBundleID = nil
+                guard wasSuppressed else { return nil }
+                diffDetector.reset()
+                guard isRunning, backgroundTarget == nil else { return nil }
+                let nowMs = SkydiveProtocolConstants.monotonicNowMs()
+                guard postActionFrames.request(after: nowMs) else { return nil }
+                return postActionFrames.pending
+            }
+            if let recoveredRequest {
+                captureQueue.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in
+                    self?.captureStill(recoveredRequest)
+                }
             }
             return true
         }

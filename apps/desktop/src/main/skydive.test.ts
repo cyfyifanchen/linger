@@ -38,6 +38,7 @@ import {
   SkydiveModelBridge,
   SkydiveSecretStore,
   discoverLocalModelsState,
+  fetchLocalTeamHubVoiceKeys,
   type SafeStorageCipher,
 } from "./skydive-model-bridge.js";
 import { stubModule, tempDirectory, testHost } from "./test-support.js";
@@ -1340,5 +1341,100 @@ describe("SkydiveModule", () => {
     expect(host.ctx.config.get().skydive?.voiceMode).toBe("off");
     expect(host.ctx.config.get().skydive?.voiceSttEnabled).toBe(false);
     await host.stop("quit");
+  });
+
+  it("fetches TeamHub /internal/v1/voice/provider-keys via voice-runtime credential, auto-enables xai-live unless explicitly disabled, reuses xAI key for api.x.ai, and scrubs from diagnostics", async () => {
+    const home = tempDirectory();
+    const instanceDir = path.join(home, "instances", "desktop");
+    mkdirSync(instanceDir, { recursive: true });
+    const seed = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    writeFileSync(
+      path.join(instanceDir, "services.env"),
+      `LINGER_SECRET_SEED=${seed}\n`,
+      { mode: 0o600 },
+    );
+    writeFileSync(path.join(instanceDir, "user.env"), "XAI_API_KEY=\n", {
+      mode: 0o600,
+    });
+
+    const teamHubXaiKey = "xai-teamhub-shared-voice-key-9999";
+    let sawAuthHeader = "";
+    const fakeTeamHub = http.createServer((req, res) => {
+      if (req.url === "/internal/v1/voice/provider-keys") {
+        sawAuthHeader = String(req.headers.authorization ?? "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ xai_api_key: teamHubXaiKey }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => fakeTeamHub.listen(0, "127.0.0.1", r));
+    const port = (fakeTeamHub.address() as net.AddressInfo).port;
+
+    try {
+      const fetched = await fetchLocalTeamHubVoiceKeys({
+        home,
+        teamHubPort: port,
+      });
+      expect(sawAuthHeader).toMatch(/^Bearer [A-Za-z0-9_-]{43}$/);
+      expect(fetched).toEqual({ xaiApiKey: teamHubXaiKey });
+
+      const secretDir = tempDirectory();
+      const secretStore = new SkydiveSecretStore(
+        path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      );
+      const bridge = new SkydiveModelBridge({
+        secretStore,
+        home: () => home,
+        resolveSharedVoiceKeys: () =>
+          fetchLocalTeamHubVoiceKeys({ home, teamHubPort: port }),
+      });
+
+      const skydive = new SkydiveModule({
+        platform: "linux",
+        modelBridge: bridge,
+      });
+      const host = testHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive],
+        { skydive: { opensWithVoice: true, voiceMode: "off" } },
+        new EventBus(),
+      );
+      await host.start();
+
+      // getSettings refreshes shared TeamHub voice keys and auto-enables xai-live.
+      const sections = await skydive.getSettings();
+      const voiceModeControl = sections
+        .flatMap((s) => s.controls)
+        .find((c) => c.id === "voiceMode");
+      expect(voiceModeControl?.value).toBe("xai-live");
+      expect(voiceModeControl?.hint).toContain("[Reusing Linger Voice Key]");
+      expect(skydive.activeSharedVoiceSecrets()).toContain(teamHubXaiKey);
+
+      // Reused xAI key also works for xAI Grok OpenAI-compatible planner endpoint.
+      const grokModelCfg = bridge.resolveAdapterConfig(
+        createSkydiveSettingsState({
+          provider: "openai-compatible",
+          baseUrl: "https://api.x.ai/v1",
+          modelName: "grok-2-vision-1212",
+        }),
+      );
+      expect(grokModelCfg.apiKey).toBe(teamHubXaiKey);
+
+      // Explicit user switch to "off" sets voiceModeExplicit and is NOT overridden.
+      await skydive.updateSetting("voiceMode", "off");
+      expect(host.ctx.config.get().skydive?.voiceMode).toBe("off");
+      expect(host.ctx.config.get().skydive?.voiceModeExplicit).toBe(true);
+      const afterOptOut = await skydive.getSettings();
+      expect(
+        afterOptOut.flatMap((s) => s.controls).find((c) => c.id === "voiceMode")
+          ?.value,
+      ).toBe("off");
+
+      await host.stop("quit");
+    } finally {
+      await new Promise<void>((r) => fakeTeamHub.close(() => r()));
+    }
   });
 });

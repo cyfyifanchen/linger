@@ -92,6 +92,7 @@ export interface SkydiveEngineOptions {
   readonly isPlannerEndpointRemote?: (
     settings: SkydiveSettingsState,
   ) => boolean;
+  readonly getReusedVoiceKeyProvider?: () => "xai" | "openai" | undefined;
   readonly appNotesStore?: AppNotesStore;
   readonly awaitCommandResults?: boolean;
   readonly turnTimeoutMs?: number;
@@ -123,6 +124,9 @@ export class SkydiveEngine extends EventEmitter {
     | undefined;
   readonly #isPlannerEndpointRemote:
     | ((settings: SkydiveSettingsState) => boolean)
+    | undefined;
+  readonly #getReusedVoiceKeyProvider:
+    | (() => "xai" | "openai" | undefined)
     | undefined;
 
   #settings: SkydiveSettingsState;
@@ -161,6 +165,7 @@ export class SkydiveEngine extends EventEmitter {
     this.#modelConfigResolver = options.modelConfigResolver;
     this.#voiceConfigResolver = options.voiceConfigResolver;
     this.#isPlannerEndpointRemote = options.isPlannerEndpointRemote;
+    this.#getReusedVoiceKeyProvider = options.getReusedVoiceKeyProvider;
     this.#appNotes = options.appNotesStore ?? new AppNotesStore();
     this.#explicitFastDecider = options.fastDecider;
     this.#enableModelFastDecider = options.enableModelFastDecider ?? true;
@@ -304,6 +309,19 @@ export class SkydiveEngine extends EventEmitter {
           this.emit("turnCompleted", result);
         });
       },
+      onRealtimeTranscript: (text, isFinal) => {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        if (isFinal) {
+          this.emit("voiceTranscript", trimmed);
+        }
+        if (this.#server.isClientConnected && !this.#planner.isRunning) {
+          this.#server.sendJson("computer.label.updated", {
+            state: "listening",
+            label: trimmed.slice(0, 120),
+          });
+        }
+      },
       onExecuteDelegatedTurn: (req) =>
         this.runTurn(req.instruction, { mode: req.mode }),
       onStopRequested: (reason) => {
@@ -314,7 +332,14 @@ export class SkydiveEngine extends EventEmitter {
         this.#cancelTurnWithCompanion("user_barge_in");
       },
       onVoiceError: (code) => {
+        this.#logger.warn("skydive.voice.error", { code });
         this.#lastError = code;
+        if (this.#server.isClientConnected) {
+          this.#server.sendJson("computer.label.updated", {
+            state: "error",
+            label: this.#formatVoiceErrorLabel(code),
+          });
+        }
         this.#emitStatus();
       },
     });
@@ -565,6 +590,7 @@ export class SkydiveEngine extends EventEmitter {
     return buildSkydiveSettingsSections(this.#settings, {
       activeDisplayLabel: `Display ${this.#composition.activeDisplayId} (${this.#composition.pixelWidth}x${this.#composition.pixelHeight})`,
       resolvedPlannerIsRemote: this.#isPlannerEndpointRemote?.(this.#settings),
+      reusedVoiceKeyProvider: this.#getReusedVoiceKeyProvider?.(),
     });
   }
 
@@ -762,15 +788,26 @@ export class SkydiveEngine extends EventEmitter {
       instant = this.#instantMatcher.prepare(prompt, effectiveSpace);
     }
 
+    const noCompleteFrame = this.#frameRing.latestComplete() === undefined;
     const screenPermissionDenied =
-      this.#permissions.screen_recording !== "granted" &&
-      this.#frameRing.latestComplete() === undefined;
+      this.#permissions.screen_recording !== "granted" && noCompleteFrame;
+    const privacySuppressedReason =
+      !screenPermissionDenied && noCompleteFrame
+        ? this.#composition.secureInput
+          ? "secure_input"
+          : isProtectedBundleId(this.#composition.frontmostBundleId)
+            ? "protected_app"
+            : undefined
+        : undefined;
     const textOnlyFallback =
       options.requiresVision === undefined &&
-      screenPermissionDenied &&
+      (screenPermissionDenied || privacySuppressedReason !== undefined) &&
       !instant;
-    const fallbackNotice =
-      "Screen Recording permission is currently not granted, so no screenshot is attached. Answer conversational questions naturally using say and done. If the user asks to see or control the screen, briefly ask them to grant Screen Recording in Linger Settings -> Skydive and relaunch Linger, using say and done without issuing acting commands.";
+    const fallbackNotice = screenPermissionDenied
+      ? "Screen Recording permission is currently not granted, so no screenshot is attached. Answer conversational questions naturally using say and done. If the user asks to see or control the screen, briefly ask them to grant Screen Recording in Linger Settings -> Skydive and relaunch Linger, using say and done without issuing acting commands."
+      : privacySuppressedReason === "secure_input"
+        ? "A password or secure text field is currently focused on screen, so screen capture and input control are paused for privacy. Answer conversational questions naturally using say and done, or briefly ask the user to click outside the password field before continuing, using say and done without issuing acting commands."
+        : "A protected system window (such as System Settings or Keychain) is currently frontmost, so screen capture and input control are paused for privacy. Answer conversational questions naturally using say and done, or briefly ask the user to switch to the app they want help with, using say and done without issuing acting commands.";
     const effectiveSystemPrompt = textOnlyFallback
       ? [this.#settings.systemPrompt.trim(), fallbackNotice]
           .filter((part) => part.length > 0)
@@ -884,6 +921,26 @@ export class SkydiveEngine extends EventEmitter {
       if (this.#planner.getModelAdapter() === fake) {
         this.#planner.setModelAdapter(prevModel);
       }
+    }
+  }
+
+  #formatVoiceErrorLabel(code: string): string {
+    switch (code) {
+      case "xai_missing_api_key":
+        return "Add an xAI API key in Linger Voice settings";
+      case "xai_http_401":
+      case "xai_http_403":
+        return "xAI voice key was rejected";
+      case "xai_connect_timeout":
+      case "xai_connect_failed":
+      case "xai_session_timeout":
+        return "Could not reach xAI Live Voice";
+      case "local_voice_sidecar_unavailable":
+        return "Local voice sidecar is not running";
+      case "ptt_stt_unconfigured":
+        return "Configure a speech provider in Voice settings";
+      default:
+        return "Voice connection error";
     }
   }
 

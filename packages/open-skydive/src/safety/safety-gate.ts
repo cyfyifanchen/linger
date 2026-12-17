@@ -197,9 +197,14 @@ export class SafetyGate {
       };
     }
 
+    // Verbal reply and turn completion (`say` / `done`) never inject OS input or
+    // draw over protected windows, so allow Skydive to explain a privacy pause.
+    const isVerbalReplyOnly = command.verb === "say" || command.verb === "done";
+
     if (
-      isProtectedBundleId(ctx.frontmostBundleId) ||
-      isProtectedBundleId(ctx.targetBundleId)
+      !isVerbalReplyOnly &&
+      (isProtectedBundleId(ctx.frontmostBundleId) ||
+        isProtectedBundleId(ctx.targetBundleId))
     ) {
       return {
         outcome: "block",
@@ -223,11 +228,12 @@ export class SafetyGate {
     }
 
     if (
-      ctx.secureInput === true ||
-      ctx.targetIsSecureElement === true ||
-      ctx.targetElement?.role.trim().toLowerCase() === "axsecuretextfield" ||
-      ctx.observedTargetElement?.role.trim().toLowerCase() ===
-        "axsecuretextfield"
+      !isVerbalReplyOnly &&
+      (ctx.secureInput === true ||
+        ctx.targetIsSecureElement === true ||
+        ctx.targetElement?.role.trim().toLowerCase() === "axsecuretextfield" ||
+        ctx.observedTargetElement?.role.trim().toLowerCase() ===
+          "axsecuretextfield")
     ) {
       return {
         outcome: "block",

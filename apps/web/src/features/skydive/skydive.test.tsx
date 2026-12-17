@@ -879,4 +879,42 @@ describe("SkydiveSettingsPage", () => {
       ),
     ).toBeVisible();
   });
+
+  it("shows Linger Voice xAI key reuse note on Open with voice when xai-live reuses the shared key", async () => {
+    installMockSkydive({
+      sections: [
+        {
+          title: "Voice & Audio",
+          controls: [
+            {
+              id: "opensWithVoice",
+              label: "Open with voice",
+              kind: "toggle",
+              value: "true",
+              enabled: true,
+            },
+            {
+              id: "voiceMode",
+              label: "Live Voice Mode",
+              kind: "choice",
+              value: "xai-live",
+              enabled: true,
+              hint: "[Reusing Linger Voice Key] Using the xAI API key already configured in Linger Settings -> Voice for low-latency Grok Live voice.",
+              choices: [
+                { value: "off", label: "Off" },
+                { value: "xai-live", label: "xAI Grok Live" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    render(<SkydiveSettingsPage />);
+    expect(
+      await screen.findByText(
+        "Start listening with Grok Live (reusing your xAI key from Linger Voice settings).",
+      ),
+    ).toBeVisible();
+  });
 });

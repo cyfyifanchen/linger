@@ -64,6 +64,7 @@ export interface VoiceSessionControllerOptions {
   ) => void;
   readonly onSendTtsPcmChunk?: (pcm24k: Uint8Array) => void;
   readonly onTranscript: (text: string) => void;
+  readonly onRealtimeTranscript?: (text: string, isFinal: boolean) => void;
   readonly onExecuteDelegatedTurn?: (
     request: XaiDelegatedTurnRequest,
   ) => Promise<TurnRunResult>;
@@ -117,6 +118,9 @@ export class VoiceSessionController {
   ) => void;
   readonly #onSendTtsPcmChunk: ((pcm24k: Uint8Array) => void) | undefined;
   readonly #onTranscript: (text: string) => void;
+  readonly #onRealtimeTranscript:
+    | ((text: string, isFinal: boolean) => void)
+    | undefined;
   readonly #onExecuteDelegatedTurn:
     | ((request: XaiDelegatedTurnRequest) => Promise<TurnRunResult>)
     | undefined;
@@ -163,6 +167,7 @@ export class VoiceSessionController {
     this.#onSendAudioClear = options.onSendAudioClear;
     this.#onSendTtsPcmChunk = options.onSendTtsPcmChunk;
     this.#onTranscript = options.onTranscript;
+    this.#onRealtimeTranscript = options.onRealtimeTranscript;
     this.#onExecuteDelegatedTurn = options.onExecuteDelegatedTurn;
     this.#onStopRequested = options.onStopRequested;
     this.#onBargeIn = options.onBargeIn;
@@ -521,6 +526,7 @@ export class VoiceSessionController {
       },
       onTranscript: (text, isFinal) => {
         if (this.#disposed || this.#generation !== expectedGen) return;
+        this.#onRealtimeTranscript?.(text, isFinal);
         if (isFinal && STOP_PHRASES.has(normalizeStopPhrase(text))) {
           session.bargeIn({ localSpeech: false });
           this.#onStopRequested("user_stop");
@@ -555,6 +561,11 @@ export class VoiceSessionController {
     this.#xaiSession = session;
     try {
       await session.connect();
+      if (!this.#disposed && this.#generation === expectedGen) {
+        this.#logger.info("skydive.voice.xai_connected", {
+          voice: cfg.voice ?? "Carina",
+        });
+      }
     } catch (err) {
       if (this.#xaiSession === session) {
         this.#xaiSession = undefined;
@@ -564,6 +575,7 @@ export class VoiceSessionController {
           err instanceof Error && err.message
             ? err.message
             : "xai_connect_failed";
+        this.#logger.warn("skydive.voice.xai_connect_failed", { code });
         this.#onVoiceError?.(code);
       }
     }

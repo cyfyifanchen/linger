@@ -63,6 +63,7 @@ export interface SkydiveSettingsExtraInfo {
   readonly activeDisplayLabel?: string;
   readonly availableProviders?: readonly SkydiveModelProvider[];
   readonly resolvedPlannerIsRemote?: boolean;
+  readonly reusedVoiceKeyProvider?: "xai" | "openai";
 }
 
 export function createSkydiveSettingsState(
@@ -282,7 +283,10 @@ export function buildSkydiveSettingsSections(
           hint:
             extras.resolvedPlannerIsRemote && state.voiceMode === "local-live"
               ? "[Remote Planner Active] Local Live keeps all speech recognition and synthesis strictly on-device (127.0.0.1 sidecars), while text transcripts and screen frames go to your active remote planner."
-              : "Local Live keeps all speech recognition and synthesis strictly on-device (127.0.0.1 sidecars) and never falls back to cloud voice. Pair with a local Vision model for 100% on-device data flow.",
+              : state.voiceMode === "xai-live" &&
+                  extras.reusedVoiceKeyProvider === "xai"
+                ? "[Reusing Linger Voice Key] Using the xAI API key already configured in Linger Settings -> Voice for low-latency Grok Live voice."
+                : "Local Live keeps all speech recognition and synthesis strictly on-device (127.0.0.1 sidecars) and never falls back to cloud voice. Pair with a local Vision model for 100% on-device data flow.",
           choices: [
             {
               value: "off",

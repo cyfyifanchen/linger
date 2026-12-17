@@ -182,6 +182,7 @@ export class SkydiveModule implements Module {
   #offEngineStatus: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
+  #voiceModeExplicit = false;
 
   constructor(options: SkydiveModuleOptions) {
     this.#options = options;
@@ -202,7 +203,12 @@ export class SkydiveModule implements Module {
       }
     }
 
-    const { enabled = true, ...stored } = ctx.config.get().skydive ?? {};
+    const {
+      enabled = true,
+      voiceModeExplicit = false,
+      ...stored
+    } = ctx.config.get().skydive ?? {};
+    this.#voiceModeExplicit = Boolean(voiceModeExplicit);
     const initialSettings = createSkydiveSettingsState({
       mode: "drive",
       ...stored,
@@ -228,6 +234,8 @@ export class SkydiveModule implements Module {
         this.#options.modelBridge.resolveAdapterConfig(settings),
       isPlannerEndpointRemote: (settings) =>
         this.#options.modelBridge.isPlannerEndpointRemote(settings),
+      getReusedVoiceKeyProvider: () =>
+        this.#options.modelBridge.getReusedVoiceKeyProvider(),
       voiceConfigResolver: (settings) =>
         this.#options.modelBridge.resolveVoiceConfigAsync(settings, {
           proxyUrl: this.#voiceProxyUrl,
@@ -256,6 +264,7 @@ export class SkydiveModule implements Module {
     if (this.#platform === "darwin") {
       this.#socketPath = await engine.start();
     }
+    void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
     this.#emitStatus();
   }
 
@@ -331,6 +340,7 @@ export class SkydiveModule implements Module {
       engine.setEnabled(true);
       this.#persistSettingsFromEngine();
     }
+    await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
     if (engine.getSettingsState().voiceMode === "xai-live") {
       await this.#refreshVoiceProxyUrl();
     }
@@ -352,8 +362,9 @@ export class SkydiveModule implements Module {
     this.#emitStatus();
   }
 
-  getSettings(): readonly SkydiveSettingsSection[] {
+  async getSettings(): Promise<readonly SkydiveSettingsSection[]> {
     const engine = this.#requireEngine();
+    await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
     return engine.getSettings();
   }
 
@@ -369,6 +380,10 @@ export class SkydiveModule implements Module {
     const result = engine.updateSetting(id, value);
     if (!result.ok) {
       throw new Error(result.error ?? `Failed to update setting ${id}`);
+    }
+    if (id === "voiceMode") {
+      this.#voiceModeExplicit = true;
+      this.#persistSettingsFromEngine();
     }
     const nextSettings = engine.getSettingsState();
     // The engine already resolves successful model changes. On failure,
@@ -401,8 +416,18 @@ export class SkydiveModule implements Module {
       activeEngine.clearError();
       this.#lastError = undefined;
       if (provider === "xai" || provider === "openai") {
+        if (
+          provider === "xai" &&
+          apiKey.trim().length > 0 &&
+          !this.#voiceModeExplicit &&
+          settings.opensWithVoice &&
+          settings.voiceMode === "off"
+        ) {
+          activeEngine.updateSetting("voiceMode", "xai-live");
+        }
+        const effectiveVoiceMode = activeEngine.getSettingsState().voiceMode;
         void (async () => {
-          if (settings.voiceMode === "xai-live") {
+          if (effectiveVoiceMode === "xai-live") {
             await this.#refreshVoiceProxyUrl();
           }
           if (this.#engine === activeEngine && !this.#stopping) {
@@ -562,6 +587,32 @@ export class SkydiveModule implements Module {
       return out;
     } catch {
       return [];
+    }
+  }
+
+  activeSharedVoiceSecrets(): string[] {
+    return this.#options.modelBridge.activeSharedSecretValues();
+  }
+
+  async #syncSharedVoiceKeysAndMaybeAutoEnable(): Promise<void> {
+    const engine = this.#engine;
+    if (!engine || this.#stopping) return;
+    await this.#options.modelBridge.refreshSharedVoiceKeys();
+    if (this.#engine !== engine || this.#stopping) return;
+    const current = engine.getSettingsState();
+    if (
+      !this.#voiceModeExplicit &&
+      current.voiceMode === "off" &&
+      current.opensWithVoice &&
+      this.#options.modelBridge.hasEffectiveXaiKey()
+    ) {
+      engine.updateSetting("voiceMode", "xai-live");
+      await this.#refreshVoiceProxyUrl();
+      if (this.#engine === engine && !this.#stopping) {
+        await engine.reconfigureVoice();
+        this.#persistSettingsFromEngine();
+        this.#emitStatus();
+      }
     }
   }
 
@@ -832,9 +883,13 @@ export class SkydiveModule implements Module {
     const current = this.#engine.getSettingsState();
     const prev = this.#ctx.config.get().skydive;
     const enabled = this.#engine.getStatus().enabled;
-    const nextConfig: SkydiveSettingsState & { readonly enabled: boolean } = {
+    const nextConfig: SkydiveSettingsState & {
+      readonly enabled: boolean;
+      readonly voiceModeExplicit?: boolean;
+    } = {
       ...current,
       enabled,
+      ...(this.#voiceModeExplicit ? { voiceModeExplicit: true } : {}),
     };
     if (isDeepStrictEqual(prev, nextConfig)) {
       return;
