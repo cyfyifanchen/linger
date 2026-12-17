@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
 // desktopStatusInterval is how often a Desktop-owned Daemon checks its state.
@@ -50,16 +51,34 @@ type desktopPermissionRequest struct {
 	Permission string `json:"permission,omitempty"`
 }
 
+// desktopLocalModelsApplyResponse answers a Desktop localmodels.apply_unified RPC.
+type desktopLocalModelsApplyResponse struct {
+	Type            string `json:"type"`
+	ID              string `json:"id"`
+	OK              bool   `json:"ok"`
+	Version         string `json:"version,omitempty"`
+	PreviousVersion string `json:"previous_version,omitempty"`
+	NoOp            bool   `json:"no_op,omitempty"`
+	RolledBack      bool   `json:"rolled_back,omitempty"`
+	ErrorCode       string `json:"error_code,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
 // desktopLine is any line the Desktop app writes to the Daemon's stdin.
 type desktopLine struct {
-	Type        string                        `json:"type"`
-	Features    []string                      `json:"features"`
-	ID          string                        `json:"id"`
-	OK          bool                          `json:"ok"`
-	Permissions []localtools.LingerPermission `json:"permissions"`
-	Error       string                        `json:"error"`
-	BundleID    string                        `json:"bundle_id"`
-	PID         int                           `json:"pid"`
+	Type                 string                        `json:"type"`
+	Features             []string                      `json:"features"`
+	ID                   string                        `json:"id"`
+	OK                   bool                          `json:"ok"`
+	Permissions          []localtools.LingerPermission `json:"permissions"`
+	Error                string                        `json:"error"`
+	BundleID             string                        `json:"bundle_id"`
+	PID                  int                           `json:"pid"`
+	AppManifestRaw       string                        `json:"app_manifest_raw"`
+	AppManifestSignature string                        `json:"app_manifest_signature"`
+	Target               string                        `json:"target"`
+	KitArchivePath       string                        `json:"kit_archive_path"`
+	PythonArchivePath    string                        `json:"python_archive_path"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -70,18 +89,33 @@ type desktopChannel struct {
 	encoder *json.Encoder
 	timeout time.Duration
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu sync.Mutex
 	// permissions is set once the app's hello announced permission requests;
 	// an app without it never answers them.
-	permissions          bool
-	closed               bool
-	pending              map[string]chan desktopLine
-	onStopComputerUseApp func(bundleID string, pid int)
-	onStopAllComputerUse func()
+	permissions               bool
+	closed                    bool
+	pending                   map[string]chan desktopLine
+	onStopComputerUseApp      func(bundleID string, pid int)
+	onStopAllComputerUse      func()
+	onApplyUnifiedLocalmodels func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
-	return &desktopChannel{encoder: json.NewEncoder(stdout), timeout: desktopPermissionTimeout, pending: map[string]chan desktopLine{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &desktopChannel{
+		encoder: json.NewEncoder(stdout),
+		timeout: desktopPermissionTimeout,
+		ctx:     ctx,
+		cancel:  cancel,
+		pending: map[string]chan desktopLine{},
+	}
+}
+
+func (c *desktopChannel) close() {
+	c.cancel()
 }
 
 // encode writes one JSON line to the Desktop app.
@@ -118,6 +152,7 @@ func (c *desktopChannel) read(stdin io.Reader, shutdown func()) {
 		delete(c.pending, id)
 	}
 	c.mu.Unlock()
+	c.close()
 	shutdown()
 }
 
@@ -146,9 +181,50 @@ func (c *desktopChannel) receive(line desktopLine) {
 		if cb != nil {
 			go cb()
 		}
+	case "localmodels.apply_unified":
+		cb := c.onApplyUnifiedLocalmodels
+		c.mu.Unlock()
+		go c.handleApplyUnifiedLocalmodels(line, cb)
 	default:
 		c.mu.Unlock()
 	}
+}
+
+func (c *desktopChannel) handleApplyUnifiedLocalmodels(
+	line desktopLine,
+	cb func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult,
+) {
+	if line.ID == "" {
+		return
+	}
+	if cb == nil {
+		_ = c.encode(desktopLocalModelsApplyResponse{
+			Type:      "localmodels.apply_unified_result",
+			ID:        line.ID,
+			OK:        false,
+			ErrorCode: "unsupported",
+			Error:     "unified localmodels updater is unavailable",
+		})
+		return
+	}
+	res := cb(c.ctx, localmodels.ApplyUnifiedKitRequest{
+		AppManifestRaw:       []byte(line.AppManifestRaw),
+		AppManifestSignature: line.AppManifestSignature,
+		Target:               line.Target,
+		KitArchivePath:       line.KitArchivePath,
+		PythonArchivePath:    line.PythonArchivePath,
+	})
+	_ = c.encode(desktopLocalModelsApplyResponse{
+		Type:            "localmodels.apply_unified_result",
+		ID:              line.ID,
+		OK:              res.OK,
+		Version:         res.Version,
+		PreviousVersion: res.PreviousVersion,
+		NoOp:            res.NoOp,
+		RolledBack:      res.RolledBack,
+		ErrorCode:       res.ErrorCode,
+		Error:           res.ErrorMessage,
+	})
 }
 
 // LingerPermissions sends one permission request to the Desktop app and

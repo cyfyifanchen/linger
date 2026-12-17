@@ -777,6 +777,82 @@ describe("unified-release-plan: HTTP probe parsing, asset staging & summary", ()
       }),
     ).toThrow(/Invalid app-manifest\.json#bundles\.localmodels/);
   });
+
+  it("inherits minShellVersion on localmodelsTool-only distribution/*.json diffs and bumps on nativeSources edits", () => {
+    const repo = makeTempDir("unified-dist-minshell-");
+    const run = (args: string[]) =>
+      execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    run(["init", "-q"]);
+    run(["config", "user.email", "test@example.com"]);
+    run(["config", "user.name", "Test"]);
+    const distDir = path.join(repo, "apps/desktop/distribution");
+    mkdirSync(distDir, { recursive: true });
+    const distFile = path.join(distDir, "darwin-arm64.json");
+    const baseDist = {
+      nativeSources: { postgresql: { version: "17.0.0" } },
+      localmodelsTool: {
+        version: "0.2.4",
+        url: "https://releases.heylinger.com/cli/localmodels/0.2.4/darwin-arm64.tgz",
+        sha256: "a".repeat(64),
+        pythonRuntime: {
+          version: "3.12.16",
+          sha256: "b".repeat(64),
+        },
+      },
+    };
+    writeFileSync(distFile, JSON.stringify(baseDist, null, 2));
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "base"]);
+    run(["tag", "desktop-v0.2.6"]);
+
+    // 1. localmodelsTool-only bump inherits minShellVersion.
+    writeFileSync(
+      distFile,
+      JSON.stringify(
+        {
+          ...baseDist,
+          localmodelsTool: {
+            ...baseDist.localmodelsTool,
+            version: "0.2.5",
+            sha256: "c".repeat(64),
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "bump localmodelsTool"]);
+
+    const inherited = resolveUnifiedMinShellFromGit({
+      repoRoot: repo,
+      releaseVersion: "0.2.7",
+      prevManifest: { compat: { minShellVersion: "0.2.6" } },
+    });
+    expect(inherited.minShellVersion).toBe("0.2.6");
+
+    // 2. Editing nativeSources bumps minShellVersion to the new version.
+    writeFileSync(
+      distFile,
+      JSON.stringify(
+        {
+          ...baseDist,
+          nativeSources: { postgresql: { version: "17.1.0" } },
+        },
+        null,
+        2,
+      ),
+    );
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "bump postgres"]);
+
+    const bumped = resolveUnifiedMinShellFromGit({
+      repoRoot: repo,
+      releaseVersion: "0.2.8",
+      prevManifest: { compat: { minShellVersion: "0.2.6" } },
+    });
+    expect(bumped.minShellVersion).toBe("0.2.8");
+  });
 });
 
 describe("GitHub Actions workflow invariants for unified single release", () => {

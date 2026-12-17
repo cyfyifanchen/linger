@@ -1040,3 +1040,75 @@ func buildRunnableCLIKitTarball(t *testing.T, version, npmVer, commit string) (a
 	aSum := sha256.Sum256(archiveBytes)
 	return archiveBytes, hex.EncodeToString(aSum[:]), manifestSHA
 }
+
+func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
+	home := t.TempDir()
+	toolsRoot := filepath.Join(home, "tools", "localmodels")
+	lmState := filepath.Join(home, "runtime", "localmodels", "state")
+	lmBase := filepath.Join(home, "runtime", "localmodels", "models")
+	for _, dir := range []string{toolsRoot, lmState, lmBase} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1SHA := strings.Repeat("7", 64)
+	_, pyPath, modDir := createRunnableCLIKitDir(t, toolsRoot, v1SHA, "0.1.0-dev.111", strings.Repeat("1", 40))
+	bundledTool := &localmodels.Tool{
+		Python:          pyPath,
+		ModuleDirectory: modDir,
+		StateDirectory:  lmState,
+		BaseDirectory:   lmBase,
+	}
+	handle := localmodels.NewToolHandle(bundledTool)
+	desktopOpts := buildDaemonKitUpdaterOptions(
+		computerconfig.Config{
+			ComputerID: "comp-unified-desktop",
+			Desktop:    &computerconfig.Desktop{},
+		},
+		"",
+		handle,
+		bundledTool,
+		lmState,
+		"0.2.8",
+		"",
+		nil,
+		map[string]string{},
+		nil,
+		nil,
+		nil,
+	)
+	if !desktopOpts.DisableAutoCheck || !desktopOpts.DisableAutoUpdate {
+		t.Fatalf("expected Desktop-managed daemon to disable independent periodic polling and auto-apply, got DisableAutoCheck=%v DisableAutoUpdate=%v", desktopOpts.DisableAutoCheck, desktopOpts.DisableAutoUpdate)
+	}
+	desktopUpdater := localmodels.NewKitUpdater(desktopOpts)
+	defer desktopUpdater.Close()
+	desktopStatus := desktopUpdater.Status()
+	if desktopStatus.AutoCheckEnabled || desktopStatus.AutoUpdateEnabled {
+		t.Fatalf("expected AutoCheckEnabled=false and AutoUpdateEnabled=false in Desktop-managed unified mode, got %+v", desktopStatus)
+	}
+
+	// Standalone headless daemon (Desktop == nil) retains periodic polling & auto-apply.
+	headlessOpts := buildDaemonKitUpdaterOptions(
+		computerconfig.Config{ComputerID: "comp-headless"},
+		"",
+		handle,
+		bundledTool,
+		lmState,
+		"0.2.8",
+		"",
+		nil,
+		map[string]string{},
+		nil,
+		nil,
+		nil,
+	)
+	if headlessOpts.DisableAutoCheck || headlessOpts.DisableAutoUpdate {
+		t.Fatalf("expected standalone headless daemon to keep periodic polling and auto-apply enabled, got DisableAutoCheck=%v DisableAutoUpdate=%v", headlessOpts.DisableAutoCheck, headlessOpts.DisableAutoUpdate)
+	}
+	headlessUpdater := localmodels.NewKitUpdater(headlessOpts)
+	defer headlessUpdater.Close()
+	headlessStatus := headlessUpdater.Status()
+	if !headlessStatus.AutoCheckEnabled || !headlessStatus.AutoUpdateEnabled {
+		t.Fatalf("expected AutoCheckEnabled=true and AutoUpdateEnabled=true in standalone headless mode, got %+v", headlessStatus)
+	}
+}

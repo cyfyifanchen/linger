@@ -88,12 +88,13 @@ export type DesktopPermissionStep =
   | { readonly action: "relaunch"; readonly subject: "linger" };
 
 export type UpdateChannel = "stable" | "beta" | "canary";
-export type UpdateScope = "shell" | "backend" | "web";
+export type UpdateScope = "shell" | "backend" | "web" | "localmodels";
 export type UpdateActionKind =
   | "reload-page"
   | "restart-services"
   | "restart-app"
-  | "download-shell";
+  | "download-shell"
+  | "hot-swap-localmodels";
 
 export type DesktopChangelogIcon =
   | "sparkles"

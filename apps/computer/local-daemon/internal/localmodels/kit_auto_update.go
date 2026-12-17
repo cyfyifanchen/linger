@@ -348,7 +348,7 @@ func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion st
 		prevSnap := *active.Record.Previous
 		prevOpts := verifyOpts
 		prevOpts.Target = prevSnap.Target
-		prevManifest, prevKit, err := VerifyAndValidateKitManifest([]byte(prevSnap.ManifestRaw), prevSnap.Signature, prevOpts)
+		prevManifest, prevKit, err := verifyActiveSnapshotManifest(prevSnap.ManifestKind, []byte(prevSnap.ManifestRaw), prevSnap.Signature, prevOpts)
 		if err != nil {
 			return false, ""
 		}

@@ -59,10 +59,12 @@ monotonic sequence:
 - **Automatic `min_shell_version` with manual override**:
   [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
   automatically bumps `compat.minShellVersion` to `<X.Y.Z>` when shell files
-  (including `apps/desktop/distribution/*.json`) changed since the previous
-  `minShellVersion`, and inherits the previous `minShellVersion` otherwise so
-  compatible installed clients take lightweight incremental updates instead of
-  downloading full installers.
+  changed since the previous `minShellVersion`, and inherits the previous
+  `minShellVersion` otherwise (including when `apps/desktop/distribution/*.json`
+  changes only `localmodelsTool` / `pythonRuntime` / `runtimeBaselines` pins
+  without touching `nativeSources`, `voiceTools`, or other shell pins) so
+  compatible installed clients take lightweight 3+1 incremental updates instead
+  of downloading full installers.
   Dispatch `desktop-release.yml` manually with `min_shell_version=A.B.C` and
   `publish=true` if you need to override it.
 - **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2

@@ -24,7 +24,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tarCommand } from "./archive.js";
 import {
+  ACTIVE_KIT_MANIFEST_KIND_APP_V3,
   ACTIVE_KIT_RECORD_SCHEMA,
+  DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64,
   DEFAULT_KIT_PUBLIC_KEY_ID,
   DEFAULT_KIT_PUBLIC_KEY_SPKI_BASE64,
   KitManifestError,
@@ -49,6 +51,7 @@ import {
   resolveEffectiveToolSource,
   rolloutBucketFor,
   verifyAndValidateLocalmodelsManifest,
+  verifyDesktopAppManifestLocalmodels,
   verifyLocalmodelsManifestV2,
   writeActiveKitRecord,
   type ActiveKitRecord,
@@ -1378,5 +1381,251 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
       expect(error).toBeInstanceOf(KitManifestError);
       expect((error as KitManifestError).code).toBe("invalid_kit");
     }
+  });
+
+  it("verifies unified Schema 3 app-manifest.json (manifestKind=app-v3) active.json records", async () => {
+    // Pinned Desktop key must parse cleanly.
+    expect(() =>
+      parseEd25519SpkiBase64(DEFAULT_DESKTOP_UPDATE_PUBLIC_KEY_SPKI_BASE64),
+    ).not.toThrow();
+
+    const home = await makeTempHome("linger-app-v3-active-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const target = currentKitTarget();
+    const [platform, arch] = target.split("-") as [string, string];
+    const signer = deriveTestSigner("desktop-update-ed25519", "77".repeat(32));
+
+    const pySha = "a".repeat(64);
+    const kitSha = "b".repeat(64);
+    const commit = "c".repeat(40);
+    const pyRel = "python/bin/python3";
+
+    const runtimeDir = path.join(toolsRoot, "python", pySha);
+    await mkdir(path.join(runtimeDir, "python", "bin"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const pyBytes = Buffer.from("#!/bin/sh\necho ok\n", "utf8");
+    await writeFile(path.join(runtimeDir, pyRel), pyBytes, { mode: 0o700 });
+    const runtimeJsonBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: "python-runtime",
+        platform,
+        arch,
+        pythonVersion: "3.12.16",
+        pythonRelease: "20260325",
+        sourceSha256: "9".repeat(64),
+        python: pyRel,
+        assets: { [pyRel]: sha256Hex(pyBytes) },
+      }),
+      "utf8",
+    );
+    await writeFile(path.join(runtimeDir, "runtime.json"), runtimeJsonBytes, {
+      mode: 0o600,
+    });
+    const runtimeManifestSha = sha256Hex(runtimeJsonBytes);
+
+    const kitDir = path.join(toolsRoot, kitSha);
+    await mkdir(path.join(kitDir, "modules"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    const toolJsonBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        archiveLayout: "npm-package-v2",
+        platform,
+        arch,
+        sourceCommit: commit,
+        python: pyRel,
+        pythonRuntime: {
+          package: `@simplexai/localmodels-python-${target}`,
+          version: "3.12.16-r20261026.h82f48b18154f",
+          sha256: pySha,
+          bytes: 12000000,
+          manifestSha256: runtimeManifestSha,
+          python: pyRel,
+        },
+        moduleDir: "modules",
+        assets: { "modules/__init__.py": "e".repeat(64) },
+      }),
+      "utf8",
+    );
+    await writeFile(path.join(kitDir, "tool.json"), toolJsonBytes, {
+      mode: 0o600,
+    });
+    const toolManifestSha = sha256Hex(toolJsonBytes);
+
+    const appManifestRaw = JSON.stringify({
+      schema: 3,
+      appVersion: "0.3.0-canary.1",
+      channel: "canary",
+      publishedAt: "2026-12-17T00:00:00Z",
+      compat: {
+        minShellVersion: "0.2.5",
+        minNativeDepsHash: `sha256:${"1".repeat(64)}`,
+        dbSchemaVersion: 1,
+        rollbackSafe: true,
+      },
+      bundles: {
+        localmodels: {
+          arch: "per-target",
+          originAppVersion: "0.3.0-canary.1",
+          inputHash: "2".repeat(64),
+          version: "0.2.0.dev5",
+          cliContract: "4.0",
+          targets: {
+            [target]: {
+              artifactId: `localmodels-${target}-bbbbbbbbbbbb`,
+              format: "tar.gz",
+              url: `https://releases.heylinger.com/cli/localmodels/0.2.0.dev5/${target}.tgz`,
+              sha256: kitSha,
+              size: 2100000,
+              version: "0.2.0.dev5",
+              sourceCommit: commit,
+              manifestSha256: toolManifestSha,
+              cliContract: "4.0",
+            },
+          },
+        },
+        "localmodels-python": {
+          arch: "per-target",
+          originAppVersion: "0.3.0-canary.1",
+          inputHash: "3".repeat(64),
+          targets: {
+            [target]: {
+              artifactId: `localmodels-python-${target}-aaaaaaaaaaaa`,
+              format: "tar.gz",
+              url: `https://releases.heylinger.com/cli/localmodels-python/3.12.16/${target}.tgz`,
+              sha256: pySha,
+              size: 12000000,
+              package: `@simplexai/localmodels-python-${target}`,
+              version: "3.12.16-r20261026.h82f48b18154f",
+              manifestSha256: runtimeManifestSha,
+              python: pyRel,
+            },
+          },
+        },
+      },
+    });
+    const signature = signer.sign(appManifestRaw);
+
+    const verified = verifyDesktopAppManifestLocalmodels(
+      appManifestRaw,
+      signature,
+      { desktopPublicKey: signer.pub, target, lingerVersion: "0.3.0-canary.1" },
+    );
+    expect(verified.appVersion).toBe("0.3.0-canary.1");
+    expect(verified.manifest.schema).toBe(3);
+    expect(verified.manifest.version).toBe("0.2.0.dev5");
+    expect(verified.manifest.compatibility.cliContract).toBe("4.0");
+    expect(verified.kit.pythonRuntime?.sha256).toBe(pySha);
+
+    interface MutableAppManifestDoc {
+      bundles: {
+        localmodels: {
+          cliContract?: string;
+          targets: Record<string, { cliContract?: string; url: string }>;
+        };
+      };
+    }
+
+    // Rejects malformed cliContract ("4.bogus", "4abc", "4.0.0") and relative bundles/ URLs.
+    for (const badContract of ["4.bogus", "4abc", "4.0.0"]) {
+      const badDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+      badDoc.bundles.localmodels.cliContract = badContract;
+      badDoc.bundles.localmodels.targets[target]!.cliContract = badContract;
+      const badRaw = JSON.stringify(badDoc);
+      expect(() =>
+        verifyDesktopAppManifestLocalmodels(badRaw, signer.sign(badRaw), {
+          desktopPublicKey: signer.pub,
+          target,
+        }),
+      ).toThrow(/incompatible_cli_contract/);
+    }
+    const relUrlDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+    relUrlDoc.bundles.localmodels.targets[target]!.url =
+      `bundles/localmodels/localmodels-${target}.tgz`;
+    const relUrlRaw = JSON.stringify(relUrlDoc);
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(relUrlRaw, signer.sign(relUrlRaw), {
+        desktopPublicKey: signer.pub,
+        target,
+      }),
+    ).toThrow(/invalid_kit/);
+
+    // Preserves empty cliContract verbatim when omitted (aligned with Go verifier).
+    const noContractDoc = JSON.parse(appManifestRaw) as MutableAppManifestDoc;
+    delete noContractDoc.bundles.localmodels.cliContract;
+    delete noContractDoc.bundles.localmodels.targets[target]!.cliContract;
+    const noContractRaw = JSON.stringify(noContractDoc);
+    const verifiedNoContract = verifyDesktopAppManifestLocalmodels(
+      noContractRaw,
+      signer.sign(noContractRaw),
+      { desktopPublicKey: signer.pub, target },
+    );
+    expect(verifiedNoContract.manifest.compatibility.cliContract).toBe("");
+
+    // Tampered manifest fails closed.
+    expect(() =>
+      verifyDesktopAppManifestLocalmodels(
+        appManifestRaw.replace("0.3.0-canary.1", "0.3.0-canary.2"),
+        signature,
+        { desktopPublicKey: signer.pub, target },
+      ),
+    ).toThrow(KitManifestError);
+
+    const record: ActiveKitRecord = {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestKind: ACTIVE_KIT_MANIFEST_KIND_APP_V3,
+      manifestRaw: appManifestRaw,
+      signature,
+      target,
+      kitDir,
+      updatedAt: "2026-12-17T00:00:00Z",
+    };
+    await writeActiveKitRecord(toolsRoot, record);
+
+    const readBack = await readVerifiedActiveKit(toolsRoot, {
+      desktopPublicKey: signer.pub,
+      target,
+      lingerVersion: "0.3.0-canary.1",
+    });
+    expect(readBack?.record.manifestKind).toBe(ACTIVE_KIT_MANIFEST_KIND_APP_V3);
+    expect(readBack?.manifest.version).toBe("0.2.0.dev5");
+
+    // Signed canary app-v3 active.json stays active over older stable bundled baseline.
+    const bundledOld: LocalmodelsToolSource = {
+      url: "https://downloads.example.com/old.tgz",
+      sha256: "1".repeat(64),
+      bytes: 1000,
+      version: "0.1.5",
+      sourceCommit: "0".repeat(40),
+      manifestSha256: "1".repeat(64),
+    };
+    const resolved = await resolveEffectiveToolSource(home, bundledOld, {
+      desktopPublicKey: signer.pub,
+      target,
+      lingerVersion: "0.3.0-canary.1",
+      retireStale: true,
+    });
+    expect(resolved.origin).toBe("active");
+    expect(resolved.source?.version).toBe("0.2.0.dev5");
+
+    // Newer Shell bundled baseline overtakes and retires stale app-v3 active.json.
+    const bundledNew: LocalmodelsToolSource = {
+      ...bundledOld,
+      version: "0.2.0",
+    };
+    const overtaken = await resolveEffectiveToolSource(home, bundledNew, {
+      desktopPublicKey: signer.pub,
+      target,
+      lingerVersion: "0.3.0",
+      retireStale: true,
+    });
+    expect(overtaken.origin).toBe("bundled");
+    expect(overtaken.retiredStale).toBe(true);
+    expect(overtaken.reason).toBe("bundled_overtook_active");
   });
 });

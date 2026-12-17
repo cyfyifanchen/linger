@@ -927,6 +927,19 @@ if (
         /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
           src,
         )?.[0] ?? null;
+      if (!expectedPublicKeyPem) {
+        const sharedSrc = await readFile(
+          path.join(
+            repoRoot,
+            "packages/local-installation/src/desktop-app-manifest.ts",
+          ),
+          "utf8",
+        );
+        expectedPublicKeyPem =
+          /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+            sharedSrc,
+          )?.[0] ?? null;
+      }
     }
     const written = await writeSignedManifestV3(outDir, manifest, {
       privateKeyPem,

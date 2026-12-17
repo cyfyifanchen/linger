@@ -1648,6 +1648,15 @@ building a package.
   window on entering `"applying"`, records a one-time `completedUpdate` notice
   across the post-commit renderer reload (exposed via `IPC.updateInfo`,
   filtered/cleared via `IPC.updateMarkChangelogSeen`, and cleared on rollback),
+  supports 3+1 dual-track localmodels hot-swapping (`BundleUpdaterModule`
+  stages changed `localmodels` / `localmodels-python` `.tgz` archives with
+  zero-upload HTTPS headers/redirects and persists signed `app-manifest.json(.sig)`
+  snapshots; pure `localmodels` releases auto-apply silently via
+  `ComputerDaemonModule.applyUnifiedLocalmodels` with zero overlay and zero
+  service restarts, while combined `web`/`backend` + `localmodels` updates apply
+  `localmodels` after `web`/`backend` commits in an isolated failure domain backed
+  by `state/localmodels-denylist.json` so a `localmodels` failure never rolls back
+  `web`/`backend`),
   treats `node-native-deps`-only updates as
   backend restarts, suspends `LocalServer` auto-recovery during
   transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded

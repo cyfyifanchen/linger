@@ -11,8 +11,18 @@
   Computer tools, and the bundled Pi runtime.
 - The Desktop app (`apps/desktop`) ships the same Daemon and runs it as its
   child. A `desktop` config section selects Desktop mode: no
-  self-update, shutdown when stdin closes, status lines on stdout, and the
-  app's TeamHub CLI directory.
+  self-update, shutdown when stdin closes, status lines on stdout, the
+  `localmodels.apply_unified` / `localmodels.apply_unified_result` stdio RPC
+  for unified 3+1 `localmodels` hot-swaps (`KitUpdater.ApplyUnified` verifies
+  signed Schema 3 `app-manifest.json` records persisted as `manifestKind: "app-v3"`
+  in `<toolsRoot>/active.json`, drains active CLI jobs and inference calls,
+  runs isolated smoke tests + live `kit migrate` + `library status` verification,
+  rolls back and records `rejected.json` on failure, and asynchronously triggers
+  sequential idle `--stage-only` engine pre-warming), and the app's TeamHub CLI
+  directory. Independent periodic `v4/stable` `KitUpdater` polling and silent
+  daemon auto-apply are disabled in Desktop-managed daemon mode (`desktop`
+  config present) while remaining available for standalone headless daemons,
+  manual CLI commands, and `ApplyUnified` hot-swaps.
 - The Windows shell also runs its bundled binary with `--keep-online`
   or `--restore-power` before the resident daemon path. These modes run
   independently of enrollment and backend updates. `internal/platform/winpower`
@@ -162,10 +172,13 @@
     in-process kit swaps bump the tool generation, automatically invalidate
     cached Speech/TTS support probes and TTS voice lists, and asynchronously
     refresh wired `SpeechLibrary`/`TtsLibrary` publishers without restarting the
-    Daemon. `KitUpdater` (`kit_updater.go`, `kit_auto_update.go`) performs
-    background channel polling (90 s initial delay plus bounded jitter, 6 h
-    interval; disabled under `LINGER_LOCALMODELS_DEV_*`) against signed channel
-    feeds. Channel subscription defaults fail-closed to `["stable"]` regardless
+    Daemon. `KitUpdater` (`kit_updater.go`, `kit_auto_update.go`,
+    `kit_unified.go`) performs background channel polling (90 s initial delay
+    plus bounded jitter, 6 h interval; disabled in Desktop-managed daemon mode
+    when `desktop` config is present, where Desktop's `BundleUpdater` is the
+    sole update decision source via signed Schema 3 `app-manifest.json` and
+    `ApplyUnified`, and disabled under `LINGER_LOCALMODELS_DEV_*`) against
+    signed channel feeds for standalone headless daemons. Channel subscription defaults fail-closed to `["stable"]` regardless
     of bundled baseline version (including `.devN`, `rc`, formal semver, or
     empty baselines); opting into `next` requires an explicit channel policy
     (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` / Desktop
@@ -191,15 +204,19 @@
     client-added query strings, and redirect
     `Referer`/`Cookie`/`Authorization`/`X-Forwarded-For` stripping;
     `computerID` is used strictly locally in `IsInRollout` SHA-256 bucketing.
-    When automatic runtime updates are enabled (persisted default `true` in
-    `0600` `<toolsRoot>/auto-update.json`; overridable via
-    `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls silently apply
-    ONLY signed, non-prerelease `stable` `npm-package-v2` thin kits (never
-    auto-applying `next` or prerelease candidates even when opted into `next`)
-    through the same verification, smoke-test, job-quiesced hot-swap, and
-    automatic-rollback pipeline, with deterministic per-`<version>:<sha256>`
-    retry backoff and failure suppression to prevent retry loops; turning the
-    toggle off falls back strictly to metadata-only checks plus manual apply.
+    In standalone headless daemons when automatic runtime updates are enabled
+    (persisted default `true` in `0600` `<toolsRoot>/auto-update.json`;
+    overridable via `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls
+    silently apply ONLY signed, non-prerelease `stable` `npm-package-v2` thin
+    kits (never auto-applying `next` or prerelease candidates even when opted
+    into `next`) through the same verification, smoke-test, job-quiesced
+    hot-swap, and automatic-rollback pipeline, with deterministic
+    per-`<version>:<sha256>` retry backoff and failure suppression to prevent
+    retry loops; turning the toggle off falls back strictly to metadata-only
+    checks plus manual apply. In Desktop-managed daemon mode (`desktop` config
+    present), background polling and silent daemon auto-apply are disabled so
+    Desktop's unified Schema 3 `BundleUpdater` -> `ApplyUnified` path is the
+    sole update orchestrator.
     On apply, it reuses any already-verified shared Python runtime for
     `npm-package-v2` kits (downloading only the thin kit on cache hit) or
     downloads via region-ordered mirrors over `netguard`-hardened HTTPS with

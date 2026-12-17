@@ -50,6 +50,7 @@ const (
 
 // ActiveKitSnapshot stores one signed manifest and its unpacked kit directory.
 type ActiveKitSnapshot struct {
+	ManifestKind     string `json:"manifestKind,omitempty"`
 	ManifestRaw      string `json:"manifestRaw"`
 	Signature        string `json:"signature"`
 	Target           string `json:"target"`
@@ -61,6 +62,7 @@ type ActiveKitSnapshot struct {
 // ActiveKitRecord is the persisted <toolsRoot>/active.json pointer.
 type ActiveKitRecord struct {
 	Schema           string             `json:"schema"`
+	ManifestKind     string             `json:"manifestKind,omitempty"`
 	ManifestRaw      string             `json:"manifestRaw"`
 	Signature        string             `json:"signature"`
 	Target           string             `json:"target"`
@@ -311,6 +313,7 @@ func WriteActiveKitRecord(toolsRoot string, record ActiveKitRecord) error {
 		return fmt.Errorf("unsupported active kit record schema %q", record.Schema)
 	}
 	if err := validateActiveKitSnapshot(cleanRoot, ActiveKitSnapshot{
+		ManifestKind:     record.ManifestKind,
 		ManifestRaw:      record.ManifestRaw,
 		Signature:        record.Signature,
 		Target:           record.Target,
@@ -334,6 +337,11 @@ func WriteActiveKitRecord(toolsRoot string, record ActiveKitRecord) error {
 }
 
 func validateActiveKitSnapshot(cleanRoot string, snap ActiveKitSnapshot) error {
+	switch snap.ManifestKind {
+	case "", ActiveKitManifestKindKitV2, ActiveKitManifestKindAppV3:
+	default:
+		return fmt.Errorf("active kit manifestKind %q is unsupported", snap.ManifestKind)
+	}
 	if snap.ManifestRaw == "" || len(snap.ManifestRaw) > MaxKitManifestBytes {
 		return errors.New("active kit manifestRaw is missing or oversized")
 	}
@@ -376,10 +384,31 @@ func ClearActiveKitRecord(toolsRoot string) error {
 	return nil
 }
 
+func verifyActiveSnapshotManifest(
+	manifestKind string,
+	manifestRaw []byte,
+	signature string,
+	opts VerifyKitManifestOptions,
+) (KitManifestV2, KitManifestTarget, error) {
+	switch manifestKind {
+	case "", ActiveKitManifestKindKitV2:
+		return VerifyAndValidateKitManifest(manifestRaw, signature, opts)
+	case ActiveKitManifestKindAppV3:
+		manifest, kit, _, err := VerifyDesktopAppManifestLocalmodels(manifestRaw, signature, opts)
+		return manifest, kit, err
+	default:
+		return KitManifestV2{}, KitManifestTarget{}, &KitManifestError{
+			Code:    ErrCodeUnsupportedSchema,
+			Message: fmt.Sprintf("unsupported active.json manifestKind %q", manifestKind),
+		}
+	}
+}
+
 // ReadVerifiedActiveKit reads <toolsRoot>/active.json, re-verifies the Ed25519
-// manifest signature and Schema v2 compatibility gates, and checks that kitDir
-// resides directly under <toolsRoot>/<sha256> with a verified tool.json, Python
-// binary, and modules directory.
+// manifest signature and compatibility gates (both legacy Schema v2 kit
+// manifests and unified Schema 3 Desktop app-manifest.json records), and checks
+// that kitDir resides directly under <toolsRoot>/<sha256> with a verified
+// tool.json, Python binary, and modules directory.
 func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*VerifiedActiveKit, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(toolsRoot))
 	if cleanRoot == "" || cleanRoot == "." {
@@ -414,7 +443,7 @@ func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*Ve
 	}
 	verifyOpts := opts
 	verifyOpts.Target = target
-	manifest, kit, err := VerifyAndValidateKitManifest([]byte(record.ManifestRaw), record.Signature, verifyOpts)
+	manifest, kit, err := verifyActiveSnapshotManifest(record.ManifestKind, []byte(record.ManifestRaw), record.Signature, verifyOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -852,21 +881,23 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		bundledVersion = effectiveBundled.VersionFromDisk()
 	}
 
-	effectivePolicy := ResolveConfiguredKitChannel(opts.UpdateChannel, nil)
-	if effectivePolicy != KitChannelNext && active.Record.RequestedChannel == KitChannelNext && active.Manifest.Channel == KitChannelNext {
-		effectivePolicy = KitChannelNext
-	}
-	if !IsChannelAllowedForPolicy(active.Manifest.Channel, active.Manifest.Version, bundledVersion, effectivePolicy) {
-		retired := false
-		if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
-			retired = true
+	if active.Record.ManifestKind != ActiveKitManifestKindAppV3 {
+		effectivePolicy := ResolveConfiguredKitChannel(opts.UpdateChannel, nil)
+		if effectivePolicy != KitChannelNext && active.Record.RequestedChannel == KitChannelNext && active.Manifest.Channel == KitChannelNext {
+			effectivePolicy = KitChannelNext
 		}
-		return EffectiveKitResolution{
-			Tool:         cloneTool(effectiveBundled),
-			BundledTool:  cloneTool(effectiveBundled),
-			Origin:       KitOriginBundled,
-			RetiredStale: retired,
-			Reason:       "active_channel_disallowed",
+		if !IsChannelAllowedForPolicy(active.Manifest.Channel, active.Manifest.Version, bundledVersion, effectivePolicy) {
+			retired := false
+			if opts.RetireStale && ClearActiveKitRecord(toolsRoot) == nil {
+				retired = true
+			}
+			return EffectiveKitResolution{
+				Tool:         cloneTool(effectiveBundled),
+				BundledTool:  cloneTool(effectiveBundled),
+				Origin:       KitOriginBundled,
+				RetiredStale: retired,
+				Reason:       "active_channel_disallowed",
+			}
 		}
 	}
 

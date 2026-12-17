@@ -775,12 +775,17 @@ clock, while legacy BYOK migration keeps its 90 s wall clock.
 `prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
 profile and logs separate `runtime` and `profile` elapsed seconds when done.
 `localmodels-active.ts` verifies signed `localmodels` Schema v2 manifests
-against the pinned Ed25519 `keyId` registry and resolves
-`<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
+against the pinned Ed25519 `keyId` registry and (via shared
+`desktop-app-manifest.ts`, which owns the single TypeScript pinned Desktop
+Ed25519 key and Schema 3 `app-manifest.json` signature/localmodels target
+verifier reused by `apps/desktop/src/main/update-manifest.ts`) signed Desktop
+Schema 3 `app-manifest.json` records persisted as `manifestKind: "app-v3"`,
+resolving `<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
 fail-closed against the Shell's bundled `LocalmodelsToolSource` (activating
 verified kits newer than bundled, retiring overtaken, channel-disallowed, or
 incompatible records when `retireStale` is enabled, and enforcing channel
-policy and `LINGER_APP_VERSION` compatibility). Default channel policy is
+policy for `kit-v2` records and `LINGER_APP_VERSION` / `minShellVersion`
+compatibility). Default channel policy is
 fail-closed `["stable"]` regardless of bundled version (including `.devN` or
 empty baselines); `next` manifests are accepted only under an explicit `next`
 policy (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` /

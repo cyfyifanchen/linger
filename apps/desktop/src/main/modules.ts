@@ -63,6 +63,7 @@ export interface BusEvents {
     toVersion: string,
     reason: string,
   ];
+  "release.localmodels_failed": [appVersion: string, reason: string];
   "web.reload_ready": [appVersion: string];
 }
 

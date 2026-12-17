@@ -25,10 +25,19 @@ import (
 const (
 	// KitManifestSchemaVersion is the supported signed localmodels manifest schema.
 	KitManifestSchemaVersion = 2
+	// AppManifestSchemaVersion is the unified Desktop Schema 3 app-manifest.json schema.
+	AppManifestSchemaVersion = 3
+	// ActiveKitManifestKindKitV2 identifies legacy Schema 2 localmodels manifests in active.json.
+	ActiveKitManifestKindKitV2 = "kit-v2"
+	// ActiveKitManifestKindAppV3 identifies unified Schema 3 Desktop app-manifest.json records in active.json.
+	ActiveKitManifestKindAppV3 = "app-v3"
 	// DefaultKitPublicKeyID is the pinned production Ed25519 signing key identifier.
 	DefaultKitPublicKeyID = "localmodels-ed25519-2026-01"
 	// DefaultKitPublicKeySPKIBase64 is the pinned production Ed25519 SPKI DER public key.
 	DefaultKitPublicKeySPKIBase64 = "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0="
+	// DefaultDesktopUpdatePublicKeySPKIBase64 is the pinned Desktop Schema 3 Ed25519 SPKI DER public key
+	// matching UPDATE_PUBLIC_KEY in apps/desktop/src/main/update-manifest.ts.
+	DefaultDesktopUpdatePublicKeySPKIBase64 = "MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4="
 	// MaxKitManifestBytes bounds raw manifest.json payloads before verification.
 	MaxKitManifestBytes = 256 * 1024
 	// SupportedKitCLIContractMajor is the minimum CLI contract major version accepted.
@@ -211,6 +220,10 @@ type VerifyKitManifestOptions struct {
 	// When nil, the built-in production key registry is used. When non-nil and
 	// empty, verification fails closed.
 	PublicKeys map[string]ed25519.PublicKey
+	// DesktopPublicKey overrides the pinned Desktop Schema 3 Ed25519 public key
+	// used to verify unified app-manifest.json records (manifestKind="app-v3").
+	// When nil, ProductionDesktopUpdatePublicKey() is used.
+	DesktopPublicKey ed25519.PublicKey
 	// Target selects the platform target key in Kits (defaults to CurrentKitTarget()).
 	Target string
 	// LingerVersion is the effective Linger app version checked against
@@ -297,7 +310,8 @@ var (
 	ipv6GlobalUnicast    = netip.MustParsePrefix("2000::/3")
 	ipv6SiteLocalPrefix  = netip.MustParsePrefix("fec0::/10")
 
-	productionKitPublicKeys = mustBuildProductionKitPublicKeys()
+	productionKitPublicKeys          = mustBuildProductionKitPublicKeys()
+	productionDesktopUpdatePublicKey = mustBuildProductionDesktopUpdatePublicKey()
 )
 
 func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
@@ -308,6 +322,22 @@ func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
 	return map[string]ed25519.PublicKey{
 		DefaultKitPublicKeyID: pub,
 	}
+}
+
+func mustBuildProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	pub, err := ParseEd25519SPKIBase64(DefaultDesktopUpdatePublicKeySPKIBase64)
+	if err != nil {
+		panic("invalid built-in Desktop update Ed25519 public key: " + err.Error())
+	}
+	return pub
+}
+
+// ProductionDesktopUpdatePublicKey returns a defensive copy of the pinned
+// Desktop Schema 3 update signing public key.
+func ProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	out := make(ed25519.PublicKey, len(productionDesktopUpdatePublicKey))
+	copy(out, productionDesktopUpdatePublicKey)
+	return out
 }
 
 // ParseEd25519SPKIBase64 decodes a base64-encoded SPKI DER Ed25519 public key

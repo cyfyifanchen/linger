@@ -46,7 +46,7 @@ Both cases cut a unified `desktop-v<X.Y.Z>` tag. The checker determines whether 
 
 - `apps/desktop/src/**` (main process, window/tray, IPC, `setup.html`, `offline.html`, updaters)
 - `apps/desktop/packaging/**` (macOS Swift helpers, NSIS installer, DMG, icons, entitlements)
-- `apps/desktop/distribution/**` (PostgreSQL, LiveKit, voice tools, `localmodelsTool`, Node, Windows runtime pins)
+- `apps/desktop/distribution/**` (PostgreSQL, LiveKit, voice tools, Node, Windows runtime pins — `localmodelsTool`-only diffs including `pythonRuntime` / `runtimeBaselines` inherit `minShellVersion` and deliver via 3+1 silent hot-swap once clients run a Phase 2+ Shell)
 - `apps/desktop/resources/**`
 - `apps/desktop/package.json` or `apps/desktop/build.mjs`
 - Desktop shell build/staging scripts: `apps/desktop/scripts/build-steps.mjs`, `build-shell-seed-manifest.mjs`, `stage-bundled-localmodels-kit.mjs`, `stage-computer-tools.mjs`, `diagnostics-upload-url.mjs`, `teamhub.sh`

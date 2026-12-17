@@ -82,8 +82,24 @@ export function extractPublicKeyPem(
   updateManifestTsPath = DEFAULT_UPDATE_MANIFEST_TS,
 ) {
   const src = readFileSync(updateManifestTsPath, "utf8");
-  const match =
-    /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(src);
+  let match = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+    src,
+  );
+  if (!match) {
+    const sharedPath = path.join(
+      REPO_ROOT,
+      "packages/local-installation/src/desktop-app-manifest.ts",
+    );
+    if (
+      path.resolve(updateManifestTsPath) ===
+        path.resolve(DEFAULT_UPDATE_MANIFEST_TS) &&
+      existsSync(sharedPath)
+    ) {
+      match = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+        readFileSync(sharedPath, "utf8"),
+      );
+    }
+  }
   if (!match) {
     throw new Error(
       `Built-in UPDATE_PUBLIC_KEY not found in ${updateManifestTsPath}`,
