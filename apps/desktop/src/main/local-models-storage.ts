@@ -1,11 +1,38 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { LocalModelsStorageActionResult } from "../shared/api.js";
+import type {
+  LocalModelsPickerResult,
+  LocalModelsStorageActionResult,
+} from "../shared/api.js";
 
 const MAX_PATH_LENGTH = 4096;
 const WINDOWS_DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_ABSOLUTE = /^\\\\[^\\/]+[\\/][^\\/]+/;
+const WINDOWS_EXTENDED_DRIVE_PREFIX = /^\\\\\?\\[A-Za-z]:[\\/]/;
+const NETWORK_OR_DEVICE_PREFIX = /^[\\/]{2}/;
+const NETWORK_AND_DEVICE_UNSUPPORTED_MESSAGE =
+  "Network and device paths are not supported.";
+
+export interface LocalModelsOpenDialogFilter {
+  name: string;
+  extensions: string[];
+}
+
+export interface LocalModelsOpenDialogOptions {
+  properties: ("openDirectory" | "openFile" | "dontAddToRecent")[];
+  filters?: LocalModelsOpenDialogFilter[];
+}
+
+export interface LocalModelsOpenDialogResult {
+  readonly canceled: boolean;
+  readonly filePaths: readonly string[];
+}
+
+export type LocalModelsOpenDialog<TWindow = unknown> = (
+  options: LocalModelsOpenDialogOptions,
+  parentWindow?: TWindow,
+) => Promise<LocalModelsOpenDialogResult>;
 
 export interface LocalModelsStorageFs {
   realpath(filePath: string): Promise<string>;
@@ -14,12 +41,14 @@ export interface LocalModelsStorageFs {
   ): Promise<{ isDirectory(): boolean; isFile(): boolean }>;
 }
 
-export interface LocalModelsStorageHost {
+export interface LocalModelsStorageHost<TWindow = unknown> {
   openFolder(): Promise<LocalModelsStorageActionResult>;
   revealPath(targetPath: string): Promise<LocalModelsStorageActionResult>;
+  pickDirectory(parentWindow?: TWindow): Promise<LocalModelsPickerResult>;
+  pickModelFile(parentWindow?: TWindow): Promise<LocalModelsPickerResult>;
 }
 
-export interface LocalModelsStorageOptions {
+export interface LocalModelsStorageOptions<TWindow = unknown> {
   readonly platform?: NodeJS.Platform;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly resolveBaseDir: () => string | undefined;
@@ -27,6 +56,7 @@ export interface LocalModelsStorageOptions {
   readonly openPath: (directoryPath: string) => Promise<string>;
   readonly openWithXdg?: (directoryPath: string) => Promise<void>;
   readonly showItemInFolder: (filePath: string) => void;
+  readonly showOpenDialog?: LocalModelsOpenDialog<TWindow>;
 }
 
 /**
@@ -121,6 +151,88 @@ export function isPathWithinRoot(
   return relativeToRoot(rootReal, targetReal, platform) !== undefined;
 }
 
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Sanitizes a path returned by the native OS picker without resolving symlinks
+ * via `realpath`, preserving user-friendly paths (including symlinked sharded
+ * filenames) while rejecting UNC/network shares, Windows device namespaces,
+ * control characters, and non-absolute or empty file paths.
+ */
+export function sanitizePickedPath(
+  rawPath: string,
+  platform: NodeJS.Platform,
+  kind: "directory" | "file",
+): LocalModelsPickerResult {
+  if (
+    rawPath.length === 0 ||
+    rawPath.trim().length === 0 ||
+    rawPath.length > MAX_PATH_LENGTH ||
+    hasControlCharacters(rawPath)
+  ) {
+    return { ok: false, code: "INVALID_PATH" };
+  }
+
+  const isExtendedWindowsDrive =
+    platform === "win32" && WINDOWS_EXTENDED_DRIVE_PREFIX.test(rawPath);
+
+  if (!isExtendedWindowsDrive && NETWORK_OR_DEVICE_PREFIX.test(rawPath)) {
+    return {
+      ok: false,
+      code: "INVALID_PATH",
+      message: NETWORK_AND_DEVICE_UNSUPPORTED_MESSAGE,
+    };
+  }
+
+  const candidate = isExtendedWindowsDrive
+    ? stripWindowsExtendedPrefix(rawPath)
+    : rawPath;
+
+  if (platform === "win32") {
+    if (!WINDOWS_DRIVE_ABSOLUTE.test(candidate)) {
+      return { ok: false, code: "INVALID_PATH" };
+    }
+  } else if (!path.posix.isAbsolute(candidate)) {
+    return { ok: false, code: "INVALID_PATH" };
+  }
+
+  let normalized = normalizePlatformPath(candidate, platform);
+  if (normalized.length === 0 || normalized.length > MAX_PATH_LENGTH) {
+    return { ok: false, code: "INVALID_PATH" };
+  }
+
+  const sep = platform === "win32" ? "\\" : "/";
+  if (kind === "file") {
+    const base =
+      platform === "win32"
+        ? path.win32.basename(normalized)
+        : path.posix.basename(normalized);
+    if (
+      normalized.endsWith(sep) ||
+      base.length === 0 ||
+      base === "." ||
+      base === ".."
+    ) {
+      return { ok: false, code: "INVALID_PATH" };
+    }
+  } else {
+    const rootLength = platform === "win32" ? 3 : 1;
+    while (normalized.length > rootLength && normalized.endsWith(sep)) {
+      normalized = normalized.slice(0, -1);
+    }
+  }
+
+  return { ok: true, path: normalized };
+}
+
 function isMissingPathError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const code = (error as { code?: unknown }).code;
@@ -138,7 +250,9 @@ function errorMessage(error: unknown): string {
  * every file or directory below it is revealed via `showItemInFolder`, so
  * nothing the renderer names is executed or launched.
  */
-export class LocalModelsStorage implements LocalModelsStorageHost {
+export class LocalModelsStorage<
+  TWindow = unknown,
+> implements LocalModelsStorageHost<TWindow> {
   readonly #platform: NodeJS.Platform;
   readonly #env: Readonly<Record<string, string | undefined>>;
   readonly #resolveBaseDir: () => string | undefined;
@@ -146,8 +260,10 @@ export class LocalModelsStorage implements LocalModelsStorageHost {
   readonly #openPath: (directoryPath: string) => Promise<string>;
   readonly #openWithXdg: ((directoryPath: string) => Promise<void>) | undefined;
   readonly #showItemInFolder: (filePath: string) => void;
+  readonly #showOpenDialog: LocalModelsOpenDialog<TWindow> | undefined;
+  #pickerActive = false;
 
-  constructor(options: LocalModelsStorageOptions) {
+  constructor(options: LocalModelsStorageOptions<TWindow>) {
     this.#platform = options.platform ?? process.platform;
     this.#env = options.env ?? process.env;
     this.#resolveBaseDir = options.resolveBaseDir;
@@ -155,6 +271,62 @@ export class LocalModelsStorage implements LocalModelsStorageHost {
     this.#openPath = options.openPath;
     this.#openWithXdg = options.openWithXdg;
     this.#showItemInFolder = options.showItemInFolder;
+    this.#showOpenDialog = options.showOpenDialog;
+  }
+
+  pickDirectory(parentWindow?: TWindow): Promise<LocalModelsPickerResult> {
+    return this.#runPicker(
+      { properties: ["openDirectory", "dontAddToRecent"] },
+      "directory",
+      parentWindow,
+    );
+  }
+
+  pickModelFile(parentWindow?: TWindow): Promise<LocalModelsPickerResult> {
+    return this.#runPicker(
+      {
+        properties: ["openFile", "dontAddToRecent"],
+        filters: [{ name: "GGUF Models", extensions: ["gguf"] }],
+      },
+      "file",
+      parentWindow,
+    );
+  }
+
+  async #runPicker(
+    options: LocalModelsOpenDialogOptions,
+    kind: "directory" | "file",
+    parentWindow?: TWindow,
+  ): Promise<LocalModelsPickerResult> {
+    if (!this.#showOpenDialog) {
+      return { ok: false, code: "NOT_AVAILABLE" };
+    }
+    if (this.#platform === "linux" && !this.#hasLinuxDisplay()) {
+      return {
+        ok: false,
+        code: "NOT_AVAILABLE",
+        message: "No graphical desktop session is available.",
+      };
+    }
+    if (this.#pickerActive) {
+      return { ok: false, code: "CANCELLED" };
+    }
+    this.#pickerActive = true;
+    try {
+      const selection = await this.#showOpenDialog(options, parentWindow);
+      if (selection.canceled || selection.filePaths.length === 0) {
+        return { ok: false, code: "CANCELLED" };
+      }
+      const rawPath = selection.filePaths[0];
+      if (typeof rawPath !== "string") {
+        return { ok: false, code: "CANCELLED" };
+      }
+      return sanitizePickedPath(rawPath, this.#platform, kind);
+    } catch (error) {
+      return { ok: false, code: "FAILED", message: errorMessage(error) };
+    } finally {
+      this.#pickerActive = false;
+    }
   }
 
   async openFolder(): Promise<LocalModelsStorageActionResult> {

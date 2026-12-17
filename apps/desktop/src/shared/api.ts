@@ -65,6 +65,20 @@ export type LocalModelsStorageActionResult =
       readonly message?: string;
     };
 
+export type LocalModelsPickerErrorCode =
+  | "CANCELLED"
+  | "NOT_AVAILABLE"
+  | "INVALID_PATH"
+  | "FAILED";
+
+export type LocalModelsPickerResult =
+  | { readonly ok: true; readonly path: string }
+  | {
+      readonly ok: false;
+      readonly code: LocalModelsPickerErrorCode;
+      readonly message?: string;
+    };
+
 export type DesktopPermissionId =
   | "screen_recording"
   | "accessibility"
@@ -471,11 +485,15 @@ export interface LingerDesktopApi {
     clearInstallState?(): Promise<void>;
   };
   // Local model storage folder opener and file revealer scoped strictly to the
-  // main-process-resolved models directory. Older desktop apps lack it, so the
-  // page falls back to copy-only path display.
+  // main-process-resolved models directory, plus optional native folder and
+  // GGUF file pickers for selecting external local weights. Older desktop apps
+  // lack these methods, so the page falls back to copy-only path display and
+  // manual path entry.
   readonly localModelsStorage?: {
     openFolder(): Promise<LocalModelsStorageActionResult>;
     revealPath(targetPath: string): Promise<LocalModelsStorageActionResult>;
+    pickDirectory?(): Promise<LocalModelsPickerResult>;
+    pickModelFile?(): Promise<LocalModelsPickerResult>;
   };
   // Downloads (when not already cached) and reveals a published artifact_tree
   // folder inside the OS file manager (Finder / Explorer / xdg-open). All cache
@@ -567,6 +585,8 @@ export const IPC = {
   driverUpdateClearState: "driver-update.clear-state",
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
+  localModelsStoragePickDirectory: "local-models-storage.pick-directory",
+  localModelsStoragePickModelFile: "local-models-storage.pick-model-file",
   artifactFoldersOpen: "artifact-folders.open",
   artifactFoldersDownloadZip: "artifact-folders.download-zip",
   artifactFoldersRevealZip: "artifact-folders.reveal-zip",

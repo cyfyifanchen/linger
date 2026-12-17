@@ -1396,14 +1396,23 @@ Gateway and runs Agents. The daemon exits with the app.
   origin and validates input with zod. The SPA cannot change the server URL.
   `localModelsStorage` (`src/main/local-models-storage.ts`, exposed on
   `window.lingerDesktop.localModelsStorage`) additionally requires the main
-  window's `mainFrame`. Its root is `<base_dir>/models`, where `base_dir` is
-  the `LINGER_LOCALMODELS_BASE_DIR` of the environment the Computer daemon
-  launches with (`ComputerDaemonModule.localmodelsBaseDirectory()`), never
-  renderer input. It canonicalizes with `realpath` to enforce strict
-  containment, passes only the root itself to `shell.openPath`, reveals every
-  file or directory below it with `shell.showItemInFolder` (a macOS `.app`
-  bundle is never launched), and reports a headless Linux session or a
-  failing `xdg-open` as `OPEN_FAILED`.
+  window's `mainFrame`. Its `openFolder` and `revealPath` actions stay strictly
+  sandboxed to `<base_dir>/models`, where `base_dir` is the
+  `LINGER_LOCALMODELS_BASE_DIR` of the environment the Computer daemon launches
+  with (`ComputerDaemonModule.localmodelsBaseDirectory()`), never renderer
+  input. It canonicalizes with `realpath` to enforce strict containment, passes
+  only the root itself to `shell.openPath`, reveals every file or directory
+  below it with `shell.showItemInFolder` (a macOS `.app` bundle is never
+  launched), and reports a headless Linux session or a failing `xdg-open` as
+  `OPEN_FAILED`. Its `pickDirectory` and `pickModelFile` actions open native OS
+  selection dialogs attached to the active parent window under a single-flight
+  concurrency guard (returning `CANCELLED` for overlapping calls and
+  `NOT_AVAILABLE` on headless Linux), use `dontAddToRecent` (without
+  `createDirectory` on `pickDirectory`, and with a `.gguf` filter on
+  `pickModelFile`), strip Windows `\\?\` drive prefixes without rewriting
+  symlinks, and reject UNC/network shares, Windows device paths, and ASCII
+  control characters (`INVALID_PATH`); they never expand `revealPath`'s
+  containment root.
 - `artifactFolders` (`src/main/artifact-folders.ts`, exposed on
   `window.lingerDesktop.artifactFolders`) also requires the trusted main window
   `mainFrame` and caches downloaded publication-group ZIP archives strictly

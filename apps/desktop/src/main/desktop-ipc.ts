@@ -1,4 +1,10 @@
-import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
+import {
+  BrowserWindow,
+  app,
+  ipcMain,
+  type BaseWindow,
+  type IpcMainInvokeEvent,
+} from "electron";
 import { LOCAL_MODEL_ID_PATTERN } from "@linger/service-kit/local-model-id";
 import { z } from "zod";
 
@@ -196,7 +202,7 @@ export class DesktopIpcModule implements Module {
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
-  readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #localModelsStorage: LocalModelsStorageHost<BaseWindow> | undefined;
   readonly #artifactFiles: ArtifactFilesHost | undefined;
   readonly #artifactFolders: ArtifactFoldersHost | undefined;
   readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
@@ -208,7 +214,7 @@ export class DesktopIpcModule implements Module {
     shellVersion?: string;
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
-    localModelsStorage?: LocalModelsStorageHost;
+    localModelsStorage?: LocalModelsStorageHost<BaseWindow>;
     artifactFiles?: ArtifactFilesHost;
     artifactFolders?: ArtifactFoldersHost;
     piPrewarmer?: BundledPiPrewarmHost;
@@ -507,9 +513,9 @@ export class DesktopIpcModule implements Module {
       });
     }
 
-    const handleMainFrame = (
+    const handleMainFrameWithEvent = (
       channel: string,
-      handler: (...args: unknown[]) => unknown,
+      handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
     ): void => {
       ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args) => {
         const serverUrl = ctx.config.get().serverUrl;
@@ -527,9 +533,16 @@ export class DesktopIpcModule implements Module {
           ctx.log.warn("ipc.rejected_origin", { channel });
           throw new Error("Not allowed");
         }
-        return handler(...args);
+        return handler(event, ...args);
       });
       this.#unsubscribe.push(() => ipcMain.removeHandler(channel));
+    };
+
+    const handleMainFrame = (
+      channel: string,
+      handler: (...args: unknown[]) => unknown,
+    ): void => {
+      handleMainFrameWithEvent(channel, (_event, ...args) => handler(...args));
     };
 
     handleMainFrame(IPC.voiceWindowShowMain, () => {
@@ -539,6 +552,13 @@ export class DesktopIpcModule implements Module {
 
     const localModelsStorage = this.#localModelsStorage;
     if (localModelsStorage) {
+      const resolvePickerParent = (
+        event: IpcMainInvokeEvent,
+      ): BaseWindow | undefined => {
+        const candidate =
+          BrowserWindow.fromWebContents(event.sender) ?? windows.window();
+        return candidate && !candidate.isDestroyed() ? candidate : undefined;
+      };
       handleMainFrame(IPC.localModelsStorageOpenFolder, () =>
         localModelsStorage.openFolder(),
       );
@@ -549,6 +569,12 @@ export class DesktopIpcModule implements Module {
         }
         return localModelsStorage.revealPath(parsed.data);
       });
+      handleMainFrameWithEvent(IPC.localModelsStoragePickDirectory, (event) =>
+        localModelsStorage.pickDirectory(resolvePickerParent(event)),
+      );
+      handleMainFrameWithEvent(IPC.localModelsStoragePickModelFile, (event) =>
+        localModelsStorage.pickModelFile(resolvePickerParent(event)),
+      );
     }
 
     const artifactFolders = this.#artifactFolders;

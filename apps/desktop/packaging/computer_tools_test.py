@@ -398,6 +398,9 @@ class MacSigningTest(unittest.TestCase):
         usage = self.mac.PRIVACY_USAGE["NSMicrophoneUsageDescription"]
         self.assertIn("Linger", usage)
         self.assertNotEqual(usage, "This app needs access to the microphone")
+        removable = self.mac.PRIVACY_USAGE["NSRemovableVolumesUsageDescription"]
+        self.assertIn("Linger", removable)
+        self.assertIn("external", removable.lower())
 
     @staticmethod
     def signed_macho(flags, cms):

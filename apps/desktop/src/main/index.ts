@@ -16,6 +16,7 @@ import {
   session,
   shell,
   systemPreferences,
+  type BaseWindow,
 } from "electron";
 
 import { lingerHome } from "@linger/local-installation/home";
@@ -1047,11 +1048,15 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
       driverUpdater,
       piPrewarmer,
-      localModelsStorage: new LocalModelsStorage({
+      localModelsStorage: new LocalModelsStorage<BaseWindow>({
         resolveBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
         openPath: (directoryPath) => shell.openPath(directoryPath),
         openWithXdg,
         showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+        showOpenDialog: (options, parentWindow) =>
+          parentWindow
+            ? dialog.showOpenDialog(parentWindow, options)
+            : dialog.showOpenDialog(options),
       }),
       artifactFiles: new ArtifactFiles({
         cacheRoot: path.join(userData, "artifact-files"),

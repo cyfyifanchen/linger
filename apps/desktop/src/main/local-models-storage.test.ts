@@ -9,7 +9,9 @@ import {
   isAbsolutePlatformPath,
   isPathWithinRoot,
   normalizePlatformPath,
+  sanitizePickedPath,
   stripWindowsExtendedPrefix,
+  type LocalModelsOpenDialog,
   type LocalModelsStorageFs,
 } from "./local-models-storage.js";
 
@@ -478,5 +480,460 @@ describe("LocalModelsStorage (Windows & Linux semantics)", () => {
     expect(openWayland).toHaveBeenCalledExactlyOnceWith(modelsRoot);
     expect(await wayland.revealPath(modelFile)).toEqual({ ok: true });
     expect(showWayland).toHaveBeenCalledExactlyOnceWith(modelFile);
+  });
+});
+
+describe("LocalModelsStorage native pickers", () => {
+  it("picks directories and GGUF files on macOS with safe options, parent window, and preserved symlinks", async () => {
+    const parentWindow = { id: "main-window" };
+    const realpath = vi.fn();
+    const showOpenDialog = vi.fn<LocalModelsOpenDialog<typeof parentWindow>>(
+      async (options) => {
+        if (options.properties.includes("openDirectory")) {
+          return {
+            canceled: false,
+            filePaths: ["/Volumes/External SSD/AI Models/"],
+          };
+        }
+        return {
+          canceled: false,
+          filePaths: [
+            "/Users/alice/.cache/huggingface/hub/models--qwen/snapshots/abc/qwen-00001-of-00002.gguf",
+          ],
+        };
+      },
+    );
+    const storage = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      fs: { realpath, stat: vi.fn() },
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    expect(await storage.pickDirectory(parentWindow)).toEqual({
+      ok: true,
+      path: "/Volumes/External SSD/AI Models",
+    });
+    expect(showOpenDialog).toHaveBeenNthCalledWith(
+      1,
+      { properties: ["openDirectory", "dontAddToRecent"] },
+      parentWindow,
+    );
+    // Explicitly ensure createDirectory and multiSelections are never set.
+    const dirOptions = showOpenDialog.mock.calls[0]?.[0];
+    expect(dirOptions?.properties).not.toContain("createDirectory");
+    expect(dirOptions?.properties).not.toContain("multiSelections");
+    expect(dirOptions?.filters).toBeUndefined();
+
+    expect(await storage.pickModelFile(parentWindow)).toEqual({
+      ok: true,
+      path: "/Users/alice/.cache/huggingface/hub/models--qwen/snapshots/abc/qwen-00001-of-00002.gguf",
+    });
+    expect(showOpenDialog).toHaveBeenNthCalledWith(
+      2,
+      {
+        properties: ["openFile", "dontAddToRecent"],
+        filters: [{ name: "GGUF Models", extensions: ["gguf"] }],
+      },
+      parentWindow,
+    );
+    // Symlink paths must NOT be rewritten via realpath in Electron.
+    expect(realpath).not.toHaveBeenCalled();
+
+    // Undefined parent window falls back cleanly.
+    expect(await storage.pickDirectory(undefined)).toEqual({
+      ok: true,
+      path: "/Volumes/External SSD/AI Models",
+    });
+    expect(showOpenDialog).toHaveBeenNthCalledWith(
+      3,
+      { properties: ["openDirectory", "dontAddToRecent"] },
+      undefined,
+    );
+  });
+
+  it("handles Windows drive paths, mixed slashes, and strips \\\\?\\ drive prefixes", async () => {
+    const showOpenDialog = vi
+      .fn<LocalModelsOpenDialog>()
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["D:\\AI\\Models"],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["\\\\?\\D:\\AI\\Models\\"],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["\\\\?\\D:\\AI\\Models\\Qwen3-8B-Q4_K_M.gguf"],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["E:/Local/Models/model.gguf"],
+      });
+    const storage = new LocalModelsStorage({
+      platform: "win32",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    expect(await storage.pickDirectory()).toEqual({
+      ok: true,
+      path: "D:\\AI\\Models",
+    });
+    expect(await storage.pickDirectory()).toEqual({
+      ok: true,
+      path: "D:\\AI\\Models",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: true,
+      path: "D:\\AI\\Models\\Qwen3-8B-Q4_K_M.gguf",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: true,
+      path: "E:\\Local\\Models\\model.gguf",
+    });
+  });
+
+  it("returns CANCELLED when the user cancels or no path is returned", async () => {
+    const showOpenDialog = vi
+      .fn<LocalModelsOpenDialog>()
+      .mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      .mockResolvedValueOnce({
+        canceled: true,
+        filePaths: ["/Users/alice/Models"],
+      })
+      .mockResolvedValueOnce({ canceled: false, filePaths: [] });
+    const storage = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+  });
+
+  it("rejects UNC network shares, device paths, control chars, and invalid file paths", async () => {
+    const networkAndDevicePaths = [
+      "\\\\nas\\models",
+      "//nas/models",
+      "\\\\?\\UNC\\nas\\models",
+      "\\\\?\\unc\\nas\\models\\qwen.gguf",
+      "\\/nas\\models",
+      "\\\\.\\PhysicalDrive0",
+      "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\models",
+      "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\model.gguf",
+    ];
+    for (const platform of ["win32", "darwin", "linux"] as const) {
+      for (const candidate of networkAndDevicePaths) {
+        expect(sanitizePickedPath(candidate, platform, "directory")).toEqual({
+          ok: false,
+          code: "INVALID_PATH",
+          message: "Network and device paths are not supported.",
+        });
+        expect(sanitizePickedPath(candidate, platform, "file")).toEqual({
+          ok: false,
+          code: "INVALID_PATH",
+          message: "Network and device paths are not supported.",
+        });
+      }
+    }
+
+    // ASCII control characters and NUL bytes.
+    for (const bad of [
+      "/Users/alice/\0bad",
+      "/Users/alice/line\nbreak",
+      "/Users/alice/tab\tchar",
+      "/Users/alice/cr\rchar",
+      "/Users/alice/ctrl\x1fchar",
+      "/Users/alice/del\x7fchar",
+      "",
+      "   ",
+      `/${"a".repeat(4096)}`,
+    ]) {
+      expect(sanitizePickedPath(bad, "darwin", "directory")).toEqual({
+        ok: false,
+        code: "INVALID_PATH",
+      });
+      expect(sanitizePickedPath(bad, "darwin", "file")).toEqual({
+        ok: false,
+        code: "INVALID_PATH",
+      });
+    }
+
+    // Relative, drive-relative, and non-file paths.
+    expect(
+      sanitizePickedPath("relative/models", "darwin", "directory"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath("C:relative\\path", "win32", "directory"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(
+      sanitizePickedPath("\\root-relative\\path", "win32", "directory"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(sanitizePickedPath("/", "darwin", "file")).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+    });
+    expect(
+      sanitizePickedPath("/Users/alice/models/", "darwin", "file"),
+    ).toEqual({ ok: false, code: "INVALID_PATH" });
+    expect(sanitizePickedPath("D:\\", "win32", "file")).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+    });
+    expect(sanitizePickedPath("D:\\AI\\Models\\", "win32", "file")).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+    });
+
+    // End-to-end through pickDirectory / pickModelFile.
+    const showOpenDialog = vi
+      .fn<LocalModelsOpenDialog>()
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["\\\\?\\UNC\\nas\\models"],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["\\\\.\\PhysicalDrive0"],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["D:\\AI\\bad\x07.gguf"],
+      });
+    const storage = new LocalModelsStorage({
+      platform: "win32",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+      message: "Network and device paths are not supported.",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+      message: "Network and device paths are not supported.",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: false,
+      code: "INVALID_PATH",
+    });
+  });
+
+  it("returns NOT_AVAILABLE on headless Linux or without a dialog host, and succeeds with DISPLAY or WAYLAND_DISPLAY", async () => {
+    const showHeadless = vi.fn<LocalModelsOpenDialog>(async () => ({
+      canceled: false,
+      filePaths: ["/home/alice/models"],
+    }));
+    const headless = new LocalModelsStorage({
+      platform: "linux",
+      env: {},
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog: showHeadless,
+    });
+    expect(await headless.pickDirectory()).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+      message: "No graphical desktop session is available.",
+    });
+    expect(await headless.pickModelFile()).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+      message: "No graphical desktop session is available.",
+    });
+    expect(showHeadless).not.toHaveBeenCalled();
+
+    const unconfigured = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+    });
+    expect(await unconfigured.pickDirectory()).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+    });
+    expect(await unconfigured.pickModelFile()).toEqual({
+      ok: false,
+      code: "NOT_AVAILABLE",
+    });
+
+    const x11 = new LocalModelsStorage({
+      platform: "linux",
+      env: { DISPLAY: ":0" },
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog: vi.fn(async () => ({
+        canceled: false,
+        filePaths: ["/home/alice/models"],
+      })),
+    });
+    expect(await x11.pickDirectory()).toEqual({
+      ok: true,
+      path: "/home/alice/models",
+    });
+
+    const wayland = new LocalModelsStorage({
+      platform: "linux",
+      env: { WAYLAND_DISPLAY: "wayland-0" },
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog: vi.fn(async () => ({
+        canceled: false,
+        filePaths: ["/home/alice/models/qwen.gguf"],
+      })),
+    });
+    expect(await wayland.pickModelFile()).toEqual({
+      ok: true,
+      path: "/home/alice/models/qwen.gguf",
+    });
+  });
+
+  it("enforces a single-flight concurrency guard and releases it after completion or failure", async () => {
+    let resolveFirst!: (value: {
+      canceled: boolean;
+      filePaths: string[];
+    }) => void;
+    const firstPromise = new Promise<{
+      canceled: boolean;
+      filePaths: string[];
+    }>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const showOpenDialog = vi
+      .fn<LocalModelsOpenDialog>()
+      .mockReturnValueOnce(firstPromise)
+      .mockRejectedValueOnce(new Error("dialog crashed"))
+      .mockResolvedValueOnce({
+        canceled: false,
+        filePaths: ["/Users/alice/Models/qwen.gguf"],
+      });
+    const storage = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => undefined,
+      openPath: vi.fn(async () => ""),
+      showItemInFolder: vi.fn(),
+      showOpenDialog,
+    });
+
+    const pendingDir = storage.pickDirectory();
+    // Concurrent double-click and cross-picker calls return CANCELLED without opening a second dialog.
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+    expect(await storage.pickModelFile()).toEqual({
+      ok: false,
+      code: "CANCELLED",
+    });
+    expect(showOpenDialog).toHaveBeenCalledOnce();
+
+    resolveFirst({ canceled: false, filePaths: ["/Users/alice/Models"] });
+    expect(await pendingDir).toEqual({
+      ok: true,
+      path: "/Users/alice/Models",
+    });
+
+    // Dialog error surfaces as FAILED and releases the single-flight lock.
+    expect(await storage.pickDirectory()).toEqual({
+      ok: false,
+      code: "FAILED",
+      message: "dialog crashed",
+    });
+
+    // Next picker call succeeds cleanly after failure.
+    expect(await storage.pickModelFile()).toEqual({
+      ok: true,
+      path: "/Users/alice/Models/qwen.gguf",
+    });
+    expect(showOpenDialog).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps revealPath strictly sandboxed to <baseDir>/models even after picking external paths", async () => {
+    const baseDir =
+      process.platform === "win32"
+        ? "C:\\Users\\Alice\\.simplexai\\runtime\\localmodels"
+        : await makeTempDir();
+    const externalDir =
+      process.platform === "win32"
+        ? "D:\\External\\Models"
+        : await makeTempDir();
+    const externalFile =
+      process.platform === "win32"
+        ? `${externalDir}\\qwen.gguf`
+        : path.join(externalDir, "qwen.gguf");
+
+    let storage: LocalModelsStorage;
+    if (process.platform === "win32") {
+      const modelsRoot = `${baseDir}\\models`;
+      storage = new LocalModelsStorage({
+        platform: "win32",
+        resolveBaseDir: () => baseDir,
+        fs: {
+          realpath: vi.fn(async (p: string) => p),
+          stat: vi.fn(async (p: string) => ({
+            isDirectory: () => p === modelsRoot || p === externalDir,
+            isFile: () => p === externalFile,
+          })),
+        },
+        openPath: vi.fn(async () => ""),
+        showItemInFolder: vi.fn(),
+        showOpenDialog: vi.fn(async () => ({
+          canceled: false,
+          filePaths: [externalFile],
+        })),
+      });
+    } else {
+      await fs.mkdir(path.join(baseDir, "models"), { recursive: true });
+      await fs.writeFile(externalFile, "gguf");
+      storage = new LocalModelsStorage({
+        platform: "darwin",
+        resolveBaseDir: () => baseDir,
+        openPath: vi.fn(async () => ""),
+        showItemInFolder: vi.fn(),
+        showOpenDialog: vi.fn(async () => ({
+          canceled: false,
+          filePaths: [externalFile],
+        })),
+      });
+    }
+
+    const picked = await storage.pickModelFile();
+    expect(picked).toEqual({ ok: true, path: externalFile });
+    // revealPath MUST remain restricted to <baseDir>/models and return OUTSIDE_ROOT.
+    expect(await storage.revealPath(externalFile)).toEqual({
+      ok: false,
+      code: "OUTSIDE_ROOT",
+    });
+    expect(await storage.revealPath(externalDir)).toEqual({
+      ok: false,
+      code: "OUTSIDE_ROOT",
+    });
   });
 });

@@ -74,6 +74,7 @@ PRIVACY_USAGE = {
     "NSDownloadsFolderUsageDescription": "Tasks you send to Linger can read and organize your downloads.",
     "NSDocumentsFolderUsageDescription": "Tasks you send to Linger can read and edit your documents.",
     "NSDesktopFolderUsageDescription": "Tasks you send to Linger can read and edit files on your desktop.",
+    "NSRemovableVolumesUsageDescription": "Linger can read local AI model files you choose from external drives.",
 }
 # macOS refuses to open the app on an older system. The bundled PostgreSQL and
 # LiveKit's ffmpeg are built for 14.0; keep in step with MIN_MACOS in
