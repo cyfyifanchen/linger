@@ -97,10 +97,58 @@ public struct VoiceActivityEndpointDetector: Sendable {
     }
 }
 
+public enum SpeechRecoveryAction: Equatable, Sendable {
+    case retry(useOnDevice: Bool, delaySeconds: TimeInterval)
+    case stopUnavailable(String)
+}
+
+/// Deterministic error-recovery policy for `SFSpeechRecognizer`:
+/// falls back from `requiresOnDeviceRecognition = true` to standard recognition on an
+/// immediate empty-transcript failure (e.g., undownloaded offline dictation asset) and
+/// bounds consecutive empty-transcript retries so recognition never spins indefinitely.
+public struct SpeechErrorRecoveryPolicy: Sendable {
+    public private(set) var preferOnDevice: Bool = true
+    public private(set) var consecutiveImmediateErrors: Int = 0
+    public let maxConsecutiveImmediateErrors: Int
+
+    public init(maxConsecutiveImmediateErrors: Int = 4) {
+        self.maxConsecutiveImmediateErrors = max(1, maxConsecutiveImmediateErrors)
+    }
+
+    public mutating func reset() {
+        preferOnDevice = true
+        consecutiveImmediateErrors = 0
+    }
+
+    public mutating func noteTranscriptReceived() {
+        consecutiveImmediateErrors = 0
+    }
+
+    public mutating func evaluateError(hadTranscriptInTask: Bool, usedOnDevice: Bool) -> SpeechRecoveryAction {
+        if hadTranscriptInTask {
+            consecutiveImmediateErrors = 0
+            return .retry(useOnDevice: preferOnDevice, delaySeconds: 0.25)
+        }
+        if usedOnDevice && preferOnDevice {
+            preferOnDevice = false
+            consecutiveImmediateErrors += 1
+            if consecutiveImmediateErrors >= maxConsecutiveImmediateErrors {
+                return .stopUnavailable("speech_recognition_error")
+            }
+            return .retry(useOnDevice: false, delaySeconds: 0.15)
+        }
+        consecutiveImmediateErrors += 1
+        if consecutiveImmediateErrors >= maxConsecutiveImmediateErrors {
+            return .stopUnavailable("speech_recognition_error")
+        }
+        return .retry(useOnDevice: preferOnDevice, delaySeconds: 0.25 * Double(consecutiveImmediateErrors))
+    }
+}
+
 /// Built-in zero-config macOS on-device speech recognizer backed by `Speech.framework`.
 /// Guards TCC access behind `NSSpeechRecognitionUsageDescription` so unsigned/CLI runs
-/// without an app bundle never crash, prefers on-device Apple Silicon recognition, and
-/// deduplicates final utterances across VAD silence and `isFinal` callbacks.
+/// without an app bundle never crash, prefers on-device Apple Silicon recognition with
+/// automatic fallback when offline assets are absent, and deduplicates final utterances.
 public final class NativeSpeechTranscriber: @unchecked Sendable {
     public typealias TranscriptHandler = @Sendable (String) -> Void
     public typealias UnavailableHandler = @Sendable (String) -> Void
@@ -114,6 +162,8 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
     private var generation: UInt64 = 0
     private var latestTranscript: String = ""
     private var submittedForGeneration = false
+    private var hadTranscriptInCurrentTask = false
+    private var errorRecovery = SpeechErrorRecoveryPolicy()
 
     public var onPartialTranscript: TranscriptHandler?
     public var onFinalTranscript: TranscriptHandler?
@@ -156,6 +206,7 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
         lock.lock()
         isListening = true
         isPausedForTTS = false
+        errorRecovery.reset()
         lock.unlock()
 
         let authStatus = SFSpeechRecognizer.authorizationStatus()
@@ -269,33 +320,40 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
             return
         }
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if rec.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-        if #available(macOS 14.0, *) {
-            request.addsPunctuation = true
-        }
-
-        let (myGen, oldReq, oldTask) = lock.withLock {
-            () -> (UInt64, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
+        let (myGen, useOnDevice, oldReq, oldTask) = lock.withLock {
+            () -> (UInt64, Bool, SFSpeechAudioBufferRecognitionRequest?, SFSpeechRecognitionTask?) in
             guard isListening, !isPausedForTTS else {
-                return (0, nil, nil)
+                return (0, false, nil, nil)
             }
             generation &+= 1
             let g = generation
             let prev = (recognitionRequest, recognitionTask)
+            let onDevice = rec.supportsOnDeviceRecognition && errorRecovery.preferOnDevice
             recognizer = rec
-            recognitionRequest = request
+            recognitionRequest = nil
             recognitionTask = nil
             latestTranscript = ""
             submittedForGeneration = false
-            return (g, prev.0, prev.1)
+            hadTranscriptInCurrentTask = false
+            return (g, onDevice, prev.0, prev.1)
         }
         oldReq?.endAudio()
         oldTask?.cancel()
         guard myGen != 0 else { return }
+
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = useOnDevice
+        if #available(macOS 14.0, *) {
+            request.addsPunctuation = true
+        }
+
+        let stillCurrent = lock.withLock { () -> Bool in
+            guard generation == myGen, isListening, !isPausedForTTS else { return false }
+            recognitionRequest = request
+            return true
+        }
+        guard stillCurrent else { return }
 
         let task = rec.recognitionTask(with: request) { [weak self] result, error in
             guard let self else { return }
@@ -308,6 +366,8 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
                     }
                     if !text.isEmpty {
                         self.latestTranscript = text
+                        self.hadTranscriptInCurrentTask = true
+                        self.errorRecovery.noteTranscriptReceived()
                     }
                     if result.isFinal && !text.isEmpty {
                         self.submittedForGeneration = true
@@ -330,16 +390,29 @@ public final class NativeSpeechTranscriber: @unchecked Sendable {
                 }
             }
             if error != nil {
-                let shouldRecover = self.lock.withLock { () -> Bool in
-                    guard self.generation == myGen else { return false }
+                let recovery: SpeechRecoveryAction? = self.lock.withLock { () -> SpeechRecoveryAction? in
+                    guard self.generation == myGen else { return nil }
                     self.recognitionRequest = nil
                     self.recognitionTask = nil
-                    return self.isListening && !self.isPausedForTTS
+                    guard self.isListening && !self.isPausedForTTS else { return nil }
+                    let action = self.errorRecovery.evaluateError(
+                        hadTranscriptInTask: self.hadTranscriptInCurrentTask,
+                        usedOnDevice: useOnDevice
+                    )
+                    if case .stopUnavailable = action {
+                        self.isListening = false
+                    }
+                    return action
                 }
-                if shouldRecover {
-                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                switch recovery {
+                case .retry(_, let delay):
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
                         self?.beginRecognitionTask()
                     }
+                case .stopUnavailable(let reason):
+                    self.onUnavailable?(reason)
+                case nil:
+                    break
                 }
             }
         }

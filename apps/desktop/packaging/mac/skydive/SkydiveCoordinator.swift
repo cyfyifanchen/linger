@@ -309,6 +309,8 @@ public final class SkydiveCoordinator: @unchecked Sendable {
             guard let self else { return }
             if reason == "speech_recognition_denied" {
                 self.overlayController.showBanner("Enable Speech Recognition in System Settings to use voice")
+            } else if reason == "speech_recognition_error" || reason == "speech_recognizer_unavailable" {
+                self.overlayController.showBanner("Speech recognition unavailable — type or enable Dictation in Settings")
             }
         }
 
