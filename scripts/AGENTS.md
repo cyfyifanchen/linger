@@ -13,6 +13,7 @@ Scripts support existing build, generation, and verification entrypoints.
 - `make check-computer-release`: build and install the real Local Computer bundle.
 - `make check-scripts-heavy`: run Local Computer install, package, and release tests.
 - `make check-scripts`: run both script-test layers.
+- `node scripts/ci/localmodels-pin-resolve.mjs --version <version>`: Ed25519-verify a `localmodels` Schema v2 `manifest.json` + `.sig`, cross-check unsigned `release.json` and `stack.{sh,ps1}` pin headers (failing closed on launcher body changes outside `# >>> release pin` / `# >>> bootstrap targets` unless `--allow-script-body-changes` is passed), and update or check repository pins (supports `--dry-run`, `--check`, `--allow-prerelease`, `--allow-script-body-changes`, `--feed-base-url`, `--root`, and `--json-summary`).
 
 ## Structure
 

@@ -6,9 +6,11 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
-const MARKER_BEGIN = "# >>> stack release pin";
-const MARKER_END = "# <<< stack release pin";
-const BLOCK_PATTERN =
+import { isDirectRun } from "./ci/desktop-smoke-helpers.mjs";
+
+export const MARKER_BEGIN = "# >>> stack release pin";
+export const MARKER_END = "# <<< stack release pin";
+export const BLOCK_PATTERN =
   /# >>> stack release pin\r?\n[\s\S]*?\r?\n# <<< stack release pin/g;
 const DISTRIBUTION_TARGETS = [
   "apps/desktop/distribution/darwin-arm64.json",
@@ -43,7 +45,7 @@ function parseArgs(argv) {
 // verify the raw tarball bytes, while Windows core.autocrlf=true checkouts can
 // materialize CRLF on disk. Strip CR bytes preceding LF directly on the Buffer
 // so hashing is lossless and matches the canonical LF release artifact.
-function canonicalLfBytes(buffer) {
+export function canonicalLfBytes(buffer) {
   const out = Buffer.allocUnsafe(buffer.length);
   let write = 0;
   for (let i = 0; i < buffer.length; i += 1) {
@@ -56,7 +58,7 @@ function canonicalLfBytes(buffer) {
   return out.subarray(0, write);
 }
 
-function sha256Hex(buffer) {
+export function sha256Hex(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
@@ -120,7 +122,7 @@ function readSourcePins(root) {
   };
 }
 
-function renderShellBlock(pins, eol) {
+export function renderShellBlock(pins, eol) {
   return [
     MARKER_BEGIN,
     `STACK_PIN_NPM_VERSION='${pins.npmVersion}'`,
@@ -129,7 +131,7 @@ function renderShellBlock(pins, eol) {
   ].join(eol);
 }
 
-function renderPowershellBlock(pins, eol) {
+export function renderPowershellBlock(pins, eol) {
   return [
     MARKER_BEGIN,
     `$script:StackPinNpmVersion = '${pins.npmVersion}'`,
@@ -138,9 +140,7 @@ function renderPowershellBlock(pins, eol) {
   ].join(eol);
 }
 
-function syncTarget(root, relativePath, renderBlock) {
-  const fullPath = path.join(root, relativePath);
-  const current = readFileSync(fullPath, "utf8");
+export function renderInstallPinContent(current, relativePath, renderBlock) {
   const eol = current.includes("\r\n") ? "\r\n" : "\n";
   const matches = [...current.matchAll(BLOCK_PATTERN)];
   if (matches.length !== 1) {
@@ -156,10 +156,21 @@ function syncTarget(root, relativePath, renderBlock) {
       : current.slice(0, matches[0].index) +
         expectedBlock +
         current.slice(matches[0].index + existingBlock.length);
+  return { changed: updated !== current, updated };
+}
+
+export function syncTarget(root, relativePath, renderBlock) {
+  const fullPath = path.join(root, relativePath);
+  const current = readFileSync(fullPath, "utf8");
+  const { changed, updated } = renderInstallPinContent(
+    current,
+    relativePath,
+    renderBlock,
+  );
   return {
     relativePath,
     fullPath,
-    changed: updated !== current,
+    changed,
     updated,
   };
 }
@@ -238,4 +249,6 @@ function main() {
   );
 }
 
-main();
+if (isDirectRun(import.meta.url)) {
+  main();
+}
