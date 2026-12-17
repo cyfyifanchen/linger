@@ -218,6 +218,8 @@ describe("renderStaticPrefixBundle", () => {
       expect(bundle.prefixes.meta.minimal.length).toBeLessThan(
         bundle.prefixes.meta.compact.length * 0.5,
       );
+      expect(bundle.prefixes.meta.minimal).toContain("teamhub routine create");
+      expect(bundle.prefixes.meta.minimal).toContain("--at <RFC3339>");
     },
   );
 

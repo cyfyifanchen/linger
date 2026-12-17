@@ -1,3 +1,4 @@
+import { isRecord } from "@linger/service-kit";
 import { teamHubData } from "./http-client.js";
 import { loadAgentCommandSchema } from "./command-schema-loader.js";
 import type {
@@ -32,6 +33,7 @@ import {
   typeName,
   usageError,
   zodInputIssues,
+  type InputIssue,
 } from "./input-issues.js";
 import {
   resolveConnectorAccount,
@@ -1167,6 +1169,50 @@ async function schedule(
   }
   return { kind: "weekly", time: weekly, timezone, weekdays: [...weekdays] };
 }
+function isScheduleIssuePath(path: string): boolean {
+  return (
+    path === "schedule" ||
+    path.startsWith("schedule.") ||
+    path === "--schedule" ||
+    path.startsWith("--schedule.")
+  );
+}
+function enrichRoutineScheduleError(
+  error: unknown,
+  scheduleInput: unknown,
+  usedScheduleJson: boolean,
+): never {
+  if (
+    usedScheduleJson &&
+    error instanceof CliError &&
+    error.code === "invalid_input"
+  ) {
+    const rawIssues = Array.isArray(error.details.issues)
+      ? error.details.issues
+      : [];
+    const scheduleIssues = rawIssues.filter(
+      (issue): issue is InputIssue =>
+        isRecord(issue) &&
+        typeof issue.path === "string" &&
+        isScheduleIssuePath(issue.path),
+    );
+    if (scheduleIssues.length > 0) {
+      const isOnceSchedule =
+        (isRecord(scheduleInput) && scheduleInput.kind === "once") ||
+        scheduleIssues.some((issue) => issue.path.endsWith(".run_at"));
+      const hint = isOnceSchedule
+        ? `For a one-shot Routine, prefer --at <RFC3339> (for example --at 2026-10-22T08:00:00+08:00) or --schedule '{"kind":"once","run_at":"2026-10-22T08:00:00+08:00"}' (use "run_at", not "time").`
+        : "Prefer --at <RFC3339>, --daily HH:MM --timezone <IANA>, --weekly HH:MM --weekday <day> --timezone <IANA>, or --every-minutes <10-10080>.";
+      throw new CliError(
+        error.code,
+        `${error.message} ${hint}`,
+        error.details,
+        error.origin,
+      );
+    }
+  }
+  throw error;
+}
 const routines = ["create", "list", "pause", "enable", "run", "delete"].map(
   (action) =>
     definition(
@@ -1180,12 +1226,8 @@ const routines = ["create", "list", "pause", "enable", "run", "delete"].map(
           ? {
               "--name": flag("Routine name."),
               ...bodyOptions,
-              "--mention-actor-id": flag(
-                "Current Room Agent Actor ID, or self.",
-              ),
-              ...jsonOptions(
-                "schedule",
-                "Complete daily, weekly, every_n_minutes or once schedule JSON.",
+              "--at": flag(
+                "Fire once at this RFC 3339 time (with offset); done afterwards.",
               ),
               "--daily": flag("Daily local time as HH:MM."),
               "--weekly": flag("Weekly local time as HH:MM."),
@@ -1197,8 +1239,12 @@ const routines = ["create", "list", "pause", "enable", "run", "delete"].map(
               "--every-hours": flag(
                 "Repeat every 1-168 hours (compatibility alias for --every-minutes).",
               ),
-              "--at": flag(
-                "Fire once at this RFC 3339 time (with offset); done afterwards.",
+              "--mention-actor-id": flag(
+                "Current Room Agent Actor ID, or self.",
+              ),
+              ...jsonOptions(
+                "schedule",
+                "Advanced schedule JSON (daily, weekly, every_n_minutes, or once with run_at). Prefer --at, --daily, --weekly, or --every-minutes.",
               ),
               "--tracking-item": flag(
                 "Tracking Item ID this Routine serves; requires --purpose.",
@@ -1255,6 +1301,16 @@ const routines = ["create", "list", "pause", "enable", "run", "delete"].map(
                 : []),
             ],
           );
+        if (action === "create") {
+          const usedScheduleJson =
+            option(args, "--schedule") !== undefined ||
+            option(args, "--schedule-file") !== undefined;
+          try {
+            return { input: await validate("create_routine", input, input) };
+          } catch (error) {
+            enrichRoutineScheduleError(error, input.schedule, usedScheduleJson);
+          }
+        }
         return {
           input: await validate(
             `${action}_routine${action === "list" ? "s" : ""}`,
@@ -1265,6 +1321,15 @@ const routines = ["create", "list", "pause", "enable", "run", "delete"].map(
       {
         readOnly: action === "list",
         defaultTarget: "room-or-task",
+        ...(action === "create"
+          ? {
+              notes: [
+                'One-shot reminder: teamhub routine create --name "Trip reminder" --content "..." --at 2026-10-22T08:00:00+08:00',
+                'Daily schedule: teamhub routine create --name "Standup" --content "..." --daily 09:00 --timezone Asia/Shanghai',
+                'With --schedule JSON, kind "once" requires "run_at" (RFC 3339 with offset), not "time".',
+              ],
+            }
+          : {}),
         ...(action !== "create" && action !== "list"
           ? { arguments: ["<routine-id>"] }
           : {}),

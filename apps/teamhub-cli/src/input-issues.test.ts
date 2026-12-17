@@ -161,6 +161,109 @@ describe("zod input issues", () => {
     ]);
   });
 
+  it("lists allowed fields from the matching discriminated-union branch only", () => {
+    const schedule = z.discriminatedUnion("kind", [
+      z
+        .object({
+          kind: z.literal("daily"),
+          time: z.string(),
+          timezone: z.string(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("every_n_minutes"),
+          interval_minutes: z.number(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("once"),
+          run_at: z.string(),
+          timezone: z.string().optional(),
+        })
+        .strict(),
+    ]);
+
+    expect(
+      zodIssues(schedule, {
+        kind: "once",
+        run_at: "2026-10-22T08:00:00+08:00",
+        time: "08:00",
+      }),
+    ).toEqual([
+      {
+        path: "time",
+        code: "unknown_field",
+        message: "not allowed. Allowed: kind, run_at, timezone.",
+      },
+    ]);
+
+    expect(
+      zodIssues(schedule, {
+        kind: "every_n_minutes",
+        interval_minutes: 30,
+        timezone: "UTC",
+      }),
+    ).toEqual([
+      {
+        path: "timezone",
+        code: "unknown_field",
+        message: "not allowed. Allowed: kind, interval_minutes.",
+      },
+    ]);
+
+    expect(zodIssues(schedule, { kind: "bogus", extra: 1 })).toEqual([
+      {
+        path: "kind",
+        code: "invalid_value",
+        message: 'must be one of daily, every_n_minutes, once; got "bogus".',
+      },
+    ]);
+
+    expect(
+      zodInputIssues(
+        [
+          {
+            code: "unrecognized_keys",
+            keys: ["extra"],
+            path: [],
+            message: "Unrecognized key",
+          },
+        ],
+        { kind: "bogus", extra: 1 },
+        { schema: schedule },
+      ),
+    ).toEqual([
+      {
+        path: "extra",
+        code: "unknown_field",
+        message: "not allowed.",
+      },
+    ]);
+
+    expect(
+      zodInputIssues(
+        [
+          {
+            code: "unrecognized_keys",
+            keys: ["extra"],
+            path: [],
+            message: "Unrecognized key",
+          },
+        ],
+        { extra: 1 },
+        { schema: schedule },
+      ),
+    ).toEqual([
+      {
+        path: "extra",
+        code: "unknown_field",
+        message: "not allowed.",
+      },
+    ]);
+  });
+
   it("echoes at most 40 characters on one line and never a secret", () => {
     expect(echo("a".repeat(45))).toBe(JSON.stringify(`${"a".repeat(40)}…`));
     expect(echo("one\ntwo")).toBe('"one two"');

@@ -706,6 +706,7 @@ describe("16K minimal instruction tier", () => {
       "teamhub docs get <id>",
       'teamhub docs create --title "..." --file <markdown-path>',
       '"presentation":"card"',
+      'teamhub routine create --name "..." --content "..." --at <RFC3339>',
       'teamhub task create --name "<title>" --requirement "<brief>"',
       '"type":"document","document_id":"<document-id>"',
       '"content-path":"<path>"',
@@ -725,7 +726,7 @@ describe("16K minimal instruction tier", () => {
       "pptx",
       "canvas",
       "collaborate",
-      "--every-minutes",
+      "--mention-actor-id self",
       "Team outing",
       "--agent-id <actor-id>",
     ]) {

@@ -400,6 +400,171 @@ describe("business command normalization", () => {
         ),
       ).rejects.toThrow();
   });
+  it("lists shorthand schedule flags before --schedule and documents routine create examples", () => {
+    const definition = command("routine create");
+    const optionKeys = Object.keys(definition.options);
+    const scheduleIndex = optionKeys.indexOf("--schedule");
+    expect(scheduleIndex).toBeGreaterThan(-1);
+    for (const shorthand of [
+      "--at",
+      "--daily",
+      "--weekly",
+      "--every-minutes",
+    ]) {
+      const shorthandIndex = optionKeys.indexOf(shorthand);
+      expect(shorthandIndex).toBeGreaterThan(-1);
+      expect(shorthandIndex).toBeLessThan(scheduleIndex);
+    }
+    const notesText = (definition.notes ?? []).join("\n");
+    expect(notesText).toContain("--at");
+    expect(notesText).toContain("--daily");
+    expect(notesText).toContain('"run_at"');
+  });
+  it("adds actionable self-healing hints on routine create schedule validation errors only", async () => {
+    const definition = command("routine create");
+
+    expect(
+      (
+        await definition.normalize(
+          args({
+            "--name": "Trip reminder",
+            "--content": "Check bags",
+            "--at": "2026-10-22T08:00:00+08:00",
+          }),
+          reader,
+        )
+      ).input.schedule,
+    ).toEqual({
+      kind: "once",
+      run_at: "2026-10-22T08:00:00+08:00",
+    });
+
+    await expect(
+      definition.normalize(
+        args({
+          "--name": "Trip reminder",
+          "--content": "Check bags",
+          "--schedule": JSON.stringify({
+            kind: "once",
+            time: "2026-10-22T08:00:00+08:00",
+          }),
+        }),
+        reader,
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_input",
+      origin: "local",
+      message: expect.stringMatching(/--at[\s\S]*"run_at"/u),
+      details: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: "--schedule.run_at",
+            code: "missing",
+          }),
+          expect.objectContaining({
+            path: "--schedule.time",
+            code: "unknown_field",
+            message: "not allowed. Allowed: kind, run_at, timezone.",
+          }),
+        ]),
+      },
+    });
+
+    const dailyErr = await definition
+      .normalize(
+        args({
+          "--name": "Standup",
+          "--content": "Check in",
+          "--schedule": JSON.stringify({ kind: "daily", time: "bad" }),
+        }),
+        reader,
+      )
+      .catch((error: unknown) => error);
+    expect(dailyErr).toMatchObject({
+      code: "invalid_input",
+      origin: "local",
+      details: {
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: "--schedule.time",
+            code: "invalid_format",
+          }),
+          expect.objectContaining({
+            path: "--schedule.timezone",
+            code: "missing",
+          }),
+        ]),
+      },
+    });
+    expect((dailyErr as Error).message).toContain(
+      "Prefer --at <RFC3339>, --daily HH:MM --timezone <IANA>, --weekly HH:MM --weekday <day> --timezone <IANA>, or --every-minutes <10-10080>.",
+    );
+    expect((dailyErr as Error).message).not.toContain('use "run_at"');
+
+    const blankNameErr = await definition
+      .normalize(
+        args({
+          "--name": "   ",
+          "--content": "Check bags",
+          "--at": "2026-10-22T08:00:00+08:00",
+        }),
+        reader,
+      )
+      .catch((error: unknown) => error);
+    expect(blankNameErr).toMatchObject({ code: "invalid_input" });
+    expect((blankNameErr as Error).message).not.toContain("--at <RFC3339>");
+
+    const trackingErr = await definition
+      .normalize(
+        args({
+          "--name": "Trip reminder",
+          "--content": "Check bags",
+          "--at": "2026-10-22T08:00:00+08:00",
+          "--tracking-item": "not-a-tracking-id",
+          "--purpose": "Remind",
+        }),
+        reader,
+      )
+      .catch((error: unknown) => error);
+    expect(trackingErr).toMatchObject({
+      code: "invalid_input",
+      details: {
+        issues: [
+          expect.objectContaining({
+            path: "tracking_item_id",
+            code: "invalid_format",
+          }),
+        ],
+      },
+    });
+    expect((trackingErr as Error).message).not.toContain("--at <RFC3339>");
+
+    const badTimezoneErr = await definition
+      .normalize(
+        args({
+          "--name": "Trip reminder",
+          "--content": "Check bags",
+          "--at": "2026-10-22T08:00:00+08:00",
+          "--timezone": "Bad/Zone",
+        }),
+        reader,
+      )
+      .catch((error: unknown) => error);
+    expect(badTimezoneErr).toMatchObject({
+      code: "invalid_input",
+      origin: "local",
+      details: {
+        issues: [
+          expect.objectContaining({
+            path: "--schedule.timezone",
+            code: "invalid_value",
+          }),
+        ],
+      },
+    });
+    expect((badTimezoneErr as Error).message).not.toContain("prefer --at");
+    expect((badTimezoneErr as Error).message).not.toContain('use "run_at"');
+  });
   it("maps read section handles and only permits an offset with one section", async () => {
     const definition = command("knowledge read");
     const evidence = "raw_0123456789abcdef_0123456789abcdef";

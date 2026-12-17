@@ -358,14 +358,54 @@ function zodNullable(schema: unknown): boolean {
   }
   return false;
 }
+function zodDiscriminatedBranch(
+  option: unknown,
+  discriminator: string,
+  discValue: unknown,
+): unknown {
+  const node = unwrap(option);
+  if (!node) return undefined;
+  const def = node._zod.def;
+  if (def.type === "object" && record(def.shape)) {
+    if (!Object.hasOwn(def.shape, discriminator)) return undefined;
+    const fieldSchema = def.shape[discriminator];
+    if (
+      record(fieldSchema) &&
+      typeof fieldSchema.safeParse === "function" &&
+      (fieldSchema.safeParse(discValue) as { success?: boolean })?.success ===
+        true
+    )
+      return option;
+    return undefined;
+  }
+  if (def.type === "union" && Array.isArray(def.options)) {
+    for (const branch of def.options) {
+      const matched = zodDiscriminatedBranch(branch, discriminator, discValue);
+      if (matched !== undefined) return matched;
+    }
+    return undefined;
+  }
+  return undefined;
+}
 function zodKeys(schema: unknown, value: unknown): string[] {
   const node = unwrap(schema);
   if (!node) return [];
   const def = node._zod.def;
   if (def.type === "object" && record(def.shape)) return Object.keys(def.shape);
+  if (def.type === "union" && typeof def.discriminator === "string") {
+    if (!record(value) || !Object.hasOwn(value, def.discriminator)) return [];
+    const discValue = value[def.discriminator];
+    for (const option of zodOptions(node)) {
+      const matched = zodDiscriminatedBranch(
+        option,
+        def.discriminator,
+        discValue,
+      );
+      if (matched !== undefined) return zodKeys(matched, value);
+    }
+    return [];
+  }
   const options = zodOptions(node).map((option) => zodKeys(option, value));
-  // A union branch that accepts the value's discriminator, when one exists,
-  // names the fields that can go with it.
   return options.find((keys) => keys.length) ?? [];
 }
 function zodBounds(schema: unknown): Bounds {
