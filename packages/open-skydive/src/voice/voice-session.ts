@@ -59,6 +59,7 @@ export interface VoiceSessionControllerOptions {
   readonly getPlayedMs?: () => number | undefined;
   readonly isAgentBusy: () => boolean;
   readonly isAgentSpeaking?: () => boolean;
+  readonly isSpeakerEchoGated?: () => boolean;
   readonly onSendAudioClear: (
     reason: SkydiveAudioClearReason,
     clearedBeforeSeq?: number,
@@ -116,6 +117,7 @@ export class VoiceSessionController {
   readonly #getPlayedMs: (() => number | undefined) | undefined;
   readonly #isAgentBusy: () => boolean;
   readonly #isAgentSpeaking: () => boolean;
+  readonly #isSpeakerEchoGated: () => boolean;
   readonly #onSendAudioClear: (
     reason: SkydiveAudioClearReason,
     clearedBeforeSeq?: number,
@@ -152,6 +154,7 @@ export class VoiceSessionController {
   #manualBufferedBytes = 0;
   #voicedSamplesInCurrentRecording = 0;
   #echoConsecutiveSpeechFrames = 0;
+  #wasEchoGated = false;
   #lastAudioSeq = 0;
   #maxTalkCapLogged = false;
   #watchdogTimer?: ReturnType<typeof setTimeout>;
@@ -183,6 +186,7 @@ export class VoiceSessionController {
     this.#getPlayedMs = options.getPlayedMs;
     this.#isAgentBusy = options.isAgentBusy;
     this.#isAgentSpeaking = options.isAgentSpeaking ?? options.isAgentBusy;
+    this.#isSpeakerEchoGated = options.isSpeakerEchoGated ?? (() => false);
     this.#onSendAudioClear = options.onSendAudioClear;
     this.#onSendTtsPcmChunk = options.onSendTtsPcmChunk;
     this.#onTranscript = options.onTranscript;
@@ -226,6 +230,26 @@ export class VoiceSessionController {
 
   get xaiSession(): XaiRealtimeVoiceSession | undefined {
     return this.#xaiSession;
+  }
+
+  get hasActiveXaiResponse(): boolean {
+    return this.#xaiSession?.hasActiveResponse ?? false;
+  }
+
+  get isXaiConfigured(): boolean {
+    return Boolean(this.#xaiConfig?.apiKey.trim());
+  }
+
+  /**
+   * Immediately cancels any active spoken xAI response (e.g. when the user
+   * submits a new typed message mid-utterance) without closing the session.
+   */
+  cancelActiveSpeech(): void {
+    this.#cancelSpeculativePrefetch();
+    this.#echoConsecutiveSpeechFrames = 0;
+    if (this.#voiceMode === "xai-live" && this.#xaiSession) {
+      this.#xaiSession.bargeIn({ localSpeech: false });
+    }
   }
 
   /**
@@ -320,6 +344,7 @@ export class VoiceSessionController {
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
+    this.#wasEchoGated = false;
     this.#vad.reset();
 
     if (this.#voiceMode === "xai-live") {
@@ -337,6 +362,20 @@ export class VoiceSessionController {
     if (this.#disposed || pcm.byteLength < 2) return;
     this.#lastAudioSeq = seq;
     const captureGen = this.#generation;
+
+    // Route-aware acoustic echo gate: while audio is playing out of built-in
+    // speakers (or during its post-playout acoustic decay tail), never stream
+    // speaker echo to xAI's server-side VAD and never trigger echo barge-in.
+    if (this.#isSpeakerEchoGated()) {
+      this.#echoConsecutiveSpeechFrames = 0;
+      if (!this.#wasEchoGated) {
+        this.#wasEchoGated = true;
+        this.#vad.reset();
+      }
+      return;
+    }
+    this.#wasEchoGated = false;
+
     const frameDb = computeFrameDbfs(pcm);
     const speakingNow = this.#isAgentSpeaking();
 
@@ -449,6 +488,7 @@ export class VoiceSessionController {
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
+    this.#wasEchoGated = false;
     this.#vad.reset();
     if (this.#inFlightStt) {
       this.#inFlightStt.abort(new Error(`audio_clear:${reason}`));
@@ -555,6 +595,7 @@ export class VoiceSessionController {
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
+    this.#wasEchoGated = false;
     this.#vad.reset();
     if (this.#inFlightStt) {
       this.#inFlightStt.abort(new Error(`voice_gen_rotated:${reason}`));
@@ -576,7 +617,12 @@ export class VoiceSessionController {
 
   async #ensureXaiSessionConnected(): Promise<void> {
     if (this.#disposed || this.#voiceMode !== "xai-live") return;
-    if (this.#xaiSession?.isConnected) return;
+    if (
+      this.#xaiSession &&
+      (this.#xaiSession.isConnected || this.#xaiSession.isConnecting)
+    ) {
+      return;
+    }
     const cfg = this.#xaiConfig;
     if (!cfg || !cfg.apiKey.trim()) {
       this.#onVoiceError?.("xai_missing_api_key");
@@ -605,6 +651,13 @@ export class VoiceSessionController {
       },
       onSpeechStarted: () => {
         if (this.#disposed || this.#generation !== expectedGen) return;
+        if (this.#isSpeakerEchoGated()) {
+          this.#logger.info("skydive.voice.echo_barge_in_suppressed", {
+            mode: "xai-live",
+            source: "server_vad",
+          });
+          return;
+        }
         this.#onSendAudioClear("user_barge_in", this.#lastAudioSeq);
         this.#onBargeIn?.();
       },

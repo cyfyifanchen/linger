@@ -1027,6 +1027,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           targetUrl: "wss://api.x.ai/v1/realtime",
         },
       ),
+    isLocalServerStarting: () => {
+      const serverUrl = config.get().serverUrl;
+      return serverUrl ? localServer.isStarting(serverUrl) : false;
+    },
     hostPermissions:
       process.platform === "darwin"
         ? {

@@ -417,9 +417,27 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
           isFiniteNumber(d.played_ms) &&
           d.played_ms >= 0 &&
           isFiniteNumber(d.playback_gen) &&
-          d.playback_gen >= 0,
+          d.playback_gen >= 0 &&
+          (d.route === undefined ||
+            d.route === "speaker" ||
+            d.route === "headphones") &&
+          (d.tail_ms === undefined ||
+            (isFiniteNumber(d.tail_ms) && d.tail_ms >= 0)),
         env.type,
         "requires speaking, played_ms >= 0, playback_gen >= 0",
+      );
+      return env as unknown as CompanionToHostMessage;
+
+    case "audio.playback_state":
+      assertFields(
+        isBoolean(d.playing) &&
+          (d.route === undefined ||
+            d.route === "speaker" ||
+            d.route === "headphones") &&
+          (d.tail_ms === undefined ||
+            (isFiniteNumber(d.tail_ms) && d.tail_ms >= 0)),
+        env.type,
+        "requires playing boolean and optional route/tail_ms",
       );
       return env as unknown as CompanionToHostMessage;
 

@@ -447,8 +447,15 @@ public final class UserInputTap: @unchecked Sendable {
     private let secureInputChecker: @Sendable () -> Bool
     private let lock = NSLock()
 
+    private final class WeakTapBox: @unchecked Sendable {
+        let lock = NSLock()
+        weak var owner: UserInputTap?
+        init(owner: UserInputTap) { self.owner = owner }
+    }
+
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var tapBox: WeakTapBox?
     private var activeTapEnabled = false
     private var activeMode: SkydiveMode = .dryRun
     private var isDrivingTurn = false
@@ -480,6 +487,10 @@ public final class UserInputTap: @unchecked Sendable {
         self.killswitch = killswitch
         self.quietTracker = quietTracker
         self.secureInputChecker = secureInputChecker
+    }
+
+    deinit {
+        stop()
     }
 
     public var isActiveTap: Bool {
@@ -644,10 +655,15 @@ public final class UserInputTap: @unchecked Sendable {
             acc | (CGEventMask(1) << type.rawValue)
         }
 
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let box = WeakTapBox(owner: self)
+        let boxPtr = Unmanaged.passRetained(box).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
-            let monitor = Unmanaged<UserInputTap>.fromOpaque(userInfo).takeUnretainedValue()
+            let box = Unmanaged<WeakTapBox>.fromOpaque(userInfo).takeUnretainedValue()
+            let owner = box.lock.withLock { box.owner }
+            guard let monitor = owner else {
+                return Unmanaged.passUnretained(event)
+            }
             return monitor.handleTapEvent(type: type, event: event)
         }
 
@@ -660,7 +676,7 @@ public final class UserInputTap: @unchecked Sendable {
             options: .defaultTap,
             eventsOfInterest: mask,
             callback: callback,
-            userInfo: selfPtr
+            userInfo: boxPtr
         )
         if createdTap == nil {
             usedActiveTap = false
@@ -670,10 +686,11 @@ public final class UserInputTap: @unchecked Sendable {
                 options: .listenOnly,
                 eventsOfInterest: mask,
                 callback: callback,
-                userInfo: selfPtr
+                userInfo: boxPtr
             )
         }
         guard let tap = createdTap else {
+            Unmanaged<WeakTapBox>.fromOpaque(boxPtr).release()
             return false
         }
 
@@ -684,6 +701,7 @@ public final class UserInputTap: @unchecked Sendable {
         lock.lock()
         eventTap = tap
         runLoopSource = source
+        tapBox = box
         activeTapEnabled = usedActiveTap
         lock.unlock()
         return true
@@ -693,17 +711,31 @@ public final class UserInputTap: @unchecked Sendable {
         lock.lock()
         let tap = eventTap
         let source = runLoopSource
+        let box = tapBox
         eventTap = nil
         runLoopSource = nil
+        tapBox = nil
         activeTapEnabled = false
         composerCapturingText = false
         lock.unlock()
 
+        if let box {
+            box.lock.withLock { box.owner = nil }
+        }
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
         }
         if let source {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        if let box {
+            // Release on the next main runloop turn so any in-flight tap callback
+            // on the main runloop safely reads `box.owner == nil` before deallocation.
+            let retained = Unmanaged.passUnretained(box)
+            DispatchQueue.main.async {
+                retained.release()
+            }
         }
     }
 

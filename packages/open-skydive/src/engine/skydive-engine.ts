@@ -24,6 +24,7 @@ import {
   type AuthData,
   type CompanionToHostMessage,
   type SkydiveAnchor,
+  type SkydiveAudioOutputRoute,
   type SkydiveBinaryFrame,
   type SkydiveBuddyState,
   type SkydiveLauncherState,
@@ -73,6 +74,9 @@ import {
   type TurnRunResult,
 } from "./planner-loop.js";
 
+const DEFAULT_SPEAKER_ECHO_TAIL_MS = 450;
+const PCM16_24K_BYTES_PER_MS = 48;
+
 export interface SkydiveEngineOptions {
   readonly enabled?: boolean;
   readonly socketPath?: string;
@@ -106,10 +110,12 @@ export interface SkydiveEngineOptions {
   readonly turnTimeoutMs?: number;
   readonly maxTurns?: number;
   readonly settleTimeoutMs?: number;
+  readonly nowMs?: () => number;
 }
 
 export class SkydiveEngine extends EventEmitter {
   readonly #logger: SkydiveLogger;
+  readonly #nowMs: () => number;
   readonly #server: SkydiveControlServer;
   readonly #composition = new MultiDisplayComposition();
   readonly #fence = new DisplayFrameFence(this.#composition);
@@ -150,6 +156,9 @@ export class SkydiveEngine extends EventEmitter {
   #companionMicState: SkydiveMicState = "off";
   #companionSpeaking = false;
   #companionPlayedMs = 0;
+  #audioOutputRoute: SkydiveAudioOutputRoute = "speaker";
+  #agentPlaybackTailUntilMs = 0;
+  #estimatedPcmPlayoutEndMs = 0;
   #ttsSeq = 0;
   #ttsStreaming = false;
   #ttsGeneration = 0;
@@ -179,6 +188,7 @@ export class SkydiveEngine extends EventEmitter {
   constructor(options: SkydiveEngineOptions = {}) {
     super();
     this.#logger = options.logger ?? createNoopLogger();
+    this.#nowMs = options.nowMs ?? (() => performance.now());
     this.#enabled = options.enabled ?? true;
     this.#settings = createSkydiveSettingsState(options.settings);
     this.#modelConfigResolver = options.modelConfigResolver;
@@ -324,7 +334,9 @@ export class SkydiveEngine extends EventEmitter {
         this.#buddyState === "thinking" ||
         this.#buddyState === "working",
       isAgentSpeaking: () => this.#companionSpeaking || this.#ttsStreaming,
+      isSpeakerEchoGated: () => this.#isSpeakerEchoGated(),
       onSendAudioClear: (reason, clearedBeforeSeq) => {
+        this.#clearPlaybackEchoState();
         this.#abortStreamingTts();
         this.#server.sendJson("audio.clear", {
           reason,
@@ -443,6 +455,7 @@ export class SkydiveEngine extends EventEmitter {
       this.#companionMicState === "listening" || this.#voice.isRecording;
     this.#cancelSpeculativeRoute();
     this.#releaseSpeechHold();
+    this.#clearPlaybackEchoState();
     this.#abortStreamingTts();
     this.#cancelTurnWithCompanion("voice_reconfigure");
     if (this.#server.isClientConnected) {
@@ -537,6 +550,7 @@ export class SkydiveEngine extends EventEmitter {
     this.#cancelSpeculativeRoute();
     this.#releaseSpeechHold();
     this.#voiceRouter.reset();
+    this.#clearPlaybackEchoState();
     this.#abortStreamingTts();
     this.#planner.cancelActiveTurn(reason);
     this.#planner.getModelAdapter().release?.();
@@ -548,8 +562,8 @@ export class SkydiveEngine extends EventEmitter {
     this.#companionConnected = false;
     this.#companionCapabilities.clear();
     this.#companionMicState = "off";
-    this.#companionSpeaking = false;
-    this.#companionPlayedMs = 0;
+    this.#clearPlaybackEchoState();
+    this.#audioOutputRoute = "speaker";
     this.#launcherState = "closed";
     this.#buddyState = "idle";
     const voiceBudget = Math.max(
@@ -597,7 +611,9 @@ export class SkydiveEngine extends EventEmitter {
     });
     if (
       this.#settings.opensWithVoice &&
-      this.#companionCapabilities.has("mic_control")
+      this.#companionCapabilities.has("mic_control") &&
+      this.#companionMicState !== "listening" &&
+      this.#companionMicState !== "starting"
     ) {
       this.#server.sendJson("mic.control", { action: "start" });
     }
@@ -614,6 +630,7 @@ export class SkydiveEngine extends EventEmitter {
     this.#cancelSpeculativeRoute();
     this.#releaseSpeechHold();
     this.#voiceRouter.reset();
+    this.#clearPlaybackEchoState();
     this.#abortStreamingTts();
     this.#voice.resetSession();
     this.#cancelTurnWithCompanion(reason);
@@ -1069,8 +1086,8 @@ export class SkydiveEngine extends EventEmitter {
       this.#companionConnected = true;
       this.#companionCapabilities = new Set(auth.capabilities ?? []);
       this.#companionMicState = "off";
-      this.#companionSpeaking = false;
-      this.#companionPlayedMs = 0;
+      this.#clearPlaybackEchoState();
+      this.#audioOutputRoute = "speaker";
       this.#sessionId = randomUUID();
       this.#launcherState = "closed";
       this.#lastError = undefined;
@@ -1116,8 +1133,8 @@ export class SkydiveEngine extends EventEmitter {
       this.#companionConnected = false;
       this.#companionCapabilities.clear();
       this.#companionMicState = "off";
-      this.#companionSpeaking = false;
-      this.#companionPlayedMs = 0;
+      this.#clearPlaybackEchoState();
+      this.#audioOutputRoute = "speaker";
       this.#launcherState = "closed";
       this.#cancelSpeculativeRoute();
       this.#releaseSpeechHold();
@@ -1314,6 +1331,9 @@ export class SkydiveEngine extends EventEmitter {
       }
 
       case "voice.speculative_pause": {
+        if (this.#isSpeakerEchoGated()) {
+          break;
+        }
         this.#voice.handleSpeculativePause(
           msg.data.seq,
           msg.data.pause_ms,
@@ -1328,6 +1348,7 @@ export class SkydiveEngine extends EventEmitter {
       }
 
       case "audio.clear": {
+        this.#clearPlaybackEchoState();
         this.#abortStreamingTts();
         if (msg.data.reason === "escape" || msg.data.reason === "stop") {
           this.#cancelTurnWithCompanion(msg.data.reason);
@@ -1337,9 +1358,48 @@ export class SkydiveEngine extends EventEmitter {
         break;
       }
 
+      case "audio.playback_state": {
+        const route = msg.data.route;
+        if (route === "speaker" || route === "headphones") {
+          this.#audioOutputRoute = route;
+        }
+        if (msg.data.playing) {
+          this.#companionSpeaking = true;
+          this.#agentPlaybackTailUntilMs = 0;
+        } else {
+          this.#companionSpeaking = false;
+          this.#companionPlayedMs = 0;
+          this.#estimatedPcmPlayoutEndMs = 0;
+          const tailMs =
+            this.#audioOutputRoute === "headphones"
+              ? 0
+              : Math.max(0, msg.data.tail_ms ?? 0);
+          this.#agentPlaybackTailUntilMs =
+            tailMs > 0 ? this.#nowMs() + tailMs : 0;
+        }
+        this.emit("playbackState", msg.data);
+        break;
+      }
+
       case "audio.playback.state": {
+        const wasSpeaking = this.#companionSpeaking;
+        const route = msg.data.route;
+        if (route === "speaker" || route === "headphones") {
+          this.#audioOutputRoute = route;
+        }
         this.#companionSpeaking = msg.data.speaking;
         this.#companionPlayedMs = msg.data.speaking ? msg.data.played_ms : 0;
+        if (msg.data.speaking) {
+          this.#agentPlaybackTailUntilMs = 0;
+        } else if (wasSpeaking) {
+          this.#estimatedPcmPlayoutEndMs = 0;
+          const tailMs =
+            this.#audioOutputRoute === "headphones"
+              ? 0
+              : Math.max(0, msg.data.tail_ms ?? DEFAULT_SPEAKER_ECHO_TAIL_MS);
+          this.#agentPlaybackTailUntilMs =
+            tailMs > 0 ? this.#nowMs() + tailMs : 0;
+        }
         this.emit("playbackState", msg.data);
         break;
       }
@@ -1384,6 +1444,17 @@ export class SkydiveEngine extends EventEmitter {
           });
           break;
         }
+        if (
+          this.#companionSpeaking ||
+          this.#ttsStreaming ||
+          this.#isSpeakerEchoGated() ||
+          this.#voice.hasActiveXaiResponse
+        ) {
+          this.#clearPlaybackEchoState();
+          this.#abortStreamingTts();
+          this.#voice.cancelActiveSpeech();
+          this.#server.sendJson("audio.clear", { reason: "user_barge_in" });
+        }
         void this.runTurn(msg.data.text, {
           targetBundleId: msg.data.target_bundle_id,
           targetPid: msg.data.target_pid,
@@ -1417,8 +1488,46 @@ export class SkydiveEngine extends EventEmitter {
     }
   }
 
-  #handleVoiceSpeechOnset(seq?: number): void {
+  #clearPlaybackEchoState(): void {
+    this.#companionSpeaking = false;
+    this.#companionPlayedMs = 0;
+    this.#agentPlaybackTailUntilMs = 0;
+    this.#estimatedPcmPlayoutEndMs = 0;
+  }
+
+  #isSpeakerEchoGated(): boolean {
+    if (this.#audioOutputRoute === "headphones") {
+      return false;
+    }
     if (this.#companionSpeaking || this.#ttsStreaming) {
+      return true;
+    }
+    const now = this.#nowMs();
+    if (now < this.#agentPlaybackTailUntilMs) {
+      return true;
+    }
+    if (
+      this.#estimatedPcmPlayoutEndMs > 0 &&
+      (this.#voice.voiceMode === "xai-live" ||
+        !this.#companionCapabilities.has("playback_state"))
+    ) {
+      return (
+        now < this.#estimatedPcmPlayoutEndMs + DEFAULT_SPEAKER_ECHO_TAIL_MS
+      );
+    }
+    return false;
+  }
+
+  #handleVoiceSpeechOnset(seq?: number): void {
+    if (this.#isSpeakerEchoGated()) {
+      this.#logger.info("skydive.voice.echo_speech_onset_suppressed", {
+        seq,
+        route: this.#audioOutputRoute,
+      });
+      return;
+    }
+    if (this.#companionSpeaking || this.#ttsStreaming) {
+      this.#clearPlaybackEchoState();
       this.#abortStreamingTts();
       this.#server.sendJson("audio.clear", {
         reason: "user_barge_in",
@@ -1630,12 +1739,19 @@ export class SkydiveEngine extends EventEmitter {
       return false;
     }
     this.#ttsSeq = (this.#ttsSeq + 1) >>> 0;
-    return this.#server.sendBinary(
+    const sent = this.#server.sendBinary(
       BINARY_KIND_TTS_PCM16,
       Date.now(),
       this.#ttsSeq,
       pcm24k,
     );
+    if (sent) {
+      const now = this.#nowMs();
+      const durationMs = pcm24k.byteLength / PCM16_24K_BYTES_PER_MS;
+      this.#estimatedPcmPlayoutEndMs =
+        Math.max(now, this.#estimatedPcmPlayoutEndMs) + durationMs;
+    }
+    return sent;
   }
 
   #abortStreamingTts(): void {
@@ -1657,6 +1773,12 @@ export class SkydiveEngine extends EventEmitter {
     }
     const ttsAdapter = this.#voice.ttsAdapter;
     if (!ttsAdapter) {
+      if (!this.#companionCapabilities.has("playback_state")) {
+        const now = this.#nowMs();
+        const estimatedMs = Math.min(4_000, Math.max(600, trimmed.length * 45));
+        this.#estimatedPcmPlayoutEndMs =
+          Math.max(now, this.#estimatedPcmPlayoutEndMs) + estimatedMs;
+      }
       this.#server.sendJson("say", { text: trimmed, speak: true });
       return;
     }

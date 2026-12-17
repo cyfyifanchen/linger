@@ -1437,4 +1437,50 @@ describe("SkydiveModule", () => {
       await new Promise<void>((r) => fakeTeamHub.close(() => r()));
     }
   });
+
+  it("suppresses transient xai_missing_api_key during cold boot while local server starts and re-syncs on local-server.changed", async () => {
+    let localServerStarting = true;
+    const sharedKey = "xai-teamhub-cold-boot-key-1234";
+    let keyAvailable = false;
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => tempDirectory(),
+      resolveSharedVoiceKeys: async () =>
+        keyAvailable ? { xaiApiKey: sharedKey } : {},
+    });
+
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+      isLocalServerStarting: () => localServerStarting,
+    });
+    const bus = new EventBus();
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { skydive: { opensWithVoice: true, voiceMode: "xai-live" } },
+      bus,
+    );
+    await host.start();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Zero transient xai_missing_api_key error while local server is still resuming.
+    expect(skydive.getStatus().error).toBeUndefined();
+
+    // Local server finishes resuming and emits local-server.changed -> key syncs cleanly.
+    localServerStarting = false;
+    keyAvailable = true;
+    bus.emit("local-server.changed");
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(skydive.getStatus().error).toBeUndefined();
+    expect(skydive.activeSharedVoiceSecrets()).toContain(sharedKey);
+
+    await host.stop("quit");
+  });
 });

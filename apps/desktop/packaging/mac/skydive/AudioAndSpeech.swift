@@ -1,6 +1,146 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import Speech
+
+public enum AudioOutputRoute: String, Codable, Sendable, Equatable {
+    case speaker
+    case headphones
+}
+
+/// CoreAudio default output route classifier so built-in/external speakers engage
+/// acoustic echo gating while Bluetooth / wired headphones preserve full-duplex
+/// barge-in (and keep `VoiceProcessingIO` bypassed so Bluetooth stays on A2DP).
+public enum AudioRouteDetector {
+    public static let headphoneDataSourceFourCC: UInt32 = 0x6864706E // 'hdpn'
+    public static let internalSpeakerDataSourceFourCC: UInt32 = 0x6973706B // 'ispk'
+
+    public static func classify(transportType: UInt32, dataSource: UInt32? = nil) -> AudioOutputRoute {
+        if transportType == kAudioDeviceTransportTypeBluetooth ||
+            transportType == kAudioDeviceTransportTypeBluetoothLE {
+            return .headphones
+        }
+        if dataSource == headphoneDataSourceFourCC {
+            return .headphones
+        }
+        if transportType == kAudioDeviceTransportTypeBuiltIn {
+            return .speaker
+        }
+        return .speaker
+    }
+
+    public static func currentDefaultOutputRoute() -> AudioOutputRoute {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var defaultAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &defaultAddr,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard status == noErr, deviceID != AudioDeviceID(kAudioObjectUnknown) else {
+            return .speaker
+        }
+
+        var transportType: UInt32 = kAudioDeviceTransportTypeUnknown
+        var transportSize = UInt32(MemoryLayout<UInt32>.size)
+        var transportAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectGetPropertyData(deviceID, &transportAddr, 0, nil, &transportSize, &transportType)
+
+        var dataSource: UInt32 = 0
+        var sourceSize = UInt32(MemoryLayout<UInt32>.size)
+        var sourceAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let hasSource = AudioObjectGetPropertyData(deviceID, &sourceAddr, 0, nil, &sourceSize, &dataSource) == noErr
+        return classify(transportType: transportType, dataSource: hasSource ? dataSource : nil)
+    }
+}
+
+/// Deterministic speaker playout + acoustic decay tail tracker.
+/// Suppresses speaker-to-mic self-interruption while audio plays out of built-in
+/// speakers plus a 450 ms decay tail, releases immediately on `audio.clear`, and
+/// stays wide open on headphones / Bluetooth A2DP.
+public struct AcousticEchoGate: Sendable {
+    public static let defaultTailMs: Double = 450.0
+
+    public let tailMs: Double
+    public private(set) var pendingBuffers: Int = 0
+    public private(set) var synthSpeaking: Bool = false
+    public private(set) var lastPlayoutEndedMonotonicMs: Double?
+
+    public init(tailMs: Double = AcousticEchoGate.defaultTailMs) {
+        self.tailMs = max(0.0, tailMs)
+    }
+
+    public var isPlaying: Bool {
+        pendingBuffers > 0 || synthSpeaking
+    }
+
+    public mutating func bufferScheduled() {
+        pendingBuffers += 1
+        lastPlayoutEndedMonotonicMs = nil
+    }
+
+    @discardableResult
+    public mutating func bufferPlayedBack(nowMs: Double = SkydiveProtocolConstants.monotonicNowMs()) -> Bool {
+        let wasPlaying = isPlaying
+        pendingBuffers = max(0, pendingBuffers - 1)
+        if wasPlaying && !isPlaying {
+            lastPlayoutEndedMonotonicMs = nowMs
+            return true
+        }
+        return false
+    }
+
+    public mutating func setSynthSpeaking(_ active: Bool, nowMs: Double = SkydiveProtocolConstants.monotonicNowMs()) {
+        let wasPlaying = isPlaying
+        synthSpeaking = active
+        if active {
+            lastPlayoutEndedMonotonicMs = nil
+        } else if wasPlaying && !isPlaying {
+            lastPlayoutEndedMonotonicMs = nowMs
+        }
+    }
+
+    public mutating func resetImmediate() {
+        pendingBuffers = 0
+        synthSpeaking = false
+        lastPlayoutEndedMonotonicMs = nil
+    }
+
+    public func isPlayingOrInAcousticTail(nowMs: Double = SkydiveProtocolConstants.monotonicNowMs()) -> Bool {
+        if isPlaying {
+            return true
+        }
+        guard let endedAt = lastPlayoutEndedMonotonicMs else {
+            return false
+        }
+        let elapsed = nowMs - endedAt
+        return elapsed >= 0.0 && elapsed < tailMs
+    }
+
+    public func shouldGateMicInput(
+        route: AudioOutputRoute,
+        nowMs: Double = SkydiveProtocolConstants.monotonicNowMs()
+    ) -> Bool {
+        guard route == .speaker else { return false }
+        return isPlayingOrInAcousticTail(nowMs: nowMs)
+    }
+}
 
 public enum VoiceSttMode: String, Codable, Sendable, Equatable {
     case native
@@ -801,6 +941,8 @@ public final class MicAudioCapture: @unchecked Sendable {
 public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private let lock = NSLock()
+    private let outputRouteProvider: @Sendable () -> AudioOutputRoute
+    private var echoGate: AcousticEchoGate
     private var speaking = false
     private var clearGeneration: UInt64 = 0
     private var pendingPCMCount: Int = 0
@@ -817,10 +959,34 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
 
     public var onSpeakingStateChanged: (@Sendable (Bool) -> Void)?
     public var onPlaybackProgressChanged: (@Sendable (Bool, Double, UInt64) -> Void)?
+    public var onPlaybackRouteStateChanged: (@Sendable (Bool, AudioOutputRoute, Int) -> Void)?
 
-    public override init() {
+    public init(
+        tailMs: Double = AcousticEchoGate.defaultTailMs,
+        outputRouteProvider: @escaping @Sendable () -> AudioOutputRoute = { AudioRouteDetector.currentDefaultOutputRoute() }
+    ) {
+        self.echoGate = AcousticEchoGate(tailMs: tailMs)
+        self.outputRouteProvider = outputRouteProvider
         super.init()
         synthesizer.delegate = self
+    }
+
+    public func currentOutputRoute() -> AudioOutputRoute {
+        outputRouteProvider()
+    }
+
+    public func isEchoGated(
+        route: AudioOutputRoute? = nil,
+        nowMs: Double = SkydiveProtocolConstants.monotonicNowMs()
+    ) -> Bool {
+        let effectiveRoute = route ?? outputRouteProvider()
+        return lock.withLock {
+            echoGate.shouldGateMicInput(route: effectiveRoute, nowMs: nowMs)
+        }
+    }
+
+    public func currentEchoGateForTesting() -> AcousticEchoGate {
+        lock.withLock { echoGate }
     }
 
     public var isSpeaking: Bool {
@@ -864,6 +1030,7 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
             }
             let utterance = AVSpeechUtterance(string: trimmed)
             utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            self.lock.withLock { self.echoGate.setSynthSpeaking(true) }
             self.setSpeaking(true)
             self.synthesizer.speak(utterance)
         }
@@ -891,6 +1058,7 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
             defer { lock.unlock() }
             let first = (pendingPCMCount == 0 && playedPCMSamples == 0)
             pendingPCMCount += 1
+            echoGate.bufferScheduled()
             return (clearGeneration, first)
         }()
         if wasFirstBuffer {
@@ -904,10 +1072,12 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
             guard let self else { return }
             var shouldClearSpeaking = false
             var reportProgress: (Bool, Double, UInt64)?
+            let nowMs = SkydiveProtocolConstants.monotonicNowMs()
             self.lock.lock()
             if self.clearGeneration == gen {
                 self.playedPCMSamples += sampleCount
                 self.pendingPCMCount = max(0, self.pendingPCMCount - 1)
+                _ = self.echoGate.bufferPlayedBack(nowMs: nowMs)
                 let playedMs = (Double(self.playedPCMSamples) / 24_000.0) * 1000.0
                 if self.pendingPCMCount == 0 && !self.synthesizer.isSpeaking {
                     self.playedPCMSamples = 0
@@ -940,6 +1110,7 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
             clearGeneration &+= 1
             pendingPCMCount = 0
             playedPCMSamples = 0
+            echoGate.resetImmediate()
             return (playbackStarted, ms, clearGeneration)
         }()
 
@@ -947,7 +1118,7 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
             playerNode.stop()
             playerNode.reset()
         }
-        setSpeaking(false)
+        setSpeaking(false, immediateClear: true)
         onPlaybackProgressChanged?(false, playedMs, nextGen)
 
         let stopSynth = { [weak self] in
@@ -968,9 +1139,11 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let nowMs = SkydiveProtocolConstants.monotonicNowMs()
         let hasPCM: Bool = {
             lock.lock()
             defer { lock.unlock() }
+            echoGate.setSynthSpeaking(false, nowMs: nowMs)
             return pendingPCMCount > 0
         }()
         if !hasPCM {
@@ -979,9 +1152,11 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
     }
 
     public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let nowMs = SkydiveProtocolConstants.monotonicNowMs()
         let hasPCM: Bool = {
             lock.lock()
             defer { lock.unlock() }
+            echoGate.setSynthSpeaking(false, nowMs: nowMs)
             return pendingPCMCount > 0
         }()
         if !hasPCM {
@@ -999,13 +1174,20 @@ public final class SpeechManager: NSObject, @unchecked Sendable, AVSpeechSynthes
         playbackStarted = true
     }
 
-    private func setSpeaking(_ value: Bool) {
-        lock.lock()
-        let changed = speaking != value
-        speaking = value
-        lock.unlock()
+    private func setSpeaking(_ value: Bool, immediateClear: Bool = false) {
+        let (changed, tailMs): (Bool, Int) = lock.withLock {
+            let diff = speaking != value
+            speaking = value
+            return (diff, Int(echoGate.tailMs.rounded()))
+        }
         if changed {
             onSpeakingStateChanged?(value)
+            let route = outputRouteProvider()
+            let effectiveTail = (!value && !immediateClear && route == .speaker) ? tailMs : 0
+            onPlaybackRouteStateChanged?(value, route, effectiveTail)
+        } else if immediateClear {
+            let route = outputRouteProvider()
+            onPlaybackRouteStateChanged?(false, route, 0)
         }
     }
 }

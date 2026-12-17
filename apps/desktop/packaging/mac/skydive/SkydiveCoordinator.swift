@@ -58,6 +58,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     private var vadDetector = VoiceActivityEndpointDetector()
     private var voiceEventSeq: UInt64 = 0
     private var captureEnabledFromSession = false
+    private var isStarted = false
     private var pendingConfirmId: String?
     private var pendingConfirmFrontmost: String?
     private var pendingConfirmFrameGen: UInt64 = 0
@@ -118,9 +119,13 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         if let obs = workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
+        inputTap.stop()
+        hotKeyManager.unregister()
+        captureManager.stop()
     }
 
     public func start() {
+        stateLock.withLock { isStarted = true }
         KeyboardLayout.shared.warmUp()
         overlayController.ensureCreated()
         _ = inputTap.start()
@@ -252,6 +257,7 @@ public final class SkydiveCoordinator: @unchecked Sendable {
 
         micCapture.onRawAudioBuffer = { [weak self] buffer in
             guard let self else { return }
+            guard !self.speechManager.isEchoGated() else { return }
             let useNative = self.stateLock.withLock { self.voiceSttMode == .native && self.isMicStreaming && !self.micPausedForTTS }
             if useNative {
                 self.nativeTranscriber.appendAudioBuffer(buffer)
@@ -304,27 +310,52 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         speechManager.onSpeakingStateChanged = { [weak self] speaking in
             guard let self else { return }
             self.inputTap.setTTSSpeaking(speaking)
-            let action = self.stateLock.withLock { () -> Int in
-                guard self.voiceSttMode == .native else { return 0 }
-                if speaking && self.isMicStreaming && !self.micPausedForTTS {
+            let route = self.speechManager.currentOutputRoute()
+            let (action, clearGen) = self.stateLock.withLock { () -> (Int, UInt64) in
+                guard self.voiceSttMode == .native else { return (0, 0) }
+                if speaking && route == .speaker && self.isMicStreaming && !self.micPausedForTTS {
                     self.micPausedForTTS = true
                     self.vadDetector.reset()
-                    return 1 // pause
+                    return (1, self.speechManager.currentClearGeneration) // pause
                 }
                 if !speaking && self.micPausedForTTS {
                     self.micPausedForTTS = false
                     self.vadDetector.reset()
-                    return self.isMicStreaming ? 2 : 0 // resume
+                    return (self.isMicStreaming ? 2 : 0, self.speechManager.currentClearGeneration) // resume
                 }
-                return 0
+                return (0, 0)
             }
             if action == 1 {
                 self.micCapture.setPaused(true)
                 self.nativeTranscriber.pauseForTTS()
             } else if action == 2 {
-                self.micCapture.setPaused(false)
-                self.nativeTranscriber.resumeAfterTTS()
+                let delay = route == .speaker ? (AcousticEchoGate.defaultTailMs / 1000.0) : 0.0
+                let resumeWork: @Sendable () -> Void = { [weak self] in
+                    guard let self else { return }
+                    guard !self.speechManager.isEchoGated(route: route) else { return }
+                    let stillActive = self.stateLock.withLock { self.isMicStreaming && !self.micPausedForTTS }
+                    if stillActive {
+                        self.micCapture.setPaused(false)
+                        self.nativeTranscriber.resumeAfterTTS()
+                    }
+                }
+                if delay > 0 && self.speechManager.currentClearGeneration == clearGen {
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: resumeWork)
+                } else {
+                    resumeWork()
+                }
             }
+        }
+
+        speechManager.onPlaybackRouteStateChanged = { [weak self] playing, route, tailMs in
+            self?.socketClient.sendText(
+                type: "audio.playback_state",
+                data: [
+                    "playing": .bool(playing),
+                    "route": .string(route.rawValue),
+                    "tail_ms": .int(Int64(tailMs)),
+                ]
+            )
         }
 
         speechManager.onPlaybackProgressChanged = { [weak self] speaking, playedMs, gen in
@@ -466,6 +497,14 @@ public final class SkydiveCoordinator: @unchecked Sendable {
         let (sttMode, streaming) = stateLock.withLock { (voiceSttMode, isMicStreaming) }
         guard streaming || bypassStreamingCheck else { return }
 
+        // Route-aware acoustic echo gate: on built-in/external speakers, suppress both
+        // VAD events and raw PCM16 uplink during agent playout + 450 ms acoustic decay
+        // tail so xAI Grok Live / local VAD never self-interrupts mid-sentence.
+        if speechManager.isEchoGated() {
+            stateLock.withLock { vadDetector.reset() }
+            return
+        }
+
         let level = PCMChunker.normalizedRmsLevel(pcm16: pcmData)
         let (vadEvent, eventSeq) = stateLock.withLock { () -> (VADEvent, UInt64) in
             let ev = vadDetector.processLevel(level)
@@ -555,10 +594,11 @@ public final class SkydiveCoordinator: @unchecked Sendable {
     }
 
     private func activateCapabilitiesForGrantedPermissions(_ status: PermissionsSnapshot) {
-        if status.screenRecording == "granted" && stateLock.withLock({ captureEnabledFromSession }) {
+        let (started, captureEnabled) = stateLock.withLock { (isStarted, captureEnabledFromSession) }
+        if started && status.screenRecording == "granted" && captureEnabled {
             captureManager.start()
         }
-        if status.accessibility == "granted" && !inputTap.isActiveTap {
+        if started && status.accessibility == "granted" && !inputTap.isActiveTap {
             _ = inputTap.start()
         }
     }

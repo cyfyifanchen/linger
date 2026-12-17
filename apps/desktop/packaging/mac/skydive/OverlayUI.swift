@@ -934,7 +934,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.syncPanelFrameToScreens()
                 self.capsuleAvoidanceY = nil
                 self.panel?.alphaValue = 1.0
-                NSApplication.shared.unhideWithoutActivation()
+                NSApp?.unhideWithoutActivation()
                 self.capsuleShadowView?.isHidden = false
                 if openComposer {
                     self.setComposerOpen(true)
@@ -976,7 +976,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.syncPanelFrameToScreens()
                 self.capsuleAvoidanceY = nil
                 self.panel?.alphaValue = 1.0
-                NSApplication.shared.unhideWithoutActivation()
+                NSApp?.unhideWithoutActivation()
                 self.isVisible = true
                 self.capsuleShadowView?.isHidden = false
                 self.setComposerOpen(true)
@@ -1307,6 +1307,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
 
     private func buildPanelIfNeeded() {
         if panel != nil { return }
+        guard NSApp != nil else { return }
 
         let unionFrame = NSScreen.screens.reduce(CGRect.zero) { acc, screen in
             acc.isEmpty ? screen.frame : acc.union(screen.frame)

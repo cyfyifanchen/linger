@@ -76,6 +76,7 @@ export interface SkydiveModuleOptions {
   readonly socketBaseDir?: string;
   readonly modelBridge: SkydiveModelBridge;
   readonly resolveVoiceProxyUrl?: () => Promise<string | undefined>;
+  readonly isLocalServerStarting?: () => boolean | Promise<boolean>;
   readonly probeSidecarHealth?: boolean;
   readonly hostPermissions?: SkydiveHostPermissions;
   readonly spawnCompanion?: CompanionSpawner;
@@ -180,6 +181,7 @@ export class SkydiveModule implements Module {
   #lastError: string | undefined;
   #startingCompanion: Promise<boolean> | undefined;
   #offEngineStatus: (() => void) | undefined;
+  #offLocalServerChanged: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
@@ -236,11 +238,28 @@ export class SkydiveModule implements Module {
         this.#options.modelBridge.isPlannerEndpointRemote(settings),
       getReusedVoiceKeyProvider: () =>
         this.#options.modelBridge.getReusedVoiceKeyProvider(),
-      voiceConfigResolver: (settings) =>
-        this.#options.modelBridge.resolveVoiceConfigAsync(settings, {
-          proxyUrl: this.#voiceProxyUrl,
-          probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
-        }),
+      voiceConfigResolver: async (settings) => {
+        const cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
+          settings,
+          {
+            proxyUrl: this.#voiceProxyUrl,
+            probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
+          },
+        );
+        // Avoid logging a transient missing-key warning on cold boot before
+        // LocalServer finishes resuming TeamHub; `local-server.changed` re-syncs.
+        if (
+          cfg.configError === "xai_missing_api_key" &&
+          !this.#engine?.server.isClientConnected &&
+          (await this.#isLocalServerStarting())
+        ) {
+          return {
+            voiceMode: cfg.voiceMode,
+            handsFree: cfg.handsFree,
+          };
+        }
+        return cfg;
+      },
       turnTimeoutMs: this.#options.turnTimeoutMs,
     });
 
@@ -261,10 +280,15 @@ export class SkydiveModule implements Module {
     });
 
     this.#engine = engine;
+    this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
+      void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
+    });
     if (this.#platform === "darwin") {
       this.#socketPath = await engine.start();
     }
-    void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
+    if (!(await this.#isLocalServerStarting())) {
+      void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
+    }
     this.#emitStatus();
   }
 
@@ -272,6 +296,8 @@ export class SkydiveModule implements Module {
     this.#stopping = true;
     this.#offEngineStatus?.();
     this.#offEngineStatus = undefined;
+    this.#offLocalServerChanged?.();
+    this.#offLocalServerChanged = undefined;
 
     const deadline = performance.now() + STOP_TOTAL_BUDGET_MS;
     const child = this.#child;
@@ -594,6 +620,15 @@ export class SkydiveModule implements Module {
     return this.#options.modelBridge.activeSharedSecretValues();
   }
 
+  async #isLocalServerStarting(): Promise<boolean> {
+    if (!this.#options.isLocalServerStarting) return false;
+    try {
+      return Boolean(await this.#options.isLocalServerStarting());
+    } catch {
+      return false;
+    }
+  }
+
   async #syncSharedVoiceKeysAndMaybeAutoEnable(): Promise<void> {
     const engine = this.#engine;
     if (!engine || this.#stopping) return;
@@ -611,6 +646,19 @@ export class SkydiveModule implements Module {
       if (this.#engine === engine && !this.#stopping) {
         await engine.reconfigureVoice();
         this.#persistSettingsFromEngine();
+        this.#emitStatus();
+      }
+      return;
+    }
+    if (
+      current.voiceMode === "xai-live" &&
+      this.#options.modelBridge.hasEffectiveXaiKey() &&
+      (engine.getStatus().error === "xai_missing_api_key" ||
+        !engine.voice.isXaiConfigured)
+    ) {
+      await this.#refreshVoiceProxyUrl();
+      if (this.#engine === engine && !this.#stopping) {
+        await engine.reconfigureVoice();
         this.#emitStatus();
       }
     }

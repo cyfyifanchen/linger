@@ -392,10 +392,20 @@ export interface MicStateData {
   readonly reason?: string;
 }
 
+export type SkydiveAudioOutputRoute = "speaker" | "headphones";
+
 export interface AudioPlaybackStateData {
   readonly speaking: boolean;
   readonly played_ms: number;
   readonly playback_gen: number;
+  readonly route?: SkydiveAudioOutputRoute;
+  readonly tail_ms?: number;
+}
+
+export interface AudioPlaybackRouteStateData {
+  readonly playing: boolean;
+  readonly route?: SkydiveAudioOutputRoute;
+  readonly tail_ms?: number;
 }
 
 export interface AuthData {
@@ -582,6 +592,7 @@ export type CompanionToHostMessage =
   | SkydiveEnvelope<"voice.speech_resumed", VoiceSpeechResumedData>
   | SkydiveEnvelope<"audio.clear", AudioClearData>
   | SkydiveEnvelope<"audio.playback.state", AudioPlaybackStateData>
+  | SkydiveEnvelope<"audio.playback_state", AudioPlaybackRouteStateData>
   | SkydiveEnvelope<"mic.state", MicStateData>
   | SkydiveEnvelope<"media.frame.meta", MediaFrameMetaData>
   | SkydiveEnvelope<"ax.elements", AxElementsData>

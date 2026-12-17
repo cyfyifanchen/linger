@@ -385,6 +385,14 @@ export class XaiRealtimeVoiceSession {
     return Boolean(this.#client?.isOpen) && !this.#closed;
   }
 
+  get isConnecting(): boolean {
+    return this.#connecting !== undefined && !this.#closed;
+  }
+
+  get hasActiveResponse(): boolean {
+    return this.#response !== undefined && !this.#response.canceled;
+  }
+
   async connect(): Promise<void> {
     if (this.#closed) {
       throw new XaiRealtimeError("xai_socket_closed", false);
