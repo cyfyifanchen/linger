@@ -1087,7 +1087,7 @@ func resolveCheckChannels(requested, baselineVersion string) ([]string, error) {
 	if requested != KitChannelStable && requested != KitChannelNext {
 		return nil, fmt.Errorf("unsupported channel %q (expected stable or next)", requested)
 	}
-	if baselineVersion != "" && !IsPrereleaseVersion(baselineVersion) && requested != KitChannelStable {
+	if !allowNextChannelForFlavor() && baselineVersion != "" && !IsPrereleaseVersion(baselineVersion) && requested != KitChannelStable {
 		return nil, fmt.Errorf("channel %q is not allowed for stable baseline %s", requested, baselineVersion)
 	}
 	return []string{requested}, nil

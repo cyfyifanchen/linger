@@ -201,3 +201,27 @@ func TestKitManifestEdgeCases(t *testing.T) {
 		t.Fatalf("AllowedChannelsForBaseline(0.1.0.dev112) = %v, want [next stable]", got)
 	}
 }
+
+func TestCanaryFlavorAllowsNextChannelOverStableBaseline(t *testing.T) {
+	t.Setenv("LINGER_FLAVOR", "canary")
+	if got := AllowedChannelsForBaseline("0.2.0"); len(got) != 2 || got[0] != KitChannelNext || got[1] != KitChannelStable {
+		t.Fatalf("AllowedChannelsForBaseline(0.2.0) under canary = %v, want [next stable]", got)
+	}
+	if !IsChannelAllowedForBaseline(KitChannelNext, "0.2.4rc8", "0.2.0") {
+		t.Fatal("expected canary flavor to allow next prerelease 0.2.4rc8 over stable baseline 0.2.0")
+	}
+	if ch, err := resolveCheckChannels(KitChannelNext, "0.2.0"); err != nil || len(ch) != 1 || ch[0] != KitChannelNext {
+		t.Fatalf("resolveCheckChannels(next, 0.2.0) under canary = (%v, %v), want ([next], nil)", ch, err)
+	}
+
+	t.Setenv("LINGER_FLAVOR", "stable")
+	if got := AllowedChannelsForBaseline("0.2.0"); len(got) != 1 || got[0] != KitChannelStable {
+		t.Fatalf("AllowedChannelsForBaseline(0.2.0) under stable = %v, want [stable]", got)
+	}
+	if IsChannelAllowedForBaseline(KitChannelNext, "0.2.4rc8", "0.2.0") {
+		t.Fatal("expected stable flavor to reject next prerelease over stable baseline")
+	}
+	if _, err := resolveCheckChannels(KitChannelNext, "0.2.0"); err == nil {
+		t.Fatal("expected stable flavor to reject explicit next channel over stable baseline")
+	}
+}

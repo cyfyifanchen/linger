@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -1102,11 +1103,18 @@ func pep440PrereleaseTagRank(tag string) (int, bool) {
 	}
 }
 
+// allowNextChannelForFlavor reports whether the running Linger desktop flavor
+// opts into the "next" localmodels kit channel even when the bundled baseline
+// is a stable version (for example, Linger Canary built off main).
+func allowNextChannelForFlavor() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("LINGER_FLAVOR")), "canary")
+}
+
 // AllowedChannelsForBaseline returns the manifest channels allowed for a given
-// baseline kit version: prerelease or empty baselines track both "next" and
-// "stable"; stable baselines track only "stable".
+// baseline kit version: prerelease, empty, or Canary-flavor baselines track
+// both "next" and "stable"; stable baselines track only "stable".
 func AllowedChannelsForBaseline(baselineVersion string) []string {
-	if strings.TrimSpace(baselineVersion) == "" || IsPrereleaseVersion(baselineVersion) {
+	if allowNextChannelForFlavor() || strings.TrimSpace(baselineVersion) == "" || IsPrereleaseVersion(baselineVersion) {
 		return []string{KitChannelNext, KitChannelStable}
 	}
 	return []string{KitChannelStable}
@@ -1128,6 +1136,9 @@ func IsChannelAllowedForBaseline(channel, candidateVersion, baselineVersion stri
 	}
 	if _, ok := ToNpmSemver(trimmedBase); !ok {
 		return false
+	}
+	if allowNextChannelForFlavor() {
+		return true
 	}
 	if !IsPrereleaseVersion(trimmedBase) {
 		return channel == KitChannelStable && !IsPrereleaseVersion(candidateVersion)

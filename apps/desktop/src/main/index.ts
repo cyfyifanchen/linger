@@ -1417,6 +1417,9 @@ async function daemonEnv(
   if (appVersion && isValidSemver(appVersion)) {
     env.LINGER_APP_VERSION = appVersion;
   }
+  if (DESKTOP_FLAVOR.id !== "stable") {
+    env.LINGER_FLAVOR = DESKTOP_FLAVOR.id;
+  }
   const kitFeedUrl = process.env.LINGER_LOCALMODELS_KIT_FEED_URL?.trim();
   if (kitFeedUrl) {
     env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
