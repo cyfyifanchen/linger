@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://docs.heylinger.com/"><img height="28" alt="Documentation" src="https://img.shields.io/badge/Docs-0975ce?style=for-the-badge"></a>
+  <a href="https://github.com/simplexai-labs/linger-skydive"><img height="28" alt="Featured Plugin: Linger-Skydive" src="https://img.shields.io/badge/Plugin-Linger--Skydive-1a1a16?logo=apple&amp;logoColor=white&amp;style=for-the-badge"></a>
   <a href="https://github.com/simplexai-labs/PolyStrata"><img height="28" alt="Powered by PolyStrata" src="https://img.shields.io/badge/Powered%20by-PolyStrata-1a1a16?logo=github&logoColor=white&amp;style=for-the-badge"></a>
   <a href="https://github.com/Niko1221/Strata"><img height="28" alt="Powered by Strata" src="https://img.shields.io/badge/Powered%20by-Strata-1a1a16?logo=github&logoColor=white&amp;style=for-the-badge"></a>
 </p>
@@ -28,6 +29,7 @@
 
 ## 📣 Latest news
 
+- 🚀 **2026-12 · Featured Plugin — [Linger-Skydive](https://github.com/simplexai-labs/linger-skydive) (macOS native screen overlay):** Summon a Liquid Glass screen companion (`Option+Space`) that guides you with live on-screen callouts or drives macOS apps with human-AI shared control — **3.8× higher accuracy** on `OSWorld-G` and up to **3× lower latency** than Freefall on local **Qwen4-35B-A3B**. ✨
 - 🚀 **2026-12:** Added [PolyStrata v0.2.20-poly.10](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.10) with **Qwen4-35B-A3B** (native vision, embedded MTP, true zero-thinking `none` reasoning effort) and **BasinKV** sparse long-context KV offload across Windows/Linux CUDA and Apple Silicon Metal — **82–94 tok/s** at **128K** (`UD-Q3_K_XL`, 8 GB NVIDIA VRAM cap), **131–191 tok/s** up to **256K** on an RTX 4090 D 24 GB (`UD-Q4_K_XL`), and **105 tok/s** at **256K** on Apple M5 Ultra Metal (`UD-Q4_K_XL`). Install it from **Settings › Models** in Linger Desktop `0.2.1`. ⚡
 - 🚀 **2026-11:** Added [PolyStrata v0.2.20-poly.6](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.6) with **Inkling 2 Mini** support — up to **53 tok/s** on an 8 GB laptop GPU, **68 tok/s** on a 12 GB RTX 3060, and **196 tok/s** on an RTX 5090. ⚡
 
@@ -170,6 +172,7 @@ No second time needed. Name the kind and it changes whether you are told; name t
 
 ### More features
 
+- **[Featured Plugin: Linger-Skydive](https://github.com/simplexai-labs/linger-skydive) (macOS native screen overlay):** Press `Option+Space` anywhere on macOS 14+ to open a floating capsule that sees your screen, coaches with live visual ink (`Guide` mode), or drives apps alongside you with instant takeover pause and `Esc` twice to stop.
 - **[Desktop and browser](docs/desktop-and-browser.md):** Your apps, your Chrome, already signed in. Agents open the apps on your Mac, Windows PC or Linux desktop and click and type the way you do, and on a Mac or Windows PC they work in your everyday Chrome with the sign-ins you already have.
 - **[Agent teams](docs/team-md.md):** One plan for every agent. When a job needs more than one agent, Another Me brings in the agents you have, creates the ones it is missing, and writes one `team.md` that they all follow.
 - **[Task delegation](docs/task-delegation.md):** Long work runs in the background while the chat stays with you. An agent hands long work to background copies of itself and keeps talking with you while the work runs.
