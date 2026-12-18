@@ -132,16 +132,7 @@ interface PiLocalCompactionExports {
         contextWindow: number,
         customInstructions?: string,
       ) => { executable: boolean; tier: number; safeLimit: number };
-      clipCompactionPreparation: (
-        prep: CompactionPreparation,
-        level: number,
-        targetTokens: number,
-        customInstructions?: string,
-        options?: {
-          preserveSplitTurnUser?: boolean;
-          preserveHistoryLeadingUser?: boolean;
-        },
-      ) => CompactionPreparation | null;
+      clipCompactionPreparation: PiMcpCompactionExports["clipCompactionPreparation"];
     },
   ) => CompactionPreparation;
 }
@@ -168,8 +159,8 @@ interface PiMcpCompactionExports {
     targetTokens: number,
     customInstructions?: string,
     options?: {
-      preserveSplitTurnUser?: boolean;
-      preserveHistoryLeadingUser?: boolean;
+      preserveUsers?: boolean;
+      historyLength?: number;
     },
   ) => CompactionPreparation | null;
   estimateCompactionTokens: (
@@ -196,8 +187,7 @@ interface PiMcpCompactionExports {
   runGuardedCompaction: (options: {
     preparation: CompactionPreparation;
     fallbackPreparation?: CompactionPreparation;
-    preserveSplitTurnUser?: boolean;
-    preserveHistoryLeadingUser?: boolean;
+    isLocal?: boolean;
     contextWindow: number;
     modelMaxTokens?: number;
     customInstructions?: string;
@@ -6211,7 +6201,7 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
     ]).flat(),
   ];
 
-  // Focused unit check on clipCompactionPreparation({ preserveSplitTurnUser }):
+  // Focused unit check on clipCompactionPreparation({ preserveUsers }):
   // preserves turnPrefixMessages[0] while trimming older assistant/toolResult
   // messages within targetTokens, still returns null if [leadingUser] alone
   // exceeds targetTokens, and leaves default behavior (option omitted) intact.
@@ -6226,7 +6216,7 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
     1,
     10_000,
     undefined,
-    { preserveSplitTurnUser: true },
+    { preserveUsers: true },
   );
   expect(preservedClip).not.toBeNull();
   expect(preservedClip!.turnPrefixMessages[0]?.role).toBe("user");
@@ -6246,11 +6236,11 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
   // When even [leadingUser] alone exceeds targetTokens, return null.
   expect(
     clipCompactionPreparation(unitSplitPrep, 1, 200, undefined, {
-      preserveSplitTurnUser: true,
+      preserveUsers: true,
     }),
   ).toBeNull();
 
-  // Default behavior (preserveSplitTurnUser omitted) remains unchanged and
+  // Default behavior (preserveUsers omitted) remains unchanged and
   // trims from the front without pinning turnPrefixMessages[0].
   const defaultClip = clipCompactionPreparation(unitSplitPrep, 1, 10_000);
   expect(defaultClip).not.toBeNull();
@@ -6601,10 +6591,6 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
       });
     },
     async ({ modelRegistry, wireModel, tmpRoot }) => {
-      // Case A (P1): Multi-turn 2-part split direct level-1 selection with
-      // [320, 320, 310] blocks where flattened single-pass clipping would drop
-      // messages -> resolves to clipped original split (isSplitTurn: true)
-      // keeping prior history intact and pinning turnPrefixMessages[0].
       const priorTurnShort: TestMessage[] = [
         {
           role: "user",
@@ -6620,129 +6606,6 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
           timestamp: 850,
         },
       ];
-      const caseATurnPrefix: TestMessage[] = [
-        {
-          role: "user",
-          content: [{ type: "text", text: initiatingUserText }],
-          timestamp: 1000,
-        },
-        ...buildToolPairs([320, 320, 310], 76, "ca", 1010),
-      ];
-
-      activeMaxWireBytes = undefined;
-      for (const reason of ["threshold", "overflow"] as const) {
-        for (const variant of [
-          { name: "no-prior-summary", previousSummary: undefined },
-          {
-            name: "with-long-previous-summary",
-            previousSummary: longPreviousSummary,
-          },
-        ] as const) {
-          const label = `caseA-2part-direct:${reason}:${variant.name}`;
-          recordedBodies.length = 0;
-          const { keptEntryId, persistAndReloadProjection } =
-            await createDiskSessionFixture(
-              tmpRoot,
-              `sessions-caseA-${reason}-${variant.name}`,
-              [...priorTurnShort, ...caseATurnPrefix],
-              "Kept tail entry after 2-part split.",
-              variant.previousSummary,
-            );
-          const prepA = makeSplitPreparation({
-            firstKeptEntryId: keptEntryId,
-            isSplitTurn: true,
-            messagesToSummarize: priorTurnShort,
-            turnPrefixMessages: caseATurnPrefix,
-            ...(variant.previousSummary !== undefined
-              ? { previousSummary: variant.previousSummary }
-              : {}),
-            tokensBefore: 22100,
-          });
-          const consolidatedA = consolidateLocalCompactionPreparation(prepA);
-          expect(
-            evaluateCompactionAdmission(prepA, 24576).executable,
-            label,
-          ).toBe(false);
-          expect(
-            evaluateCompactionAdmission(consolidatedA, 24576).executable,
-            label,
-          ).toBe(false);
-
-          const resolvedA = resolveLocalGroupBPreparation(
-            {
-              preparation: prepA,
-              effectivePreparation: consolidatedA,
-              contextWindow: 24576,
-            },
-            { evaluateCompactionAdmission, clipCompactionPreparation },
-          );
-          expect(resolvedA.isSplitTurn, label).toBe(true);
-          expect(resolvedA.messagesToSummarize, label).toHaveLength(
-            priorTurnShort.length,
-          );
-          expect(resolvedA.turnPrefixMessages[0]?.role, label).toBe("user");
-          expect(resolvedA.turnPrefixMessages.length, label).toBeLessThan(
-            caseATurnPrefix.length,
-          );
-
-          const harness = createMockPi(["read"]);
-          let nowMs = 18_000_000;
-          registerCompactionGuard(harness.pi, {
-            retryDelayMs: 0,
-            nowFn: () => nowMs,
-          });
-          const ctx = {
-            model: wireModel,
-            thinkingLevel: "high",
-            getSystemPrompt: () => "System prompt.",
-            modelRegistry,
-            ui: { setStatus: () => undefined },
-            abort: () => undefined,
-          };
-          await warmForegroundTurn(harness, ctx, []);
-          nowMs += 1_000;
-
-          const res = (await harness.emit(
-            "session_before_compact",
-            {
-              reason,
-              preparation: prepA,
-              branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-            },
-            ctx,
-          )) as BeforeCompactReturn;
-
-          expect(recordedBodies, label).toHaveLength(2);
-          expect(recordedBodies[0], label).toContain(priorConstraint);
-          if (variant.previousSummary !== undefined) {
-            expect(recordedBodies[0], label).toContain(prevConstraint);
-          }
-          expect(recordedBodies[1], label).toContain(taskMarker);
-          expect(recordedBodies[1], label).toContain(turnConstraint);
-          expect(res.cancel, label).toBeUndefined();
-          expect(res.compaction, label).toBeDefined();
-          expect(res.compaction?.summary, label).not.toContain(
-            "Emergency Local Context Summary",
-          );
-
-          const reopened = persistAndReloadProjection(res.compaction!);
-          const projectedJson = JSON.stringify(reopened.messages);
-          expect(projectedJson, label).toContain(priorConstraint);
-          expect(projectedJson, label).toContain(taskMarker);
-          expect(projectedJson, label).toContain(turnConstraint);
-          if (variant.previousSummary !== undefined) {
-            expect(projectedJson, label).toContain(prevConstraint);
-          }
-        }
-      }
-
-      // Case B (P1): Retry from a 0-drop flattened single-pass level-1 clip
-      // ([950] block layout with prior turn + long previousSummary): Attempt 0
-      // sends flattened single-pass and hits HTTP 413 (too_long) or
-      // finish_reason: "length" at completion_tokens: 2048 (length_exhausted);
-      // fallbackPreparation fails Tier-2 admission; Attempt 1 clips
-      // fallbackPreparation (isSplitTurn: true) to aggressiveTarget preserving
-      // both prior history and turnPrefixMessages[0].
       const priorTurnMedium: TestMessage[] = [
         {
           role: "user",
@@ -6769,116 +6632,195 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
           timestamp: 730,
         },
       ];
-      const caseBTurnPrefix: TestMessage[] = [
-        {
-          role: "user",
-          content: [{ type: "text", text: initiatingUserText }],
-          timestamp: 1000,
-        },
-        ...buildToolPairs([950], 84, "cb", 1010),
+      const longHistory = [
+        ...priorTurnShort,
+        ...buildToolPairs([320, 320, 310], 70, "hist", 860),
       ];
+      const retryHistory = [
+        ...priorTurnMedium,
+        ...buildToolPairs([320, 320, 310], 42, "retry", 740),
+      ];
+      const direct = {
+        history: priorTurnShort,
+        previousSummary: longPreviousSummary,
+        blocks: [320, 320, 310],
+        pairs: 76,
+        split: false,
+        retrying: false,
+      };
+      const retry = {
+        ...direct,
+        retrying: true,
+        history: priorTurnMedium,
+        blocks: [950],
+        pairs: 84,
+      };
 
-      activeMaxWireBytes = 47_000;
-      for (const failMode of ["http_413", "length_exhausted"] as const) {
-        activeFailMode = failMode;
-        for (const reason of ["threshold", "overflow"] as const) {
-          const label = `caseB-2part-retry:${failMode}:${reason}`;
-          recordedBodies.length = 0;
-          const { keptEntryId, persistAndReloadProjection } =
-            await createDiskSessionFixture(
-              tmpRoot,
-              `sessions-caseB-${failMode}-${reason}`,
-              [...priorTurnMedium, ...caseBTurnPrefix],
-              "Kept tail entry after 2-part retry.",
-              longPreviousSummary,
+      // Keep a single request when history fits. Exercise the original split
+      // when the fixed history alone exceeds the initial or retry budget.
+      for (const scenario of [
+        { ...direct, name: "direct", previousSummary: undefined },
+        { ...direct, name: "direct-with-summary" },
+        { ...direct, name: "direct-split", history: longHistory, split: true },
+        { ...retry, name: "retry" },
+        { ...retry, name: "retry-split", history: retryHistory, split: true },
+      ]) {
+        const { history, previousSummary, blocks, pairs, split, retrying } =
+          scenario;
+        const turn: TestMessage[] = [
+          {
+            role: "user",
+            content: [{ type: "text", text: initiatingUserText }],
+            timestamp: 1000,
+          },
+          ...buildToolPairs(blocks, pairs, "turn", 1010),
+        ];
+        activeMaxWireBytes = retrying ? 47_000 : undefined;
+        const failModes = retrying
+          ? (["http_413", "length_exhausted"] as const)
+          : (["http_413"] as const);
+        for (const failMode of failModes) {
+          activeFailMode = failMode;
+          for (const reason of ["threshold", "overflow"] as const) {
+            const label = `${scenario.name}-${reason}-${failMode}`;
+            recordedBodies.length = 0;
+            const { keptEntryId, persistAndReloadProjection } =
+              await createDiskSessionFixture(
+                tmpRoot,
+                label,
+                [...history, ...turn],
+                "Kept tail after split turn.",
+                previousSummary,
+              );
+            const preparation = makeSplitPreparation({
+              firstKeptEntryId: keptEntryId,
+              isSplitTurn: true,
+              messagesToSummarize: history,
+              turnPrefixMessages: turn,
+              ...(previousSummary ? { previousSummary } : {}),
+              tokensBefore: 22100,
+            });
+            const effectivePreparation =
+              consolidateLocalCompactionPreparation(preparation);
+            for (const input of [preparation, effectivePreparation]) {
+              expect(
+                evaluateCompactionAdmission(input, 24576).executable,
+                label,
+              ).toBe(false);
+            }
+
+            const resolved = resolveLocalGroupBPreparation(
+              { preparation, effectivePreparation, contextWindow: 24576 },
+              { evaluateCompactionAdmission, clipCompactionPreparation },
             );
-          const prepB = makeSplitPreparation({
-            firstKeptEntryId: keptEntryId,
-            isSplitTurn: true,
-            messagesToSummarize: priorTurnMedium,
-            turnPrefixMessages: caseBTurnPrefix,
-            previousSummary: longPreviousSummary,
-            tokensBefore: 22100,
-          });
-          const consolidatedB = consolidateLocalCompactionPreparation(prepB);
-          expect(
-            evaluateCompactionAdmission(prepB, 24576).executable,
-            label,
-          ).toBe(false);
-          expect(
-            evaluateCompactionAdmission(consolidatedB, 24576).executable,
-            label,
-          ).toBe(false);
-
-          const resolvedB = resolveLocalGroupBPreparation(
-            {
-              preparation: prepB,
-              effectivePreparation: consolidatedB,
-              contextWindow: 24576,
-            },
-            { evaluateCompactionAdmission, clipCompactionPreparation },
-          );
-          // Zero messages dropped in single-pass level-1 clip -> Attempt 0 uses
-          // flattened single-pass (isSplitTurn: false).
-          expect(resolvedB.isSplitTurn, label).toBe(false);
-          expect(resolvedB.messagesToSummarize, label).toHaveLength(
-            consolidatedB.messagesToSummarize.length,
-          );
-
-          const harness = createMockPi(["read"]);
-          registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
-          const ctx = {
-            model: wireModel,
-            thinkingLevel: "high",
-            getSystemPrompt: () => "System prompt.",
-            modelRegistry,
-            ui: { setStatus: () => undefined },
-            abort: () => undefined,
-          };
-
-          const res = (await harness.emit(
-            "session_before_compact",
-            { reason, preparation: prepB },
-            ctx,
-          )) as BeforeCompactReturn;
-
-          // 1 failed flattened Attempt 0 + 2 clipped split passes on Attempt 1.
-          expect(recordedBodies, label).toHaveLength(3);
-          expect(
-            Buffer.byteLength(recordedBodies[0]!, "utf8"),
-            label,
-          ).toBeGreaterThan(activeMaxWireBytes);
-          expect(
-            Buffer.byteLength(recordedBodies[1]!, "utf8"),
-            label,
-          ).toBeLessThanOrEqual(activeMaxWireBytes);
-          expect(
-            Buffer.byteLength(recordedBodies[2]!, "utf8"),
-            label,
-          ).toBeLessThanOrEqual(activeMaxWireBytes);
-          expect(recordedBodies[1], label).toContain(priorConstraint);
-          expect(recordedBodies[1], label).toContain(prevConstraint);
-          expect(recordedBodies[2], label).toContain(taskMarker);
-          expect(recordedBodies[2], label).toContain(turnConstraint);
-          expect(res.cancel, label).toBeUndefined();
-          expect(res.compaction, label).toBeDefined();
-          expect(res.compaction?.summary, label).not.toContain(
-            "Emergency Local Context Summary",
-          );
-
-          const reopened = persistAndReloadProjection(res.compaction!);
-          const projectedJson = JSON.stringify(reopened.messages);
-          expect(projectedJson, label).toContain(priorConstraint);
-          expect(projectedJson, label).toContain(prevConstraint);
-          expect(projectedJson, label).toContain(taskMarker);
-          expect(projectedJson, label).toContain(turnConstraint);
+            expect(resolved.isSplitTurn, label).toBe(split && !retrying);
+            if (resolved.isSplitTurn) {
+              expect(resolved.turnPrefixMessages[0]?.role, label).toBe("user");
+              expect(resolved.turnPrefixMessages.length, label).toBeLessThan(
+                turn.length,
+              );
+            } else {
+              expect(
+                resolved.messagesToSummarize.slice(0, history.length),
+                label,
+              ).toEqual(history);
+              expect(
+                resolved.messagesToSummarize[history.length]?.role,
+                label,
+              ).toBe("user");
+              if (retrying && !split) {
+                expect(resolved.messagesToSummarize, label).toHaveLength(
+                  history.length + turn.length,
+                );
+              } else {
+                expect(resolved.messagesToSummarize.length, label).toBeLessThan(
+                  history.length + turn.length,
+                );
+              }
+            }
+            const harness = createMockPi(["read"]);
+            registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+            const ctx = {
+              model: wireModel,
+              thinkingLevel: "high",
+              getSystemPrompt: () => "System prompt.",
+              modelRegistry,
+              ui: { setStatus: () => undefined },
+              abort: () => undefined,
+            };
+            await warmForegroundTurn(harness, ctx, []);
+            const res = (await harness.emit(
+              "session_before_compact",
+              {
+                reason,
+                preparation,
+                branchEntries: makeBranchEntries({ tailRole: "assistant" }),
+              },
+              ctx,
+            )) as BeforeCompactReturn;
+            if (activeMaxWireBytes !== undefined) {
+              expect(
+                Buffer.byteLength(recordedBodies[0]!),
+                label,
+              ).toBeGreaterThan(activeMaxWireBytes);
+              for (const body of recordedBodies.slice(1)) {
+                expect(Buffer.byteLength(body), label).toBeLessThanOrEqual(
+                  activeMaxWireBytes,
+                );
+              }
+            }
+            const successful = recordedBodies.slice(retrying ? 1 : 0);
+            expect(successful, label).toHaveLength(split ? 2 : 1);
+            expect(successful[0], label).toContain(priorConstraint);
+            expect(successful.at(-1), label).toContain(taskMarker);
+            expect(successful.at(-1), label).toContain(turnConstraint);
+            expect(res.cancel, label).toBeUndefined();
+            expect(res.compaction, label).toBeDefined();
+            expect(res.compaction?.summary, label).not.toContain(
+              "Emergency Local Context Summary",
+            );
+            const reopened = persistAndReloadProjection(res.compaction!);
+            const projectedJson = JSON.stringify(reopened.messages);
+            expect(projectedJson, label).toContain(priorConstraint);
+            expect(projectedJson, label).toContain(taskMarker);
+            expect(projectedJson, label).toContain(turnConstraint);
+            if (previousSummary) {
+              expect(successful[0], label).toContain(prevConstraint);
+              expect(projectedJson, label).toContain(prevConstraint);
+            }
+          }
         }
       }
 
-      // Case C (P2): Non-split Tier-2 admission failure (soft-clipped still
-      // > safeLimit) applies level-1 clipping instead of jumping straight to
-      // 0-LLM Group D — preserving 0 dropped messages for [920] blocks and
-      // pinning messagesToSummarize[0] for multi-block [320, 320, 310].
+      // With more user text than the entire budget, keep the opening rule and
+      // newest requests instead of forcing a lossy emergency checkpoint.
+      const requests = Array.from({ length: 60 }, (_, index) => ({
+        role: "user",
+        content: `Request ${index}: ${"x".repeat(1150)}`,
+      }));
+      const crowded = makeSplitPreparation({
+        isSplitTurn: false,
+        messagesToSummarize: requests,
+        turnPrefixMessages: [],
+      });
+      const retained = resolveLocalGroupBPreparation(
+        {
+          preparation: crowded,
+          effectivePreparation: crowded,
+          contextWindow: 24576,
+        },
+        { evaluateCompactionAdmission, clipCompactionPreparation },
+      );
+      expect(evaluateCompactionAdmission(crowded, 24576).executable).toBe(
+        false,
+      );
+      expect(evaluateCompactionAdmission(retained, 24576).executable).toBe(
+        true,
+      );
+      expect(retained.messagesToSummarize[0]).toEqual(requests[0]);
+      expect(retained.messagesToSummarize.at(-1)).toEqual(requests.at(-1));
+
+      // A non-split history can contain multiple requests before a long tool run.
       activeMaxWireBytes = undefined;
       for (const layout of [
         {
@@ -6893,12 +6835,13 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
         },
       ]) {
         const nonSplitMessages: TestMessage[] = [
+          ...priorTurnShort,
           {
             role: "user",
             content: [
               {
                 type: "text",
-                text: `Opening rule: ${priorConstraint}. ${"z".repeat(420)}`,
+                text: initiatingUserText,
               },
             ],
             timestamp: 900,
@@ -6975,6 +6918,8 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
 
           expect(recordedBodies, label).toHaveLength(1);
           expect(recordedBodies[0], label).toContain(priorConstraint);
+          expect(recordedBodies[0], label).toContain(taskMarker);
+          expect(recordedBodies[0], label).toContain(turnConstraint);
           expect(recordedBodies[0], label).toContain(prevConstraint);
           expect(res.cancel, label).toBeUndefined();
           expect(res.compaction, label).toBeDefined();
@@ -6989,6 +6934,8 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
           ).toHaveLength(2);
           const projectedJson = JSON.stringify(reopened.messages);
           expect(projectedJson, label).toContain(priorConstraint);
+          expect(projectedJson, label).toContain(taskMarker);
+          expect(projectedJson, label).toContain(turnConstraint);
           expect(projectedJson, label).toContain(prevConstraint);
         }
       }

@@ -659,26 +659,17 @@
   preparation selection, shared text/Markdown helpers, and Group D emergency
   fallback) and `tools/pi-local-prefix-compaction.mjs` (Group C hot-KV prefix
   tracking, eligibility, instruction building, and 6-section validation), wired
-  into `registerCompactionGuard`: 2-pass split turns are consolidated into a
-  single pass when the merged input fits intact (single-turn splits with empty
-  `messagesToSummarize` stay 1-pass directly; otherwise preferring an intact
-  original 2-pass split, then non-dropping Tier-2 soft-clipping, before
-  resorting to level-1 message-dropping clipping — including for Tier-2
-  non-split admission failures (while keeping Tier-1 `> contextWindow` inputs
-  on emergency compaction) and oversized empty-history single-turn splits whose
-  soft-clipped input still exceeds the safe limit, preserving the clipped
-  initiating `user` message and leading history `user` message while trimming
-  older `assistant`/`toolResult` history within budget; for 2-part split turns
-  where single-pass level-1 clipping would drop messages (or on
-  `too_long`/`length_exhausted` retry when an unclipped original split fails
-  Tier-2 admission), level-1 clipping targets the original split preparation
-  (`isSplitTurn: true`) with `preserveSplitTurnUser` and
-  `preserveHistoryLeadingUser` so both prior history and the split turn's
-  initiating `user` message survive — and when a consolidated single-pass
-  attempt fails with `too_long` or `length_exhausted`, the guarded retry
-  prefers an admitted original split preparation before level-1 clipping),
-  thinking is disabled
-  via the model's explicit `thinkingLevelMap.off` string (or
+  into `registerCompactionGuard`. Prefer intact inputs, then soft clipping.
+  Single-turn splits already use one pass. For two-part splits, consolidate
+  when possible and prefer an admitted original split on a size or output-cap
+  retry. Level-1 clipping keeps clipped user messages in order and trims older
+  tool and assistant messages. A merged pass reserves its prior history and
+  trims within the active turn. If that cannot fit, clip the original split
+  with separate budgets. If user text alone exceeds a separate budget, keep
+  the opening request and the most recent requests that fit.
+  Non-split inputs use level 1 after Tier-2 admission fails and keep the
+  Tier-1 emergency path above the context window.
+  Thinking is disabled via the model's explicit `thinkingLevelMap.off` string (or
   `qwen-chat-template`/`qwen` controls) and stepped down to the lowest non-null
   level when `thinkingLevelMap.off === null`, and output is capped at
   `max_tokens <= 2048`. For hot `threshold` compactions within the 180 s KV TTL

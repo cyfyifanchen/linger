@@ -654,28 +654,35 @@ export function modelIdentityKey(model) {
   return provider || id ? `${provider}/${id}` : "";
 }
 
-/**
- * Selects the Group B preparation for a managed local model while preserving
- * message history ahead of destructive clipping:
- * 1. Intact Tier-3 single-pass consolidated input is preferred first.
- * 2. Intact Tier-3 original 2-pass split input is preferred over any clipping.
- * 3. Non-dropping Tier-2 soft-clipped input (consolidated, then original split)
- *    is preferred over dropping oldest messages.
- * 4. Non-split Tier-1 (`> contextWindow`) inputs remain unexecutable so they
- *    route directly to emergency compaction.
- * 5. Level-1 aggressive clipping runs when neither intact nor Tier-2
- *    soft-clipped admission fits (covering Tier-2 non-split inputs, oversized
- *    empty-history splits, and 2-part splits); for 2-part splits where
- *    flattened single-pass clipping would drop messages, level-1 clipping
- *    targets the original split preparation (`isSplitTurn: true`) so both prior
- *    history and the split turn's initiating `user` message are preserved.
- */
+// The clipped history and the new request must survive both admission and retry.
+// If they cannot share one budget, let Pi summarize the two parts separately.
+export function clipLocalCompactionPreparation(
+  preparation,
+  originalSplit,
+  targetTokens,
+  customInstructions,
+  clipCompactionPreparation,
+) {
+  const clip = (input, historyLength = 0) =>
+    clipCompactionPreparation(input, 1, targetTokens, customInstructions, {
+      preserveUsers: true,
+      historyLength,
+    });
+  if (!originalSplit) {
+    return clip(preparation);
+  }
+  return (
+    clip(preparation, originalSplit.messagesToSummarize.length) ??
+    clip(originalSplit)
+  );
+}
+
+// Prefer intact inputs over soft clipping, and either over dropping messages.
 export function resolveLocalGroupBPreparation(
   { preparation, effectivePreparation, contextWindow, customInstructions },
   { evaluateCompactionAdmission, clipCompactionPreparation },
 ) {
-  const isNonSplit =
-    !preparation?.isSplitTurn && effectivePreparation === preparation;
+  const merged = effectivePreparation !== preparation;
   const consolidatedAdmission = evaluateCompactionAdmission(
     effectivePreparation,
     contextWindow,
@@ -684,14 +691,13 @@ export function resolveLocalGroupBPreparation(
   if (consolidatedAdmission.executable && consolidatedAdmission.tier === 3) {
     return effectivePreparation;
   }
-  const originalAdmission =
-    effectivePreparation === preparation
-      ? consolidatedAdmission
-      : evaluateCompactionAdmission(
-          preparation,
-          contextWindow,
-          customInstructions,
-        );
+  const originalAdmission = !merged
+    ? consolidatedAdmission
+    : evaluateCompactionAdmission(
+        preparation,
+        contextWindow,
+        customInstructions,
+      );
   if (originalAdmission.executable && originalAdmission.tier === 3) {
     return preparation;
   }
@@ -701,59 +707,16 @@ export function resolveLocalGroupBPreparation(
   if (originalAdmission.executable) {
     return preparation;
   }
-  if (isNonSplit && consolidatedAdmission.tier !== 2) {
-    return effectivePreparation;
+  if (!preparation.isSplitTurn && consolidatedAdmission.tier !== 2) {
+    return preparation;
   }
-  const clippedSinglePass = clipCompactionPreparation(
-    effectivePreparation,
-    1,
-    consolidatedAdmission.safeLimit,
-    customInstructions,
-    {
-      preserveSplitTurnUser: true,
-      preserveHistoryLeadingUser: true,
-    },
+  return (
+    clipLocalCompactionPreparation(
+      effectivePreparation,
+      merged ? preparation : undefined,
+      consolidatedAdmission.safeLimit,
+      customInstructions,
+      clipCompactionPreparation,
+    ) ?? preparation
   );
-  const singlePassDroppedMessages =
-    !clippedSinglePass ||
-    (Array.isArray(effectivePreparation.messagesToSummarize) &&
-      clippedSinglePass.messagesToSummarize.length <
-        effectivePreparation.messagesToSummarize.length);
-  if (
-    preparation?.isSplitTurn &&
-    effectivePreparation !== preparation &&
-    singlePassDroppedMessages
-  ) {
-    const clippedOriginalSplit = clipCompactionPreparation(
-      preparation,
-      1,
-      originalAdmission.safeLimit,
-      customInstructions,
-      {
-        preserveSplitTurnUser: true,
-        preserveHistoryLeadingUser: true,
-      },
-    );
-    if (
-      clippedOriginalSplit &&
-      evaluateCompactionAdmission(
-        clippedOriginalSplit,
-        contextWindow,
-        customInstructions,
-      ).executable
-    ) {
-      return clippedOriginalSplit;
-    }
-  }
-  if (
-    clippedSinglePass &&
-    evaluateCompactionAdmission(
-      clippedSinglePass,
-      contextWindow,
-      customInstructions,
-    ).executable
-  ) {
-    return clippedSinglePass;
-  }
-  return preparation;
 }

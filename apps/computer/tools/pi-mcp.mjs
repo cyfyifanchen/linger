@@ -31,6 +31,7 @@ import {
 import {
   applyLocalCompactionPayloadOverrides,
   buildEmergencyLocalCompaction,
+  clipLocalCompactionPreparation,
   consolidateLocalCompactionPreparation,
   extractAssistantText,
   hasSubstantiveCompactionText,
@@ -2422,67 +2423,49 @@ function trimOldestMessagesToTarget(
   messages,
   fixedTokens,
   targetTokens,
-  { preserveLeadingUser = false } = {},
+  preserveUsers,
+  historyLength = 0,
 ) {
   if (messages.length <= 1 || !positiveInt(targetTokens)) {
     return messages;
   }
-  if (
-    estimateSerializedMessagesTokens(messages) + fixedTokens <=
-    targetTokens
-  ) {
+  const fits = (candidate) =>
+    estimateSerializedMessagesTokens(candidate) + fixedTokens <= targetTokens;
+  if (fits(messages)) {
     return messages;
   }
-  if (preserveLeadingUser && messages[0]?.role === "user") {
-    const leadingUser = messages[0];
-    const rest = messages.slice(1);
-    const buildCandidate = (startIdx) =>
-      startIdx < rest.length
-        ? [leadingUser, ...rest.slice(startIdx)]
-        : [leadingUser];
-    if (
-      estimateSerializedMessagesTokens(buildCandidate(rest.length - 1)) +
-        fixedTokens >
-      targetTokens
-    ) {
-      return [leadingUser];
+
+  // Keep the history of a merged turn fixed so that a budget miss can fall
+  // back to separate passes. Otherwise prioritize user requests over tool logs.
+  const users = preserveUsers
+    ? messages.filter((msg) => msg.role === "user")
+    : [];
+  const usersOnly = historyLength === 0 && users.length > 1 && !fits(users);
+  const candidate = (start) => {
+    if (usersOnly) {
+      return [users[0], ...users.slice(start)];
     }
-    let lo = 0;
-    let hi = rest.length - 1;
-    while (lo + 1 < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (
-        estimateSerializedMessagesTokens(buildCandidate(mid)) + fixedTokens <=
-        targetTokens
-      ) {
-        hi = mid;
-      } else {
-        lo = mid;
-      }
+    if (!preserveUsers) {
+      return messages.slice(start);
     }
-    return buildCandidate(hi);
+    return messages.filter(
+      (msg, i) => i < historyLength || i >= start || msg.role === "user",
+    );
+  };
+  let lo = historyLength;
+  let hi = usersOnly ? users.length : messages.length;
+  if (users.length === 0) {
+    hi -= 1; // Always leave at least one message for the summarizer.
   }
-  if (
-    estimateSerializedMessagesTokens(messages.slice(messages.length - 1)) +
-      fixedTokens >
-    targetTokens
-  ) {
-    return messages.slice(messages.length - 1);
-  }
-  let lo = 0;
-  let hi = messages.length - 1;
   while (lo + 1 < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (
-      estimateSerializedMessagesTokens(messages.slice(mid)) + fixedTokens <=
-      targetTokens
-    ) {
+    if (fits(candidate(mid))) {
       hi = mid;
     } else {
       lo = mid;
     }
   }
-  return messages.slice(hi);
+  return candidate(hi);
 }
 
 /**
@@ -2494,7 +2477,7 @@ export function clipCompactionPreparation(
   level,
   targetTokens,
   customInstructions,
-  { preserveSplitTurnUser = false, preserveHistoryLeadingUser = false } = {},
+  { preserveUsers = false, historyLength = 0 } = {},
 ) {
   if (!preparation || typeof preparation !== "object") {
     return null;
@@ -2537,7 +2520,8 @@ export function clipCompactionPreparation(
     messagesToSummarize,
     historyFixedTokens,
     targetTokens,
-    { preserveLeadingUser: preserveHistoryLeadingUser },
+    preserveUsers,
+    historyLength,
   );
 
   if (clipped.isSplitTurn) {
@@ -2548,7 +2532,7 @@ export function clipCompactionPreparation(
       turnPrefixMessages,
       turnPrefixFixedTokens,
       targetTokens,
-      { preserveLeadingUser: preserveSplitTurnUser },
+      preserveUsers,
     );
   }
 
@@ -3023,8 +3007,7 @@ function abortableCompactionSleep(ms, signal) {
 export async function runGuardedCompaction({
   preparation,
   fallbackPreparation,
-  preserveSplitTurnUser = false,
-  preserveHistoryLeadingUser = false,
+  isLocal = false,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3101,41 +3084,21 @@ export async function runGuardedCompaction({
           currentPrep = fallbackAdmission.preparation;
           continue;
         }
-        if (preserveSplitTurnUser) {
-          const clippedFallback = clipCompactionPreparation(
+      }
+      const clipped = isLocal
+        ? clipLocalCompactionPreparation(
+            currentPrep,
             fallbackPreparation,
+            aggressiveTarget,
+            customInstructions,
+            clipCompactionPreparation,
+          )
+        : clipCompactionPreparation(
+            currentPrep,
             1,
             aggressiveTarget,
             customInstructions,
-            {
-              preserveSplitTurnUser: true,
-              ...(preserveHistoryLeadingUser
-                ? { preserveHistoryLeadingUser: true }
-                : {}),
-            },
           );
-          if (clippedFallback) {
-            currentPrep = clippedFallback;
-            continue;
-          }
-        }
-      }
-      const clipOptions =
-        preserveSplitTurnUser || preserveHistoryLeadingUser
-          ? {
-              ...(preserveSplitTurnUser ? { preserveSplitTurnUser: true } : {}),
-              ...(preserveHistoryLeadingUser
-                ? { preserveHistoryLeadingUser: true }
-                : {}),
-            }
-          : undefined;
-      const clipped = clipCompactionPreparation(
-        currentPrep,
-        1,
-        aggressiveTarget,
-        customInstructions,
-        clipOptions,
-      );
       if (!clipped) {
         break;
       }
@@ -3935,17 +3898,11 @@ export function registerCompactionGuard(
 
     const result = await runGuardedCompaction({
       preparation: groupBPreparation,
-      ...(isLocal &&
-      preparation.isSplitTurn &&
-      !groupBPreparation.isSplitTurn &&
-      Array.isArray(preparation.messagesToSummarize) &&
-      preparation.messagesToSummarize.length > 0
-        ? { fallbackPreparation: preparation }
-        : {}),
-      ...(isLocal && preparation.isSplitTurn
-        ? { preserveSplitTurnUser: true }
-        : {}),
-      ...(isLocal ? { preserveHistoryLeadingUser: true } : {}),
+      isLocal,
+      fallbackPreparation:
+        isLocal && preparation.isSplitTurn && !groupBPreparation.isSplitTurn
+          ? preparation
+          : undefined,
       contextWindow,
       modelMaxTokens: isLocal ? localMaxTokens : modelMaxTokens,
       customInstructions,

@@ -951,23 +951,16 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   reply emit `linger.compaction_failure` with `abortRequested: false`. For
   managed local models (`isLocalManagedModel`, excluding cloud and loopback
   `localmodels-byok` proxies), `registerCompactionGuard` delegates to
-  `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs` to consolidate
-  2-pass split turns into one pass when intact admission fits (keeping
-  single-turn splits with empty `messagesToSummarize` directly on their 1-pass
-  turn-prefix path, preferring an intact original split, then non-dropping
-  Tier-2 soft-clipping, ahead of level-1 message-dropping clipping — including
-  for Tier-2 non-split admission failures (leaving Tier-1 `> contextWindow` on
-  emergency compaction) and oversized empty-history single-turn splits whose
-  soft-clipped input still exceeds the safe limit, while preserving the clipped
-  initiating `user` message and leading history `user` message; for 2-part
-  split turns where flattened single-pass clipping would drop messages (or on
-  `too_long`/`length_exhausted` retry when unclipped `fallbackPreparation`
-  fails Tier-2 admission), level-1 clipping targets the original split
-  preparation (`isSplitTurn: true`) with `preserveSplitTurnUser` and
-  `preserveHistoryLeadingUser` so both prior history and the split turn's
-  initiating `user` message are retained — and retrying
-  `too_long`/`length_exhausted` consolidated failures with an admitted original
-  split before level-1 clipping), disable thinking via explicit
+  `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs`. Single-turn
+  splits take one pass. Two-part splits favor intact inputs over soft clipping
+  and retry a size or output-limit failure with the original split if admitted.
+  When stronger clipping is needed, preserve clipped user requests in order.
+  Keep the prior history in the merged request and trim older tool traffic
+  in the current turn. If the combined request cannot fit, budget the two parts
+  separately. If user text alone exceeds a separate budget, retain the opening
+  request and the newest requests that fit. Non-split Tier-2 inputs get a
+  clipping attempt before emergency compaction. Tier-1 non-split inputs skip
+  directly to emergency compaction. Managed local models disable thinking via explicit
   `thinkingLevelMap.off` / Qwen
   controls (or step down to the lowest non-null level when
   `thinkingLevelMap.off === null`), cap output at `max_tokens <= 2048`, attempt
