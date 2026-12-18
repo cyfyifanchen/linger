@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -41,12 +42,12 @@ func (s *session) dispatchRequest(st *stream, raw []byte) {
 	defer st.finish()
 	var head requestHead
 	if err := json.Unmarshal(raw, &head); err != nil || head.Method == "" || !strings.HasPrefix(head.Path, "/") {
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
 		return
 	}
 	target, err := url.ParseRequestURI(head.Path)
 	if err != nil || target.Host != "" {
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
 		return
 	}
 	method := strings.ToUpper(head.Method)
@@ -64,7 +65,7 @@ func (s *session) dispatchRequest(st *stream, raw []byte) {
 		method, "http://mobile.invalid"+target.RequestURI(), &bodyReader{stream: st},
 	)
 	if err != nil {
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "BAD_REQUEST"})
 		return
 	}
 	for name, values := range head.Headers {
@@ -90,10 +91,36 @@ type responseWriter struct {
 	stream  *stream
 	header  http.Header
 
-	mu          sync.Mutex
-	wroteHeader bool
-	failed      error
-	closeNotify chan bool
+	mu            sync.Mutex
+	wroteHeader   bool
+	isEventStream bool
+	dataWritten   int
+	failed        error
+
+	closeNotifyMu sync.Mutex
+	closeNotify   chan bool
+}
+
+func isEventStreamContentType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	if err != nil {
+		return strings.EqualFold(strings.TrimSpace(value), "text/event-stream")
+	}
+	return strings.EqualFold(mediaType, "text/event-stream")
+}
+
+func (w *responseWriter) streamClassLocked() streamClass {
+	if !w.isEventStream && w.dataWritten >= bulkStreamThreshold {
+		return streamBulk
+	}
+	return streamInteractive
+}
+
+func (w *responseWriter) chunkLimitLocked(class streamClass) int {
+	if class == streamBulk && w.session.route == "relay" {
+		return relayBulkDataChunk
+	}
+	return dataChunk
 }
 
 func (w *responseWriter) Header() http.Header { return w.header }
@@ -109,11 +136,12 @@ func (w *responseWriter) writeHeaderLocked(status int) {
 		return
 	}
 	w.wroteHeader = true
+	w.isEventStream = isEventStreamContentType(w.header.Get("Content-Type"))
 	headers := map[string][]string{}
 	for name, values := range w.header {
 		headers[name] = append([]string(nil), values...)
 	}
-	if err := w.session.emitJSON(w.stream.ctx, frameResponse, w.stream.id, responseHead{Status: status, Headers: headers}); err != nil {
+	if err := w.session.emitStreamJSON(w.stream.ctx, w.stream.id, frameResponse, responseHead{Status: status, Headers: headers}, streamInteractive); err != nil {
 		w.failed = err
 	}
 }
@@ -127,14 +155,19 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 	}
 	written := 0
 	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > dataChunk {
-			chunk = chunk[:dataChunk]
-		}
-		if err := w.session.emit(w.stream.ctx, frameData, w.stream.id, chunk); err != nil {
+		class := w.streamClassLocked()
+		want := min(len(p), w.chunkLimitLocked(class))
+		granted, err := w.stream.reserveSendWindow(w.stream.ctx, want)
+		if err != nil {
 			w.failed = err
 			return written, err
 		}
+		chunk := p[:granted]
+		if err := w.session.emitStream(w.stream.ctx, w.stream.id, frameData, chunk, class); err != nil {
+			w.failed = err
+			return written, err
+		}
+		w.dataWritten += len(chunk)
 		written += len(chunk)
 		p = p[len(chunk):]
 	}
@@ -147,8 +180,8 @@ func (w *responseWriter) Flush() {}
 // CloseNotify reports a stream the phone abandoned; gin's responseWriter
 // forwards CloseNotify to the writer it wraps.
 func (w *responseWriter) CloseNotify() <-chan bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.closeNotifyMu.Lock()
+	defer w.closeNotifyMu.Unlock()
 	if w.closeNotify == nil {
 		w.closeNotify = make(chan bool, 1)
 		go func(ctx context.Context, notify chan bool) {
@@ -164,10 +197,11 @@ func (w *responseWriter) end() {
 	defer w.mu.Unlock()
 	w.writeHeaderLocked(http.StatusOK)
 	if w.failed != nil {
-		if !errors.Is(w.failed, context.Canceled) {
-			_ = w.session.emitJSON(w.session.ctx, frameReset, w.stream.id, resetPayload{Code: "ABORTED"})
+		if !errors.Is(w.failed, context.Canceled) && !errors.Is(w.failed, errStreamReset) {
+			w.session.outbound.purgeStream(w.stream.id)
+			_ = w.session.emitUrgentJSON(w.session.ctx, frameReset, w.stream.id, resetPayload{Code: "ABORTED"})
 		}
 		return
 	}
-	_ = w.session.emit(w.stream.ctx, frameEnd, w.stream.id, nil)
+	_ = w.session.emitStream(w.stream.ctx, w.stream.id, frameEnd, nil, w.streamClassLocked())
 }
