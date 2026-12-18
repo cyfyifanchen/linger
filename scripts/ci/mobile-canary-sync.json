@@ -1,11 +1,25 @@
 {
-  "channel": "stable",
+  "channel": "canary",
+  "branch": "canary",
   "version": "0.1.0",
-  "iosBuild": "34",
-  "androidBuild": "18",
-  "commit": "5458d7ede49ff299a640a334541e5828f13f794c",
-  "apkUrl": "https://expo.dev/artifacts/eas/DRbRVgWjS18629MCJh7dXAy2GJIpj2ZpYQDFVA8yDX0.apk",
-  "easIosBuildId": "1d41db1f-a091-4d6a-b8c7-a85ed28645a9",
-  "easAndroidBuildId": "f8aa95e8-188a-4f7b-96dd-a5f92690e94a",
-  "notes": "Remote browser tab takeover from phone (WHI-1576), desktop parity WYSIWYG editors & PC avatar picker (WHI-1596), v5-A floating islands drawer, 30m aggregated chat timestamps, smoother live voice & meeting recording (WHI-1597), post-pairing push & chat scroll stability fixes (WHI-1579, WHI-1584, WHI-1654)."
+  "iosBuild": "35",
+  "androidBuild": "19",
+  "commit": "bf9cf7d0455e61cc5f74174208580e7dd9f9f944",
+  "apkUrl": "https://expo.dev/artifacts/eas/fnABqb4ouk5sBrOiyYpcBpDoTBVuBK9BgaExxDFyRoY.apk",
+  "easIosBuildId": "bec7870b-bf89-4897-8d5c-1793d9f5a3ca",
+  "easAndroidBuildId": "bdfba138-8904-400c-8a42-1726220adcab",
+  "includedPrs": [
+    "#40",
+    "#42",
+    "#43",
+    "#47",
+    "#48",
+    "#49",
+    "#50",
+    "#51",
+    "#52",
+    "#53",
+    "#54"
+  ],
+  "notes": "Canary internal preview: Craft Porcelain v4.1 message cards & sources card (WHI-1606, WHI-1616), warm-gray agent reply bubbles (Plan A), unified chat typography & 4pt alignment grid (WHI-1607, WHI-1610), live action capsule & noise filtering (WHI-1608, WHI-1618, WHI-1620), streamlined Room/Agent editing & 3-state WeChat card (WHI-1609, WHI-1617, WHI-1619), foreground catch-up & image/PPTX preview speedup (WHI-1587, WHI-1599..1602), Linger Canary amber icon & name."
 }
