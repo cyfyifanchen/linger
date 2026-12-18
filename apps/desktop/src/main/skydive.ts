@@ -240,6 +240,10 @@ export class SkydiveModule implements Module {
         this.#options.modelBridge.getReusedVoiceKeyProvider(),
       getReusedByokSummary: (settings) =>
         this.#options.modelBridge.getReusedByokSummary(settings),
+      getProviderChoices: (settings) =>
+        this.#options.modelBridge.getProviderChoices(settings),
+      getModelChoices: (settings) =>
+        this.#options.modelBridge.getModelChoices(settings),
       voiceConfigResolver: async (settings) => {
         const cfg = await this.#options.modelBridge.resolveVoiceConfigAsync(
           settings,
@@ -392,7 +396,10 @@ export class SkydiveModule implements Module {
 
   async getSettings(): Promise<readonly SkydiveSettingsSection[]> {
     const engine = this.#requireEngine();
-    await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
+    await Promise.all([
+      this.#syncSharedVoiceKeysAndMaybeAutoEnable(),
+      this.#options.modelBridge.refreshModelCatalog(engine.getSettingsState()),
+    ]);
     return engine.getSettings();
   }
 
@@ -405,6 +412,11 @@ export class SkydiveModule implements Module {
       await this.runDryRunCheck();
       return engine.getSettings();
     }
+    const prevState = engine.getSettingsState();
+    const prevProvider = prevState.provider;
+    if (id === "modelName" && value.trim() === prevState.modelName) {
+      return engine.getSettings();
+    }
     const result = engine.updateSetting(id, value);
     if (!result.ok) {
       throw new Error(result.error ?? `Failed to update setting ${id}`);
@@ -413,9 +425,40 @@ export class SkydiveModule implements Module {
       this.#voiceModeExplicit = true;
       this.#persistSettingsFromEngine();
     }
+    if (id === "provider") {
+      const switchedProvider = engine.getSettingsState().provider;
+      await this.#options.modelBridge.refreshModelCatalog(
+        engine.getSettingsState(),
+      );
+      if (switchedProvider !== prevProvider) {
+        // Clear any stale baseUrl / modelName belonging to the previous runtime
+        // and auto-select the new runtime's best discovered/default model.
+        if (engine.getSettingsState().baseUrl.trim().length > 0) {
+          engine.updateSetting("baseUrl", "");
+        }
+        const newChoices = this.#options.modelBridge.getModelChoices({
+          ...engine.getSettingsState(),
+          modelName: "",
+        });
+        const currentModel = engine.getSettingsState().modelName.trim();
+        const modelValidForProvider =
+          currentModel.length > 0 &&
+          currentModel !== "fake-v1" &&
+          newChoices.some((choice) => choice.value === currentModel);
+        if (!modelValidForProvider) {
+          const defaultModel =
+            this.#options.modelBridge.getDefaultModelForProvider(
+              switchedProvider,
+            );
+          if (defaultModel && defaultModel !== currentModel) {
+            engine.updateSetting("modelName", defaultModel);
+          }
+        }
+      }
+    }
     const nextSettings = engine.getSettingsState();
-    // The engine already resolves successful model changes. On failure,
-    // replace the previous provider with the bridge's unconfigured adapter.
+    // The engine already resolves and hot-swaps successful model changes. On
+    // failure, replace the previous provider with the bridge's unconfigured adapter.
     if (
       engine.getStatus().error &&
       ["provider", "modelName", "baseUrl", "supportsVision"].includes(id)

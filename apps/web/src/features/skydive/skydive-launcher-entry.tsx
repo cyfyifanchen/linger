@@ -11,11 +11,11 @@ const LazySkydiveLauncherRuntime = lazy(
  * in the left Space Rail. Returns null in browsers without fetching any
  * Skydive UI or CSS chunk.
  */
-export function SkydiveLauncherEntry({ tenantId }: { tenantId: string }) {
+export function SkydiveLauncherEntry() {
   if (!hasSkydiveBridge()) return null;
   return (
     <Suspense fallback={null}>
-      <LazySkydiveLauncherRuntime tenantId={tenantId} />
+      <LazySkydiveLauncherRuntime />
     </Suspense>
   );
 }

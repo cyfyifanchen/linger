@@ -539,6 +539,8 @@ function SkydivePermissionsBanner({
   );
 }
 
+const CUSTOM_MODEL_VALUE = "__skydive_custom_model__";
+
 function SkydiveMinimalSettingsList({
   clearedNotice,
   modelNameControl,
@@ -561,17 +563,94 @@ function SkydiveMinimalSettingsList({
   systemPromptControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState("");
+  const [prevProvider, setPrevProvider] = useState(providerControl?.value);
+
+  if (prevProvider !== providerControl?.value) {
+    setPrevProvider(providerControl?.value);
+    setCustomModelOpen(false);
+    setCustomModelDraft("");
+  }
+
+  const activeProviderChoice = useMemo(
+    () =>
+      (providerControl?.choices ?? []).find(
+        (choice) => choice.value === providerControl?.value,
+      ),
+    [providerControl?.choices, providerControl?.value],
+  );
   const reusedByokSummary = providerControl?.hint?.startsWith(
     "[Reusing Linger BYOK]",
   )
     ? providerControl.hint.slice("[Reusing Linger BYOK]".length).trim()
     : undefined;
-  const modelSummary =
+  const runtimeCaption = activeProviderChoice?.caption ?? reusedByokSummary;
+
+  const modelOptions = useMemo(() => {
+    const items: Array<{
+      readonly value: string;
+      readonly label: string;
+      readonly caption?: string;
+    }> = [];
+    const seen = new Set<string>();
+    for (const choice of modelNameControl?.choices ?? []) {
+      const val = choice.value.trim();
+      if (!val || seen.has(val)) continue;
+      seen.add(val);
+      items.push({
+        value: val,
+        label: choice.label,
+        ...(choice.caption ? { caption: choice.caption } : {}),
+      });
+    }
+    const current = modelNameControl?.value.trim() ?? "";
+    if (
+      current &&
+      current !== "fake-v1" &&
+      providerControl?.value !== "fake" &&
+      !seen.has(current)
+    ) {
+      items.push({ value: current, label: current });
+    }
+    return items;
+  }, [
+    modelNameControl?.choices,
+    modelNameControl?.value,
+    providerControl?.value,
+  ]);
+
+  const effectiveModelValue =
     modelNameControl?.value &&
     modelNameControl.value !== "fake-v1" &&
     providerControl?.value !== "fake"
       ? modelNameControl.value
-      : reusedByokSummary || t(m.modelAppliesNextStop);
+      : (modelOptions[0]?.value ?? "");
+  const activeModelChoice = modelOptions.find(
+    (option) => option.value === effectiveModelValue,
+  );
+  const modelCaption = activeModelChoice?.caption ?? reusedByokSummary;
+
+  const handleModelSelectChange = (nextValue: string) => {
+    if (nextValue === CUSTOM_MODEL_VALUE) {
+      setCustomModelDraft(effectiveModelValue);
+      setCustomModelOpen(true);
+      return;
+    }
+    setCustomModelOpen(false);
+    if (nextValue && nextValue !== modelNameControl?.value) {
+      onUpdate("modelName", nextValue);
+    }
+  };
+
+  const commitCustomModel = () => {
+    const trimmed = customModelDraft.trim();
+    if (!trimmed) return;
+    setCustomModelOpen(false);
+    if (trimmed !== modelNameControl?.value) {
+      onUpdate("modelName", trimmed);
+    }
+  };
 
   const shortcutOptions = useMemo(() => {
     const current = shortcutControl?.value.trim() ?? "";
@@ -634,16 +713,18 @@ function SkydiveMinimalSettingsList({
         >
           <div className="min-w-0">
             <div className="text-sm font-medium text-foreground">
-              {t(m.modelLabel)}
+              {t(m.runtimeLabel)}
             </div>
-            <div className="mt-0.5 truncate text-xs text-muted-foreground">
-              {modelSummary}
-            </div>
+            {runtimeCaption ? (
+              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                {runtimeCaption}
+              </div>
+            ) : null}
           </div>
-          <div className="min-w-0 shrink-0 sm:max-w-56">
+          <div className="min-w-0 shrink-0 sm:max-w-60">
             <Select
               align="right"
-              aria-label={t(m.modelLabel)}
+              aria-label={t(m.runtimeLabel)}
               disabled={
                 !providerControl.enabled || savingControlId === "provider"
               }
@@ -658,6 +739,91 @@ function SkydiveMinimalSettingsList({
               ))}
             </Select>
           </div>
+        </div>
+      ) : null}
+
+      {modelNameControl && providerControl?.value !== "fake" ? (
+        <div
+          className="flex flex-col gap-2.5 py-4"
+          data-skydive-control={modelNameControl.id}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-foreground">
+                {t(m.modelLabel)}
+              </div>
+              {modelCaption ? (
+                <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {modelCaption}
+                </div>
+              ) : null}
+            </div>
+            <div className="min-w-0 shrink-0 sm:max-w-72">
+              <Select
+                align="right"
+                aria-label={t(m.modelLabel)}
+                disabled={
+                  !modelNameControl.enabled ||
+                  savingControlId === "modelName" ||
+                  savingControlId === "provider"
+                }
+                onValueChange={handleModelSelectChange}
+                placeholder={t(m.modelCustomOption)}
+                value={
+                  customModelOpen ? CUSTOM_MODEL_VALUE : effectiveModelValue
+                }
+                variant="pill"
+              >
+                {modelOptions.map((choice) => (
+                  <SelectItem key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </SelectItem>
+                ))}
+                <SelectItem value={CUSTOM_MODEL_VALUE}>
+                  {t(m.modelCustomOption)}
+                </SelectItem>
+              </Select>
+            </div>
+          </div>
+
+          {customModelOpen ? (
+            <div className="flex items-center gap-2">
+              <input
+                aria-label={t(m.modelCustomOption)}
+                className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/30 focus:ring-2 focus:ring-ring/30 focus:outline-none"
+                onChange={(event) => setCustomModelDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitCustomModel();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setCustomModelOpen(false);
+                  }
+                }}
+                placeholder={t(m.modelCustomPlaceholder)}
+                type="text"
+                value={customModelDraft}
+              />
+              <Button
+                disabled={
+                  !customModelDraft.trim() || savingControlId === "modelName"
+                }
+                onClick={commitCustomModel}
+                size="compact"
+                tone="primary"
+              >
+                {t(m.modelCustomSave)}
+              </Button>
+              <Button
+                onClick={() => setCustomModelOpen(false)}
+                size="compact"
+                tone="ghost"
+              >
+                {t(m.modelCustomCancel)}
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

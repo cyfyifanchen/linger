@@ -103,8 +103,17 @@ function installMockSkydive(overrides?: {
           id: "modelName",
           label: "Model name",
           kind: "text",
-          value: "gpt-6.2-sol",
+          value: "gpt-6.3-astra",
           enabled: true,
+          choices: [
+            {
+              value: "gpt-6.3-astra",
+              label: "gpt-6.3-astra",
+              caption: "Codex default",
+            },
+            { value: "gpt-6.1-terra", label: "gpt-6.1-terra" },
+            { value: "gpt-5.4", label: "gpt-5.4" },
+          ],
         },
         {
           id: "systemPrompt",
@@ -203,7 +212,7 @@ describe("Skydive launcher and minimalist settings UI", () => {
     expect(hasSkydiveBridge()).toBe(false);
     const { container } = render(
       <MemoryRouter>
-        <SkydiveLauncherEntry tenantId="t-1" />
+        <SkydiveLauncherEntry />
       </MemoryRouter>,
     );
     expect(container.firstChild).toBeNull();
@@ -213,7 +222,7 @@ describe("Skydive launcher and minimalist settings UI", () => {
     const mock = installMockSkydive();
     render(
       <MemoryRouter>
-        <SkydiveLauncherEntry tenantId="t-1" />
+        <SkydiveLauncherEntry />
       </MemoryRouter>,
     );
 
@@ -222,6 +231,7 @@ describe("Skydive launcher and minimalist settings UI", () => {
     });
     const logoImg = openButton.querySelector("img");
     expect(logoImg?.getAttribute("src")).toBe("/skydive-logo.png");
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
 
     fireEvent.click(openButton);
     await waitFor(() => expect(mock.api.open).toHaveBeenCalledTimes(1));
@@ -311,14 +321,42 @@ describe("Skydive launcher and minimalist settings UI", () => {
       ),
     );
 
-    // Model select updates provider and displays active model name
-    expect(screen.getByText("gpt-6.2-sol")).toBeTruthy();
-    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    // Runtime select updates provider
+    fireEvent.click(screen.getByRole("combobox", { name: "Runtime" }));
     fireEvent.click(await screen.findByRole("option", { name: "Anthropic" }));
     await waitFor(() =>
       expect(mock.api.updateSetting).toHaveBeenCalledWith(
         "provider",
         "anthropic",
+      ),
+    );
+
+    // Model select lists dynamic choices and updates modelName immediately
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "gpt-6.1-terra" }),
+    );
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "modelName",
+        "gpt-6.1-terra",
+      ),
+    );
+
+    // Custom model option reveals inline input and saves on Save click
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Custom model…" }),
+    );
+    const customInput = await screen.findByLabelText("Custom model…");
+    fireEvent.change(customInput, {
+      target: { value: "claude-sonnet-5-5-custom" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.api.updateSetting).toHaveBeenCalledWith(
+        "modelName",
+        "claude-sonnet-5-5-custom",
       ),
     );
 

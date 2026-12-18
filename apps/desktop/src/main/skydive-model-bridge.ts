@@ -11,6 +11,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 
@@ -29,6 +30,7 @@ import {
   type ModelAdapter,
   type ModelAdapterConfig,
   type PlannerTurnInput,
+  type SkydiveControlOption,
   type SkydiveModelProvider,
   type SkydiveSettingsState,
   type SkydiveVoiceRuntimeConfig,
@@ -393,8 +395,21 @@ const modelSourceSchema = z.object({
   runtime_model: z.string().optional(),
 });
 
-const byokStateSchema = z.object({
-  schema: z.string().optional(),
+const byokModelEntrySchema = z.union([
+  z.string().min(1),
+  z.object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    supports_vision: z.boolean().optional(),
+    vision: z.boolean().optional(),
+    input: z.array(z.string()).optional(),
+  }),
+]);
+
+const byokProviderEntrySchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  label: z.string().optional(),
   protocol: z.enum(["openai-chat", "openai-responses", "anthropic"]).optional(),
   base_url: z.string().url().optional(),
   upstream_url: z.string().url().optional(),
@@ -403,10 +418,56 @@ const byokStateSchema = z.object({
   api_key: z.string().optional(),
   model: z.string().optional(),
   model_id: z.string().optional(),
+  models: z.array(byokModelEntrySchema).optional(),
   supports_vision: z.boolean().optional(),
   vision: z.boolean().optional(),
   thinking_control: z.string().optional(),
   supported_efforts: z.array(z.string()).optional(),
+});
+
+const byokStateSchema = byokProviderEntrySchema.extend({
+  schema: z.string().optional(),
+  providers: z
+    .union([
+      z.array(byokProviderEntrySchema),
+      z.record(z.string(), byokProviderEntrySchema),
+    ])
+    .optional(),
+});
+
+const piAgentModelSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().optional(),
+  input: z.array(z.string()).optional(),
+  compat: z
+    .object({
+      thinkingFormat: z.string().optional(),
+    })
+    .optional(),
+});
+
+const piAgentModelsSchema = z.object({
+  providers: z
+    .record(
+      z.string(),
+      z.object({
+        api: z.string().optional(),
+        baseUrl: z.string().url().optional(),
+        apiKey: z.string().optional(),
+        models: z.array(piAgentModelSchema).optional(),
+      }),
+    )
+    .optional(),
+});
+
+const openAiModelsResponseSchema = z.object({
+  data: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+      }),
+    )
+    .optional(),
 });
 
 function joinBaseUrlAndPath(baseUrl: string, subPath?: string): string {
@@ -486,6 +547,7 @@ export interface DiscoveredByokEndpoint {
   readonly baseUrl: string;
   readonly protocol?: "openai-chat" | "openai-responses" | "anthropic";
   readonly model?: string;
+  readonly providerLabel?: string;
   readonly apiKey?: string;
   /**
    * Present only when `byok.json` explicitly declares `supports_vision` or
@@ -512,7 +574,13 @@ export interface DiscoveredLocalModelsState {
   readonly activeMode?: string;
   readonly activeModel?: string;
   readonly localEndpoint?: DiscoveredLocalEndpoint;
+  readonly localEndpoints?: readonly DiscoveredLocalEndpoint[];
+  readonly localModelIds?: readonly {
+    readonly id: string;
+    readonly state?: string;
+  }[];
   readonly byokEndpoint?: DiscoveredByokEndpoint;
+  readonly byokEndpoints?: readonly DiscoveredByokEndpoint[];
   readonly speechSidecar?: DiscoveredVoiceSidecar;
   readonly ttsSidecar?: DiscoveredVoiceSidecar;
 }
@@ -665,6 +733,9 @@ export function discoverLocalModelsState(
   }
 
   let localEndpoint: DiscoveredLocalEndpoint | undefined;
+  const localEndpoints: DiscoveredLocalEndpoint[] = [];
+  const localModelIds: Array<{ readonly id: string; readonly state?: string }> =
+    [];
   let speechSidecar: DiscoveredVoiceSidecar | undefined;
   let ttsSidecar: DiscoveredVoiceSidecar | undefined;
   const rawRuntimeIndex = readPrivateRegularFile(
@@ -679,37 +750,43 @@ export function discoverLocalModelsState(
           const list = Array.isArray(parsed.data.models)
             ? parsed.data.models
             : Object.values(parsed.data.models);
-          const loaded =
-            list.find((m) => m.state === "loaded" && m.base_url) ??
-            list.find((m) => Boolean(m.base_url));
-          if (loaded?.base_url) {
+          for (const entry of list) {
+            localModelIds.push({
+              id: entry.id,
+              ...(entry.state ? { state: entry.state } : {}),
+            });
+            if (!entry.base_url) continue;
             try {
-              const safeBaseUrl = normalizeLoopbackApiV1BaseUrl(
-                loaded.base_url,
-              );
-              const localKey = loaded.api_key_file?.trim()
+              const safeBaseUrl = normalizeLoopbackApiV1BaseUrl(entry.base_url);
+              const localKey = entry.api_key_file?.trim()
                 ? readContainedRegularFile(
-                    path.resolve(stateDir, loaded.api_key_file.trim()),
+                    path.resolve(stateDir, entry.api_key_file.trim()),
                     localmodelsRoot,
                     MAX_SIDECAR_KEY_BYTES,
                     { requireOwnerOnlyMode: true },
                   )?.trim()
                 : undefined;
               const localThinkingControl =
-                loaded.pi_spec?.thinking_control?.trim() || undefined;
-              localEndpoint = {
-                modelId: loaded.id,
+                entry.pi_spec?.thinking_control?.trim() || undefined;
+              const discoveredLocal: DiscoveredLocalEndpoint = {
+                modelId: entry.id,
                 baseUrl: safeBaseUrl,
                 supportsVision: Boolean(
-                  loaded.supports_vision ??
-                  loaded.vision ??
-                  loaded.pi_spec?.vision,
+                  entry.supports_vision ??
+                  entry.vision ??
+                  entry.pi_spec?.vision,
                 ),
                 ...(localKey ? { apiKey: localKey } : {}),
                 ...(localThinkingControl
                   ? { thinkingControl: localThinkingControl }
                   : {}),
               };
+              localEndpoints.push(discoveredLocal);
+              if (!localEndpoint || entry.state === "loaded") {
+                if (entry.state === "loaded" || !localEndpoint) {
+                  localEndpoint = discoveredLocal;
+                }
+              }
             } catch {
               // Reject non-loopback or credentialed localEndpoint URLs (`P0-04`).
             }
@@ -735,6 +812,76 @@ export function discoverLocalModelsState(
   ttsSidecar ??= discoverFallbackSidecar("tts", stateDir);
 
   let byokEndpoint: DiscoveredByokEndpoint | undefined;
+  const byokEndpoints: DiscoveredByokEndpoint[] = [];
+  const seenByokKeys = new Set<string>();
+  const pushByokEndpoint = (ep: DiscoveredByokEndpoint): void => {
+    const dedupeKey = `${ep.baseUrl.toLowerCase()}|${(ep.model ?? "").toLowerCase()}`;
+    if (seenByokKeys.has(dedupeKey)) return;
+    seenByokKeys.add(dedupeKey);
+    byokEndpoints.push(ep);
+  };
+  const collectByokProvider = (
+    entry: z.infer<typeof byokProviderEntrySchema>,
+    fallbackLabel?: string,
+  ): DiscoveredByokEndpoint | undefined => {
+    const rawUrl = entry.base_url
+      ? joinBaseUrlAndPath(entry.base_url, entry.path)
+      : entry.upstream_url;
+    const safeBaseUrl = rawUrl ? validateByokHttpBaseUrl(rawUrl) : undefined;
+    if (!safeBaseUrl) return undefined;
+    const providerLabel =
+      entry.label?.trim() ||
+      entry.name?.trim() ||
+      entry.id?.trim() ||
+      fallbackLabel;
+    const explicitVision = entry.supports_vision ?? entry.vision;
+    const thinkingControl = entry.thinking_control?.trim() || undefined;
+    const supportedEfforts =
+      entry.supported_efforts && entry.supported_efforts.length > 0
+        ? entry.supported_efforts
+        : undefined;
+    const apiKey = entry.api_key?.trim() || undefined;
+    const primaryModel = (entry.model ?? entry.model_id)?.trim() || undefined;
+
+    const makeEndpoint = (
+      modelId: string | undefined,
+      modelVision?: boolean,
+    ): DiscoveredByokEndpoint => ({
+      baseUrl: safeBaseUrl,
+      ...(entry.protocol ? { protocol: entry.protocol } : {}),
+      ...(modelId ? { model: modelId } : {}),
+      ...(providerLabel ? { providerLabel } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      ...((modelVision ?? explicitVision) !== undefined
+        ? { supportsVision: modelVision ?? explicitVision }
+        : {}),
+      ...(thinkingControl ? { thinkingControl } : {}),
+      ...(supportedEfforts ? { supportedEfforts } : {}),
+    });
+
+    let first: DiscoveredByokEndpoint | undefined;
+    if (primaryModel || !entry.models || entry.models.length === 0) {
+      first = makeEndpoint(primaryModel);
+      pushByokEndpoint(first);
+    }
+    if (entry.models) {
+      for (const item of entry.models) {
+        const modelId = typeof item === "string" ? item.trim() : item.id.trim();
+        if (!modelId) continue;
+        const itemVision =
+          typeof item === "string"
+            ? undefined
+            : (item.supports_vision ??
+              item.vision ??
+              (item.input ? item.input.includes("image") : undefined));
+        const ep = makeEndpoint(modelId, itemVision);
+        if (!first) first = ep;
+        pushByokEndpoint(ep);
+      }
+    }
+    return first;
+  };
+
   const rawByok =
     readPrivateRegularFile(
       path.join(stateDir, "byok.json"),
@@ -749,36 +896,79 @@ export function discoverLocalModelsState(
   if (rawByok) {
     try {
       const parsed = byokStateSchema.safeParse(JSON.parse(rawByok));
-      const rawUrl = parsed.success
-        ? parsed.data.base_url
-          ? joinBaseUrlAndPath(parsed.data.base_url, parsed.data.path)
-          : parsed.data.upstream_url
-        : undefined;
-      const safeBaseUrl = rawUrl ? validateByokHttpBaseUrl(rawUrl) : undefined;
-      if (parsed.success && safeBaseUrl) {
-        const explicitVision =
-          parsed.data.supports_vision ?? parsed.data.vision;
-        const thinkingControl =
-          parsed.data.thinking_control?.trim() || undefined;
-        const supportedEfforts =
-          parsed.data.supported_efforts &&
-          parsed.data.supported_efforts.length > 0
-            ? parsed.data.supported_efforts
-            : undefined;
-        byokEndpoint = {
-          baseUrl: safeBaseUrl,
-          ...(parsed.data.protocol ? { protocol: parsed.data.protocol } : {}),
-          model: parsed.data.model ?? parsed.data.model_id,
-          apiKey: parsed.data.api_key?.trim() || undefined,
-          ...(explicitVision !== undefined
-            ? { supportsVision: explicitVision }
-            : {}),
-          ...(thinkingControl ? { thinkingControl } : {}),
-          ...(supportedEfforts ? { supportedEfforts } : {}),
-        };
+      if (parsed.success) {
+        byokEndpoint = collectByokProvider(parsed.data);
+        if (parsed.data.providers) {
+          const entries = Array.isArray(parsed.data.providers)
+            ? parsed.data.providers.map((p) => [undefined, p] as const)
+            : Object.entries(parsed.data.providers);
+          for (const [key, providerEntry] of entries) {
+            const ep = collectByokProvider(providerEntry, key);
+            if (!byokEndpoint && ep) {
+              byokEndpoint = ep;
+            }
+          }
+        }
       }
     } catch {
       // Fail closed on malformed JSON.
+    }
+  }
+
+  // Also discover additional provider/model pairs from Linger's Pi agent models.json.
+  const piModelsDir = path.join(stateDir, "pi-home", ".pi", "agent");
+  const rawPiModels = readContainedRegularFile(
+    path.join(piModelsDir, "models.json"),
+    piModelsDir,
+    MAX_STATE_FILE_BYTES,
+  );
+  if (rawPiModels) {
+    try {
+      const parsed = piAgentModelsSchema.safeParse(JSON.parse(rawPiModels));
+      if (parsed.success && parsed.data.providers) {
+        for (const [providerName, provider] of Object.entries(
+          parsed.data.providers,
+        )) {
+          const safeBaseUrl = provider.baseUrl
+            ? validateByokHttpBaseUrl(provider.baseUrl)
+            : undefined;
+          if (!safeBaseUrl || !provider.models) continue;
+          const protocol =
+            provider.api === "anthropic-messages"
+              ? ("anthropic" as const)
+              : provider.api === "openai-responses"
+                ? ("openai-responses" as const)
+                : ("openai-chat" as const);
+          for (const item of provider.models) {
+            const modelId = item.id.trim();
+            if (!modelId) continue;
+            const thinkingControl =
+              item.compat?.thinkingFormat === "qwen-chat-template"
+                ? "qwen_chat_template"
+                : undefined;
+            const ep: DiscoveredByokEndpoint = {
+              baseUrl: safeBaseUrl,
+              protocol,
+              model: modelId,
+              providerLabel:
+                providerName === "localmodels-byok"
+                  ? "Linger BYOK"
+                  : providerName,
+              ...(provider.apiKey?.trim()
+                ? { apiKey: provider.apiKey.trim() }
+                : {}),
+              ...(item.input
+                ? { supportsVision: item.input.includes("image") }
+                : {}),
+              ...(thinkingControl ? { thinkingControl } : {}),
+            };
+            if (!byokEndpoint) byokEndpoint = ep;
+            pushByokEndpoint(ep);
+          }
+        }
+      }
+    } catch {
+      // Fail closed on malformed models.json.
     }
   }
 
@@ -786,7 +976,10 @@ export function discoverLocalModelsState(
     ...(activeMode ? { activeMode } : {}),
     ...(activeModel ? { activeModel } : {}),
     ...(localEndpoint ? { localEndpoint } : {}),
+    ...(localEndpoints.length > 0 ? { localEndpoints } : {}),
+    ...(localModelIds.length > 0 ? { localModelIds } : {}),
     ...(byokEndpoint ? { byokEndpoint } : {}),
+    ...(byokEndpoints.length > 0 ? { byokEndpoints } : {}),
     ...(speechSidecar ? { speechSidecar } : {}),
     ...(ttsSidecar ? { ttsSidecar } : {}),
   };
@@ -952,12 +1145,74 @@ export async function fetchLocalTeamHubVoiceKeys(options: {
   };
 }
 
+const MODEL_CATALOG_CACHE_TTL_MS = 30_000;
+const MODEL_PROBE_TIMEOUT_MS = 1_500;
+const MAX_PROBED_MODELS = 50;
+
+const CURATED_PROVIDER_MODELS: Readonly<
+  Record<SkydiveModelProvider, readonly SkydiveControlOption[]>
+> = {
+  "openai-compatible": [],
+  "codex-cli": [
+    { value: "gpt-6.3-astra", label: "gpt-6.3-astra" },
+    { value: "gpt-6.1-terra", label: "gpt-6.1-terra" },
+    { value: "gpt-6.2-sol", label: "gpt-6.2-sol" },
+    { value: "gpt-5.4", label: "gpt-5.4" },
+    { value: "o4-mini", label: "o4-mini" },
+  ],
+  openai: [
+    { value: "gpt-5.4", label: "gpt-5.4" },
+    { value: "gpt-4.1", label: "gpt-4.1" },
+    { value: "gpt-4o", label: "gpt-4o" },
+    { value: "o4-mini", label: "o4-mini" },
+  ],
+  anthropic: [
+    { value: "claude-sonnet-5-5", label: "claude-sonnet-5-5" },
+    { value: "claude-sonnet-4-5", label: "claude-sonnet-4-5" },
+    { value: "claude-opus-4-5", label: "claude-opus-4-5" },
+  ],
+  gemini: [
+    { value: "gemini-2.5-pro", label: "gemini-2.5-pro" },
+    { value: "gemini-2.5-flash", label: "gemini-2.5-flash" },
+  ],
+  fake: [{ value: "fake-v1", label: "fake-v1" }],
+};
+
+/**
+ * Reads the top-level `model = "..."` setting from `<codexHome>/config.toml`
+ * (read-only, bounded regular file) so Codex CLI model choices default to the
+ * user's configured Codex model.
+ */
+export function discoverCodexConfigModel(
+  codexHome?: string,
+): string | undefined {
+  const dir = codexHome?.trim() || path.join(os.homedir(), ".codex");
+  const raw = readPrivateRegularFile(
+    path.join(dir, "config.toml"),
+    MAX_STATE_FILE_BYTES,
+  );
+  if (!raw) return undefined;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    // Stop scanning once a TOML [section] header begins.
+    if (trimmed.startsWith("[")) break;
+    const match = /^model\s*=\s*"([^"\r\n]+)"/.exec(trimmed);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  }
+  return undefined;
+}
+
 export interface SkydiveModelBridgeOptions {
   readonly secretStore: SkydiveSecretStore;
   readonly home?: () => string | undefined;
   readonly stateDir?: () => string | undefined;
+  readonly codexHome?: () => string | undefined;
   readonly codexRuntime?: () => SkydiveCodexRuntime;
   readonly resolveSharedVoiceKeys?: () => Promise<SkydiveSharedVoiceKeys>;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface ResolveVoiceConfigOptions {
@@ -1033,18 +1288,26 @@ export class SkydiveModelBridge {
   readonly #secretStore: SkydiveSecretStore;
   readonly #home: (() => string | undefined) | undefined;
   readonly #stateDir: (() => string | undefined) | undefined;
+  readonly #codexHome: (() => string | undefined) | undefined;
   readonly #codexRuntime: () => SkydiveCodexRuntime;
   readonly #resolveSharedVoiceKeys:
     | (() => Promise<SkydiveSharedVoiceKeys>)
     | undefined;
+  readonly #fetchImpl: typeof fetch;
   #cachedSharedVoiceKeys: SkydiveSharedVoiceKeys = {};
+  #probedModelsCache = new Map<
+    string,
+    { readonly fetchedAt: number; readonly models: readonly string[] }
+  >();
 
   constructor(options: SkydiveModelBridgeOptions) {
     this.#secretStore = options.secretStore;
     this.#home = options.home;
     this.#stateDir = options.stateDir;
+    this.#codexHome = options.codexHome;
     this.#codexRuntime = options.codexRuntime ?? skydiveCodexRuntime;
     this.#resolveSharedVoiceKeys = options.resolveSharedVoiceKeys;
+    this.#fetchImpl = options.fetchImpl ?? fetch;
   }
 
   discoverLocalState(): DiscoveredLocalModelsState {
@@ -1093,13 +1356,16 @@ export class SkydiveModelBridge {
     const discovered = this.discoverLocalState();
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const raw of [
+    const candidates: Array<string | undefined> = [
       this.#cachedSharedVoiceKeys.xaiApiKey,
       this.#cachedSharedVoiceKeys.openaiApiKey,
       this.#cachedSharedVoiceKeys.sonioxApiKey,
       discovered.byokEndpoint?.apiKey,
       discovered.localEndpoint?.apiKey,
-    ]) {
+      ...(discovered.byokEndpoints?.map((ep) => ep.apiKey) ?? []),
+      ...(discovered.localEndpoints?.map((ep) => ep.apiKey) ?? []),
+    ];
+    for (const raw of candidates) {
       const trimmed = raw?.trim();
       if (trimmed && trimmed.length >= 4 && !seen.has(trimmed)) {
         seen.add(trimmed);
@@ -1107,6 +1373,265 @@ export class SkydiveModelBridge {
       }
     }
     return out;
+  }
+
+  /**
+   * Non-blocking, TTL-cached `/models` probe against configured OpenAI-compatible
+   * BYOK / local endpoints so Settings › Skydive lists all live server models.
+   */
+  async refreshModelCatalog(settings: SkydiveSettingsState): Promise<void> {
+    if (settings.provider !== "openai-compatible") return;
+    const discovered = this.discoverLocalState();
+    const targets: Array<{
+      readonly baseUrl: string;
+      readonly apiKey?: string;
+    }> = [];
+    const seenUrls = new Set<string>();
+    const addTarget = (baseUrl: string | undefined, apiKey?: string): void => {
+      const normalized = baseUrl?.trim().replace(/\/+$/, "");
+      if (!normalized || seenUrls.has(normalized.toLowerCase())) return;
+      seenUrls.add(normalized.toLowerCase());
+      targets.push({ baseUrl: normalized, apiKey });
+    };
+    const explicitUrl = settings.baseUrl.trim();
+    if (explicitUrl) {
+      const safe = validateByokHttpBaseUrl(explicitUrl);
+      if (safe) {
+        addTarget(safe, this.#secretStore.getSecret("openai-compatible"));
+      }
+    }
+    if (
+      discovered.byokEndpoint &&
+      discovered.byokEndpoint.protocol !== "anthropic"
+    ) {
+      addTarget(
+        discovered.byokEndpoint.baseUrl,
+        discovered.byokEndpoint.apiKey,
+      );
+    }
+    for (const ep of discovered.byokEndpoints ?? []) {
+      if (ep.protocol !== "anthropic") {
+        addTarget(ep.baseUrl, ep.apiKey);
+      }
+    }
+    for (const ep of discovered.localEndpoints ?? []) {
+      addTarget(ep.baseUrl, ep.apiKey);
+    }
+    const now = Date.now();
+    await Promise.all(
+      targets.slice(0, 4).map(async (target) => {
+        const key = target.baseUrl.toLowerCase();
+        const cached = this.#probedModelsCache.get(key);
+        if (cached && now - cached.fetchedAt < MODEL_CATALOG_CACHE_TTL_MS) {
+          return;
+        }
+        try {
+          const modelsUrl = `${target.baseUrl}/models`;
+          const headers: Record<string, string> = {};
+          if (target.apiKey) {
+            headers.Authorization = `Bearer ${target.apiKey}`;
+          }
+          const fetchFn = isUrlLoopback(modelsUrl)
+            ? loopbackFetch
+            : this.#fetchImpl;
+          const res = await fetchFn(modelsUrl, {
+            method: "GET",
+            headers,
+            signal: AbortSignal.timeout(MODEL_PROBE_TIMEOUT_MS),
+          });
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => undefined);
+            return;
+          }
+          const parsed = openAiModelsResponseSchema.safeParse(
+            await res.json().catch(() => undefined),
+          );
+          if (!parsed.success || !parsed.data.data) return;
+          const ids: string[] = [];
+          const seen = new Set<string>();
+          for (const item of parsed.data.data) {
+            const id = item.id.trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            ids.push(id);
+            if (ids.length >= MAX_PROBED_MODELS) break;
+          }
+          this.#probedModelsCache.set(key, { fetchedAt: now, models: ids });
+        } catch {
+          // Best-effort discovery; static BYOK/local entries remain available.
+        }
+      }),
+    );
+  }
+
+  getProviderChoices(
+    settings: SkydiveSettingsState,
+  ): readonly SkydiveControlOption[] {
+    const discovered = this.discoverLocalState();
+    const codexDefault = discoverCodexConfigModel(this.#codexHome?.());
+    const byokHost = (() => {
+      const url =
+        discovered.byokEndpoint?.baseUrl ?? discovered.localEndpoint?.baseUrl;
+      if (!url) return undefined;
+      try {
+        return new URL(url).host;
+      } catch {
+        return undefined;
+      }
+    })();
+
+    const choices: SkydiveControlOption[] = [
+      {
+        value: "openai-compatible",
+        label: "Linger Local / BYOK",
+        caption: byokHost
+          ? `Configured · ${byokHost}`
+          : discovered.localModelIds && discovered.localModelIds.length > 0
+            ? "Local models"
+            : "Local & custom endpoints",
+      },
+      {
+        value: "codex-cli",
+        label: "Codex CLI",
+        caption: codexDefault ? `Default · ${codexDefault}` : "Local Codex CLI",
+      },
+      {
+        value: "openai",
+        label: "OpenAI",
+        caption: this.#secretStore.hasSecret("openai")
+          ? "API key saved"
+          : "API key required",
+      },
+      {
+        value: "anthropic",
+        label: "Anthropic",
+        caption: this.#secretStore.hasSecret("anthropic")
+          ? "API key saved"
+          : discovered.byokEndpoint?.protocol === "anthropic"
+            ? "Reuses Linger BYOK"
+            : "API key required",
+      },
+      {
+        value: "gemini",
+        label: "Google Gemini",
+        caption: this.#secretStore.hasSecret("gemini")
+          ? "API key saved"
+          : "API key required",
+      },
+    ];
+    if (settings.provider === "fake") {
+      choices.push({
+        value: "fake",
+        label: "Fake (Deterministic Scripted)",
+      });
+    }
+    return choices;
+  }
+
+  getModelChoices(
+    settings: SkydiveSettingsState,
+  ): readonly SkydiveControlOption[] {
+    const out: SkydiveControlOption[] = [];
+    const seen = new Set<string>();
+    const add = (value: string | undefined, caption?: string): void => {
+      const trimmed = value?.trim();
+      if (!trimmed || trimmed === "fake-v1" || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      out.push({
+        value: trimmed,
+        label: trimmed,
+        ...(caption ? { caption } : {}),
+      });
+    };
+
+    if (settings.provider === "openai-compatible") {
+      const discovered = this.discoverLocalState();
+      if (discovered.byokEndpoint?.model) {
+        add(
+          discovered.byokEndpoint.model,
+          discovered.byokEndpoint.providerLabel ?? "Linger BYOK",
+        );
+      }
+      for (const ep of discovered.byokEndpoints ?? []) {
+        if (!ep.model) continue;
+        let hostCaption = ep.providerLabel;
+        if (!hostCaption) {
+          try {
+            hostCaption = new URL(ep.baseUrl).host;
+          } catch {
+            hostCaption = "BYOK";
+          }
+        }
+        add(ep.model, hostCaption);
+      }
+      // Include live /v1/models entries discovered on reachable endpoints.
+      const probedBaseUrls = new Set<string>();
+      if (settings.baseUrl.trim()) {
+        probedBaseUrls.add(
+          settings.baseUrl.trim().replace(/\/+$/, "").toLowerCase(),
+        );
+      }
+      if (discovered.byokEndpoint) {
+        probedBaseUrls.add(discovered.byokEndpoint.baseUrl.toLowerCase());
+      }
+      for (const ep of discovered.byokEndpoints ?? []) {
+        probedBaseUrls.add(ep.baseUrl.toLowerCase());
+      }
+      for (const ep of discovered.localEndpoints ?? []) {
+        probedBaseUrls.add(ep.baseUrl.toLowerCase());
+      }
+      for (const urlKey of probedBaseUrls) {
+        const cached = this.#probedModelsCache.get(urlKey);
+        if (!cached) continue;
+        for (const id of cached.models) {
+          add(id, "Server catalog");
+        }
+      }
+      const localStateById = new Map(
+        (discovered.localModelIds ?? []).map((item) => [item.id, item.state]),
+      );
+      for (const ep of discovered.localEndpoints ?? []) {
+        const st = localStateById.get(ep.modelId);
+        add(ep.modelId, st === "loaded" ? "Local · Loaded" : "Local");
+      }
+      for (const item of discovered.localModelIds ?? []) {
+        add(item.id, item.state === "loaded" ? "Local · Loaded" : "Local");
+      }
+    } else if (settings.provider === "codex-cli") {
+      const codexDefault = discoverCodexConfigModel(this.#codexHome?.());
+      if (codexDefault) {
+        add(codexDefault, "Codex default");
+      }
+      for (const option of CURATED_PROVIDER_MODELS["codex-cli"]) {
+        add(option.value, option.caption);
+      }
+    } else if (settings.provider === "fake") {
+      return CURATED_PROVIDER_MODELS.fake;
+    } else {
+      for (const option of CURATED_PROVIDER_MODELS[settings.provider]) {
+        add(option.value, option.caption);
+      }
+    }
+
+    if (
+      settings.modelName.trim() &&
+      settings.modelName !== "fake-v1" &&
+      !seen.has(settings.modelName.trim())
+    ) {
+      add(settings.modelName.trim(), "Custom");
+    }
+    return out;
+  }
+
+  getDefaultModelForProvider(
+    provider: SkydiveModelProvider,
+  ): string | undefined {
+    const probeSettings = createSkydiveSettingsState({
+      provider,
+      modelName: "",
+      baseUrl: "",
+    });
+    return this.getModelChoices(probeSettings)[0]?.value;
   }
 
   /**
@@ -1242,22 +1767,23 @@ export class SkydiveModelBridge {
               : {}),
           };
         }
-        const selectLocal = (): ModelAdapterConfig | undefined => {
-          if (!discovered.localEndpoint) return undefined;
+        const selectLocal = (
+          ep: DiscoveredLocalEndpoint | undefined = discovered.localEndpoint,
+        ): ModelAdapterConfig | undefined => {
+          if (!ep) return undefined;
           // Never attach BYOK `storedKey` to discovered local endpoints (`P0-04`).
           return {
             provider: "openai-compatible",
-            model: model ?? discovered.localEndpoint.modelId,
-            baseUrl: discovered.localEndpoint.baseUrl,
-            apiKey: discovered.localEndpoint.apiKey,
-            supportsVision: discovered.localEndpoint.supportsVision,
-            ...thinkingControlAdapterOptions(
-              discovered.localEndpoint.thinkingControl,
-            ),
+            model: model ?? ep.modelId,
+            baseUrl: ep.baseUrl,
+            apiKey: ep.apiKey,
+            supportsVision: ep.supportsVision,
+            ...thinkingControlAdapterOptions(ep.thinkingControl),
           };
         };
-        const selectByok = (): ModelAdapterConfig | undefined => {
-          const byok = discovered.byokEndpoint;
+        const selectByok = (
+          byok: DiscoveredByokEndpoint | undefined = discovered.byokEndpoint,
+        ): ModelAdapterConfig | undefined => {
           if (!byok) return undefined;
           const supportsVision = byok.supportsVision ?? settings.supportsVision;
           if (byok.protocol === "anthropic") {
@@ -1281,6 +1807,20 @@ export class SkydiveModelBridge {
             ),
           };
         };
+        if (model) {
+          const matchedLocal = discovered.localEndpoints?.find(
+            (ep) => ep.modelId === model,
+          );
+          if (matchedLocal) {
+            return selectLocal(matchedLocal)!;
+          }
+          const matchedByok = discovered.byokEndpoints?.find(
+            (ep) => ep.model === model,
+          );
+          if (matchedByok) {
+            return selectByok(matchedByok)!;
+          }
+        }
         const endpointConfig =
           discovered.activeMode === "byok"
             ? (selectByok() ?? selectLocal())

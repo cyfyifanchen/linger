@@ -1,6 +1,5 @@
-import { Settings01Icon, StopIcon } from "@hugeicons/core-free-icons";
+import { StopIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { useT } from "@/i18n/use-translation";
@@ -37,7 +36,7 @@ function launcherLabelKey(state: SkydiveLauncherState) {
   }
 }
 
-export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
+export function SkydiveLauncherRuntime() {
   const t = useT();
   const [bridge] = useState(getSkydiveBridge);
   const [status, setStatus] = useState<SkydiveStatus>();
@@ -154,14 +153,6 @@ export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
           {resolvedError}
         </span>
       ) : null}
-      <Link
-        aria-label={t(m.openSettings)}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-        title={t(m.openSettings)}
-        to={`/t/${encodeURIComponent(tenantId)}/settings/skydive`}
-      >
-        <Icon icon={Settings01Icon} size={12} />
-      </Link>
     </div>
   );
 }

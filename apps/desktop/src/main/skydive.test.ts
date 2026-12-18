@@ -875,6 +875,7 @@ describe("SkydiveModule", () => {
         path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
         createFakeCipher(),
       ),
+      codexHome: () => tempDirectory(),
       codexRuntime: () => ({ binaryPath: "/custom/codex" }),
     });
     const skydive = new SkydiveModule({
@@ -1630,6 +1631,167 @@ describe("SkydiveModule", () => {
 
     expect(skydive.getStatus().error).toBeUndefined();
     expect(skydive.activeSharedVoiceSecrets()).toContain(sharedKey);
+
+    await host.stop("quit");
+  });
+
+  it("discovers multi-provider BYOK + live /v1/models + Codex config models, auto-resets stale modelName across runtimes, and resolves provider X credentials", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen-primary-key",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        thinking_control: "qwen_chat_template",
+        providers: [
+          {
+            name: "Provider B",
+            protocol: "openai-chat",
+            base_url: "https://provider-b.example.com",
+            path: "/v1",
+            api_key: "sk-provider-b-key-9999",
+            models: ["provider-b/vision-pro", "provider-b/vision-fast"],
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "inkling-2-mini:UD-Q4_K_M",
+            state: "idle",
+          },
+        ],
+      }),
+    );
+
+    const codexHome = tempDirectory();
+    writeFileSync(
+      path.join(codexHome, "config.toml"),
+      'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "low"\n',
+      { mode: 0o600 },
+    );
+
+    const probedUrls: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      probedUrls.push(url);
+      if (url === "http://192.168.10.118:3425/v1/models") {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl" },
+              { id: "gpu3-qwen4/qwen4-72b-vision" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+      codexHome: () => codexHome,
+      fetchImpl: fakeFetch,
+    });
+
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {
+        skydive: {
+          provider: "openai-compatible",
+          modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        },
+      },
+    );
+    await host.start();
+
+    const sections = await skydive.getSettings();
+    const allControls = sections.flatMap((s) => s.controls);
+    const providerControl = allControls.find((c) => c.id === "provider");
+    const modelControl = allControls.find((c) => c.id === "modelName");
+
+    expect(providerControl?.choices?.map((c) => c.value)).toEqual([
+      "openai-compatible",
+      "codex-cli",
+      "openai",
+      "anthropic",
+      "gemini",
+    ]);
+    expect(probedUrls).toContain("http://192.168.10.118:3425/v1/models");
+    const discoveredModelIds = modelControl?.choices?.map((c) => c.value) ?? [];
+    expect(discoveredModelIds).toContain("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(discoveredModelIds).toContain("provider-b/vision-pro");
+    expect(discoveredModelIds).toContain("gpu3-qwen4/qwen4-72b-vision");
+    expect(discoveredModelIds).toContain("inkling-2-mini:UD-Q4_K_M");
+
+    // Selecting Provider B's model resolves Provider B's matching baseUrl & apiKey automatically.
+    await skydive.updateSetting("modelName", "provider-b/vision-pro");
+    const resolvedProviderB = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "provider-b/vision-pro",
+      }),
+    );
+    expect(resolvedProviderB.baseUrl).toBe("https://provider-b.example.com/v1");
+    expect(resolvedProviderB.apiKey).toBe("sk-provider-b-key-9999");
+    expect(bridge.activeSharedSecretValues()).toContain(
+      "sk-provider-b-key-9999",
+    );
+
+    // Switching runtime to codex-cli auto-selects discovered ~/.codex/config.toml model
+    // instead of keeping the stale BYOK modelName!
+    const afterSwitchToCodex = await skydive.updateSetting(
+      "provider",
+      "codex-cli",
+    );
+    const codexModelCtrl = afterSwitchToCodex
+      .flatMap((s) => s.controls)
+      .find((c) => c.id === "modelName");
+    expect(codexModelCtrl?.value).toBe("gpt-6.3-astra");
+    expect(codexModelCtrl?.choices?.[0]).toMatchObject({
+      value: "gpt-6.3-astra",
+      caption: "Codex default",
+    });
+    expect(host.ctx.config.get().skydive?.modelName).toBe("gpt-6.3-astra");
+
+    // Switching back to openai-compatible auto-selects primary BYOK model!
+    const afterSwitchBack = await skydive.updateSetting(
+      "provider",
+      "openai-compatible",
+    );
+    const byokModelCtrl = afterSwitchBack
+      .flatMap((s) => s.controls)
+      .find((c) => c.id === "modelName");
+    expect(byokModelCtrl?.value).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
 
     await host.stop("quit");
   });
