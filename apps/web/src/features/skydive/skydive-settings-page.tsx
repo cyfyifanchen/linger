@@ -1,26 +1,23 @@
 import {
-  ArrowDown01Icon,
+  Cancel01Icon,
   ComputerIcon,
   Cursor01Icon,
   Mic01Icon,
   RefreshIcon,
-  Tick02Icon,
-  ViewIcon,
-  ViewOffIcon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { fieldControlClassName } from "@/components/ui/field";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
-import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { Select, SelectItem } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   SettingRow,
   SettingsCard,
   SettingsPage,
+  SettingsPageBody,
+  SettingsPageHeader,
   SettingsSection,
   SettingsStatusBadge,
 } from "@/features/settings/settings-ui";
@@ -31,10 +28,7 @@ import { cn } from "@/lib/cn";
 
 import {
   getSkydiveBridge,
-  type SkydiveControlOption,
   type SkydiveDesktopApi,
-  type SkydiveDryRunResult,
-  type SkydiveMode,
   type SkydivePermissionAction,
   type SkydivePermissionId,
   type SkydivePermissionsStatus,
@@ -44,40 +38,6 @@ import {
   type SkydiveStatus,
 } from "./skydive-bridge";
 import { skydiveMessages as m } from "./skydive.messages";
-
-const ESSENTIAL_CONTROL_IDS = new Set([
-  "launcherShortcut",
-  "opensWithVoice",
-  "provider",
-]);
-
-const MODE_DISPLAY_ORDER: readonly SkydiveMode[] = [
-  "drive",
-  "guide",
-  "background",
-  "dry-run",
-];
-
-const SECRET_PROVIDERS = [
-  { id: "openai", label: "OpenAI" },
-  { id: "anthropic", label: "Anthropic" },
-  { id: "gemini", label: "Gemini" },
-  { id: "xai", label: "xAI (Grok Live Voice)" },
-  { id: "openai-compatible", label: "OpenAI-Compatible (BYOK)" },
-  { id: "soniox", label: "Soniox" },
-] as const;
-
-function isNonLoopbackUrl(raw: string | undefined): boolean {
-  const trimmed = raw?.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return host !== "127.0.0.1" && host !== "localhost" && host !== "::1";
-  } catch {
-    return true;
-  }
-}
 
 interface LoadedSkydiveState {
   readonly status: SkydiveStatus;
@@ -94,30 +54,6 @@ function findControl(
     if (found) return found;
   }
   return undefined;
-}
-
-function orderModeChoices(
-  choices: readonly SkydiveControlOption[],
-): readonly SkydiveControlOption[] {
-  const rank = new Map<string, number>(
-    MODE_DISPLAY_ORDER.map((value, index) => [value, index]),
-  );
-  return [...choices].sort(
-    (a, b) => (rank.get(a.value) ?? 99) - (rank.get(b.value) ?? 99),
-  );
-}
-
-function modeDescription(mode: string, t: ReturnType<typeof useT>): string {
-  switch (mode) {
-    case "drive":
-      return t(m.modeDriveDesc);
-    case "guide":
-      return t(m.modeGuideDesc);
-    case "background":
-      return t(m.modeBackgroundDesc);
-    default:
-      return t(m.modeDryRunDesc);
-  }
 }
 
 function permissionBadgeTone(
@@ -147,6 +83,14 @@ function permissionBadgeText(
   }
 }
 
+const HOTKEY_PRESETS = [
+  { value: "", label: "None" },
+  { value: "Ctrl+Space", label: "Ctrl+Space" },
+  { value: "Option+Space", label: "Option+Space" },
+  { value: "Ctrl+Shift+Space", label: "Ctrl+Shift+Space" },
+  { value: "Ctrl+Shift+S", label: "Ctrl+Shift+S" },
+] as const;
+
 /** Settings › Skydive (`/t/:tenantId/settings/skydive`). */
 export function SkydiveSettingsPage() {
   const t = useT();
@@ -175,7 +119,7 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
   const [actionFailed, setActionFailed] = useState(false);
   const [busyPermission, setBusyPermission] = useState(false);
   const [savingControlId, setSavingControlId] = useState<string | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [clearedNotice, setClearedNotice] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -305,13 +249,7 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
           const nextStatus: SkydiveStatus =
             id === "enabled"
               ? { ...prev.status, enabled: value === "true" }
-              : id === "mode" &&
-                  (value === "dry-run" ||
-                    value === "background" ||
-                    value === "drive" ||
-                    value === "guide")
-                ? { ...prev.status, mode: value }
-                : prev.status;
+              : prev.status;
           return { ...prev, status: nextStatus, sections: nextSections };
         });
       } catch {
@@ -323,63 +261,36 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
     [bridge],
   );
 
+  const handleClearMemory = useCallback(async () => {
+    setSavingControlId("clearMemory");
+    setActionFailed(false);
+    setClearedNotice(false);
+    try {
+      await bridge.stop();
+      setClearedNotice(true);
+    } catch {
+      setActionFailed(true);
+    } finally {
+      setSavingControlId(null);
+    }
+  }, [bridge]);
+
   const {
     shortcutControl,
-    openWithVoiceControl,
-    voiceModeControl,
     providerControl,
     modelNameControl,
-    baseUrlControl,
+    pointerSpeedControl,
+    systemPromptControl,
   } = useMemo(() => {
     const sections = data?.sections ?? [];
     return {
       shortcutControl: findControl(sections, "launcherShortcut"),
-      openWithVoiceControl: findControl(sections, "opensWithVoice"),
-      voiceModeControl: findControl(sections, "voiceMode"),
       providerControl: findControl(sections, "provider"),
       modelNameControl: findControl(sections, "modelName"),
-      baseUrlControl: findControl(sections, "baseUrl"),
+      pointerSpeedControl: findControl(sections, "pointerSpeedMode"),
+      systemPromptControl: findControl(sections, "systemPrompt"),
     };
   }, [data?.sections]);
-
-  const showLocalVoiceCloudPlannerNotice = useMemo(() => {
-    if (voiceModeControl?.value !== "local-live") return false;
-    if (voiceModeControl.hint?.startsWith("[Remote Planner Active]")) {
-      return true;
-    }
-    const provider = providerControl?.value;
-    if (!provider || provider === "fake") return false;
-    if (
-      provider === "openai" ||
-      provider === "anthropic" ||
-      provider === "gemini" ||
-      provider === "codex-cli"
-    ) {
-      return true;
-    }
-    if (provider === "openai-compatible") {
-      return isNonLoopbackUrl(baseUrlControl?.value);
-    }
-    return false;
-  }, [
-    baseUrlControl?.value,
-    providerControl?.value,
-    voiceModeControl?.hint,
-    voiceModeControl?.value,
-  ]);
-
-  const advancedSections = useMemo(
-    () =>
-      (data?.sections ?? [])
-        .map((section) => ({
-          ...section,
-          controls: section.controls.filter(
-            (control) => !ESSENTIAL_CONTROL_IDS.has(control.id),
-          ),
-        }))
-        .filter((section) => section.controls.length > 0),
-    [data?.sections],
-  );
 
   const headerActions = data ? (
     <div className="flex items-center gap-3">
@@ -421,89 +332,74 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
   ) : undefined;
 
   return (
-    <SettingsPage actions={headerActions} title={t(m.settingsTitle)}>
-      {loading && !data ? (
-        <div
-          aria-busy="true"
-          className="flex flex-col gap-5"
-          data-testid="skydive-settings-loading"
-          role="status"
-        >
-          <Skeleton className="h-14 w-full rounded-2xl" />
-          <Skeleton className="h-44 w-full rounded-2xl" />
-        </div>
-      ) : loadFailed && !data ? (
-        <div className="flex flex-col items-start gap-3">
-          <FormFeedback tone="danger">{t(m.loadFailed)}</FormFeedback>
-          <Button onClick={() => void loadAll()} size="compact" tone="subtle">
-            {t(commonMessages.retry)}
-          </Button>
-        </div>
-      ) : data ? (
-        <>
-          {actionFailed ? (
-            <FormFeedback tone="danger">{t(m.actionFailed)}</FormFeedback>
-          ) : null}
+    <SettingsPage>
+      <SettingsPageHeader actions={headerActions} title={t(m.settingsTitle)} />
+      <p className="mt-1.5 text-sm text-muted-foreground">
+        {t(m.settingsSubtitle)}
+      </p>
+      <SettingsPageBody>
+        {loading && !data ? (
+          <div
+            aria-busy="true"
+            className="flex flex-col gap-5"
+            data-testid="skydive-settings-loading"
+            role="status"
+          >
+            <Skeleton className="h-14 w-full rounded-2xl" />
+            <Skeleton className="h-44 w-full rounded-2xl" />
+          </div>
+        ) : loadFailed && !data ? (
+          <div className="flex flex-col items-start gap-3">
+            <FormFeedback tone="danger">{t(m.loadFailed)}</FormFeedback>
+            <Button onClick={() => void loadAll()} size="compact" tone="subtle">
+              {t(commonMessages.retry)}
+            </Button>
+          </div>
+        ) : data ? (
+          <>
+            {actionFailed ? (
+              <FormFeedback tone="danger">{t(m.actionFailed)}</FormFeedback>
+            ) : null}
 
-          {!data.status.available ? (
-            <FormFeedback tone="warning">{t(m.unavailable)}</FormFeedback>
-          ) : null}
+            {!data.status.available ? (
+              <FormFeedback tone="warning">{t(m.unavailable)}</FormFeedback>
+            ) : null}
 
-          {data.status.error ? (
-            <FormFeedback tone="danger">{data.status.error}</FormFeedback>
-          ) : null}
+            {data.status.error ? (
+              <FormFeedback tone="danger">{data.status.error}</FormFeedback>
+            ) : null}
 
-          <SkydivePermissionsCard
-            busy={busyPermission}
-            onRefresh={() => void handleRefreshPermissions()}
-            onRequest={(permission, action) =>
-              void handleRequestPermission(permission, action)
-            }
-            permissions={data.permissions}
-          />
+            <SkydivePermissionsBanner
+              busy={busyPermission}
+              onRefresh={() => void handleRefreshPermissions()}
+              onRequest={(permission, action) =>
+                void handleRequestPermission(permission, action)
+              }
+              permissions={data.permissions}
+            />
 
-          {data.sections.length > 0 ? (
-            <>
-              <SkydiveEssentialsCard
+            {data.sections.length > 0 ? (
+              <SkydiveMinimalSettingsList
+                clearedNotice={clearedNotice}
                 modelNameControl={modelNameControl}
+                onClearMemory={() => void handleClearMemory()}
                 onUpdate={(id, value) => void handleUpdateSetting(id, value)}
-                openWithVoiceControl={openWithVoiceControl}
+                pointerSpeedControl={pointerSpeedControl}
                 providerControl={providerControl}
-                reusingLingerXaiVoiceKey={
-                  voiceModeControl?.value === "xai-live" &&
-                  Boolean(
-                    voiceModeControl.hint?.startsWith(
-                      "[Reusing Linger Voice Key]",
-                    ),
-                  )
-                }
                 savingControlId={savingControlId}
                 shortcutControl={shortcutControl}
+                systemPromptControl={systemPromptControl}
               />
-              {showLocalVoiceCloudPlannerNotice ? (
-                <FormFeedback tone="warning">
-                  {t(m.localVoiceCloudPlannerNotice)}
-                </FormFeedback>
-              ) : null}
-            </>
-          ) : (
-            <SettingsCard divided={false}>
-              <p className="px-4 py-4 text-sm text-muted-foreground">
-                {t(m.noDynamicSections)}
-              </p>
-            </SettingsCard>
-          )}
-
-          <SkydiveAdvancedDisclosure
-            bridge={bridge}
-            onToggle={() => setAdvancedOpen((prev) => !prev)}
-            onUpdate={(id, value) => void handleUpdateSetting(id, value)}
-            open={advancedOpen}
-            savingControlId={savingControlId}
-            sections={advancedSections}
-          />
-        </>
-      ) : null}
+            ) : (
+              <SettingsCard divided={false}>
+                <p className="px-4 py-4 text-sm text-muted-foreground">
+                  {t(m.noDynamicSections)}
+                </p>
+              </SettingsCard>
+            )}
+          </>
+        ) : null}
+      </SettingsPageBody>
     </SettingsPage>
   );
 }
@@ -515,7 +411,8 @@ interface PermissionRowDescriptor {
   readonly state: SkydivePermissionState;
 }
 
-function SkydivePermissionsCard({
+/** Shows macOS permission prompts only when at least one required permission is missing. */
+function SkydivePermissionsBanner({
   busy,
   onRefresh,
   onRequest,
@@ -537,34 +434,7 @@ function SkydivePermissionsCard({
     !permissions.relaunch_required;
 
   if (allGranted) {
-    return (
-      <section aria-label={t(m.permissionsTitle)}>
-        <SettingsCard data-skydive-permissions="granted" divided={false}>
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-app-success/12 text-app-success">
-                <Icon icon={Tick02Icon} size={12} />
-              </span>
-              <p className="truncate text-sm font-medium text-foreground">
-                {t(m.permissionsTitle)}
-                <span className="ml-2 font-normal text-muted-foreground">
-                  · {t(m.permissionsAllGranted)}
-                </span>
-              </p>
-            </div>
-            <Button
-              aria-label={t(m.refresh)}
-              disabled={busy}
-              onClick={onRefresh}
-              size="compact"
-              tone="ghost"
-            >
-              <Icon icon={RefreshIcon} size={14} />
-            </Button>
-          </div>
-        </SettingsCard>
-      </section>
-    );
+    return null;
   }
 
   const rows: readonly PermissionRowDescriptor[] = [
@@ -669,22 +539,26 @@ function SkydivePermissionsCard({
   );
 }
 
-function SkydiveEssentialsCard({
+function SkydiveMinimalSettingsList({
+  clearedNotice,
   modelNameControl,
+  onClearMemory,
   onUpdate,
-  openWithVoiceControl,
+  pointerSpeedControl,
   providerControl,
-  reusingLingerXaiVoiceKey,
   savingControlId,
   shortcutControl,
+  systemPromptControl,
 }: {
+  clearedNotice: boolean;
   modelNameControl: SkydiveSettingControl | undefined;
+  onClearMemory: () => void;
   onUpdate: (id: string, value: string) => void;
-  openWithVoiceControl: SkydiveSettingControl | undefined;
+  pointerSpeedControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
-  reusingLingerXaiVoiceKey: boolean;
   savingControlId: string | null;
   shortcutControl: SkydiveSettingControl | undefined;
+  systemPromptControl: SkydiveSettingControl | undefined;
 }) {
   const t = useT();
   const reusedByokSummary = providerControl?.hint?.startsWith(
@@ -697,68 +571,79 @@ function SkydiveEssentialsCard({
     modelNameControl.value !== "fake-v1" &&
     providerControl?.value !== "fake"
       ? modelNameControl.value
-      : reusedByokSummary || t(m.modelAutoSummary);
+      : reusedByokSummary || t(m.modelAppliesNextStop);
+
+  const shortcutOptions = useMemo(() => {
+    const current = shortcutControl?.value.trim() ?? "";
+    const items: Array<{ readonly value: string; readonly label: string }> =
+      HOTKEY_PRESETS.map((preset) => ({
+        value: preset.value,
+        label: preset.value === "" ? t(m.hotkeyPlaceholder) : preset.label,
+      }));
+    if (current && !items.some((item) => item.value === current)) {
+      items.push({ value: current, label: current });
+    }
+    return items;
+  }, [shortcutControl?.value, t]);
+
+  const mouseSpeedOptions = useMemo(
+    () => [
+      { value: "balanced", label: t(m.mouseSpeedDefault) },
+      { value: "deliberate", label: t(m.mouseSpeedDeliberate) },
+      { value: "fast", label: t(m.mouseSpeedFast) },
+    ],
+    [t],
+  );
 
   return (
-    <SettingsCard data-skydive-essentials="">
+    <div
+      className="flex flex-col divide-y divide-border/70"
+      data-skydive-essentials=""
+    >
       {shortcutControl ? (
-        <SettingRow
+        <div
+          className="flex items-center justify-between gap-4 py-4"
           data-skydive-control={shortcutControl.id}
-          description={t(m.essentialShortcutDesc)}
-          label={t(m.essentialShortcut)}
         >
-          <SkydiveTextControlInput
-            compact
-            control={shortcutControl}
+          <span className="text-sm font-medium text-foreground">
+            {t(m.hotkeyLabel)}
+          </span>
+          <Select
+            align="right"
+            aria-label={t(m.hotkeyLabel)}
             disabled={
               !shortcutControl.enabled || savingControlId === "launcherShortcut"
             }
-            onCommit={(value) => onUpdate("launcherShortcut", value)}
-          />
-        </SettingRow>
-      ) : null}
-
-      {openWithVoiceControl ? (
-        <SettingRow
-          data-skydive-control={openWithVoiceControl.id}
-          description={
-            reusingLingerXaiVoiceKey
-              ? t(m.essentialOpenWithVoiceReusingXaiDesc)
-              : t(m.essentialOpenWithVoiceDesc)
-          }
-          label={t(m.essentialOpenWithVoice)}
-        >
-          <input
-            aria-checked={openWithVoiceControl.value === "true"}
-            aria-label={t(m.essentialOpenWithVoice)}
-            checked={openWithVoiceControl.value === "true"}
-            className="agent-connector-switch"
-            disabled={
-              !openWithVoiceControl.enabled ||
-              savingControlId === "opensWithVoice"
-            }
-            onChange={(event) =>
-              onUpdate(
-                "opensWithVoice",
-                event.target.checked ? "true" : "false",
-              )
-            }
-            role="switch"
-            type="checkbox"
-          />
-        </SettingRow>
+            onValueChange={(value) => onUpdate("launcherShortcut", value)}
+            value={shortcutControl.value}
+            variant="pill"
+          >
+            {shortcutOptions.map((choice) => (
+              <SelectItem key={choice.value || "__none__"} value={choice.value}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
       ) : null}
 
       {providerControl ? (
-        <SettingRow
+        <div
+          className="flex items-center justify-between gap-4 py-4"
           data-skydive-control={providerControl.id}
-          description={modelSummary}
-          label={t(m.essentialModel)}
         >
-          <div className="min-w-0 sm:max-w-56">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-foreground">
+              {t(m.modelLabel)}
+            </div>
+            <div className="mt-0.5 truncate text-xs text-muted-foreground">
+              {modelSummary}
+            </div>
+          </div>
+          <div className="min-w-0 shrink-0 sm:max-w-56">
             <Select
               align="right"
-              aria-label={providerControl.label}
+              aria-label={t(m.modelLabel)}
               disabled={
                 !providerControl.enabled || savingControlId === "provider"
               }
@@ -773,449 +658,121 @@ function SkydiveEssentialsCard({
               ))}
             </Select>
           </div>
-        </SettingRow>
+        </div>
       ) : null}
-    </SettingsCard>
-  );
-}
 
-function SkydiveAdvancedDisclosure({
-  bridge,
-  onToggle,
-  onUpdate,
-  open,
-  savingControlId,
-  sections,
-}: {
-  bridge: SkydiveDesktopApi;
-  onToggle: () => void;
-  onUpdate: (id: string, value: string) => void;
-  open: boolean;
-  savingControlId: string | null;
-  sections: readonly SkydiveSettingsSection[];
-}) {
-  const t = useT();
-
-  return (
-    <div className="flex flex-col gap-6">
-      <SettingsCard divided={false}>
-        <button
-          aria-controls="skydive-advanced-panel"
-          aria-expanded={open}
-          className="flex w-full items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          data-skydive-advanced-toggle=""
-          onClick={onToggle}
-          type="button"
-        >
-          <span>{t(m.advancedTitle)}</span>
-          <Icon
-            className={cn(
-              "text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-              open ? "rotate-0" : "-rotate-90",
-            )}
-            icon={ArrowDown01Icon}
-            size={15}
-          />
-        </button>
-      </SettingsCard>
-
-      {open ? (
+      {pointerSpeedControl ? (
         <div
-          className="flex flex-col gap-6"
-          data-skydive-advanced-panel=""
-          id="skydive-advanced-panel"
+          className="flex items-center justify-between gap-4 py-4"
+          data-skydive-control={pointerSpeedControl.id}
         >
-          {sections.map((section) => (
-            <SettingsSection key={section.title} title={section.title}>
-              <SettingsCard>
-                {section.controls.map((control) => (
-                  <SkydiveControlRow
-                    busy={savingControlId === control.id}
-                    control={control}
-                    key={control.id}
-                    onUpdate={onUpdate}
-                  />
-                ))}
-              </SettingsCard>
-            </SettingsSection>
-          ))}
+          <span className="text-sm font-medium text-foreground">
+            {t(m.mouseSpeedLabel)}
+          </span>
+          <Select
+            align="right"
+            aria-label={t(m.mouseSpeedLabel)}
+            disabled={
+              !pointerSpeedControl.enabled ||
+              savingControlId === "pointerSpeedMode"
+            }
+            onValueChange={(value) => onUpdate("pointerSpeedMode", value)}
+            value={pointerSpeedControl.value || "balanced"}
+            variant="pill"
+          >
+            {mouseSpeedOptions.map((choice) => (
+              <SelectItem key={choice.value} value={choice.value}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </Select>
+        </div>
+      ) : null}
 
-          {typeof bridge.setSecret === "function" ? (
-            <SkydiveSecretSection setSecret={bridge.setSecret.bind(bridge)} />
-          ) : null}
-
-          <SkydiveDryRunSection
-            runDryRunCheck={bridge.runDryRunCheck.bind(bridge)}
+      {systemPromptControl ? (
+        <div
+          className="flex flex-col gap-2.5 py-4"
+          data-skydive-control={systemPromptControl.id}
+        >
+          <label
+            className="text-sm font-medium text-foreground"
+            htmlFor="skydive-custom-instructions"
+          >
+            {t(m.customInstructionsLabel)}
+          </label>
+          <SkydiveCustomInstructionsBox
+            disabled={
+              !systemPromptControl.enabled || savingControlId === "systemPrompt"
+            }
+            onCommit={(value) => onUpdate("systemPrompt", value)}
+            placeholder={t(m.customInstructionsPlaceholder)}
+            value={systemPromptControl.value}
           />
         </div>
       ) : null}
+
+      <div className="flex items-center justify-between gap-4 py-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-foreground">
+            {t(m.clearMemoryLabel)}
+          </div>
+          {clearedNotice ? (
+            <div className="mt-0.5 text-xs text-muted-foreground" role="status">
+              {t(m.clearedNotice)}
+            </div>
+          ) : null}
+        </div>
+        <Button
+          disabled={savingControlId === "clearMemory"}
+          onClick={onClearMemory}
+          size="compact"
+          tone="subtle"
+        >
+          <Icon icon={Cancel01Icon} size={13} />
+          <span>{t(m.clearAction)}</span>
+        </Button>
+      </div>
     </div>
   );
 }
 
-function SkydiveControlRow({
-  busy,
-  control,
-  onUpdate,
-}: {
-  busy: boolean;
-  control: SkydiveSettingControl;
-  onUpdate: (id: string, value: string) => void;
-}) {
-  const t = useT();
-  const disabled = !control.enabled || busy;
-  const choices =
-    control.id === "mode"
-      ? orderModeChoices(control.choices ?? [])
-      : (control.choices ?? []);
-  const description =
-    control.id === "mode" ? modeDescription(control.value, t) : control.hint;
-
-  return (
-    <SettingRow
-      data-skydive-control={control.id}
-      description={description}
-      label={control.label}
-    >
-      {control.kind === "toggle" ? (
-        <input
-          aria-checked={control.value === "true"}
-          aria-label={control.label}
-          checked={control.value === "true"}
-          className="agent-connector-switch"
-          disabled={disabled}
-          onChange={(event) =>
-            onUpdate(control.id, event.target.checked ? "true" : "false")
-          }
-          role="switch"
-          type="checkbox"
-        />
-      ) : control.kind === "choice" ? (
-        choices.length <= 4 ? (
-          <SegmentedTabs
-            disabled={disabled}
-            items={choices.map((choice) => ({
-              id: choice.value,
-              label: choice.label,
-            }))}
-            label={control.label}
-            onChange={(value) => onUpdate(control.id, value)}
-            value={control.value}
-          />
-        ) : (
-          <div className="min-w-0 sm:max-w-64">
-            <Select
-              align="right"
-              aria-label={control.label}
-              disabled={disabled}
-              onValueChange={(value) => onUpdate(control.id, value)}
-              value={control.value}
-              variant="pill"
-            >
-              {choices.map((choice) => (
-                <SelectItem key={choice.value} value={choice.value}>
-                  {choice.label}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-        )
-      ) : control.kind === "slider" ? (
-        <div className="flex items-center gap-3">
-          <input
-            aria-label={control.label}
-            className="voice-range-slider w-32"
-            disabled={disabled}
-            max={control.maximum ?? 100}
-            min={control.minimum ?? 0}
-            onChange={(event) => onUpdate(control.id, event.target.value)}
-            step={control.step ?? 1}
-            type="range"
-            value={control.value}
-          />
-          <span className="min-w-10 text-right text-xs text-muted-foreground tabular-nums">
-            {control.value}
-          </span>
-        </div>
-      ) : control.kind === "text" || control.kind === "shortcut" ? (
-        <SkydiveTextControlInput
-          control={control}
-          disabled={disabled}
-          onCommit={(value) => onUpdate(control.id, value)}
-        />
-      ) : control.kind === "action" ? (
-        <Button
-          disabled={disabled}
-          onClick={() => onUpdate(control.id, control.value || "trigger")}
-          size="compact"
-          tone="subtle"
-        >
-          {control.label}
-        </Button>
-      ) : (
-        <span className="text-sm text-muted-foreground">{control.value}</span>
-      )}
-    </SettingRow>
-  );
-}
-
-function SkydiveTextControlInput({
-  compact = false,
-  control,
+function SkydiveCustomInstructionsBox({
   disabled,
   onCommit,
+  placeholder,
+  value,
 }: {
-  compact?: boolean;
-  control: SkydiveSettingControl;
   disabled: boolean;
   onCommit: (value: string) => void;
+  placeholder: string;
+  value: string;
 }) {
-  const [draft, setDraft] = useState<{
-    readonly base: string;
-    readonly value: string;
-  } | null>(null);
-  const currentValue =
-    draft && draft.base === control.value ? draft.value : control.value;
+  const [draft, setDraft] = useState(value);
+  const [prevValue, setPrevValue] = useState(value);
 
-  function commit() {
-    if (currentValue !== control.value) {
-      onCommit(currentValue);
-    }
-    setDraft(null);
+  if (prevValue !== value) {
+    setPrevValue(value);
+    setDraft(value);
   }
 
+  const commitIfChanged = () => {
+    if (draft !== value) {
+      onCommit(draft);
+    }
+  };
+
   return (
-    <input
-      aria-label={control.label}
-      className={cn(
-        fieldControlClassName,
-        compact ? "w-36 sm:w-44" : "w-56 sm:w-64",
-        control.kind === "shortcut" && "font-mono",
-      )}
+    <textarea
+      className="min-h-28 w-full resize-y rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/30 focus:ring-2 focus:ring-ring/30 focus:outline-none disabled:opacity-50"
       disabled={disabled}
-      onBlur={commit}
-      onChange={(event) =>
-        setDraft({ base: control.value, value: event.target.value })
-      }
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          commit();
-        }
-      }}
-      type="text"
-      value={currentValue}
+      id="skydive-custom-instructions"
+      onBlur={commitIfChanged}
+      onChange={(event) => setDraft(event.target.value)}
+      placeholder={placeholder}
+      rows={4}
+      value={draft}
     />
   );
 }
 
-function SkydiveSecretSection({
-  setSecret,
-}: {
-  setSecret: NonNullable<SkydiveDesktopApi["setSecret"]>;
-}) {
-  const t = useT();
-  const [provider, setProvider] = useState<string>("openai");
-  const [apiKey, setApiKey] = useState("");
-  const [revealed, setRevealed] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [savedProvider, setSavedProvider] = useState<string | null>(null);
-  const [saveFailed, setSaveFailed] = useState(false);
-
-  async function handleSave() {
-    const trimmed = apiKey.trim();
-    if (!trimmed || saving) return;
-    setSaving(true);
-    setSaveFailed(false);
-    setSavedProvider(null);
-    try {
-      await setSecret(provider, trimmed);
-      setApiKey("");
-      setRevealed(false);
-      setSavedProvider(provider);
-    } catch {
-      setSaveFailed(true);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <SettingsSection
-      description={t(m.apiKeySectionDescription)}
-      title={t(m.apiKeySectionTitle)}
-    >
-      <SettingsCard>
-        <SettingRow label={t(m.apiKeyProvider)}>
-          <div className="min-w-0 sm:max-w-64">
-            <Select
-              align="right"
-              aria-label={t(m.apiKeyProvider)}
-              disabled={saving}
-              onValueChange={(next) => {
-                setProvider(next);
-                setSavedProvider(null);
-                setSaveFailed(false);
-              }}
-              value={provider}
-              variant="pill"
-            >
-              {SECRET_PROVIDERS.map((item) => (
-                <SelectItem key={item.id} value={item.id}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-        </SettingRow>
-        <SettingRow
-          footer={
-            saveFailed ? (
-              <div className="mt-2.5">
-                <FormFeedback tone="danger">
-                  {t(m.apiKeySaveFailed)}
-                </FormFeedback>
-              </div>
-            ) : savedProvider ? (
-              <p className="mt-2.5 text-xs text-muted-foreground" role="status">
-                {t(m.apiKeySaved, { provider: savedProvider })}
-              </p>
-            ) : null
-          }
-          label={t(m.apiKeyLabel)}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <input
-                aria-label={t(m.apiKeyLabel)}
-                autoComplete="off"
-                className={cn(fieldControlClassName, "w-56 pr-9")}
-                disabled={saving}
-                onChange={(event) => {
-                  setApiKey(event.target.value);
-                  setSavedProvider(null);
-                  setSaveFailed(false);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    void handleSave();
-                  }
-                }}
-                placeholder={t(m.apiKeyPlaceholder)}
-                type={revealed ? "text" : "password"}
-                value={apiKey}
-              />
-              <button
-                aria-label={t(m.apiKeyToggleVisibility)}
-                aria-pressed={revealed}
-                className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                onClick={() => setRevealed((prev) => !prev)}
-                type="button"
-              >
-                <Icon icon={revealed ? ViewOffIcon : ViewIcon} size={15} />
-              </button>
-            </div>
-            <Button
-              disabled={!apiKey.trim()}
-              loading={saving}
-              onClick={() => void handleSave()}
-              size="compact"
-              tone="primary"
-            >
-              {t(m.apiKeySave)}
-            </Button>
-          </div>
-        </SettingRow>
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-function SkydiveDryRunSection({
-  runDryRunCheck,
-}: {
-  runDryRunCheck: SkydiveDesktopApi["runDryRunCheck"];
-}) {
-  const t = useT();
-  const [prompt, setPrompt] = useState("");
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<SkydiveDryRunResult | null>(null);
-  const [runFailed, setRunFailed] = useState(false);
-
-  async function handleRun() {
-    if (running) return;
-    setRunning(true);
-    setRunFailed(false);
-    setResult(null);
-    try {
-      const next = await runDryRunCheck(prompt.trim() || undefined);
-      setResult(next);
-    } catch {
-      setRunFailed(true);
-    } finally {
-      setRunning(false);
-    }
-  }
-
-  return (
-    <SettingsSection title={t(m.dryRunSectionTitle)}>
-      <SettingsCard>
-        <SettingRow
-          description={t(m.dryRunRowDescription)}
-          footer={
-            runFailed ? (
-              <div className="mt-2.5">
-                <FormFeedback tone="danger">{t(m.dryRunFailed)}</FormFeedback>
-              </div>
-            ) : result ? (
-              result.ok ? (
-                <div className="mt-2.5 space-y-1.5" role="status">
-                  <p className="text-xs text-muted-foreground">
-                    {result.commands.length > 0
-                      ? t(m.dryRunPassed, { count: result.commands.length })
-                      : t(m.dryRunPassedEmpty)}
-                  </p>
-                  {result.commands.length > 0 ? (
-                    <ul className="space-y-1 rounded-xl bg-muted/50 px-3 py-2 font-mono text-xs text-foreground">
-                      {result.commands.map((cmd, index) => (
-                        <li key={`${index}:${cmd}`}>{cmd}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="mt-2.5">
-                  <FormFeedback tone="danger">
-                    {result.error || t(m.dryRunFailed)}
-                  </FormFeedback>
-                </div>
-              )
-            ) : null
-          }
-          label={t(m.dryRunRowLabel)}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              aria-label={t(m.dryRunPromptPlaceholder)}
-              className={cn(fieldControlClassName, "w-56")}
-              disabled={running}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder={t(m.dryRunPromptPlaceholder)}
-              type="text"
-              value={prompt}
-            />
-            <Button
-              loading={running}
-              onClick={() => void handleRun()}
-              size="compact"
-              tone="primary"
-            >
-              {running ? t(m.dryRunRunning) : t(m.dryRunRun)}
-            </Button>
-          </div>
-        </SettingRow>
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
+export default SkydiveSettingsPage;

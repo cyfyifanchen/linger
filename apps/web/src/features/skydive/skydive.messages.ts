@@ -1,6 +1,6 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Messages for the lazy-loaded Skydive launcher pill and dynamic Settings page. */
+/** Messages for the lazy-loaded Skydive launcher pill and minimalist Settings page. */
 export const skydiveMessages = defineMessages("skydive", {
   navLabel: "Skydive",
   openSkydive: "Open Skydive",
@@ -9,6 +9,8 @@ export const skydiveMessages = defineMessages("skydive", {
   openSettings: "Skydive settings",
   launcherGroup: "Skydive launcher",
   settingsTitle: "Skydive",
+  settingsSubtitle:
+    "Control your computer at the speed of thought, just by speaking or typing.",
   enableSkydive: "Enable Skydive",
   desktopOnly: "Skydive is only available in the Linger Desktop app.",
   unavailable: "Skydive companion is currently unavailable.",
@@ -17,23 +19,20 @@ export const skydiveMessages = defineMessages("skydive", {
   actionFailed: "Failed to apply Skydive change. Try again.",
   companionConnected: "Connected",
   companionOffline: "Offline",
-  essentialShortcut: "Shortcut",
-  essentialShortcutDesc: "Toggle Skydive open or closed.",
-  essentialOpenWithVoice: "Open with voice",
-  essentialOpenWithVoiceDesc: "Start listening when Skydive opens.",
-  essentialOpenWithVoiceReusingXaiDesc:
-    "Start listening with Grok Live (reusing your xAI key from Linger Voice settings).",
-  essentialVoiceMode: "Voice mode",
-  essentialVoiceModeDesc:
-    "Choose local on-device voice, xAI Grok Live, push-to-talk, or off.",
-  localVoiceCloudPlannerNotice:
-    "Local Live keeps microphone audio and speech synthesis on this computer, while text transcripts and screen frames still go to the selected cloud planner unless a local vision model is selected.",
-  essentialModel: "Model",
-  modeDriveDesc: "Controls mouse and keyboard with instant takeover pause.",
-  modeGuideDesc: "Guides with voice and on-screen overlays without acting.",
-  modeBackgroundDesc: "Acts inside the target app without moving your cursor.",
-  modeDryRunDesc: "Previews actions and safety checks without sending input.",
+  hotkeyLabel: "Hotkey",
+  hotkeyPlaceholder: "None",
+  modelLabel: "Model",
+  modelAppliesNextStop: "Applies next time you stop Skydive.",
   modelAutoSummary: "Reuses Linger model",
+  mouseSpeedLabel: "Mouse speed",
+  mouseSpeedDefault: "Default",
+  mouseSpeedDeliberate: "Deliberate",
+  mouseSpeedFast: "Fast",
+  customInstructionsLabel: "Custom instructions",
+  customInstructionsPlaceholder: "Add custom instructions for Skydive...",
+  clearMemoryLabel: "Clear task memory",
+  clearAction: "Clear",
+  clearedNotice: "Task memory cleared.",
   permissionsTitle: "Permissions",
   permissionsAllGranted: "All granted",
   permissionScreenRecording: "Screen Recording",
@@ -46,27 +45,6 @@ export const skydiveMessages = defineMessages("skydive", {
   permissionOpenSettings: "Open Settings",
   permissionRelaunch: "Relaunch",
   refresh: "Refresh",
-  advancedTitle: "Advanced",
   noDynamicSections:
     "Companion settings are not available yet. Open Skydive or check permissions first.",
-  apiKeySectionTitle: "Provider API Key",
-  apiKeySectionDescription:
-    "Stored encrypted on this computer. Existing keys are never displayed back.",
-  apiKeyProvider: "Provider",
-  apiKeyLabel: "API key",
-  apiKeyPlaceholder: "Enter API key",
-  apiKeyToggleVisibility: "Toggle API key visibility",
-  apiKeySave: "Save Key",
-  apiKeySaved: "API key for {provider} encrypted and saved.",
-  apiKeySaveFailed: "Failed to save API key. Try again.",
-  dryRunSectionTitle: "Diagnostics",
-  dryRunRowLabel: "Dry-Run Check",
-  dryRunRowDescription:
-    "Run a non-destructive planner and safety gate check without posting OS input.",
-  dryRunPromptPlaceholder: "Optional dry-run prompt",
-  dryRunRun: "Run Dry-Run Check",
-  dryRunRunning: "Running…",
-  dryRunPassed: "Dry-run check passed ({count} commands).",
-  dryRunPassedEmpty: "Dry-run check passed with no commands.",
-  dryRunFailed: "Dry-run check failed.",
 });

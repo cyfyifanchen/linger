@@ -1,9 +1,4 @@
-import {
-  Cursor01Icon,
-  Settings01Icon,
-  StopIcon,
-  ViewOffIcon,
-} from "@hugeicons/core-free-icons";
+import { Settings01Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
@@ -11,6 +6,7 @@ import { Icon } from "@/components/ui/icon";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { SkydiveBrandIcon } from "./skydive-brand-icon";
 import {
   getSkydiveBridge,
   type SkydiveAnchor,
@@ -106,12 +102,6 @@ export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
       ? t(m.actionFailed)
       : actionError
     : status.error;
-  const icon =
-    status.state === "working"
-      ? StopIcon
-      : status.state === "visible"
-        ? ViewOffIcon
-        : Cursor01Icon;
 
   return (
     <div
@@ -122,7 +112,7 @@ export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
       <button
         aria-label={actionLabel}
         className={cn(
-          "relative inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-card text-foreground shadow-outline transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
+          "relative inline-flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-card text-foreground shadow-outline transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50",
           resolvedError
             ? "ring-1 ring-app-danger"
             : status.state === "working" && "ring-1 ring-app-info",
@@ -136,7 +126,11 @@ export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
         title={resolvedError ? `${actionLabel}: ${resolvedError}` : actionLabel}
         type="button"
       >
-        <Icon icon={icon} size={13} />
+        {status.state === "working" ? (
+          <Icon icon={StopIcon} size={13} />
+        ) : (
+          <SkydiveBrandIcon className="size-6 rounded-[6px]" />
+        )}
         {resolvedError ? (
           <span
             aria-hidden="true"

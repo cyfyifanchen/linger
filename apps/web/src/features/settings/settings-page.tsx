@@ -1,7 +1,6 @@
 import {
   AiChipIcon,
   BubbleChatIcon,
-  Cursor01Icon,
   Key01Icon,
   LaptopIcon,
   Mic01Icon,
@@ -15,6 +14,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import { hasSkydiveBridge } from "@/features/skydive/skydive-bridge";
+import { SkydiveBrandIcon } from "@/features/skydive/skydive-brand-icon";
 import { skydiveMessages } from "@/features/skydive/skydive.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
@@ -99,7 +99,7 @@ export function SettingsLayout() {
             />
             {hasSkydiveBridge() ? (
               <SettingsLink
-                icon={<Icon icon={Cursor01Icon} size={14} />}
+                icon={<SkydiveBrandIcon className="size-4 rounded-[4px]" />}
                 label={t(skydiveMessages.navLabel)}
                 to="skydive"
               />
