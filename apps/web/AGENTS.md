@@ -284,7 +284,22 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `Running`), idle models upgrade immediately without a modal, and loaded models
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
-  `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
+  `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`. Post-deploy Deployment Health Checks
+  live in lazy-loaded `local-model-bench-dialog.tsx` with isolated
+  `local-model-bench-parser.ts`, `local-model-bench-format.ts`,
+  `local-model-bench-state.ts`, `local-model-bench-stream.ts`,
+  `local-model-bench-progress.tsx`, `local-model-bench-summary.tsx`,
+  `local-model-bench-details.tsx`, and `local-model-bench.messages.ts` (~`0 B`
+  initial JS delta): expanded `My Models` rows offer a quiet `Health check`
+  footer trigger when the owner's online Computer reports
+  `benchmark_supported` (enabled while `loaded`, disabled with a start-first
+  tooltip while `idle`, and hidden on Model Market, Spotlight, and non-installed
+  states). The dialog streams live 3-pillar progress (`Throughput`, `Accuracy`,
+  `Context`) over `openEventStream` with `after_seq` replay and
+  `LOCAL_MODEL_JOB_RUNNING` auto-attach, surfaces calm `LOCAL_MODEL_SLOTS_BUSY`
+  and memory auto-brake guidance without mutating model settings, copies
+  sanitized `bench-result/v1` JSON, and loads up to 5 recent local runs on
+  demand from `GET .../benchmark/history`.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for the owner, while

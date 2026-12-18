@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
@@ -51,7 +51,13 @@ function makeView(model: LocalModel): LocalModelsView {
 
 function renderRow(
   model: LocalModel,
-  options: { inSpotlight?: boolean; view?: LocalModelsView } = {},
+  options: {
+    expanded?: boolean;
+    inSpotlight?: boolean;
+    isMyModel?: boolean;
+    onBenchmark?: () => void;
+    view?: LocalModelsView;
+  } = {},
 ) {
   const entry = {
     model,
@@ -62,8 +68,10 @@ function renderRow(
     <ModelRow
       disabled={false}
       entry={entry}
-      expanded={false}
+      expanded={options.expanded ?? false}
       inSpotlight={options.inSpotlight}
+      isMyModel={options.isMyModel}
+      onBenchmark={options.onBenchmark}
       onCancel={vi.fn()}
       onDownload={vi.fn()}
       onLoad={vi.fn()}
@@ -364,5 +372,149 @@ describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
         .replace("{need}", "64 GB")
         .replace("{have}", "18 GB"),
     );
+  });
+});
+
+describe("ModelRow deployment health check footer trigger", () => {
+  it("enables Health check on expanded loaded My Models rows and invokes onBenchmark", () => {
+    const onBenchmark = vi.fn();
+    const loaded = makeModel({
+      endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+      state: "loaded",
+    });
+    const view: LocalModelsView = {
+      ...makeView(loaded),
+      benchmark_supported: true,
+    };
+
+    render(
+      renderRow(loaded, {
+        expanded: true,
+        isMyModel: true,
+        onBenchmark,
+        view,
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Health check" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(onBenchmark).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders disabled Health check with start-first tooltip on expanded idle My Models rows", () => {
+    const idle = makeModel({ state: "idle" });
+    const view: LocalModelsView = {
+      ...makeView(idle),
+      benchmark_supported: true,
+    };
+
+    render(
+      renderRow(idle, {
+        expanded: true,
+        isMyModel: true,
+        onBenchmark: vi.fn(),
+        view,
+      }),
+    );
+
+    const button = screen.getByRole("button", { name: "Health check" });
+    expect(button).toBeDisabled();
+    const tooltips = screen.getAllByRole("tooltip", { hidden: true });
+    expect(
+      tooltips.some((node) =>
+        node.textContent?.includes(
+          "Start this model first to run a deployment health check.",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("hides Health check on Model Market rows, non-owners, offline computers, unsupported kits, and non-installed states", () => {
+    const loaded = makeModel({
+      endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+      state: "loaded",
+    });
+    const supportedView: LocalModelsView = {
+      ...makeView(loaded),
+      benchmark_supported: true,
+    };
+
+    // Model Market / Spotlight (isMyModel omitted/false)
+    const { rerender } = render(
+      renderRow(loaded, {
+        expanded: true,
+        inSpotlight: true,
+        isMyModel: false,
+        onBenchmark: vi.fn(),
+        view: supportedView,
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Health check" }),
+    ).not.toBeInTheDocument();
+
+    // Non-owner
+    rerender(
+      renderRow(loaded, {
+        expanded: true,
+        isMyModel: true,
+        onBenchmark: vi.fn(),
+        view: { ...supportedView, viewer_is_owner: false },
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Health check" }),
+    ).not.toBeInTheDocument();
+
+    // Offline Computer
+    rerender(
+      renderRow(loaded, {
+        expanded: true,
+        isMyModel: true,
+        onBenchmark: vi.fn(),
+        view: {
+          ...supportedView,
+          computer: { ...supportedView.computer, status: "offline" },
+        },
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Health check" }),
+    ).not.toBeInTheDocument();
+
+    // Kit without benchmark capability
+    rerender(
+      renderRow(loaded, {
+        expanded: true,
+        isMyModel: true,
+        onBenchmark: vi.fn(),
+        view: { ...supportedView, benchmark_supported: false },
+      }),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Health check" }),
+    ).not.toBeInTheDocument();
+
+    // Transient / unavailable states (downloading, loading, failed, available)
+    for (const state of [
+      "downloading",
+      "loading",
+      "failed",
+      "absent",
+    ] as const) {
+      const model = makeModel({ state });
+      rerender(
+        renderRow(model, {
+          expanded: true,
+          isMyModel: true,
+          onBenchmark: vi.fn(),
+          view: { ...makeView(model), benchmark_supported: true },
+        }),
+      );
+      expect(
+        screen.queryByRole("button", { name: "Health check" }),
+      ).not.toBeInTheDocument();
+    }
   });
 });

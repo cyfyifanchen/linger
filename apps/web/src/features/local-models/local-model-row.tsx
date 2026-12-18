@@ -219,6 +219,8 @@ export function ModelRow({
   entry,
   expanded,
   inSpotlight = false,
+  isMyModel = false,
+  onBenchmark,
   onCancelEngineUpgrade,
   onUpdateDriver,
   onUpgradeEngine,
@@ -237,6 +239,9 @@ export function ModelRow({
   expanded: boolean;
   /** Rendered inside `FeaturedModelSpotlight`, which already carries the partner header. */
   inSpotlight?: boolean;
+  /** True only for installed models rendered under My Models. */
+  isMyModel?: boolean;
+  onBenchmark?: () => void;
   onCancelEngineUpgrade?: () => void;
   onUpdateDriver?: () => void;
   onUpgradeEngine?: () => void;
@@ -403,6 +408,13 @@ export function ModelRow({
     status === "loaded" ||
     status === "idle" ||
     (status === "failed" && !stopped);
+  const showBenchmark =
+    isMyModel &&
+    Boolean(onBenchmark) &&
+    view.viewer_is_owner &&
+    view.benchmark_supported === true &&
+    view.computer.status !== "offline" &&
+    (status === "loaded" || status === "idle");
 
   return (
     <article
@@ -585,14 +597,53 @@ export function ModelRow({
             onUpgradeEngine={onUpgradeEngine}
             view={view}
           />
-          {/* One quiet line: the API address on request, then Remove. */}
-          {model.endpoint || removable || stopped ? (
+          {/* One quiet line: API address & health check on the left, then Remove. */}
+          {model.endpoint || showBenchmark || removable || stopped ? (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">
-              {model.endpoint ? (
-                <ApiAddress
-                  endpoint={model.endpoint.base_url}
-                  name={model.name}
-                />
+              {model.endpoint || showBenchmark ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  {model.endpoint ? (
+                    <ApiAddress
+                      endpoint={model.endpoint.base_url}
+                      name={model.name}
+                    />
+                  ) : null}
+                  {showBenchmark ? (
+                    status === "loaded" ? (
+                      <Button
+                        className={model.endpoint ? undefined : "-ml-2.5"}
+                        disabled={disabled}
+                        onClick={onBenchmark}
+                        size="compact"
+                        tone="ghost"
+                      >
+                        {t(m.benchmarkAction)}
+                      </Button>
+                    ) : (
+                      <Hint
+                        align="start"
+                        floating
+                        focusable
+                        placement="top"
+                        text={t(m.benchmarkLoadFirstHint)}
+                      >
+                        <span
+                          className="inline-flex"
+                          data-bench-disabled-hint=""
+                        >
+                          <Button
+                            className={model.endpoint ? undefined : "-ml-2.5"}
+                            disabled
+                            size="compact"
+                            tone="ghost"
+                          >
+                            {t(m.benchmarkAction)}
+                          </Button>
+                        </span>
+                      </Hint>
+                    )
+                  ) : null}
+                </div>
               ) : (
                 <span />
               )}

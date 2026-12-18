@@ -591,5 +591,10 @@ export const localModelsMessages = defineMessages("localModels", {
   upgradeEngineConfirmAfterReply: "Upgrade after current reply",
   upgradeEngineConfirmForceNow: "Stop active tasks & upgrade now",
 
+  // Post-deploy deployment health check trigger in My Models expanded footer.
+  benchmarkAction: "Health check",
+  benchmarkLoadFirstHint:
+    "Start this model first to run a deployment health check.",
+
   // What freeing memory other apps hold would unlock.
 });

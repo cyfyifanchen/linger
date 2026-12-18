@@ -13,6 +13,8 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import {
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useEffect,
@@ -160,8 +162,11 @@ function isModelSourceOffline(
   );
 }
 
+const LocalModelBenchDialog = lazy(() => import("./local-model-bench-dialog"));
+
 type Dialog =
   | { kind: "advanced" }
+  | { kind: "benchmark"; modelId: string }
   | { kind: "makeRoom"; modelId: string; switchSource?: boolean }
   | { kind: "remove"; modelId: string }
   | { kind: "unload"; modelId: string }
@@ -1585,7 +1590,11 @@ function Library({
       (entry.status === "idle" && entry.model.fit !== "none")) &&
     !isModelSelected(entry);
 
-  const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
+  const renderModelGroup = (
+    group: ModelCardGroup,
+    inSpotlight = false,
+    isMyModel = false,
+  ) => {
     const entry = group.defaultEntry;
     const modelId = entry.model.id;
     const selectedForAgents = isModelSelected(entry);
@@ -1605,7 +1614,16 @@ function Library({
         entry={entry}
         expanded={expandedKeys.has(group.key)}
         inSpotlight={inSpotlight}
+        isMyModel={isMyModel}
         key={group.key}
+        onBenchmark={
+          isMyModel &&
+          !offline &&
+          !readOnly &&
+          view.benchmark_supported === true
+            ? () => setDialog({ kind: "benchmark", modelId })
+            : undefined
+        }
         onCancel={() => act({ action: "cancel", modelId })}
         onCancelEngineUpgrade={() => act({ action: "cancel", modelId })}
         onDownload={() => act({ action: "download", modelId })}
@@ -1976,7 +1994,9 @@ function Library({
               {sections.myModels.length > 0 ? (
                 <SettingsSection title={t(m.sectionMyModels)}>
                   <div className={cn(settingsCardClassName, "overflow-hidden")}>
-                    {sections.myModels.map((group) => renderModelGroup(group))}
+                    {sections.myModels.map((group) =>
+                      renderModelGroup(group, false, true),
+                    )}
                   </div>
                 </SettingsSection>
               ) : null}
@@ -2156,6 +2176,19 @@ function Library({
           }
           view={view}
         />
+      ) : null}
+      {dialogEntry && dialog?.kind === "benchmark" ? (
+        <Suspense fallback={null}>
+          <LocalModelBenchDialog
+            computerId={computerId}
+            entry={dialogEntry}
+            key={dialogEntry.model.id}
+            offline={offline}
+            onClose={() => setDialog(null)}
+            tenantId={tenantId}
+            view={view}
+          />
+        </Suspense>
       ) : null}
     </>
   );
