@@ -147,6 +147,15 @@ var mobileRoutes = []struct {
 	{"POST", "/v0/voice-captures/:/transcript-recovery/retry"},
 	{"GET", "/v0/tenants/:/personal-profile"},
 	{"POST", "/v0/tenants/:/personal-profile/revisions"},
+	// External IM channels: listing, WeChat QR pairing lifecycle, toggle/disconnect,
+	// and opening the paired Another Me channel room.
+	{"GET", "/v0/channels"},
+	{"PATCH", "/v0/channels/:"},
+	{"DELETE", "/v0/channels/:"},
+	{"POST", "/v0/channels/:/pairings"},
+	{"GET", "/v0/channels/pairings/:"},
+	{"POST", "/v0/channels/pairings/:/verify-code"},
+	{"POST", "/v0/tenants/:/another-me/channels/:"},
 }
 
 func allowed(method, path string) bool {

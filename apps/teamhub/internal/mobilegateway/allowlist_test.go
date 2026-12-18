@@ -64,3 +64,27 @@ func TestAllowedExternalConnectionDisconnects(t *testing.T) {
 		t.Fatal("DELETE /v0/external-connections/:id must not be allowed on mobile")
 	}
 }
+
+func TestAllowedIMChannels(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{"GET", "/v0/channels", true},
+		{"PATCH", "/v0/channels/wechat", true},
+		{"DELETE", "/v0/channels/wechat", true},
+		{"POST", "/v0/channels/wechat/pairings", true},
+		{"GET", "/v0/channels/pairings/pair_1", true},
+		{"POST", "/v0/channels/pairings/pair_1/verify-code", true},
+		{"POST", "/v0/tenants/tenant_1/another-me/channels/wechat", true},
+		{"POST", "/v0/channels", false},
+		{"DELETE", "/v0/channels/pairings/pair_1", false},
+		{"GET", "/v0/tenants/tenant_1/another-me/channels/wechat", false},
+		{"GET", "/internal/v1/channels/bindings", false},
+	} {
+		if got := allowed(tc.method, tc.path); got != tc.want {
+			t.Errorf("allowed(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
