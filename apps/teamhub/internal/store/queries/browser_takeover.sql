@@ -2,7 +2,7 @@
 -- Recheck the paired Session, Computer ownership, Room participation and
 -- running generation on every frame and input. The phone never names a Run.
 SELECT run.run_id,ctx.context_key,ctx.tenant_id,owner.id AS owner_actor_id,
-       computer.computer_id,ctx.agent_management_id,COALESCE(ctx.task_id,'')::text AS task_id
+       computer.computer_id,ctx.agent_management_id,ctx.agent_actor_id,COALESCE(ctx.task_id,'')::text AS task_id
 FROM paired_phones phone
 JOIN auth_sessions device ON device.id=phone.session_id AND device.account_id=phone.account_id
  AND device.revoked_at IS NULL AND device.expires_at>now()

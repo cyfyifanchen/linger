@@ -267,23 +267,44 @@ func TestManagerPauseGateOnlyCreatedOnMacOSWithPiP(t *testing.T) {
 	t.Parallel()
 	allOn := computerconfig.DefaultUIFeatures()
 	pipOff := computerconfig.ParseUIFeatures("-pip")
+	bridge := &takeoverBridge{secret: "test"}
 
 	cases := []struct {
 		name     string
 		goos     string
 		features computerconfig.UIFeatures
+		takeover *takeoverBridge
 		want     bool
 	}{
 		{name: "darwin with pip enabled", goos: "darwin", features: allOn, want: true},
-		{name: "darwin with pip disabled", goos: "darwin", features: pipOff, want: false},
-		{name: "windows with pip enabled", goos: "windows", features: allOn, want: false},
-		{name: "linux with pip enabled", goos: "linux", features: allOn, want: false},
+		{name: "darwin with pip disabled and no mobile bridge", goos: "darwin", features: pipOff, want: false},
+		{name: "darwin with pip disabled and mobile bridge enabled", goos: "darwin", features: pipOff, takeover: bridge, want: true},
+		{name: "windows with pip enabled", goos: "windows", features: allOn, takeover: bridge, want: false},
+		{name: "linux with pip enabled", goos: "linux", features: allOn, takeover: bridge, want: false},
 	}
 	for _, tc := range cases {
-		m := &Manager{goos: tc.goos, uiFeatures: tc.features}
+		m := &Manager{goos: tc.goos, uiFeatures: tc.features, takeover: tc.takeover}
 		if got := m.pauseGateEnabled(); got != tc.want {
 			t.Errorf("%s: pauseGateEnabled() = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestNativeBrowserCallWaitsOnPauseGate(t *testing.T) {
+	t.Parallel()
+	gate := newPauseGate(5 * time.Second)
+	defer gate.Close()
+	gate.SetPaused(true)
+
+	op := &operation{
+		manager:   &Manager{goos: "darwin"},
+		pauseGate: gate,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_, err := op.nativeBrowserCall(ctx, "browser_snapshot", json.RawMessage(`{}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("paused nativeBrowserCall err = %v, want context.DeadlineExceeded", err)
 	}
 }
 

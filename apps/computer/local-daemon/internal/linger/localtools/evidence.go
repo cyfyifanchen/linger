@@ -400,17 +400,31 @@ func quotedPrefix(text string) (string, bool) {
 // the Agent has seen, by reference.
 type browserPages struct {
 	// Under holdBrowserCalls, keep the Agent's last observed target and the
-	// target it must re-observe when the Human returns control.
-	targetID                   string
+	// target it must re-observe when the Human returns control. targetID is
+	// also guarded by mu so read-only live-viewport observers can read it
+	// concurrently without acquiring holdBrowserCalls.
 	returnedID, returnedOrigin string
 
-	mu    sync.Mutex
-	url   string
-	title string
-	refs  map[string]string
+	mu       sync.Mutex
+	targetID string
+	url      string
+	title    string
+	refs     map[string]string
 	// links are the absolute addresses, without fragment, that the current
 	// page's snapshots link to.
 	links map[string]bool
+}
+
+func (p *browserPages) setTargetID(id string) {
+	p.mu.Lock()
+	p.targetID = id
+	p.mu.Unlock()
+}
+
+func (p *browserPages) currentTargetID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.targetID
 }
 
 // maxPageRefs bounds the remembered elements and links; past it the oldest

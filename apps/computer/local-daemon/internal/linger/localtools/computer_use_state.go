@@ -50,7 +50,6 @@ func (m *Manager) recordComputerUseWindow(op *operation, pid int, bundleID, appN
 	bundleID = strings.TrimSpace(bundleID)
 	appName = strings.TrimSpace(appName)
 	m.computerUseMu.Lock()
-	defer m.computerUseMu.Unlock()
 	if m.computerUseWindows == nil {
 		m.computerUseWindows = map[*operation]map[uint32]activeComputerUseWindow{}
 	}
@@ -71,22 +70,32 @@ func (m *Manager) recordComputerUseWindow(op *operation, pid int, bundleID, appN
 	}
 	existing.windowID = windowID
 	windows[windowID] = existing
+	m.computerUseMu.Unlock()
+	op.recordViewportDesktopWindow(existing.pid, existing.bundleID, existing.appName, existing.windowID)
 }
 
 func (m *Manager) removeComputerUseWindow(op *operation, windowID uint32) {
 	if m == nil || op == nil || windowID == 0 {
 		return
 	}
+	var fallback *activeComputerUseWindow
 	m.computerUseMu.Lock()
-	defer m.computerUseMu.Unlock()
 	windows := m.computerUseWindows[op]
-	if windows == nil {
-		return
+	if windows != nil {
+		delete(windows, windowID)
+		if len(windows) == 0 {
+			delete(m.computerUseWindows, op)
+		} else {
+			for _, candidate := range windows {
+				if fallback == nil || candidate.windowID < fallback.windowID {
+					entry := candidate
+					fallback = &entry
+				}
+			}
+		}
 	}
-	delete(windows, windowID)
-	if len(windows) == 0 {
-		delete(m.computerUseWindows, op)
-	}
+	m.computerUseMu.Unlock()
+	op.removeViewportDesktopWindow(windowID, fallback)
 }
 
 func (m *Manager) clearComputerUseOperation(op *operation) {
@@ -96,6 +105,7 @@ func (m *Manager) clearComputerUseOperation(op *operation) {
 	m.computerUseMu.Lock()
 	delete(m.computerUseWindows, op)
 	m.computerUseMu.Unlock()
+	op.clearViewportDesktopWindow()
 }
 
 // ActiveComputerUseApps returns the deduplicated list of desktop applications
@@ -312,6 +322,11 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 	if m == nil || event.WindowID == 0 {
 		return
 	}
+	type removedWindow struct {
+		op       *operation
+		fallback *activeComputerUseWindow
+	}
+	var removed []removedWindow
 	var canceledOps []*operation
 	m.computerUseMu.Lock()
 	for op, windows := range m.computerUseWindows {
@@ -322,14 +337,26 @@ func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
 			continue
 		}
 		delete(windows, event.WindowID)
+		var fallback *activeComputerUseWindow
 		if len(windows) == 0 {
 			delete(m.computerUseWindows, op)
+		} else {
+			for _, candidate := range windows {
+				if fallback == nil || candidate.windowID < fallback.windowID {
+					entry := candidate
+					fallback = &entry
+				}
+			}
 		}
+		removed = append(removed, removedWindow{op: op, fallback: fallback})
 		if event.StoppedByUser {
 			canceledOps = append(canceledOps, op)
 		}
 	}
 	m.computerUseMu.Unlock()
+	for _, entry := range removed {
+		entry.op.removeViewportDesktopWindow(event.WindowID, entry.fallback)
+	}
 	for _, op := range canceledOps {
 		if op.cancel != nil {
 			op.cancel()
@@ -351,5 +378,25 @@ func (m *Manager) handleWindowSharePauseToggled(paused bool) {
 	m.computerUseMu.Unlock()
 	for _, gate := range gates {
 		gate.SetPaused(paused)
+	}
+}
+
+func (op *operation) syncWindowSharePaused(paused bool) {
+	if op == nil || op.manager == nil {
+		return
+	}
+	if shared := op.manager.sharedWindowShareIfStarted(); shared != nil {
+		shared.setPaused(paused)
+	}
+	var watcher *windowShareWatcher
+	var isShared bool
+	op.cuaMu.Lock()
+	if op.cua != nil {
+		watcher = op.cua.windowShare
+		isShared = op.cua.windowShareShared
+	}
+	op.cuaMu.Unlock()
+	if watcher != nil && !isShared {
+		watcher.setPaused(paused)
 	}
 }

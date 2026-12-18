@@ -10,7 +10,10 @@ import (
 
 const defaultMaxPauseBudget = 10 * time.Minute
 
-var errPauseBudgetExceeded = codedError("COMPUTER_USER_TOOK_OVER", "user pause exceeded the maximum 10-minute takeover budget")
+var (
+	errPauseBudgetExceeded = codedError("COMPUTER_USER_TOOK_OVER", "user pause exceeded the maximum 10-minute takeover budget")
+	errPauseUnavailable    = codedError("COMPUTER_PAUSE_UNAVAILABLE", "pause is unavailable for this operation")
+)
 
 // pauseGate coordinates lock-free tool-boundary suspension when the user clicks
 // Pause in the macOS floating PiP panel. It uses only a leaf mutex that never
@@ -59,18 +62,57 @@ func (g *pauseGate) Revision() uint64 {
 	return g.revision.Load()
 }
 
-// SetPaused toggles the pause state and wakes waiters or budget trackers.
-func (g *pauseGate) SetPaused(paused bool) {
+// State returns whether the gate is currently paused, the remaining cumulative
+// pause budget, and whether the gate has been closed.
+func (g *pauseGate) State() (paused bool, remaining time.Duration, closed bool) {
 	if g == nil {
-		return
+		return false, 0, true
 	}
 	g.mu.Lock()
-	if g.closed || g.paused == paused {
+	defer g.mu.Unlock()
+	if g.closed {
+		return false, 0, true
+	}
+	return g.paused, g.remainingLocked(g.now()), false
+}
+
+func (g *pauseGate) remainingLocked(now time.Time) time.Duration {
+	elapsed := time.Duration(0)
+	if g.paused && !g.pausedAt.IsZero() && now.After(g.pausedAt) {
+		elapsed = now.Sub(g.pausedAt)
+	}
+	rem := g.maxPause - g.totalPaused - elapsed
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// TrySetPaused transitions the pause state and returns the resulting paused
+// flag and remaining cumulative pause budget. Pausing when the gate is closed
+// returns errPauseUnavailable; pausing with no remaining budget returns
+// errPauseBudgetExceeded without entering the paused state.
+func (g *pauseGate) TrySetPaused(paused bool) (bool, time.Duration, error) {
+	if g == nil {
+		return false, 0, errPauseUnavailable
+	}
+	g.mu.Lock()
+	if g.closed {
 		g.mu.Unlock()
-		return
+		return false, 0, errPauseUnavailable
 	}
 	now := g.now()
+	if g.paused == paused {
+		rem := g.remainingLocked(now)
+		g.mu.Unlock()
+		return paused, rem, nil
+	}
 	if paused {
+		rem := g.remainingLocked(now)
+		if rem <= 0 {
+			g.mu.Unlock()
+			return false, 0, errPauseBudgetExceeded
+		}
 		g.paused = true
 		g.pausedAt = now
 		g.resumedCh = make(chan struct{})
@@ -86,12 +128,22 @@ func (g *pauseGate) SetPaused(paused bool) {
 			g.resumedCh = nil
 		}
 	}
+	rem := g.remainingLocked(now)
 	oldState := g.stateCh
 	g.stateCh = make(chan struct{})
 	g.mu.Unlock()
 	if oldState != nil {
 		close(oldState)
 	}
+	return paused, rem, nil
+}
+
+// SetPaused toggles the pause state and wakes waiters or budget trackers.
+func (g *pauseGate) SetPaused(paused bool) {
+	if g == nil {
+		return
+	}
+	_, _, _ = g.TrySetPaused(paused)
 }
 
 // Close releases all blocked waiters and stops future pauses.

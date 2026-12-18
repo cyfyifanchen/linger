@@ -315,6 +315,35 @@ gone. An unavailable Daemon returns 503. TeamHub discards upstream error
 bodies, follows no redirects and stores no frame, lease, input or command
 receipt. The only at-most-once input guard is the consumed frame version.
 
+## Live computer viewport supervision
+
+Paired macOS Computers also expose read-only live computer supervision over the
+same private authenticated Daemon socket and `ListBrowserTakeoverRuns`
+authorization path:
+
+- `GET /v0/rooms/{roomId}/live-viewport` returns lightweight metadata
+  (`{ viewport: LiveViewportState | null }`) without capturing any screenshot
+  frame. When a browser-takeover blocker is pending or controlled for an
+  authorized Run in the Room, `mode` switches to `"takeover"` and includes the
+  current `BrowserTakeover` object so the phone can upgrade in place. When the
+  bridge is unconfigured (older or non-macOS hosts), TeamHub returns `404`.
+- `GET /v0/rooms/{roomId}/live-viewport/{sessionId}/frame?maxWidth=960&quality=70`
+  captures one read-only JPEG frame on demand from the active Agent Chrome
+  (ephemeral read-only CDP session that never modifies viewport metrics or
+  interrupts Playwright), macOS native window, or everyday Chrome window
+  (`SCScreenshotManager.captureImage`). Supports `If-None-Match` and optional
+  `sinceVersion` returning `304 Not Modified` when the frame content is
+  unchanged, or `200 image/jpeg` with `ETag`, `X-Frame-Width`, `X-Frame-Height`,
+  `X-Frame-Version`, and `Cache-Control: no-store`. Ended sessions return `410`
+  and temporarily unobservable or takeover-active states return `409` (never
+  `404`, so clients do not cache a capability downgrade).
+- `POST /v0/rooms/{roomId}/live-viewport/{sessionId}/control` (with
+  `Idempotency-Key` and `{ "action": "pause" | "resume" }`) toggles the
+  Operation's `pauseGate` (decoupled from the desktop floating PiP toggle),
+  synchronizes desktop PiP pause state, and returns
+  `{ "paused": boolean, "pauseBudgetRemainingSec": number }`. Exhausted pause
+  budgets or non-pausable states return `409`; ended sessions return `410`.
+
 ## Relay protocol
 
 The Relay keeps no state beyond the hosts online now and its rate-limit

@@ -1,0 +1,94 @@
+components:
+  schemas:
+    LiveViewportModeKind:
+      type: string
+      enum: [observing, takeover]
+      x-enum-varnames: [LiveViewportModeObserving, LiveViewportModeTakeover]
+    LiveViewportSource:
+      type: string
+      enum: [agent_browser, desktop_window, user_chrome]
+      x-enum-varnames:
+        [
+          LiveViewportSourceAgentBrowser,
+          LiveViewportSourceDesktopWindow,
+          LiveViewportSourceUserChrome,
+        ]
+    LiveViewportState:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          mode,
+          sessionId,
+          runId,
+          agentActorId,
+          source,
+          appName,
+          paused,
+          pauseBudgetRemainingSec,
+          canPause,
+          canObserveFrame,
+          canTakeover,
+        ]
+      properties:
+        mode:
+          $ref: "#/components/schemas/LiveViewportModeKind"
+        sessionId:
+          $ref: "./common.yaml#/components/schemas/Id"
+        runId:
+          $ref: "./common.yaml#/components/schemas/Id"
+        taskId:
+          $ref: "./common.yaml#/components/schemas/Id"
+        agentActorId:
+          $ref: "./common.yaml#/components/schemas/Id"
+        source:
+          $ref: "#/components/schemas/LiveViewportSource"
+        appName:
+          type: string
+        bundleId:
+          type: string
+        summary:
+          type: string
+        paused:
+          type: boolean
+        pauseBudgetRemainingSec:
+          type: integer
+          minimum: 0
+        canPause:
+          type: boolean
+        canObserveFrame:
+          type: boolean
+        canTakeover:
+          type: boolean
+        takeover:
+          $ref: "./browser-takeover.yaml#/components/schemas/BrowserTakeover"
+    LiveViewportResponse:
+      type: object
+      additionalProperties: false
+      required: [viewport]
+      properties:
+        viewport:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/LiveViewportState"
+    LiveViewportControlAction:
+      type: string
+      enum: [pause, resume]
+      x-enum-varnames: [LiveViewportControlPause, LiveViewportControlResume]
+    LiveViewportControlRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          $ref: "#/components/schemas/LiveViewportControlAction"
+    LiveViewportControlResult:
+      type: object
+      additionalProperties: false
+      required: [paused, pauseBudgetRemainingSec]
+      properties:
+        paused:
+          type: boolean
+        pauseBudgetRemainingSec:
+          type: integer
+          minimum: 0

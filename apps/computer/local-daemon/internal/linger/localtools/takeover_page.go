@@ -57,6 +57,24 @@ func (p *nativeCDPProxy) solePage() string {
 	return ""
 }
 
+func (p *nativeCDPProxy) anyPage() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.unknown || len(p.pages) == 0 {
+		return ""
+	}
+	var picked string
+	for _, id := range p.pages {
+		if id != "" && (picked == "" || id < picked) {
+			picked = id
+		}
+	}
+	return picked
+}
+
 type takeoverPage struct {
 	mu                          sync.Mutex
 	origin, targetID, sessionID string
@@ -104,7 +122,7 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		releaseCalls()
 		return nil, errTakeoverPageLost
 	}
-	p := &takeoverPage{origin: origin, targetID: op.pages.targetID, release: func() {
+	p := &takeoverPage{origin: origin, targetID: op.pages.currentTargetID(), release: func() {
 		releaseLane()
 		releaseCalls()
 	}}
@@ -141,6 +159,13 @@ func (op *operation) pinTakeoverPage(ctx context.Context, reportedURL string) (*
 		return nil, errTakeoverPageLost
 	}
 	op.pages.forgetBeforeReturn()
+	// Wait for any in-flight read-only live-viewport screenshot to detach from
+	// Chrome before checking tab.Attached == false and attaching for takeover.
+	releaseObserve, err := op.acquireViewportCaptureSlot(ctx)
+	if err != nil {
+		return nil, errTakeoverPageLost
+	}
+	defer releaseObserve()
 	if err := p.connect(ctx, op.nativeBrowser); err != nil {
 		return nil, err
 	}
