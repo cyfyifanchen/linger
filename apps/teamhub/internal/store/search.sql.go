@@ -68,7 +68,7 @@ WITH page AS (
   LIMIT $5::int
 )
 SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments, m.message_kind,
-       m.card_context_message_id, m.card_title, m.card_kind, m.created_at,
+       m.card_context_message_id, m.card_title, m.card_kind, m.continues, m.created_at,
        m.reply_to_message_id,
        author.kind AS author_kind, author.display_name AS author_display_name,
        author.account_id AS author_account_id, author.handle AS author_handle,
@@ -108,6 +108,7 @@ type SearchTenantMessagesForAccountRow struct {
 	CardContextMessageID  pgtype.Text        `json:"card_context_message_id"`
 	CardTitle             pgtype.Text        `json:"card_title"`
 	CardKind              pgtype.Text        `json:"card_kind"`
+	Continues             bool               `json:"continues"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	ReplyToMessageID      pgtype.Text        `json:"reply_to_message_id"`
 	AuthorKind            string             `json:"author_kind"`
@@ -158,6 +159,7 @@ func (q *Queries) SearchTenantMessagesForAccount(ctx context.Context, arg Search
 			&i.CardContextMessageID,
 			&i.CardTitle,
 			&i.CardKind,
+			&i.Continues,
 			&i.CreatedAt,
 			&i.ReplyToMessageID,
 			&i.AuthorKind,

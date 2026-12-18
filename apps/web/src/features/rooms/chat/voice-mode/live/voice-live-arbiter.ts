@@ -357,8 +357,8 @@ export function createVoiceLiveArbiter(options: {
       ) =>
         track(
           (async () => {
-            // Saved once the whole reply ended, so TeamHub already knows
-            // whether the live model handed this turn to a task.
+            // Wait for a potential task hand-off. The save deadline must not
+            // settle a silent reply or clear its thinking indicator.
             let timer: ReturnType<typeof setTimeout> | undefined;
             await Promise.race([
               turn.settled,
@@ -367,7 +367,6 @@ export function createVoiceLiveArbiter(options: {
               }),
             ]);
             clearTimeout(timer);
-            turn.settle();
             // A turn the Human goes on with is saved once, as the longer turn.
             if (turn.continued) return;
             turn.posted = true;
@@ -484,11 +483,13 @@ export function createVoiceLiveArbiter(options: {
           (event.code === "timeout_before_tool" ||
             event.code === "timeout_after_tool")
         ) {
-          const notice = translate(
-            event.code === "timeout_after_tool"
-              ? m.liveTimeoutAfterTool
-              : m.liveTimeoutBeforeTool,
-          );
+          const notice =
+            event.timeout_notice ??
+            translate(
+              event.code === "timeout_after_tool"
+                ? m.liveTimeoutAfterTool
+                : m.liveTimeoutBeforeTool,
+            );
           turn.reply = [event.text, notice].filter(Boolean).join(" ");
         }
         showReply(event.turn_id, turn, false);

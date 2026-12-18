@@ -7,6 +7,9 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { getTranslation } from "@/i18n/language";
+
+import { cardNoticeLines, settledCardNotice } from "./card-notice";
 import { DecisionCard, type DecisionMessageCard } from "./decision-card";
 
 type ConnectorView = NonNullable<DecisionMessageCard["connector_write"]>;
@@ -972,5 +975,63 @@ describe("DecisionCard", () => {
     expect(
       screen.queryByRole("button", { name: "Add a reason" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders withdrawn and stopped badges for expired cards with structured outcome_code", () => {
+    const base: DecisionMessageCard = {
+      card_type: "personal_notice",
+      decision_id: "decision_w1",
+      decision_owner: { display_name: "Alice", id: "alice", kind: "human" },
+      intent: "decision_requested",
+      kind: "connector_write",
+      requester: { display_name: "Nova", id: "nova", kind: "agent" },
+      status: "expired",
+      title: "Create a pull request in acme/api",
+      version: 2,
+      connector_write: {
+        account: "@alice",
+        app: "github",
+        input: "{}",
+        kind: "change",
+        title: "Create a pull request in acme/api",
+        tool: "GITHUB_CREATE_A_PULL_REQUEST",
+      },
+    };
+
+    const { unmount: unmountWithdrawn } = renderCard({
+      ...base,
+      outcome_code: "withdrawn_by_agent",
+    });
+    expect(screen.getByText("Withdrawn")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+    unmountWithdrawn();
+
+    renderCard({
+      ...base,
+      outcome_code: "stopped_by_user",
+    });
+    expect(screen.getByText("Stopped")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+
+    const formatNotice = (card: DecisionMessageCard) => {
+      const notice = settledCardNotice(card, "alice");
+      expect(notice).not.toBeNull();
+      return cardNoticeLines(notice!, getTranslation()).map((entry) =>
+        entry.parts.map((part) => part.text).join(""),
+      );
+    };
+    expect(
+      formatNotice({ ...base, outcome_code: "withdrawn_by_agent" }),
+    ).toEqual(["“Create a pull request in acme/api” was withdrawn"]);
+    expect(formatNotice({ ...base, outcome_code: "stopped_by_user" })).toEqual([
+      "“Create a pull request in acme/api” was stopped",
+    ]);
+    expect(formatNotice(base)).toEqual([
+      "“Create a pull request in acme/api” expired",
+    ]);
   });
 });

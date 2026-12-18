@@ -44,6 +44,7 @@ const (
 	AgentApiErrorCodeArtifactPathConflict       AgentApiErrorCode = "artifact_path_conflict"
 	AgentApiErrorCodeArtifactReferenceInvalid   AgentApiErrorCode = "artifact_reference_invalid"
 	AgentApiErrorCodeArtifactVersionConflict    AgentApiErrorCode = "artifact_version_conflict"
+	AgentApiErrorCodeConflict                   AgentApiErrorCode = "conflict"
 	AgentApiErrorCodeConnectionNotActive        AgentApiErrorCode = "connection_not_active"
 	AgentApiErrorCodeConnectionNotFound         AgentApiErrorCode = "connection_not_found"
 	AgentApiErrorCodeContextIdentityInvalid     AgentApiErrorCode = "context_identity_invalid"
@@ -68,6 +69,7 @@ const (
 	AgentApiErrorCodeProviderKeyRequired        AgentApiErrorCode = "provider_key_required"
 	AgentApiErrorCodeProviderRateLimited        AgentApiErrorCode = "provider_rate_limited"
 	AgentApiErrorCodeProviderUnavailable        AgentApiErrorCode = "provider_unavailable"
+	AgentApiErrorCodeRateLimited                AgentApiErrorCode = "rate_limited"
 	AgentApiErrorCodeSearchKeyRequested         AgentApiErrorCode = "search_key_requested"
 	AgentApiErrorCodeSearchQuotaExhausted       AgentApiErrorCode = "search_quota_exhausted"
 	AgentApiErrorCodeTaskFinishConflict         AgentApiErrorCode = "task_finish_conflict"
@@ -95,6 +97,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeArtifactReferenceInvalid:
 		return true
 	case AgentApiErrorCodeArtifactVersionConflict:
+		return true
+	case AgentApiErrorCodeConflict:
 		return true
 	case AgentApiErrorCodeConnectionNotActive:
 		return true
@@ -143,6 +147,8 @@ func (e AgentApiErrorCode) Valid() bool {
 	case AgentApiErrorCodeProviderRateLimited:
 		return true
 	case AgentApiErrorCodeProviderUnavailable:
+		return true
+	case AgentApiErrorCodeRateLimited:
 		return true
 	case AgentApiErrorCodeSearchKeyRequested:
 		return true
@@ -1643,6 +1649,21 @@ func (e ResolveConnectorAccount200JSONResponseBodyStatus) Valid() bool {
 	case ResolveConnectorAccount200JSONResponseBodyStatusAuthorizationRequired:
 		return true
 	case ResolveConnectorAccount200JSONResponseBodyStatusReady:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WithdrawConnectorConfirmation200JSONResponseBodyStatus.
+const (
+	Withdrawn WithdrawConnectorConfirmation200JSONResponseBodyStatus = "withdrawn"
+)
+
+// Valid indicates whether the value is a known member of the WithdrawConnectorConfirmation200JSONResponseBodyStatus enum.
+func (e WithdrawConnectorConfirmation200JSONResponseBodyStatus) Valid() bool {
+	switch e {
+	case Withdrawn:
 		return true
 	default:
 		return false
@@ -3980,6 +4001,14 @@ type SetConnectorAutoRemindersJSONBody struct {
 	Enabled      bool   `json:"enabled"`
 }
 
+// WithdrawConnectorConfirmationJSONBody defines parameters for WithdrawConnectorConfirmation.
+type WithdrawConnectorConfirmationJSONBody struct {
+	InteractionId string `json:"interaction_id"`
+}
+
+// WithdrawConnectorConfirmation200JSONResponseBodyStatus defines parameters for WithdrawConnectorConfirmation.
+type WithdrawConnectorConfirmation200JSONResponseBodyStatus string
+
 // PrepareConnectorFileUploadJSONBody defines parameters for PrepareConnectorFileUpload.
 type PrepareConnectorFileUploadJSONBody struct {
 	ConnectionId string `json:"connection_id"`
@@ -4046,6 +4075,15 @@ type RequestAgentComputerPermissions200JSONResponseBodyStatus string
 // GetAgentComputerPermissionsJSONBody defines parameters for GetAgentComputerPermissions.
 type GetAgentComputerPermissionsJSONBody = map[string]interface{}
 
+// PostAgentComputerProgressScreenshotMultipartBody defines parameters for PostAgentComputerProgressScreenshot.
+type PostAgentComputerProgressScreenshotMultipartBody struct {
+	// File Raw screenshot image bytes, filename "screenshot", at most 5 MiB.
+	File openapi_types.File `json:"file"`
+
+	// Metadata Strict JSON metadata object (at most 16 KiB) sent before the file part: invocation_id, media_type (image/jpeg, image/png, or image/webp), size_bytes (1..5242880), sha256 (64 lowercase hex), optional filename (validated; stored name is server-derived), and optional summary (single-line plain text up to 120 runes, no URLs, @mentions, or Markdown syntax; omit for image-only).
+	Metadata string `json:"metadata"`
+}
+
 // PublicListAgentCLIFilesParams defines parameters for PublicListAgentCLIFiles.
 type PublicListAgentCLIFilesParams struct {
 	AfterId *string `form:"after_id,omitempty" json:"after_id,omitempty"`
@@ -4108,6 +4146,9 @@ type ListConnectorAutoRemindersJSONRequestBody = ListConnectorAutoRemindersJSONB
 // SetConnectorAutoRemindersJSONRequestBody defines body for SetConnectorAutoReminders for application/json ContentType.
 type SetConnectorAutoRemindersJSONRequestBody SetConnectorAutoRemindersJSONBody
 
+// WithdrawConnectorConfirmationJSONRequestBody defines body for WithdrawConnectorConfirmation for application/json ContentType.
+type WithdrawConnectorConfirmationJSONRequestBody WithdrawConnectorConfirmationJSONBody
+
 // ListAgentConnectedAppsJSONRequestBody defines body for ListAgentConnectedApps for application/json ContentType.
 type ListAgentConnectedAppsJSONRequestBody = AgentListConnectedAppsRequest
 
@@ -4143,6 +4184,9 @@ type RequestAgentComputerPermissionsJSONRequestBody RequestAgentComputerPermissi
 
 // GetAgentComputerPermissionsJSONRequestBody defines body for GetAgentComputerPermissions for application/json ContentType.
 type GetAgentComputerPermissionsJSONRequestBody = GetAgentComputerPermissionsJSONBody
+
+// PostAgentComputerProgressScreenshotMultipartRequestBody defines body for PostAgentComputerProgressScreenshot for multipart/form-data ContentType.
+type PostAgentComputerProgressScreenshotMultipartRequestBody PostAgentComputerProgressScreenshotMultipartBody
 
 // SubmitAgentCreationApprovalRequestJSONRequestBody defines body for SubmitAgentCreationApprovalRequest for application/json ContentType.
 type SubmitAgentCreationApprovalRequestJSONRequestBody = AgentRoomCreationApprovalRequest

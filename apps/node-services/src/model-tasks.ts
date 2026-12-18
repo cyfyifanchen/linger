@@ -147,7 +147,7 @@ export const modelCallPolicies: Readonly<
     priority: 0,
     interactive: true,
     attempts: 1,
-    timeoutMs: 30_000,
+    timeoutMs: 45_000,
   },
   voice_ask: {
     priority: RECORDING_PRIORITY,

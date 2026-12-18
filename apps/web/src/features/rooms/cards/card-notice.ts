@@ -113,7 +113,13 @@ export function cardNoticeLines(
   }
 
   if (card.status === "expired") {
-    return [line(cardsMessages.noticeExpired, { title })];
+    const message =
+      card.outcome_code === "withdrawn_by_agent"
+        ? cardsMessages.noticeWithdrawn
+        : card.outcome_code === "stopped_by_user"
+          ? cardsMessages.noticeStopped
+          : cardsMessages.noticeExpired;
+    return [line(message, { title })];
   }
   if (card.status === "denied") {
     return [

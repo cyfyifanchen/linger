@@ -39,7 +39,7 @@ import {
   type LiveEvent,
   type LiveSession,
   type LiveSetup,
-  type LiveTimeoutCode,
+  type LiveTimeoutNotice,
   type LiveTool,
 } from "./live-session.js";
 import { TaskTracker, type TaskUpdate } from "./live-tasks.js";
@@ -651,7 +651,9 @@ export function parseLiveClientEvent(
     return;
   }
   if (!event || typeof event !== "object" || Array.isArray(event)) return;
-  const { type, call_id, text } = event as VoiceLiveClientEvent;
+  const { type, call_id, text, language } = event as VoiceLiveClientEvent;
+  if (type === "language" && (language === "en" || language === "zh-CN"))
+    return { type, language };
   if (
     type === "tool_result" &&
     typeof call_id === "string" &&
@@ -729,6 +731,7 @@ export class LiveVoiceWorker {
   private sessionCreatedAtMs = 0;
   private ctx!: JobContext;
   private session?: LiveSession;
+  private interfaceLanguage?: VoiceLiveClientEvent["language"];
   private sessionReady!: Promise<void>;
   private startedAt = Date.now();
   private timed = new Set<string>();
@@ -1072,6 +1075,7 @@ export class LiveVoiceWorker {
         this.timing("live_context");
         return {
           instructions: context.instructions,
+          interfaceLanguage: () => this.interfaceLanguage,
           agentName: context.agent_name,
           tools: [
             ...context.tools,
@@ -1500,7 +1504,7 @@ export class LiveVoiceWorker {
         }
         this.responseStartedAt = undefined;
         if (this.reply) {
-          this.finishReply(event.canceled, event.timeoutCode);
+          this.finishReply(event.canceled, event.timeoutNotice);
         } else {
           if (
             (errored || responseWasStarted) &&
@@ -1510,8 +1514,7 @@ export class LiveVoiceWorker {
             !this.latestTurn.replyDone &&
             !this.latestTurn.interrupted
           ) {
-            // Settle the turn immediately so the client clears thinking state
-            // instead of hanging until its 20 s turn-settle timeout.
+            // Even a silent terminal event must clear the client's thinking state.
             const turn = this.latestTurn;
             clearTimeout(turn.swallowTimer);
             turn.replyDone = true;
@@ -1519,7 +1522,7 @@ export class LiveVoiceWorker {
               type: "reply_done",
               turn_id: turn.id,
               text: turn.text,
-              ...(event.timeoutCode ? { code: event.timeoutCode } : {}),
+              ...event.timeoutNotice,
             });
           }
           this.flushUpdates();
@@ -1739,7 +1742,7 @@ export class LiveVoiceWorker {
 
   // A reply waiting for tool results continues unless it was replaced or
   // cancelled.
-  private finishReply(force: boolean, timeoutCode?: LiveTimeoutCode) {
+  private finishReply(force: boolean, timeoutNotice?: LiveTimeoutNotice) {
     const reply = this.reply!;
     if (!force && reply.toolsPending > 0) {
       reply.endRequested = true;
@@ -1765,7 +1768,7 @@ export class LiveVoiceWorker {
         this.publish({
           type: "reply_done",
           turn_id: turn.id,
-          ...(timeoutCode ? { code: timeoutCode } : {}),
+          ...timeoutNotice,
           // An empty final string leaves a previous provisional caption in place.
           text:
             turn.text ||
@@ -2324,6 +2327,13 @@ export class LiveVoiceWorker {
     const unheardMs = this.source?.queuedDuration ?? 0;
     this.clearTrack();
     const turns = new Set<Turn>();
+    // On provider loss even a silent turn can no longer receive a reply.
+    if (
+      force &&
+      this.latestTurn?.publishedUserTurn &&
+      !this.latestTurn.replyDone
+    )
+      turns.add(this.latestTurn);
     if (playingReply && !playingReply.speech) turns.add(playingReply.turn);
     if (this.reply && !this.reply.speech) turns.add(this.reply.turn);
     const shouldCancel =
@@ -2796,6 +2806,7 @@ export class LiveVoiceWorker {
       this.pendingTools.get(event.call_id!)?.(event.text!);
       return;
     }
+    if (event.type === "language") this.interfaceLanguage = event.language;
     if (event.type === "context") this.note(event.text!);
     if (event.type === "audio_stats") this.logAudioStats(event.audio!);
   }
@@ -3137,6 +3148,8 @@ export class LiveVoiceWorker {
 
   /** The newest turn ended and its reply has not started yet. */
   private awaitingReply() {
+    // Warm-up, model calls and synthesis can outlast the first-output guard.
+    if (this.session?.hasActiveUserTurn) return true;
     if (
       this.responseStartedAt !== undefined &&
       Date.now() - this.responseStartedAt < replyInFlightWaitMs

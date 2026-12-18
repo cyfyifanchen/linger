@@ -42,6 +42,7 @@ export interface LiveSetup {
   agentActorId?: string;
   agentName?: string;
   liveEngine?: "xai" | "openai" | "cascaded";
+  interfaceLanguage?: () => string | undefined;
 }
 
 export interface LiveFunctionCall {
@@ -50,7 +51,10 @@ export interface LiveFunctionCall {
   arguments: string;
 }
 
-export type LiveTimeoutCode = "timeout_before_tool" | "timeout_after_tool";
+export interface LiveTimeoutNotice {
+  code: "timeout_before_tool" | "timeout_after_tool";
+  timeout_notice: string;
+}
 
 export type LiveEvent = LiveEventData & {
   /** In-process cancellation of undelivered cascaded reply output. */
@@ -104,7 +108,7 @@ type LiveEventData =
       type: "response_finished";
       canceled: boolean;
       /** Request a caption only if synthesis did not deliver the notice. */
-      timeoutCode?: LiveTimeoutCode;
+      timeoutNotice?: LiveTimeoutNotice;
       /** The update the response said, when it said one. */
       updateId?: string;
     }
@@ -117,6 +121,8 @@ export interface LivePlaybackPosition {
 }
 
 export interface LiveSession {
+  /** True while the session would decline an update to protect a foreground reply. */
+  readonly hasActiveUserTurn?: boolean;
   /** Initial audio cushion for providers streaming on a real-time clock. */
   readonly playbackBuffer?: { targetMs: number; maxWaitMs: number };
   /** Sample delivered audio without mutating the worker's ordered turn state. */

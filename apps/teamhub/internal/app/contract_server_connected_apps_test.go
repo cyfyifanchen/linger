@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentconnectedapps"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
 func TestConnectedAppsResponsesKeepWireShape(t *testing.T) {
@@ -66,6 +67,51 @@ func TestConnectedAppsErrorsCarryTheirIssues(t *testing.T) {
 	want := []map[string]string{{"path": issue.Path, "code": issue.Code, "message": issue.Message}}
 	if recorder.Code != http.StatusNotFound || envelope.Error.Code != "tool_not_found" || !reflect.DeepEqual(envelope.Error.Issues, want) {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body)
+	}
+}
+
+func TestConnectorOperationHashAndDecisionErrors(t *testing.T) {
+	inputA := agentconnectedapps.ExecuteInput{
+		ConnectionID: " conn_1 ", ToolSlug: " LINEAR_CREATE_ISSUE ", ToolVersion: " 20261015_00 ",
+		Arguments: map[string]any{"b": 2, "a": 1},
+	}
+	inputB := agentconnectedapps.ExecuteInput{
+		ConnectionID: "conn_1", ToolSlug: "LINEAR_CREATE_ISSUE", ToolVersion: "20261015_00",
+		Arguments: map[string]any{"a": 1, "b": 2},
+	}
+	if !bytes.Equal(connectorOperationHash("room_1", inputA), connectorOperationHash("room_1", inputB)) {
+		t.Fatal("expected connectorOperationHash to normalize whitespace and map key order")
+	}
+	if bytes.Equal(connectorOperationHash("room_1", inputA), connectorOperationHash("room_2", inputB)) {
+		t.Fatal("expected connectorOperationHash to vary by roomID")
+	}
+
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{typedcard.ErrIdempotencyConflict, http.StatusConflict, "idempotency_conflict"},
+		{typedcard.ErrRunStopped, http.StatusConflict, "conflict"},
+		{typedcard.ErrForbidden, http.StatusForbidden, "forbidden"},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		if !(&App{}).writeDecisionRequestError(c, tc.err) {
+			t.Fatalf("%v: expected handled=true", tc.err)
+		}
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%v: decode: %v", tc.err, err)
+		}
+		if rec.Code != tc.wantStatus || env.Error.Code != tc.wantCode {
+			t.Fatalf("%v: got (%d,%q) want (%d,%q)", tc.err, rec.Code, env.Error.Code, tc.wantStatus, tc.wantCode)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
+import { setLanguage } from "@/i18n/language";
 import {
   TeamHubTestServer,
   type TestRouteHandler,
@@ -170,6 +171,24 @@ describe("live Voice Mode transport", () => {
     expect(
       f.server.requestsTo("GET", "/v0/voice-sessions/{voiceSessionId}"),
     ).toEqual([]);
+  });
+
+  it("keeps the Standard Live notice language current until the call closes", async () => {
+    const f = fixture();
+    const connection = await openVoiceLive({
+      ...f.options,
+      liveEngine: "cascaded",
+    });
+    await setLanguage("zh-CN");
+    await connection.close();
+    await setLanguage("en");
+    const calls = media.publishData.mock.calls as unknown as [Uint8Array][];
+    expect(
+      calls.map(([data]) => JSON.parse(new TextDecoder().decode(data))),
+    ).toEqual([
+      { type: "language", language: "en" },
+      { type: "language", language: "zh-CN" },
+    ]);
   });
 
   it("reports the live model as waking up until the runtime's provider opens", async () => {

@@ -1,4 +1,10 @@
-import type { ASRProvider, ASRStream } from "./asr.js";
+import {
+  addSpeechDuration,
+  type ASRProvider,
+  type ASRStream,
+  dominantLanguage,
+  speechLanguage,
+} from "./asr.js";
 import { joinPhrases } from "./dictation-asr.js";
 import {
   LiveSessionError,
@@ -23,6 +29,7 @@ const EXTERNAL_VAD_WINDOW_SAMPLES = 512; // 32 ms at 16 kHz (matches Silero)
 export interface CascadedInputCommit {
   readonly itemId: string;
   readonly text: string;
+  readonly language?: string;
   readonly eouWaitMs: number;
   readonly eotInferenceMs: number;
 }
@@ -86,6 +93,8 @@ export class CascadedInputPipeline {
   #uncommittedSpeechPending = false;
   #committedSegments: string[] = [];
   #currentPartial = "";
+  #finalLanguageMs = new Map<string, number>();
+  #partialLanguage?: string;
   #carriedTurn: CascadedInputCommit | undefined;
 
   constructor(options: CascadedInputPipelineOptions) {
@@ -423,10 +432,22 @@ export class CascadedInputPipeline {
           }
           const isFinal = event.kind === "final";
           if (isFinal) {
+            if (event.languageMs) {
+              for (const [language, ms] of event.languageMs)
+                addSpeechDuration(this.#finalLanguageMs, language, ms);
+            } else {
+              addSpeechDuration(
+                this.#finalLanguageMs,
+                event.language,
+                event.endOffsetMs - event.startOffsetMs,
+              );
+            }
             this.#committedSegments.push(text);
             this.#currentPartial = "";
+            this.#partialLanguage = undefined;
           } else {
             this.#currentPartial = text;
+            this.#partialLanguage = speechLanguage(event.language);
           }
           const combined = this.#composeUserTranscript();
           if (this.#activeItemId) {
@@ -489,9 +510,7 @@ export class CascadedInputPipeline {
     const itemId = this.#activeItemId;
     this.#activeItemId = undefined;
     this.#uncommittedSpeechPending = false;
-    this.#committedSegments = [];
-    this.#currentPartial = "";
-    this.#lastTurnTranscriptEndMs = 0;
+    this.#resetTranscript();
     if (itemId && !this.#callbacks.isClosed()) {
       this.#callbacks.emitEvent({
         type: "transcript_completed",
@@ -534,9 +553,7 @@ export class CascadedInputPipeline {
       if (event.type === "speech_started") {
         this.#activeItemId = this.#callbacks.nextItemId();
         this.#uncommittedSpeechPending = true;
-        this.#committedSegments = [];
-        this.#currentPartial = "";
-        this.#lastTurnTranscriptEndMs = 0;
+        this.#resetTranscript();
         this.#callbacks.emitEvent({
           type: "speech_started",
           itemId: this.#activeItemId,
@@ -578,11 +595,13 @@ export class CascadedInputPipeline {
           this.#asrAudioEndMs,
           this.#lastTurnTranscriptEndMs,
         );
-        this.#lastTurnTranscriptEndMs = 0;
+        const language =
+          dominantLanguage(this.#finalLanguageMs) ??
+          this.#partialLanguage ??
+          carried?.language;
         this.#activeItemId = undefined;
         this.#uncommittedSpeechPending = false;
-        this.#committedSegments = [];
-        this.#currentPartial = "";
+        this.#resetTranscript();
         // Discard any buffered local ASR audio for the utterance we just
         // committed so silence frames after the reply finishes cannot flush
         // the same speech segment a second time as a duplicate final.
@@ -597,11 +616,20 @@ export class CascadedInputPipeline {
         this.#callbacks.onCommit({
           itemId: carried && !spoken ? carried.itemId : itemId,
           text: carried ? joinPhrases([carried.text, spoken]) : spoken,
+          language,
           eouWaitMs: event.eouWaitMs,
           eotInferenceMs: event.eotInferenceMs,
         });
       }
     }
+  }
+
+  #resetTranscript(): void {
+    this.#lastTurnTranscriptEndMs = 0;
+    this.#committedSegments = [];
+    this.#currentPartial = "";
+    this.#finalLanguageMs.clear();
+    this.#partialLanguage = undefined;
   }
 
   #composeUserTranscript(): string {

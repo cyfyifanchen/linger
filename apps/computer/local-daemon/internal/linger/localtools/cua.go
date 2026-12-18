@@ -94,8 +94,11 @@ type cuaSession struct {
 	snapshots *snapshotRows
 	// windowShare keeps macOS's per-window ScreenCaptureKit indicator active
 	// and cancels the Operation immediately if the user clicks "Stop Sharing".
-	windowShare  *windowShareWatcher
-	lastPauseRev atomic.Uint64
+	// windowShareShared is true when windowShare is the Manager-level singleton
+	// shared across concurrent CUA tasks (released via stopTask instead of close).
+	windowShare       *windowShareWatcher
+	windowShareShared bool
+	lastPauseRev      atomic.Uint64
 	// offscreen tracks window_ids last reported as hidden or minimized on macOS
 	// (excluding live open windows on another Space) so get_window_state can
 	// warn when reading a hidden ghost window.
@@ -332,21 +335,12 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 	var session *cuaSession
 	if client != nil {
 		var watcher *windowShareWatcher
+		var sharedWatcher bool
 		if runtime.GOOS == "darwin" && op != nil {
-			watcher = newWindowShareWatcher(m.options.WindowShareHelperPath, func(event windowShareStoppedEvent) {
-				m.removeComputerUseWindow(op, event.WindowID)
-				if event.StoppedByUser && op.cancel != nil {
-					op.cancel()
-				}
-			})
-			if m.features().PiP {
-				watcher.setPiPEnabled(true)
-				if op.pauseGate != nil {
-					watcher.setOnPauseToggled(op.pauseGate.SetPaused)
-				}
-			}
+			watcher = m.sharedWindowShare()
+			sharedWatcher = watcher != nil
 		}
-		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, permittedAt: permittedAt, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
+		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, permittedAt: permittedAt, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher, windowShareShared: sharedWatcher}
 		client.setObserve(session.snapshots.observe)
 	}
 	if err != nil {
@@ -3652,8 +3646,26 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 		c.op.manager.recordComputerUseWindow(c.op, pid, bundleID, appName, windowID)
 	}
 	if c.windowShare != nil {
-		c.windowShare.watchWindow(windowID, pid, appName, bundleID)
+		c.windowShare.watchWindowForTask(c.windowShareTaskID(), windowID, pid, appName, bundleID)
 	}
+}
+
+func (c *cuaSession) windowShareTaskID() string {
+	if c == nil || c.op == nil {
+		return ""
+	}
+	return c.op.label
+}
+
+func (c *cuaSession) releaseWindowShare() {
+	if c == nil || c.windowShare == nil {
+		return
+	}
+	if c.windowShareShared {
+		c.windowShare.stopTask(c.windowShareTaskID())
+		return
+	}
+	c.windowShare.close()
 }
 
 // cuaInternalInput marks inputs run_actions sends, which read the window
@@ -7449,9 +7461,7 @@ func (c *cuaSession) close() error {
 	if c.op != nil && c.op.manager != nil {
 		c.op.manager.clearComputerUseOperation(c.op)
 	}
-	if c.windowShare != nil {
-		c.windowShare.close()
-	}
+	c.releaseWindowShare()
 	if c.isPooled() {
 		return nil
 	}
@@ -7901,7 +7911,7 @@ func (c *cuaSession) notifyPiPActivity(name string, arguments map[string]any) {
 	}
 	if token, ok := arguments["element_token"].(string); ok && token != "" && c.snapshots != nil {
 		if nx, ny, sx, sy, found := c.snapshots.elementScreenCenter(token); found {
-			c.windowShare.sendActivity(windowID, name, nx, ny, sx, sy, true)
+			c.windowShare.sendActivityForTask(c.windowShareTaskID(), windowID, name, nx, ny, sx, sy, true)
 			return
 		}
 	}
@@ -7910,7 +7920,7 @@ func (c *cuaSession) notifyPiPActivity(name string, arguments map[string]any) {
 			if winX, winY, winW, winH, found := c.snapshots.windowBounds(arguments["pid"], arguments["window_id"]); found && winW > 0 && winH > 0 {
 				nx := math.Max(0, math.Min(1, x/winW))
 				ny := math.Max(0, math.Min(1, y/winH))
-				c.windowShare.sendActivity(windowID, name, nx, ny, winX+x, winY+y, true)
+				c.windowShare.sendActivityForTask(c.windowShareTaskID(), windowID, name, nx, ny, winX+x, winY+y, true)
 			}
 		}
 	}

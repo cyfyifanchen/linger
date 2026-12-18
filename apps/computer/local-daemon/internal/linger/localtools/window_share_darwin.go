@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
 
 type windowShareStoppedEvent struct {
+	TaskID        string
 	WindowID      uint32
 	PID           int
 	BundleID      string
@@ -23,6 +25,7 @@ type windowShareStoppedEvent struct {
 }
 
 type watchedWindow struct {
+	taskID   string
 	windowID uint32
 	pid      int
 	appName  string
@@ -34,7 +37,8 @@ type watchedWindow struct {
 // a sibling `linger-window-share`) so every active captured window displays
 // macOS's native ScreenCaptureKit sharing indicator and menu-bar popover, and
 // clicking "Stop Sharing" cancels the active operation immediately. Multiple
-// windows can be watched concurrently. When the helper is not installed, all
+// windows and concurrent tasks can be watched in one shared helper process so
+// their floating previews stack cleanly. When the helper is not installed, all
 // operations gracefully no-op.
 type windowShareWatcher struct {
 	mu             sync.Mutex
@@ -46,6 +50,8 @@ type windowShareWatcher struct {
 	stdin          io.WriteCloser
 	done           chan struct{}
 	watched        map[uint32]watchedWindow
+	watchedByTask  map[string]map[uint32]watchedWindow
+	lastTaskWindow map[string]uint32
 	closed         bool
 	startFailed    bool
 }
@@ -55,9 +61,11 @@ func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedE
 		helperPath = discoverWindowShareHelper()
 	}
 	return &windowShareWatcher{
-		helperPath: helperPath,
-		onStopped:  onStopped,
-		watched:    map[uint32]watchedWindow{},
+		helperPath:     helperPath,
+		onStopped:      onStopped,
+		watched:        map[uint32]watchedWindow{},
+		watchedByTask:  map[string]map[uint32]watchedWindow{},
+		lastTaskWindow: map[string]uint32{},
 	}
 }
 
@@ -92,6 +100,10 @@ func (w *windowShareWatcher) helperPID() int {
 }
 
 func (w *windowShareWatcher) sendActivity(windowID uint32, kind string, nx, ny, sx, sy float64, hasScreen bool) {
+	w.sendActivityForTask("", windowID, kind, nx, ny, sx, sy, hasScreen)
+}
+
+func (w *windowShareWatcher) sendActivityForTask(taskID string, windowID uint32, kind string, nx, ny, sx, sy float64, hasScreen bool) {
 	if w == nil || windowID == 0 {
 		return
 	}
@@ -100,7 +112,13 @@ func (w *windowShareWatcher) sendActivity(windowID uint32, kind string, nx, ny, 
 	if w.closed || !w.pipEnabled || w.stdin == nil {
 		return
 	}
-	if _, ok := w.watched[windowID]; !ok {
+	if taskID != "" {
+		if windows := w.watchedByTask[taskID]; windows == nil || windows[windowID].windowID == 0 {
+			if _, ok := w.watched[windowID]; !ok {
+				return
+			}
+		}
+	} else if _, ok := w.watched[windowID]; !ok {
 		return
 	}
 	activity := map[string]any{
@@ -108,6 +126,9 @@ func (w *windowShareWatcher) sendActivity(windowID uint32, kind string, nx, ny, 
 		"kind":      kind,
 		"nx":        nx,
 		"ny":        ny,
+	}
+	if taskID != "" {
+		activity["task_id"] = taskID
 	}
 	if hasScreen {
 		activity["sx"] = sx
@@ -156,6 +177,10 @@ func discoverWindowShareHelperInDir(dir string) string {
 }
 
 func (w *windowShareWatcher) watchWindow(windowID uint32, pid int, appName, bundleID string) {
+	w.watchWindowForTask("", windowID, pid, appName, bundleID)
+}
+
+func (w *windowShareWatcher) watchWindowForTask(taskID string, windowID uint32, pid int, appName, bundleID string) {
 	if w == nil || windowID == 0 {
 		return
 	}
@@ -167,7 +192,14 @@ func (w *windowShareWatcher) watchWindow(windowID uint32, pid int, appName, bund
 	if w.watched == nil {
 		w.watched = map[uint32]watchedWindow{}
 	}
-	if existing, ok := w.watched[windowID]; ok {
+	if w.watchedByTask == nil {
+		w.watchedByTask = map[string]map[uint32]watchedWindow{}
+	}
+	if w.lastTaskWindow == nil {
+		w.lastTaskWindow = map[string]uint32{}
+	}
+	taskWindows := w.watchedByTask[taskID]
+	if existing, ok := taskWindows[windowID]; ok {
 		changed := false
 		if pid > 0 && existing.pid == 0 {
 			existing.pid = pid
@@ -181,10 +213,13 @@ func (w *windowShareWatcher) watchWindow(windowID uint32, pid int, appName, bund
 			existing.bundleID = bundleID
 			changed = true
 		}
-		if !changed {
+		switchedWindow := w.lastTaskWindow[taskID] != windowID
+		if !changed && !switchedWindow {
 			return
 		}
+		taskWindows[windowID] = existing
 		w.watched[windowID] = existing
+		w.lastTaskWindow[taskID] = windowID
 		if w.stdin != nil {
 			w.sendLocked(watchCommandPayload(existing))
 		}
@@ -196,18 +231,28 @@ func (w *windowShareWatcher) watchWindow(windowID uint32, pid int, appName, bund
 		}
 	}
 	entry := watchedWindow{
+		taskID:   taskID,
 		windowID: windowID,
 		pid:      pid,
 		appName:  appName,
 		bundleID: bundleID,
 	}
 	if w.sendLocked(watchCommandPayload(entry)) {
+		if taskWindows == nil {
+			taskWindows = map[uint32]watchedWindow{}
+			w.watchedByTask[taskID] = taskWindows
+		}
+		taskWindows[windowID] = entry
 		w.watched[windowID] = entry
+		w.lastTaskWindow[taskID] = windowID
 	}
 }
 
 func watchCommandPayload(entry watchedWindow) map[string]any {
 	payload := map[string]any{"watch": entry.windowID}
+	if entry.taskID != "" {
+		payload["task_id"] = entry.taskID
+	}
 	if entry.pid > 0 {
 		payload["pid"] = entry.pid
 	}
@@ -220,6 +265,15 @@ func watchCommandPayload(entry watchedWindow) map[string]any {
 	return payload
 }
 
+func (w *windowShareWatcher) rebuildWatchedLocked() {
+	clear(w.watched)
+	for _, windows := range w.watchedByTask {
+		for id, entry := range windows {
+			w.watched[id] = entry
+		}
+	}
+}
+
 func (w *windowShareWatcher) stopWindow(windowID uint32) {
 	if w == nil || windowID == 0 {
 		return
@@ -228,9 +282,56 @@ func (w *windowShareWatcher) stopWindow(windowID uint32) {
 	w.mu.Lock()
 	if !w.closed {
 		if _, ok := w.watched[windowID]; ok {
+			for tid, windows := range w.watchedByTask {
+				delete(windows, windowID)
+				if len(windows) == 0 {
+					delete(w.watchedByTask, tid)
+					delete(w.lastTaskWindow, tid)
+				}
+			}
 			delete(w.watched, windowID)
 			if w.stdin != nil {
 				w.sendLocked(map[string]any{"stop": windowID})
+			}
+			if len(w.watched) == 0 {
+				unpauseCB = w.onPauseToggled
+			}
+		}
+	}
+	w.mu.Unlock()
+	if unpauseCB != nil {
+		unpauseCB(false)
+	}
+}
+
+func (w *windowShareWatcher) stopTask(taskID string) {
+	if w == nil {
+		return
+	}
+	var unpauseCB func(bool)
+	w.mu.Lock()
+	if !w.closed {
+		if windows, ok := w.watchedByTask[taskID]; ok && len(windows) > 0 {
+			delete(w.watchedByTask, taskID)
+			delete(w.lastTaskWindow, taskID)
+			w.rebuildWatchedLocked()
+			if w.stdin != nil {
+				if taskID != "" {
+					w.sendLocked(map[string]any{"stop_task": taskID})
+				}
+				// Also send per-window stop for windows no longer watched by any
+				// other task so older Shell-bundled helpers that ignore stop_task
+				// still release their ScreenCaptureKit streams and indicators.
+				unshared := make([]uint32, 0, len(windows))
+				for id := range windows {
+					if _, stillShared := w.watched[id]; !stillShared {
+						unshared = append(unshared, id)
+					}
+				}
+				slices.Sort(unshared)
+				for _, id := range unshared {
+					w.sendLocked(map[string]any{"stop": id})
+				}
 			}
 			if len(w.watched) == 0 {
 				unpauseCB = w.onPauseToggled
@@ -255,13 +356,20 @@ func (w *windowShareWatcher) stopApp(bundleID string, pid int) {
 	w.mu.Lock()
 	if !w.closed {
 		matched := false
-		for id, entry := range w.watched {
-			if (pid > 0 && entry.pid == pid) || (normalizedBundle != "" && strings.EqualFold(entry.bundleID, normalizedBundle)) {
-				delete(w.watched, id)
-				matched = true
+		for tid, windows := range w.watchedByTask {
+			for id, entry := range windows {
+				if (pid > 0 && entry.pid == pid) || (normalizedBundle != "" && strings.EqualFold(entry.bundleID, normalizedBundle)) {
+					delete(windows, id)
+					matched = true
+				}
+			}
+			if len(windows) == 0 {
+				delete(w.watchedByTask, tid)
+				delete(w.lastTaskWindow, tid)
 			}
 		}
 		if matched {
+			w.rebuildWatchedLocked()
 			if w.stdin != nil {
 				payload := map[string]any{}
 				if pid > 0 {
@@ -291,6 +399,8 @@ func (w *windowShareWatcher) stopAll() {
 	w.mu.Lock()
 	if !w.closed && len(w.watched) > 0 {
 		clear(w.watched)
+		clear(w.watchedByTask)
+		clear(w.lastTaskWindow)
 		if w.stdin != nil {
 			w.sendLocked(map[string]any{"stop_all": true})
 		}
@@ -318,6 +428,8 @@ func (w *windowShareWatcher) close() {
 	unpauseCB := w.onPauseToggled
 	w.stdin, w.cmd, w.done = nil, nil, nil
 	clear(w.watched)
+	clear(w.watchedByTask)
+	clear(w.lastTaskWindow)
 	w.mu.Unlock()
 	if unpauseCB != nil {
 		unpauseCB(false)
@@ -385,6 +497,7 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		var event struct {
+			TaskID        string `json:"task_id"`
 			StoppedByUser uint32 `json:"stopped_by_user"`
 			Stopped       uint32 `json:"stopped"`
 			PID           int    `json:"pid"`
@@ -415,6 +528,13 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		}
 		w.mu.Lock()
 		stored, hadStored := w.watched[windowID]
+		for tid, windows := range w.watchedByTask {
+			delete(windows, windowID)
+			if len(windows) == 0 {
+				delete(w.watchedByTask, tid)
+				delete(w.lastTaskWindow, tid)
+			}
+		}
 		delete(w.watched, windowID)
 		cb := w.onStopped
 		var unpauseCB func(bool)
@@ -433,15 +553,16 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 			}
 		}
 		if stoppedByUser {
-			slog.Info("computer.window_share.stopped_by_user", "window_id", windowID, "pid", pid, "bundle_id", bundleID)
+			slog.Info("computer.window_share.stopped_by_user", "window_id", windowID, "pid", pid, "bundle_id", bundleID, "task_id", event.TaskID)
 		} else {
-			slog.Debug("computer.window_share.stopped", "window_id", windowID, "pid", pid, "bundle_id", bundleID)
+			slog.Debug("computer.window_share.stopped", "window_id", windowID, "pid", pid, "bundle_id", bundleID, "task_id", event.TaskID)
 		}
 		// Invoke onStopped (cancelling the Operation on stopped_by_user) BEFORE
 		// unpausing pauseGate so a paused waiter cannot dispatch another action
 		// into the window after the user clicked Stop.
 		if cb != nil {
 			cb(windowShareStoppedEvent{
+				TaskID:        event.TaskID,
 				WindowID:      windowID,
 				PID:           pid,
 				BundleID:      bundleID,
@@ -462,16 +583,21 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 		unpauseCB = w.onPauseToggled
 		if !w.closed {
 			cb = w.onStopped
-			for _, entry := range w.watched {
-				orphaned = append(orphaned, entry)
+			for _, windows := range w.watchedByTask {
+				for _, entry := range windows {
+					orphaned = append(orphaned, entry)
+				}
 			}
 		}
 		clear(w.watched)
+		clear(w.watchedByTask)
+		clear(w.lastTaskWindow)
 	}
 	w.mu.Unlock()
 	if cb != nil {
 		for _, entry := range orphaned {
 			cb(windowShareStoppedEvent{
+				TaskID:        entry.taskID,
 				WindowID:      entry.windowID,
 				PID:           entry.pid,
 				BundleID:      entry.bundleID,

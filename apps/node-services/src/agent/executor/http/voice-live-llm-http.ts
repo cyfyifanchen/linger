@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import { isRecord } from "@linger/service-kit";
 import type { paths as NodeServicesInternalPaths } from "@linger/wire-contracts/node-services-internal/types";
+import { modelCallPolicies } from "../../../model-tasks.js";
 import {
   ModelCallError,
   type ModelCall,
@@ -25,7 +26,6 @@ export {
 export const VOICE_LIVE_LLM_STREAM_PATH: keyof NodeServicesInternalPaths =
   "/internal/v1/voice/live-llm/stream";
 const VOICE_LIVE_LLM_MAX_BODY_BYTES = 2 * 1024 * 1024;
-const VOICE_LIVE_LLM_DEFAULT_TIMEOUT_MS = 25_000;
 const VOICE_LIVE_LLM_MAX_TIMEOUT_MS = 60_000;
 const VOICE_LIVE_RETRY_MIN_REMAINING_MS = 2_000;
 
@@ -201,7 +201,7 @@ export function parseVoiceLiveLlmRequest(
   }
   const timeoutMs =
     body.timeout_ms === undefined
-      ? VOICE_LIVE_LLM_DEFAULT_TIMEOUT_MS
+      ? modelCallPolicies.voice_live.timeoutMs
       : Number.isInteger(body.timeout_ms) &&
           (body.timeout_ms as number) >= 1_000 &&
           (body.timeout_ms as number) <= VOICE_LIVE_LLM_MAX_TIMEOUT_MS

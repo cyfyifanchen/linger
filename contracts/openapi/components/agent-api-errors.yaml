@@ -11,6 +11,7 @@ components:
         - unauthenticated
         - forbidden
         - not_found
+        - conflict
         - version_conflict
         - artifact_path_conflict
         - artifact_version_conflict
@@ -39,6 +40,7 @@ components:
         - invalid_tool_arguments
         - provider_auth_failed
         - provider_rate_limited
+        - rate_limited
         - provider_unavailable
         - tool_execution_failed
         - incomplete_response

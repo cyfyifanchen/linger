@@ -1400,7 +1400,7 @@ RETURNING *;
 
 -- name: RequestAgentLocalRunCancellation :exec
 UPDATE agent_local_runs SET cancellation_requested=true,updated_at=clock_timestamp()
-WHERE context_key=sqlc.arg(context_key)::text AND run_id=sqlc.arg(run_id)::text AND status='running';
+WHERE context_key=sqlc.arg(context_key)::text AND run_id=sqlc.arg(run_id)::text AND status IN ('queued','running');
 
 -- name: ListUnconfirmedAgentRuntimeRunInputs :many
 SELECT input_id FROM agent_runtime_inputs

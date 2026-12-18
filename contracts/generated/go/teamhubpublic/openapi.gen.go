@@ -7414,6 +7414,9 @@ type ConnectionAuthDecisionView struct {
 	Account *string `json:"account,omitempty"`
 	AppKey  string  `json:"app_key"`
 
+	// CanRememberActive Whether approving an already-active connection on this card may also save "always_allow" for future non-destructive workspace writes.
+	CanRememberActive *bool `json:"can_remember_active,omitempty"`
+
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 }
@@ -7616,7 +7619,7 @@ type DecisionRequest struct {
 	ExpectedVersion int64                   `json:"expected_version"`
 	Links           *[]string               `json:"links,omitempty"`
 
-	// Remember Save "always_allow" for non-destructive writes on this connection; only valid with approve on a connector_write card with can_remember=true.
+	// Remember Save "always_allow" for non-destructive writes on this connection; valid with approve on a connector_write card with can_remember=true, or on a connection_auth card with can_remember_active=true when approving an already-active connection.
 	Remember *bool `json:"remember,omitempty"`
 }
 
@@ -7663,6 +7666,9 @@ type DecisionRequestedMessageCard struct {
 
 	// Outcome What the run returned or why it did not run, after it finished.
 	Outcome *string `json:"outcome,omitempty"`
+
+	// OutcomeCode Optional structured terminal reason code when status is expired (for example withdrawn_by_agent or stopped_by_user).
+	OutcomeCode *string `json:"outcome_code,omitempty"`
 
 	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
 	ProfileSetup *ProfileSetupDecisionView `json:"profile_setup,omitempty"`
@@ -10358,6 +10364,9 @@ type Message struct {
 
 	// ContextMessages Ordered immutable Room Messages explicitly selected as context for this top-level Message. This is not a Thread or reply hierarchy. Omitted on historical payloads.
 	ContextMessages *[]MessageContext `json:"context_messages,omitempty"`
+
+	// Continues Present and true on an interim Agent progress Message while the Agent is still working (such as --continuing updates or throttled Computer Use progress screenshots); Web keeps these attachments inline instead of auto-opening the side panel.
+	Continues *bool `json:"continues,omitempty"`
 
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt Timestamp `json:"created_at"`

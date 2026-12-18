@@ -161,6 +161,7 @@ const turnA = liveTurnId(sessionId, "item-a");
 const turnB = liveTurnId(sessionId, "item-b");
 
 class FakeSession {
+  hasActiveUserTurn = false;
   playbackBuffer?: { targetMs: number; maxWaitMs: number };
   private queue: LiveEvent[] = [];
   private waiters: Array<() => void> = [];
@@ -261,7 +262,7 @@ async function harness(
   } = {},
 ) {
   const sessions: FakeSession[] = [];
-  const setups: unknown[] = [];
+  const setups: LiveSetup[] = [];
   let tasks: Task[] = [];
   let alerts: Array<{ alert_id: string; text: string }> = [];
   let roomReports: Array<{
@@ -515,7 +516,7 @@ describe("afterCall", () => {
 describe("parseLiveClientEvent", () => {
   const encode = (value: unknown) =>
     new TextEncoder().encode(JSON.stringify(value));
-  it("accepts tool results and context only", () => {
+  it("accepts tool results and context and rejects unknown commands", () => {
     expect(
       parseLiveClientEvent(
         encode({ type: "tool_result", call_id: "c1", text: "{}" }),
@@ -627,7 +628,10 @@ describe("LiveVoiceWorker user transcript", () => {
       {
         type: "response_finished",
         canceled: false,
-        timeoutCode: "timeout_before_tool",
+        timeoutNotice: {
+          code: "timeout_before_tool",
+          timeout_notice: "My reply timed out. I didn't take any action.",
+        },
       },
     );
     await vi.waitFor(() => expect(test.ofType("reply_done")).toHaveLength(1));
@@ -648,6 +652,7 @@ describe("LiveVoiceWorker user transcript", () => {
     expect(test.ofType("reply_done")[0]).toMatchObject({
       turn_id: turnB,
       code: "timeout_before_tool",
+      timeout_notice: "My reply timed out. I didn't take any action.",
     });
     await test.shutdown();
   });
@@ -686,11 +691,11 @@ describe("LiveVoiceWorker user transcript", () => {
 describe("LiveVoiceWorker", () => {
   it("offers a phone no page tools but still lets it leave Voice Mode", async () => {
     const test = await harness({ client: "mobile" });
-    expect(
-      (test.setups[0] as { tools: Array<{ name: string }> }).tools.map(
-        (tool) => tool.name,
-      ),
-    ).toEqual(["start_task", "end_voice_mode", "set_speed"]);
+    expect(test.setups[0]!.tools.map((tool) => tool.name)).toEqual([
+      "start_task",
+      "end_voice_mode",
+      "set_speed",
+    ]);
     await test.shutdown();
   });
 
@@ -707,11 +712,7 @@ describe("LiveVoiceWorker", () => {
         { role: "assistant", text: "answer" },
       ],
     });
-    expect(
-      (test.setups[0] as { tools: Array<{ name: string }> }).tools.map(
-        (tool) => tool.name,
-      ),
-    ).toEqual([
+    expect(test.setups[0]!.tools.map((tool) => tool.name)).toEqual([
       "start_task",
       "end_voice_mode",
       "read_page",
@@ -3253,6 +3254,22 @@ describe("LiveVoiceWorker", () => {
     await test.shutdown();
   });
 
+  it("only accepts supported notice languages from the publisher", async () => {
+    const test = await harness();
+    const language = test.setups[0]!.interfaceLanguage!;
+    test.send({ type: "language", language: "zh-CN" });
+    await vi.waitFor(() => expect(language()).toBe("zh-CN"));
+    test.send(
+      { type: "language", language: "en" },
+      { identity: "someone-else" },
+    );
+    test.send({ type: "language", language: "invalid" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(language()).toBe("zh-CN");
+    expect(test.session().note).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
   it("forwards page context from the publisher only, as a note", async () => {
     const test = await harness();
     test.send({ type: "context", text: "On the Pocket Note page" });
@@ -4807,8 +4824,10 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
-  it("keeps waiting past 3 s once response_started has arrived so updates cannot preempt a slow LLM turn", async () => {
-    const test = await harness({ toolOutput: started });
+  it("defers updates past the first-output guard until the foreground turn finishes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const test = await harness({ toolOutput: started, tasksPollMs: 15_000 });
+    test.track.frame(0);
     await handedOff(test);
     test.session().emit(
       { type: "speech_started", itemId: "item-slow" },
@@ -4819,18 +4838,18 @@ describe("LiveVoiceWorker background work", () => {
       },
       { type: "response_started" },
     );
-    // A background task completes while the user's turn is already in flight
-    // waiting on the foreground LLM before its first token/tool call.
-    const pollsBefore = test.client.listLiveTasks.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(0);
     test.setTasks([done()]);
-    await vi.waitFor(() =>
-      expect(test.client.listLiveTasks.mock.calls.length).toBeGreaterThan(
-        pollsBefore,
-      ),
-    );
-    // Wait past the 3 s replyStartWaitMs window; tell() must still hold off.
-    await new Promise((resolve) => setTimeout(resolve, 3_250));
+    test.hint();
+    await vi.advanceTimersByTimeAsync(3_250);
     expect(test.session().tell).not.toHaveBeenCalled();
+    // A session can still be synthesizing the first clause after the model budget.
+    test.session().hasActiveUserTurn = true;
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(test.setups).toHaveLength(1);
+    expect(test.session().tell).not.toHaveBeenCalled();
+    expect(test.session().abandon).not.toHaveBeenCalled();
+    test.session().hasActiveUserTurn = false;
     // Once the user's reply finishes, the queued update is noted and told cleanly.
     test
       .session()
@@ -4840,9 +4859,16 @@ describe("LiveVoiceWorker background work", () => {
         { type: "audio_delta", pcm: pcm(480) },
         { type: "response_finished", canceled: false },
       );
-    await vi.waitFor(() => expect(test.session().note).toHaveBeenCalled());
-    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
-    await test.shutdown();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(test.ofType("reply_done")).toContainEqual(
+      expect.objectContaining({ text: "Sent." }),
+    );
+    expect(test.session().note).toHaveBeenCalled();
+    expect(test.session().tell).toHaveBeenCalledOnce();
+    expect(test.setups).toHaveLength(1);
+    const shutdown = test.shutdown();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await shutdown;
   }, 10_000);
 
   it("tells again an update the user talked over before it was heard", async () => {
@@ -5002,10 +5028,17 @@ describe("LiveVoiceWorker background work", () => {
   it("closes the old provider session before reconnecting on transient session error", async () => {
     const test = await harness();
     const firstSession = test.session();
-
+    firstSession.emit(
+      { type: "transcript_completed", itemId: "item-a", text: "Hello" },
+      { type: "response_started" },
+    );
+    await vi.waitFor(() => expect(test.ofType("user_turn")).toHaveLength(1));
     firstSession.fail(new LiveSessionError("cascaded_asr_error", true));
 
     await vi.waitFor(() => expect(test.sessions).toHaveLength(2));
+    expect(test.ofType("reply_interrupted")).toEqual([
+      { type: "reply_interrupted", turn_id: turnA },
+    ]);
     expect(firstSession.close).toHaveBeenCalledTimes(1);
     await test.shutdown();
   });

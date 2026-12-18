@@ -227,6 +227,7 @@ export default defineAgent({
           apiKey: config.sonioxApiKey,
           model: sonioxRealtimeModel,
           languageHints,
+          identifyLanguage: true,
           diarization: false,
           dictation: true,
           proxy: config.providerProxy,

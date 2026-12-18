@@ -755,4 +755,31 @@ describe("selectAutoOpenMessageFile", () => {
       title: "Decision Canvas",
     });
   });
+
+  it("does not auto-open interim continuing Agent messages such as Computer Use progress screenshots", () => {
+    const progressMessage = makeMessage({
+      continues: true,
+      segments: [
+        { type: "text", content: "Checking release dashboard" },
+        {
+          type: "file",
+          content: "computer-progress.jpg",
+          document_id: "doc-shot",
+          document_version_id: "ver-shot",
+          filename: "computer-progress.jpg",
+          media_type: "image/jpeg",
+        },
+      ],
+      attachments: [
+        makeAttachment({
+          document_id: "doc-shot",
+          document_version_id: "ver-shot",
+          filename: "computer-progress.jpg",
+          media_type: "image/jpeg",
+        }),
+      ],
+    });
+
+    expect(selectAutoOpenMessageFile(progressMessage)).toBeNull();
+  });
 });

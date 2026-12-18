@@ -619,16 +619,20 @@
   anti-bot browser instance; TeamHub's `apps/teamhub/internal/permissionreview/card.go`
   retains rendering for the legacy virtual bundle ID
   `com.heylinger.isolated-antibot-browser` only for older Daemons.
-- Active macOS Computer Use windows are registered with the bundled
-  `LingerWindowShare.app` helper (`apps/desktop/packaging/mac/linger-window-share.swift`),
-  supervised by `internal/linger/localtools/window_share_darwin.go` to hold
-  native ScreenCaptureKit per-window capture streams (displaying macOS's
-  system menu bar screen-sharing indicator with no custom border overlay),
-  optionally render a same-process non-activating floating PiP preview panel
-  (`--pip`, implemented in `apps/desktop/packaging/mac/FloatingPIP.swift` and
-  controlled by the `pip` feature flag, with click ripples, auto-dodge away from
-  target clicks, multi-window tabs, and lock-free tool-boundary pause/resume via
-  `pauseGate` with timeout budget extension and snapshot revision invalidation),
+- Active macOS Computer Use windows are registered with one Manager-shared
+  bundled `LingerWindowShare.app` helper
+  (`apps/desktop/packaging/mac/linger-window-share.swift`), supervised by
+  `internal/linger/localtools/window_share_darwin.go` to hold native
+  ScreenCaptureKit per-window capture streams (displaying macOS's system menu
+  bar screen-sharing indicator with no custom border overlay), optionally render
+  a same-process non-activating floating PiP card stack (`--pip`, implemented in
+  `apps/desktop/packaging/mac/FloatingPIP.swift` and controlled by the `pip`
+  feature flag: 1 buttonless preview card per CUA task following that task's
+  active window, concurrent tasks stacked into a compact clickable card deck
+  with hover peek, click-to-promote back card, click-to-focus front card,
+  click ripples, frontmost-app auto-hide, auto-dodge away from target clicks,
+  and adaptive 30/5 FPS per stream; `pauseGate` remains wired in
+  `window_share_darwin.go` for mixed-version compatibility),
   and report active apps and stop commands to the Desktop purple tray indicator
   (`apps/desktop/src/main/tray.ts`, `tray-icon.ts`, `tray-menu.ts`). The same
   helper binary also exposes a ScreenCaptureKit-free `--query-daemon` JSON-line

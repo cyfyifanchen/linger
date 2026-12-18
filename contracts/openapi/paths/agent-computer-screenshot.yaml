@@ -1,0 +1,77 @@
+post:
+  post:
+    operationId: postAgentComputerProgressScreenshot
+    tags: [Agent Business API]
+    security: [{ agentBearer: [] }]
+    summary: Post a throttled Computer Use progress screenshot to the owner's direct chat.
+    description: >-
+      Posts a single image attachment message (with an optional short single-line
+      plain-text summary written in the user's language) and continues=true into
+      the authenticated Agent's direct chat with its owner (either directly from
+      a Room Meta context or from a delegated Task whose work Room is that direct
+      chat). Group Rooms, Threads, Document contexts, URLs, @mentions, and
+      Markdown formatting in summary are rejected, and TeamHub enforces a
+      server-side minimum interval and window cap per Agent.
+    requestBody:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [metadata, file]
+            properties:
+              metadata:
+                type: string
+                contentMediaType: application/json
+                description: >-
+                  Strict JSON metadata object (at most 16 KiB) sent before the
+                  file part: invocation_id, media_type (image/jpeg, image/png,
+                  or image/webp), size_bytes (1..5242880), sha256 (64 lowercase
+                  hex), optional filename (validated; stored name is server-derived),
+                  and optional summary (single-line plain text up to 120 runes,
+                  no URLs, @mentions, or Markdown syntax; omit for image-only).
+              file:
+                type: string
+                format: binary
+                description: Raw screenshot image bytes, filename "screenshot", at most 5 MiB.
+    responses:
+      "200":
+        description: Screenshot message committed or replayed idempotently.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                [
+                  accepted,
+                  room_id,
+                  message_id,
+                  document_id,
+                  document_version_id,
+                  replayed,
+                ]
+              properties:
+                accepted: { type: boolean }
+                room_id: { type: string }
+                message_id: { type: string }
+                document_id: { type: string }
+                document_version_id: { type: string }
+                replayed: { type: boolean }
+      "400":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Unauthenticated"
+      "403":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Forbidden"
+      "409":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/Conflict"
+      "413":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/PayloadTooLarge"
+      "429":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/TooManyRequests"
+      "503":
+        $ref: "../components/agent-api-errors.yaml#/components/responses/ServiceUnavailable"
+      default:
+        $ref: "../components/agent-api-errors.yaml#/components/responses/InternalError"

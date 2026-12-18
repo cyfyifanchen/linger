@@ -112,6 +112,7 @@ describe("Soniox streaming", () => {
       enable_endpoint_detection: true,
     });
     expect(config).not.toHaveProperty("language_hints");
+    expect(config).not.toHaveProperty("enable_language_identification");
     expect(config).not.toHaveProperty("enable_speaker_diarization");
     expect(config).not.toHaveProperty("endpoint_latency_adjustment_level");
     expect(config).not.toHaveProperty("endpoint_sensitivity");
@@ -175,13 +176,15 @@ describe("Soniox streaming", () => {
               tokens: [
                 {
                   text: "Hello",
+                  language: "en",
                   is_final: true,
                   start_ms: 80,
                   end_ms: 320,
                   speaker: "1",
                 },
                 {
-                  text: " world",
+                  text: " \u4f60\u597d",
+                  language: "zh",
                   is_final: true,
                   start_ms: 320,
                   end_ms: 720,
@@ -202,6 +205,7 @@ describe("Soniox streaming", () => {
       apiKey: "soniox-secret",
       model: "stt-rt-v6",
       languageHints: ["zh"],
+      identifyLanguage: true,
       webSocketUrl: `ws://127.0.0.1:${port}`,
       dictation: true,
     });
@@ -219,9 +223,11 @@ describe("Soniox streaming", () => {
         sonioxRealtimeSessionConfig({
           model: "stt-rt-v6",
           languageHints: ["zh"],
+          identifyLanguage: true,
           dictation: true,
         }),
       ]);
+      expect(configs[0]).toHaveProperty("enable_language_identification", true);
       // The key goes with the connection, never in the start request.
       expect(authorization).toBe("Bearer soniox-secret");
       expect(JSON.stringify(configs)).not.toContain("soniox-secret");
@@ -231,12 +237,19 @@ describe("Soniox streaming", () => {
       expect(final).toMatchObject({
         startOffsetMs: 80,
         endOffsetMs: 720,
-        text: "Hello world",
+        text: "Hello \u4f60\u597d",
+        language: "zh",
         speakerId: "spk_1",
       });
+      expect(final?.languageMs).toEqual(
+        new Map([
+          ["en", 240],
+          ["zh", 400],
+        ]),
+      );
       expect(final?.words).toEqual([
         { startOffsetMs: 80, endOffsetMs: 320, textStart: 0, textEnd: 5 },
-        { startOffsetMs: 320, endOffsetMs: 720, textStart: 6, textEnd: 11 },
+        { startOffsetMs: 320, endOffsetMs: 720, textStart: 6, textEnd: 8 },
       ]);
       expect(
         seen.find((event) => event.kind === "utterance_end"),

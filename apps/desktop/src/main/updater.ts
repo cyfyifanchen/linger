@@ -383,6 +383,13 @@ export class UpdaterModule implements Module {
     return this.#state;
   }
 
+  canSelfUpdate(): boolean {
+    return (
+      this.#options.install?.kind === "app-bundle" ||
+      this.#options.install?.kind === "windows-setup"
+    );
+  }
+
   downloadProgress(): ShellDownloadProgress | undefined {
     return this.#downloadProgress;
   }
@@ -398,13 +405,31 @@ export class UpdaterModule implements Module {
   // Downloads and stages (or marks available for download-only installs) a
   // full Shell package directly from a verified Schema 3 `app-manifest.json`
   // `shell` block when `BundleUpdaterModule` decides a Shell upgrade is needed.
-  applyVerifiedShell(
+  async applyVerifiedShell(
     shell: NonNullable<AppManifestV3["shell"]>,
     options: {
       readonly releaseNotesUrl?: string;
       readonly background?: boolean;
     } = {},
   ): Promise<void> {
+    if (!this.#options.install) return;
+    const generation = this.#generation;
+    while (this.#checking) {
+      const pending = this.#checking;
+      await pending;
+      if (this.#generation !== generation) return;
+      const current = this.#state;
+      if (
+        (current.kind === "ready" ||
+          current.kind === "waiting" ||
+          current.kind === "installing" ||
+          current.kind === "available") &&
+        compareVersions(current.version, shell.version) >= 0
+      ) {
+        return;
+      }
+      if (this.#checking === pending) break;
+    }
     return this.#enqueueCheck(() =>
       this.#runSingleCheck(options.background ?? false, async (scope) => {
         const { feed, install } = scope;

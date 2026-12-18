@@ -38,7 +38,7 @@ import {
   voiceLiveAudioStatsIntervalMs,
   voiceLiveAudioTotals,
 } from "./voice-live-audio-stats";
-import { translate } from "@/i18n/language";
+import { getLanguage, subscribeToLanguage, translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "../voice-session.messages";
 
 export const voiceLiveTopic = "linger.voice.live";
@@ -104,6 +104,7 @@ export async function openVoiceLive(input: {
   let replyTrack: RemoteTrack | undefined;
   let replyAudible = false;
   let audioStats: ReturnType<typeof setInterval> | undefined;
+  let unsubscribeLanguage: (() => void) | undefined;
   let audio: HTMLAudioElement | undefined;
   let soundOff = input.soundOff;
   let closed = false;
@@ -125,6 +126,8 @@ export async function openVoiceLive(input: {
     input.onSilenceChange?.(false);
     input.microphone?.(undefined);
     replyAudible = false;
+    unsubscribeLanguage?.();
+    unsubscribeLanguage = undefined;
     clearInterval(audioStats);
     audioStats = undefined;
     replyTrack = undefined;
@@ -437,6 +440,8 @@ export async function openVoiceLive(input: {
     let wakeReady: (() => void) | undefined;
     let listening = false;
     let providerReady: boolean | undefined;
+    const sendLanguage = () =>
+      connection.send({ type: "language", language: getLanguage() });
     // A runtime that never reports its provider is taken as connected.
     const reportProvider = () => {
       const runtime = [...media.remoteParticipants.values()].find(
@@ -451,6 +456,7 @@ export async function openVoiceLive(input: {
       const next = runtime.attributes[providerReadyAttribute] !== "0";
       if (next === providerReady || !live()) return;
       providerReady = next;
+      if (next && input.liveEngine === "cascaded") sendLanguage();
       input.providerReady?.(next);
     };
     media.on(RoomEvent.ParticipantAttributesChanged, () => {
@@ -491,6 +497,10 @@ export async function openVoiceLive(input: {
     }
     listening = true;
     reportProvider();
+    if (input.liveEngine === "cascaded") {
+      if (providerReady === undefined) sendLanguage();
+      unsubscribeLanguage = subscribeToLanguage(sendLanguage);
+    }
     return connection;
   } catch (error) {
     closed = true;

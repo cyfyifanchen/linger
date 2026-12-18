@@ -294,6 +294,7 @@ describe("voice-live-llm-http", () => {
     const args = callSpy.mock.calls[0]?.[0];
     expect(args.kind).toBe("voice_live");
     expect(args.effort).toBe("none");
+    expect(args.timeoutMs).toBe(45_000);
     expect(args.anotherMe).toEqual({
       tenantId: "tenant_1",
       agentActorId: "agent_1",
@@ -669,6 +670,7 @@ describe("voice-live-llm-http", () => {
       });
       const body = await res.text();
       expect(exhaustedSpy).toHaveBeenCalledTimes(1);
+      expect(exhaustedSpy.mock.calls[0]?.[0].timeoutMs).toBe(6_000);
       expect(body).toContain("event: error");
       expect(body).toContain('"code":"invalid_output"');
     } finally {

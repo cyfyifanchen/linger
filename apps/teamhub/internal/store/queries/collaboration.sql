@@ -353,7 +353,7 @@ WHERE run.run_id=sqlc.arg(run_id)::text AND run.status='running'
 -- name: GetMessageForAccount :one
 SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
-       m.created_at,
+       m.continues, m.created_at,
        m.reply_to_message_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,
@@ -410,7 +410,7 @@ WITH message_page AS (
 )
 SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
-       m.created_at,
+       m.continues, m.created_at,
        m.reply_to_message_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,

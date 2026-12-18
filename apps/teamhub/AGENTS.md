@@ -731,15 +731,36 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
 - Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
   enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
   known reads (`readTools`, Composio `readOnlyHint` without destructive
-  hints/verbs, and read-only Linear GraphQL queries) run immediately, and safe
-  preparatory writes (`directWriteTools`) run unless `write_policy` is
-  `always_ask`; rememberable workspace writes (`workspaceWriteTools`) follow
-  `write_policy` (`auto` posts a card with `can_remember: true`, `always_allow`
-  runs immediately, `always_ask` posts without remember); strict actions
-  (`strictConfirmTools`, destructive hints/verbs, and all unlisted tools) always
-  require confirmation with `can_remember: false`. Approving a rememberable
-  `connector_write` card with `remember: true` updates `write_policy` to
-  `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
+  hints/verbs, and read-only Linear/GitHub GraphQL queries via
+  `LINEAR_RUN_QUERY_OR_MUTATION` and `GITHUB_RUN_GRAPH_QL_QUERY`) run
+  immediately, and safe preparatory writes (`directWriteTools`) run unless
+  `write_policy` is `always_ask`; rememberable workspace writes
+  (`workspaceWriteTools`, plus argument-checked non-delete, non-`force`
+  `GITHUB_COMMIT_MULTIPLE_FILES` and non-DELETE `GOOGLECALENDAR_BATCH_EVENTS`)
+  follow `write_policy` (`auto` posts a card with `can_remember: true`,
+  `always_allow` runs immediately, `always_ask` posts without remember); strict
+  actions (`strictConfirmTools`, destructive hints/verbs, and all unlisted
+  tools) always require confirmation with `can_remember: false`. Approving a
+  rememberable `connector_write` card with `remember: true` updates
+  `write_policy` to `always_allow` atomically via
+  `SetAgentConnectionWritePolicyInTx` (forward-only: existing pending
+  `connector_write` cards are never auto-executed). Approving an already-active
+  connection on a `connection_auth` card may pass `remember: true` (signaled by
+  `can_remember_active: true`) to grant access and set `write_policy` to
+  `always_allow` atomically via `GrantAgentConnectionWithPolicyInTx`, while
+  sibling pending `connection_auth` cards settle asynchronously.
+  `LookupConnectorWriteDecisionReplay` replays an existing `connector_write`
+  card (or rejects mismatched retries with `409 idempotency_conflict`) under
+  `X-TeamHub-Operation-Id` even after `write_policy` flips to `always_allow`,
+  without reserving or persisting direct executions or read responses. Agents
+  can withdraw their own pending `connector_write` or `connection_auth` cards
+  via `POST /api/agent/v1/apps/confirmations/withdraw` (CLI:
+  `teamhub apps cancel-confirmation`), and an explicit Human Stop
+  (`CancelLocalRun`, setting `agent_local_runs.cancellation_requested = true`
+  for both `running` and `queued` Runs) synchronously blocks late approval or
+  card creation and expires remaining pending `connector_write` cards for that
+  Run with `status = 'expired'` and `result.outcome_code`
+  (`withdrawn_by_agent` or `stopped_by_user`).
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.
 - V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
@@ -836,3 +857,20 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   (`InvalidateRoomBackgroundTasks`, registered in `human-events.yaml`) hints to
   every origin/home Room (`ListTaskOriginRoomIDs`, excluding quiet Tasks)
   without adding origin `room_events` rows or locks.
+- Computer Use progress screenshots (`POST /api/agent/v1/computer/progress-screenshot`,
+  `internal/agentsendmessage/computer_screenshot.go`, `agentauth` action
+  `post_computer_screenshot`): accepts one multipart image upload
+  (`image/jpeg`, `image/png`, or `image/webp`, up to 5 MiB, verified by magic
+  bytes and SHA-256, with server-derived filename and an optional single-line
+  plain-text `summary` up to 120 runes that rejects URLs, `@mentions`, and
+  Markdown formatting; omitted `summary` posts image-only) from either a Room Meta (`room`) or
+  delegated Task (`task`) context without opening `send_message` to Tasks.
+  TeamHub locks `agent_registrations FOR UPDATE` before `AuthorizeInTx`
+  (preventing `FOR SHARE -> FOR UPDATE` upgrade deadlocks with concurrent `Send`
+  or parallel Operations), restricts delivery strictly to the Agent's direct
+  chat with its owner/sponsor (rejecting group Rooms, Threads, and non-owner
+  chats with `403`, so desktop screenshots never leak to other members or wake
+  other Agents), enforces a server-side 10 s minimum interval and
+  20-per-10-minute burst cap (`429 rate_limited`), omits Task document bindings
+  and `local_run_id`, and publishes an inline image attachment message with
+  `continues=true`.

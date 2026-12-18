@@ -153,6 +153,9 @@ export function mergeDesktopUpdateState({
     }
   }
   if (bundleState?.kind === "shell-required") {
+    if (shellState.kind === "checking") {
+      return { kind: "checking" };
+    }
     if (shellState.kind === "failed") {
       return shellState;
     }
@@ -225,6 +228,8 @@ export async function installDesktopUpdate({
     state(): UpdateState;
     install(): Promise<void>;
     openDownloadPage(minShellVersion: string): Promise<void>;
+    check?(): Promise<void>;
+    canSelfUpdate?(): boolean;
   };
   readonly orchestrator?: {
     state(): OrchestratorState;
@@ -232,9 +237,14 @@ export async function installDesktopUpdate({
   };
   readonly bundleUpdater?: {
     state(): BundleUpdaterState;
+    shouldManageUpdates?(): Promise<boolean> | boolean;
+    check?(): Promise<void>;
   };
 }): Promise<void> {
   const shellKind = updater.state().kind;
+  if (shellKind === "downloading") {
+    return;
+  }
   const shellOwnsInstall =
     shellKind === "available" ||
     shellKind === "ready" ||
@@ -249,8 +259,38 @@ export async function installDesktopUpdate({
     await orchestrator!.applyStaged();
     return;
   }
+  if (shellKind === "checking" || shellKind === "failed") {
+    return;
+  }
   const bundleState = bundleUpdater?.state();
   if (bundleState?.kind === "shell-required") {
+    if (shellKind === "idle" && updater.canSelfUpdate?.() && updater.check) {
+      await checkDesktopUpdates({
+        updater: { check: () => updater.check!() },
+        ...(bundleUpdater?.check
+          ? {
+              bundleUpdater: {
+                ...(bundleUpdater.shouldManageUpdates
+                  ? {
+                      shouldManageUpdates: () =>
+                        bundleUpdater.shouldManageUpdates!(),
+                    }
+                  : {}),
+                check: () => bundleUpdater.check!(),
+              },
+            }
+          : {}),
+      });
+      const nextBundleState = bundleUpdater?.state();
+      if (
+        updater.state().kind !== "idle" ||
+        nextBundleState?.kind !== "shell-required"
+      ) {
+        return;
+      }
+      await updater.openDownloadPage(nextBundleState.minShellVersion);
+      return;
+    }
     await updater.openDownloadPage(bundleState.minShellVersion);
     return;
   }

@@ -93,6 +93,8 @@ const templates: Record<RemoteCode, string> = {
     "The application rejected the account's authorization; the user must reconnect the account.",
   provider_rate_limited:
     "The application is rate limiting requests; wait before running this command again.",
+  rate_limited:
+    "TeamHub is rate limiting requests; wait before running this command again.",
   provider_unavailable:
     "The application is temporarily unavailable; run this command again later.",
   tool_execution_failed:
@@ -179,6 +181,7 @@ const exitCodes: Record<ErrorCode, 1 | 2 | 3 | 4 | 5> = {
   invalid_tool_arguments: 2,
   provider_auth_failed: 3,
   provider_rate_limited: 1,
+  rate_limited: 1,
   provider_unavailable: 1,
   tool_execution_failed: 1,
   incomplete_response: 1,

@@ -1034,4 +1034,39 @@ describe("Unified Release single-source update coordination (UpdaterModule + Bun
       await harness.host.stop("quit");
     }
   });
+
+  it("still applies verified shell upgrade when an earlier legacy check is in flight and settles to idle", async () => {
+    const work = makeTempDir("linger-unified-shell-coalesce-");
+    const p1 = path.join(work, "p1");
+    mkdirSync(p1, { recursive: true });
+    await writeFile(path.join(p1, "index.html"), "v0.2.6", "utf8");
+    const pack = await packDeterministicTarZst(p1, work, "web");
+
+    const manifestV3 = makeUnifiedManifest({
+      appVersion: "0.2.6",
+      minShellVersion: "0.2.6",
+      webPack: pack,
+      basePack: pack,
+    });
+    const harness = await createHarness({
+      shellVersion: "0.2.5",
+      manifestV3,
+      manifestV2Version: null,
+    });
+    try {
+      expect(harness.updater.canSelfUpdate()).toBe(true);
+      // Kick off a legacy check (which gets 404 on manifest.json and settles to idle)
+      // concurrently with applyVerifiedShell from BundleUpdater.
+      const legacyCheck = harness.updater.check();
+      const shellApply = harness.updater.applyVerifiedShell(manifestV3.shell!);
+      await Promise.all([legacyCheck, shellApply]);
+
+      expect(harness.updater.state()).toEqual({
+        kind: "ready",
+        version: "0.2.6",
+      });
+    } finally {
+      await harness.host.stop("quit");
+    }
+  });
 });

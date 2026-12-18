@@ -659,7 +659,10 @@ describe("LocalASRProvider", () => {
     await reading;
     await stream.close();
     expect(relayFetch).toHaveBeenCalledTimes(1);
-    expect(events.find((e) => e.kind === "final")?.text).toBe("relayed text");
+    expect(events.find((e) => e.kind === "final")).toMatchObject({
+      text: "relayed text",
+      language: "zh",
+    });
 
     const directFetch = vi.fn(async (url: URL | string, init?: RequestInit) => {
       expect(String(url)).toBe(

@@ -146,3 +146,33 @@ func TestConnectedAppActionsNeedAComposioKey(t *testing.T) {
 		t.Fatal("a Service without the capability check must not refuse app actions")
 	}
 }
+
+func TestComputerProgressScreenshotAllowsRoomAndTaskWithWorkRoom(t *testing.T) {
+	if !businessAction("post_computer_screenshot") {
+		t.Fatal("post_computer_screenshot is not in the allowlist")
+	}
+	if taskContextBlocked("post_computer_screenshot") {
+		t.Fatal("post_computer_screenshot must remain allowed in Task contexts")
+	}
+	if !taskContextBlocked("send_message") {
+		t.Fatal("send_message must stay blocked in Task contexts")
+	}
+	for _, agentType := range []string{"general", "anotherme"} {
+		principal := &agentcredential.Principal{AgentType: agentType}
+		for _, test := range []struct {
+			name      string
+			authority Authorization
+			want      bool
+		}{
+			{name: "Room Meta", authority: Authorization{Principal: principal, Target: Target{Kind: "room", ID: "room_1"}, RoomID: "room_1"}, want: true},
+			{name: "Task with work Room", authority: Authorization{Principal: principal, Target: Target{Kind: "task", ID: "task_1"}, RoomID: "room_1", ParticipantTaskID: "task_1"}, want: true},
+			{name: "Task without work Room", authority: Authorization{Principal: principal, Target: Target{Kind: "task", ID: "task_1"}, ParticipantTaskID: "task_1"}},
+			{name: "No context target", authority: Authorization{Principal: principal, RoomID: "room_1"}},
+			{name: "Document context", authority: Authorization{Principal: principal, Target: Target{Kind: "document", ID: "doc_1"}, RoomID: "room_1"}},
+		} {
+			if got := businessCapability(test.authority, "post_computer_screenshot"); got != test.want {
+				t.Errorf("%s %s: allowed=%v want %v", agentType, test.name, got, test.want)
+			}
+		}
+	}
+}

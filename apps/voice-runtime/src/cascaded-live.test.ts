@@ -2,7 +2,12 @@ import { once } from "node:events";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { sanitizeTextForSpeech } from "./tts-text.js";
-import type { ASREvent, ASRProvider, ASRStream } from "./asr.js";
+import {
+  offsetASREvent,
+  type ASREvent,
+  type ASRProvider,
+  type ASRStream,
+} from "./asr.js";
 import {
   CascadedLiveSession,
   type CascadedLiveTurnMetrics,
@@ -1806,18 +1811,154 @@ describe("CascadedLiveSession", () => {
     await session.close();
   });
 
+  const zhTimeoutBeforeTool =
+    "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002";
+
+  it("chooses each timeout language by speech duration and falls back to the current partial", async () => {
+    const asr = createFakeAsr();
+    const speech = Array<boolean>(6).fill(true);
+    const silence = Array<boolean>(12).fill(false);
+    function final(
+      language: string | undefined,
+      text: string,
+      startOffsetMs = 0,
+      endOffsetMs = 192,
+    ): ASREvent {
+      return { kind: "final", language, text, startOffsetMs, endOffsetMs };
+    }
+    const en = "My reply timed out. I didn't take any action.";
+    const turns: [ASREvent[], string][] = [
+      [
+        [
+          final("en", "OK", 0, 40),
+          final("zh", "\u67e5\u770b", 40, 96),
+          final("zh_CN", "\u4eca\u5929\u7684", 96, 152),
+          final("en", "PR", 152),
+        ],
+        zhTimeoutBeforeTool,
+      ],
+      [
+        [
+          { ...final("zh", "\u67e5"), kind: "partial" },
+          final(undefined, "Check my calendar."),
+        ],
+        en,
+      ],
+      [[final("yue", "\u4f60\u597d")], zhTimeoutBeforeTool],
+      [
+        [
+          {
+            ...final("zh", "OK \u67e5\u770b", 0, 160),
+            languageMs: new Map([
+              ["en", 76],
+              ["zh", 84],
+            ]),
+          },
+          final("en", "PR", 160),
+        ],
+        en,
+      ],
+      [
+        [{ ...final(" cmn-Hans ", "\u67e5\u770b"), kind: "partial" }],
+        zhTimeoutBeforeTool,
+      ],
+    ];
+    const spoken: string[] = [];
+    const session = await CascadedLiveSession.open({
+      asr: asr.provider,
+      vad: createScriptedVad(turns.flatMap(() => [...speech, ...silence])),
+      eotDetector: { predict: async () => 0.95 },
+      turnControllerOptions: {
+        requireFinalForCommit: false,
+        fastCommitSilenceMs: 160,
+        shortUtteranceSilenceMs: 160,
+      },
+      setup: {
+        instructions: "Speak briefly.",
+        tools: [],
+        history: [],
+        interfaceLanguage: () => "en",
+      },
+      llmStream: async function* () {
+        yield { type: "error", code: "timed_out", message: "deadline" };
+      },
+      tts: {
+        synthesize: async ({ text }) => {
+          spoken.push(text);
+          return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
+        },
+      },
+    });
+    onTestFinished(() => session.close());
+    const iter = session.events()[Symbol.asyncIterator]();
+    const turnMs = (speech.length + silence.length) * 32;
+    for (const [i, [events, expected]] of turns.entries()) {
+      for (let j = 0; j < speech.length; j++)
+        await session.appendAudio(new Int16Array(768));
+      for (const event of events)
+        await asr.push(offsetASREvent(event, i * turnMs));
+      for (let j = 0; j < silence.length; j++)
+        await session.appendAudio(new Int16Array(768));
+      const reply = await collectUntil(
+        iter,
+        (ev) => ev.type === "response_finished",
+      );
+      expect(spoken[i]).toEqual(expected);
+      expect(reply).toContainEqual(
+        expect.objectContaining({ type: "text_delta", text: spoken[i] }),
+      );
+    }
+  });
+
   it.each([
     { mode: "silent", usesTool: false, noAudio: false },
+    {
+      mode: "Chinese speech",
+      usesTool: false,
+      noAudio: false,
+      language: "zh",
+      expected: zhTimeoutBeforeTool,
+    },
+    {
+      mode: "Chinese speech after tool",
+      usesTool: true,
+      noAudio: false,
+      language: "zh-CN",
+      expected:
+        "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u8bf7\u5148\u786e\u8ba4\u6267\u884c\u7ed3\u679c\uff0c\u518d\u51b3\u5b9a\u662f\u5426\u91cd\u8bd5\u3002",
+    },
+    {
+      mode: "interface fallback",
+      language: "auto",
+      usesTool: false,
+      noAudio: false,
+      ui: "zh-CN",
+      expected: zhTimeoutBeforeTool,
+    },
+    {
+      mode: "English speech",
+      usesTool: false,
+      noAudio: false,
+      language: "en",
+      ui: "zh-CN",
+      expected: "My reply timed out. I didn't take any action.",
+    },
     { mode: "failure", usesTool: false, noAudio: false },
     { mode: "failure after tool", usesTool: true, noAudio: false },
     { mode: "partial", usesTool: false, noAudio: false },
     { mode: "after tool", usesTool: true, noAudio: false },
     { mode: "tool dispatched", usesTool: true, noAudio: false },
     { mode: "no audio", usesTool: false, noAudio: true },
-    { mode: "no audio after tool", usesTool: true, noAudio: true },
+    {
+      mode: "no audio after tool",
+      usesTool: true,
+      noAudio: true,
+      language: "zh",
+    },
   ])(
     "reports a model error ($mode) and retains its status for the next user question",
-    async ({ mode, usesTool, noAudio }) => {
+    async ({ mode, usesTool, noAudio, language, ui, expected }) => {
+      const synthesized: string[] = [];
       const asr = createFakeAsr();
       const utterance = [
         ...Array<boolean>(6).fill(true),
@@ -1835,6 +1976,7 @@ describe("CascadedLiveSession", () => {
           shortUtteranceSilenceMs: 200,
         },
         setup: {
+          interfaceLanguage: () => ui,
           instructions: "Speak briefly.",
           tools: [
             {
@@ -1872,7 +2014,8 @@ describe("CascadedLiveSession", () => {
           }
         },
         tts: {
-          synthesize: async () => {
+          synthesize: async ({ text }) => {
+            synthesized.push(text);
             if (noAudio) throw new Error("No synthesizer");
             return { pcm: syntheticSpeechPcm(0.1), sampleRate: 24_000 };
           },
@@ -1885,6 +2028,7 @@ describe("CascadedLiveSession", () => {
           await session.appendAudio(new Int16Array(768));
         await asr.push({
           kind: "final",
+          language,
           text,
           startOffsetMs,
           endOffsetMs: startOffsetMs + 192,
@@ -1898,7 +2042,7 @@ describe("CascadedLiveSession", () => {
         expect(events.filter((e) => e.type === "function_calls")).toHaveLength(
           1,
         );
-        expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+        expect(events.at(-1)).not.toHaveProperty("timeoutNotice");
         expect(events.some((e) => e.type === "text_delta")).toBe(false);
         session.sendToolResults([
           { callId: "c1", output: '{"status":"created"}' },
@@ -1914,7 +2058,10 @@ describe("CascadedLiveSession", () => {
         .filter((e) => e.type === "text_delta")
         .map((e) => e.text)
         .join("");
-      if (!noAudio) {
+      if (expected) {
+        expect(synthesized).toContain(expected);
+        expect(caption).toBe(expected);
+      } else if (!noAudio) {
         expect(caption).toContain(
           mode.startsWith("failure") ? "failed" : "timed out",
         );
@@ -1929,9 +2076,12 @@ describe("CascadedLiveSession", () => {
       }
       if (noAudio)
         expect(events.at(-1)).toMatchObject({
-          timeoutCode: usesTool ? "timeout_after_tool" : "timeout_before_tool",
+          timeoutNotice: {
+            code: usesTool ? "timeout_after_tool" : "timeout_before_tool",
+            timeout_notice: synthesized.at(-1),
+          },
         });
-      else expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+      else expect(events.at(-1)).not.toHaveProperty("timeoutNotice");
       await say("What happened?", 576);
       expect(calls).toHaveLength(usesTool ? 3 : 2);
       const next = calls.at(-1)!.input;
@@ -1974,7 +2124,7 @@ describe("CascadedLiveSession", () => {
       (ev) => ev.type === "response_finished",
     );
     expect(events.at(-1)).toMatchObject({ updateId: "update" });
-    expect(events.at(-1)).not.toHaveProperty("timeoutCode");
+    expect(events.at(-1)).not.toHaveProperty("timeoutNotice");
     expect(events.some((ev) => ev.type === "audio_delta")).toBe(false);
     session.respond();
     await collectUntil(iter, (ev) => ev.type === "response_finished");
@@ -3881,9 +4031,9 @@ describe("CascadedLiveSession", () => {
   });
 
   it.each([
-    { delay: 5_000, cleanupMs: 0, retry: true },
-    { delay: 24_000, cleanupMs: 0, retry: false },
-    { delay: 22_000, cleanupMs: 2_500, retry: false },
+    { delay: 30_000, cleanupMs: 0, retry: true },
+    { delay: 44_000, cleanupMs: 0, retry: false },
+    { delay: 42_000, cleanupMs: 2_500, retry: false },
   ])(
     "shares the model deadline across a $delay ms stale response and $cleanupMs ms of cleanup",
     async ({ delay, cleanupMs, retry }) => {
@@ -3967,15 +4117,17 @@ describe("CascadedLiveSession", () => {
       await started.promise;
       await vi.advanceTimersByTimeAsync(4_000);
       expect(seen.some((e) => e.type === "audio_delta")).toBe(false);
-      await vi.advanceTimersByTimeAsync(30_000);
+      expect(session.hasActiveUserTurn).toBe(true);
+      await vi.advanceTimersByTimeAsync(45_000);
       await events;
+      expect(session.hasActiveUserTurn).toBe(false);
       expect(seen.filter((e) => e.type === "text_delta")).toHaveLength(1);
-      expect(calls[1]?.timeoutMs).toBe(25_000);
+      expect(calls[1]?.timeoutMs).toBe(45_000);
       if (retry) {
         expect(calls).toHaveLength(3);
         expect(calls[2]).toMatchObject({
           allowRetry: false,
-          timeoutMs: 20_000,
+          timeoutMs: 15_000,
         });
       } else {
         expect(calls).toHaveLength(2);

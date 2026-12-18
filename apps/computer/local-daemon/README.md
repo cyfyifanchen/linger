@@ -1299,7 +1299,18 @@ receipt.
 QuickJS compiled to WebAssembly. A separate engine compiles the script. The
 execution engine has no filesystem, network, process or module loader, and it
 rejects dynamic code evaluation. The Daemon limits memory, runtime, call count
-and output. Only the explicit `state` object is intended to persist between
+and output. When a `ui_exec` call succeeds with a delivered screenshot in a
+`meta` Room or `alter_ego` Task scope, the Daemon's `progressScreenshotPublisher`
+(`internal/linger/localtools/progress_screenshot.go`) enqueues a best-effort,
+non-blocking upload of the latest delivered image (with the optional sanitized
+single-line `summary` passed to `ui_exec`, or image-only when omitted) to TeamHub's
+`POST /api/agent/v1/computer/progress-screenshot` using the Daemon-owned
+`clicredential.Store` (never reading workspace files and never following HTTP
+redirects), with content-hash deduplication, two-phase adaptive throttling
+(12 s for the first 3 frames, 30 s for frames 4..15), a 15-frame cap and
+20-attempt cap per Operation, exponential backoff on transient errors, and
+per-Operation disable on `401`/`403`/`404` (including group Rooms and older
+TeamHub releases). Only the explicit `state` object is intended to persist between
 calls within one Operation. Settled script errors (including `SyntaxError`s and
 ordinary runtime throws with no unawaited calls or resource-limit breaches)
 preserve the QuickJS guest VM, `state`, and window caches without bumping

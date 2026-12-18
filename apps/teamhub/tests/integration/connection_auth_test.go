@@ -817,3 +817,104 @@ func TestConnectionAuthorizationSettlesSupersededDuplicateRecoveryPostgreSQL(t *
 		}
 	})
 }
+
+// Covers one-step remember=true on active connection_auth cards, rejection of
+// remember=true on pending OAuth connections, sibling connection_auth
+// settlement across Rooms, and the forward-only invariant that existing pending
+// connector_write cards are never auto-executed.
+func TestConnectionAuthRememberAndSiblingSettlementPostgreSQL(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	composioFake := newFakeComposio(t)
+	env, alice := newAgentRunEnvWithConfig(t, "http://127.0.0.1:1", composioFake.configure)
+	room1 := createPrivateRoom(t, env, alice, "Auth room 1", "auth-remember-room-1")
+	room2 := createPrivateRoom(t, env, alice, "Auth room 2", "auth-remember-room-2")
+	for _, r := range []string{room1, room2} {
+		if code, body := putRoomMember(t, env, alice, r, "actor_acme_official", "member"); code != http.StatusOK {
+			t.Fatalf("member %s: %d %s", r, code, body)
+		}
+	}
+	sources := composioFake.externalSources(t, env.pool, nil)
+	cards := typedcard.New(env.pool)
+	cards.SetConnectionAuthorizer(sources)
+
+	if _, err := env.pool.Exec(t.Context(), `
+ INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,toolkit_slug,identity_label) VALUES
+ ('conn_active_github','account_alice','github','up_active_github','active','github','@alice'),
+ ('conn_pending_github','account_alice','github','up_pending_github','pending','github','')`); err != nil {
+		t.Fatal(err)
+	}
+
+	createAuth := func(roomID, key string) decisionMessageResponse {
+		t.Helper()
+		hash := sha256.Sum256([]byte(roomID + key))
+		res, err := cards.CreateDecision(t.Context(), roomID, acmeOfficialAgentManagementID, key, hash[:], typedcard.DecisionCommand{
+			DeciderActorID: "actor_acme_alice",
+			ConnectionAuth: &typedcard.ConnectionAuthDecision{
+				Prompt: "Allow the Agent to use GitHub", AppKey: "github", SourceRoomID: roomID, ReusePending: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg decisionMessageResponse
+		decode(t, res.Body, &msg)
+		return msg
+	}
+
+	card1 := createAuth(room1, "auth-1")
+	card2 := createAuth(room2, "auth-2")
+	// Pending OAuth connection MUST reject remember=true so policy never defers silently.
+	if code, _, body := env.request(alice, http.MethodPost, "/v0/decisions/"+card1.Card.DecisionID,
+		map[string]any{"expected_version": 1, "decision": "approve", "connection_id": "conn_pending_github", "remember": true}, "pending-remember"); code != http.StatusBadRequest {
+		t.Fatalf("pending remember status=%d body=%s, want 400", code, body)
+	}
+	// Pre-existing pending connector_write card must stay pending after always_allow grant (forward-only).
+	cwHash := sha256.Sum256([]byte("preexisting-cw"))
+	preExistingWrite, err := cards.CreateDecision(t.Context(), room1, acmeOfficialAgentManagementID, "preexisting-cw", cwHash[:], typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		ConnectorWrite: &typedcard.ConnectorWriteDecision{
+			Request: typedcard.ConnectorWriteRequest{
+				ConnectionID: "conn_active_github", ActionDigest: "sha256:preexisting", Action: []byte(`{"tool_slug":"GITHUB_CREATE_AN_ISSUE","tool_version":"20261015_00","arguments":{}}`),
+				SourceRoomID: room1,
+			},
+			View: typedcard.ConnectorWriteView{Kind: "change", App: "github", Title: "Create issue", Tool: "GITHUB_CREATE_AN_ISSUE", CanRemember: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Approving the active connection with remember=true grants and sets always_allow atomically.
+	if code, _, body := env.request(alice, http.MethodPost, "/v0/decisions/"+card1.Card.DecisionID,
+		map[string]any{"expected_version": 1, "decision": "approve", "connection_id": "conn_active_github", "remember": true}, "active-remember"); code != http.StatusOK {
+		t.Fatalf("active remember status=%d body=%s", code, body)
+	}
+	var writePolicy string
+	if err := env.pool.QueryRow(t.Context(), `SELECT write_policy FROM external_connection_agent_grants WHERE connection_id='conn_active_github' AND agent_actor_id='actor_acme_official' AND status='active'`).Scan(&writePolicy); err != nil {
+		t.Fatal(err)
+	}
+	if writePolicy != "always_allow" {
+		t.Fatalf("write_policy=%q want always_allow", writePolicy)
+	}
+
+	// Settling connection authorizations converges the sibling card in room2.
+	if err := cards.SettleConnectionAuthorizations(t.Context(), "conn_active_github"); err != nil {
+		t.Fatalf("SettleConnectionAuthorizations: %v", err)
+	}
+	var siblingStatus string
+	if err := env.pool.QueryRow(t.Context(), `SELECT status FROM decisions WHERE id=$1`, card2.Card.DecisionID).Scan(&siblingStatus); err != nil {
+		t.Fatal(err)
+	}
+	if siblingStatus != "succeeded" {
+		t.Fatalf("sibling connection_auth status=%q want succeeded", siblingStatus)
+	}
+
+	// Pre-existing connector_write card MUST remain pending (forward-only).
+	var preWriteStatus string
+	if err := env.pool.QueryRow(t.Context(), `SELECT status FROM decisions WHERE id=$1`, preExistingWrite.DecisionID).Scan(&preWriteStatus); err != nil {
+		t.Fatal(err)
+	}
+	if preWriteStatus != "pending" {
+		t.Fatalf("pre-existing connector_write status=%q want pending (forward-only)", preWriteStatus)
+	}
+}

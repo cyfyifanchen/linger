@@ -700,3 +700,242 @@ func TestWindowShareWatcherUnpausesGateWhenLastWindowStopsOrHelperExits(t *testi
 		t.Fatal("expected gate unpaused after stopping last watched window")
 	}
 }
+
+func TestManagerSharedWindowShareStacksConcurrentTasksAndIsolatesStop(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-shared-window-share.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *watch*202*)
+      printf '{"stopped_by_user":202,"pid":200,"bundle_id":"com.apple.Safari","task_id":"task-b"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:        t.TempDir(),
+		WindowShareHelperPath: scriptPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	var canceledA, canceledB atomic.Bool
+	opA := &operation{manager: m, label: "task-a", cancel: func() { canceledA.Store(true) }}
+	opB := &operation{manager: m, label: "task-b", cancel: func() { canceledB.Store(true) }}
+
+	wA := m.sharedWindowShare()
+	wB := m.sharedWindowShare()
+	if wA == nil || wA != wB {
+		t.Fatalf("expected shared Manager windowShareWatcher singleton, got %p vs %p", wA, wB)
+	}
+	sessionA := &cuaSession{op: opA, windowShare: wA, windowShareShared: true}
+	sessionB := &cuaSession{op: opB, windowShare: wB, windowShareShared: true}
+
+	m.recordComputerUseWindow(opA, 100, "com.bambulab.bambu-studio", "Bambu Studio", 101)
+	wA.watchWindowForTask(sessionA.windowShareTaskID(), 101, 100, "Bambu Studio", "com.bambulab.bambu-studio")
+	// Same task switching windows sends updated watch under the same task_id.
+	m.recordComputerUseWindow(opA, 100, "com.bambulab.bambu-studio", "Bambu Studio", 102)
+	wA.watchWindowForTask(sessionA.windowShareTaskID(), 102, 100, "Bambu Studio", "com.bambulab.bambu-studio")
+
+	// Concurrent second task registers on the exact same shared helper process.
+	m.recordComputerUseWindow(opB, 200, "com.apple.Safari", "Safari", 202)
+	wB.watchWindowForTask(sessionB.windowShareTaskID(), 202, 200, "Safari", "com.apple.Safari")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !canceledB.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !canceledB.Load() {
+		t.Fatal("expected stopped_by_user for task-b to cancel opB")
+	}
+	if canceledA.Load() {
+		t.Fatal("stopped_by_user for task-b must not cancel concurrent opA")
+	}
+
+	// Releasing task-a sends stop_task without killing the shared helper process.
+	sessionA.releaseWindowShare()
+	wA.mu.Lock()
+	closedAfterRelease := wA.closed
+	wA.mu.Unlock()
+	if closedAfterRelease {
+		t.Fatal("releaseWindowShare on shared session must not close Manager singleton")
+	}
+	// Wait for the fake helper shell to consume stop_task before Manager.Close kills it.
+	waitDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if rawNow, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(rawNow), `"stop_task":"task-a"`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := m.Close(); err != nil {
+		t.Fatalf("Manager.Close: %v", err)
+	}
+	wA.mu.Lock()
+	closedAfterManager := wA.closed
+	wA.mu.Unlock()
+	if !closedAfterManager {
+		t.Fatal("Manager.Close must close the shared windowShareWatcher")
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{`"task_id":"task-a"`, `"task_id":"task-b"`, `"stop_task":"task-a"`, `"stop":101`, `"stop":102`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("shared helper commands missing %s:\n%s", want, text)
+		}
+	}
+}
+
+func TestWindowShareStopTaskEmitsStopOnlyForUnsharedWindows(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-stop-task.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	defer watcher.close()
+
+	// task-a watches unshared window 101 and shared window 500; task-b watches shared window 500.
+	watcher.watchWindowForTask("task-a", 101, 100, "Bambu Studio", "com.bambulab.bambu-studio")
+	watcher.watchWindowForTask("task-a", 500, 300, "Google Chrome", "com.google.Chrome")
+	watcher.watchWindowForTask("task-b", 500, 300, "Google Chrome", "com.google.Chrome")
+
+	watcher.stopTask("task-a")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(logPath); err == nil && strings.Contains(string(raw), `"stop":101`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	watcher.close()
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `"stop_task":"task-a"`) {
+		t.Fatalf("expected stop_task for task-a:\n%s", text)
+	}
+	if !strings.Contains(text, `"stop":101`) {
+		t.Fatalf("expected backward-compat stop for unshared window 101:\n%s", text)
+	}
+	if strings.Contains(text, `"stop":500`) {
+		t.Fatalf("must not stop window 500 while task-b still watches it:\n%s", text)
+	}
+}
+
+func TestManagerSharedWindowShareCrashCleansUpSharedWindowAcrossTasks(t *testing.T) {
+	scriptPath := filepath.Join(t.TempDir(), "crash-shared-window.sh")
+	script := `#!/bin/sh
+count=0
+while IFS= read -r line; do
+  count=$((count + 1))
+  if [ "$count" -eq 2 ]; then
+    exit 1
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:        t.TempDir(),
+		WindowShareHelperPath: scriptPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	opA := &operation{manager: m, label: "task-a"}
+	opB := &operation{manager: m, label: "task-b"}
+	w := m.sharedWindowShare()
+	m.recordComputerUseWindow(opA, 300, "com.google.Chrome", "Google Chrome", 500)
+	m.recordComputerUseWindow(opB, 300, "com.google.Chrome", "Google Chrome", 500)
+	w.watchWindowForTask("task-a", 500, 300, "Google Chrome", "com.google.Chrome")
+	w.watchWindowForTask("task-b", 500, 300, "Google Chrome", "com.google.Chrome")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(m.ActiveComputerUseApps()) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected helper crash to clear shared window for both tasks; remaining = %+v", m.ActiveComputerUseApps())
+}
+
+func TestEnsureCuaReplaceSharedWatcherPreservesActiveTask(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-shared-replace.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:        t.TempDir(),
+		WindowShareHelperPath: scriptPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	w := m.sharedWindowShare()
+	op := &operation{manager: m, label: "task-live"}
+	op.cua = &cuaSession{
+		op:                op,
+		lost:              true,
+		windowShare:       w,
+		windowShareShared: true,
+	}
+	m.recordComputerUseWindow(op, 100, "com.apple.Notes", "Notes", 42)
+	w.watchWindowForTask("task-live", 42, 100, "Notes", "com.apple.Notes")
+
+	m.openCuaSession = func(_ context.Context, _ *operation) (*cuaSession, []tool, error) {
+		return &cuaSession{op: op, windowShare: w, windowShareShared: true}, nil, nil
+	}
+	if _, err := op.ensureCua(context.Background()); err != nil {
+		t.Fatalf("ensureCua: %v", err)
+	}
+	// Trigger a second command so any prior stop_task would already be flushed to disk.
+	w.watchWindowForTask("task-live", 43, 100, "Notes", "com.apple.Notes")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(raw), `"watch":43`) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"stop_task"`) {
+		t.Fatalf("ensureCua replacement on shared watcher must not emit stop_task:\n%s", string(raw))
+	}
+}

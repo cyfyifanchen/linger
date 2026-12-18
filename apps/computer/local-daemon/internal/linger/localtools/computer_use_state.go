@@ -209,14 +209,19 @@ func (m *Manager) StopComputerUseApp(bundleID string, pid int) {
 		}
 	}
 	m.computerUseMu.Unlock()
+	if shared := m.sharedWindowShareIfStarted(); shared != nil {
+		shared.stopApp(bundleID, pid)
+	}
 	for _, op := range matchedOps {
 		var watcher *windowShareWatcher
+		var shared bool
 		op.cuaMu.Lock()
 		if op.cua != nil {
 			watcher = op.cua.windowShare
+			shared = op.cua.windowShareShared
 		}
 		op.cuaMu.Unlock()
-		if watcher != nil {
+		if watcher != nil && !shared {
 			watcher.stopApp(bundleID, pid)
 		}
 		if op.cancel != nil {
@@ -239,18 +244,112 @@ func (m *Manager) StopAllComputerUse() {
 	}
 	clear(m.computerUseWindows)
 	m.computerUseMu.Unlock()
+	if shared := m.sharedWindowShareIfStarted(); shared != nil {
+		shared.stopAll()
+	}
 	for _, op := range matchedOps {
 		var watcher *windowShareWatcher
+		var shared bool
 		op.cuaMu.Lock()
 		if op.cua != nil {
 			watcher = op.cua.windowShare
+			shared = op.cua.windowShareShared
 		}
 		op.cuaMu.Unlock()
-		if watcher != nil {
+		if watcher != nil && !shared {
 			watcher.stopAll()
 		}
 		if op.cancel != nil {
 			op.cancel()
 		}
+	}
+}
+
+func (m *Manager) sharedWindowShare() *windowShareWatcher {
+	if m == nil {
+		return nil
+	}
+	m.windowShareMu.Lock()
+	defer m.windowShareMu.Unlock()
+	if m.windowShare != nil {
+		return m.windowShare
+	}
+	watcher := newWindowShareWatcher(m.options.WindowShareHelperPath, m.handleWindowShareStopped)
+	if watcher == nil {
+		return nil
+	}
+	if m.features().PiP {
+		watcher.setPiPEnabled(true)
+		watcher.setOnPauseToggled(m.handleWindowSharePauseToggled)
+	}
+	m.windowShare = watcher
+	return watcher
+}
+
+func (m *Manager) sharedWindowShareIfStarted() *windowShareWatcher {
+	if m == nil {
+		return nil
+	}
+	m.windowShareMu.Lock()
+	defer m.windowShareMu.Unlock()
+	return m.windowShare
+}
+
+func (m *Manager) closeSharedWindowShare() {
+	if m == nil {
+		return
+	}
+	m.windowShareMu.Lock()
+	watcher := m.windowShare
+	m.windowShare = nil
+	m.windowShareMu.Unlock()
+	if watcher != nil {
+		watcher.close()
+	}
+}
+
+func (m *Manager) handleWindowShareStopped(event windowShareStoppedEvent) {
+	if m == nil || event.WindowID == 0 {
+		return
+	}
+	var canceledOps []*operation
+	m.computerUseMu.Lock()
+	for op, windows := range m.computerUseWindows {
+		if event.TaskID != "" && op.label != "" && op.label != event.TaskID {
+			continue
+		}
+		if _, ok := windows[event.WindowID]; !ok {
+			continue
+		}
+		delete(windows, event.WindowID)
+		if len(windows) == 0 {
+			delete(m.computerUseWindows, op)
+		}
+		if event.StoppedByUser {
+			canceledOps = append(canceledOps, op)
+		}
+	}
+	m.computerUseMu.Unlock()
+	for _, op := range canceledOps {
+		if op.cancel != nil {
+			op.cancel()
+		}
+	}
+}
+
+func (m *Manager) handleWindowSharePauseToggled(paused bool) {
+	if m == nil {
+		return
+	}
+	var gates []*pauseGate
+	m.computerUseMu.Lock()
+	for op := range m.computerUseWindows {
+		if op.pauseGate != nil {
+			gates = append(gates, op.pauseGate)
+		}
+	}
+	m.computerUseMu.Unlock()
+	for _, gate := range gates {
+		gate.SetPaused(paused)
 	}
 }

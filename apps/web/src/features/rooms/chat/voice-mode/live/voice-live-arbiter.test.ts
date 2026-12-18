@@ -137,6 +137,23 @@ describe("voice live arbiter", () => {
     expect(f.posts.map((post) => post.eventId)).toEqual(["a", "b"]);
   });
 
+  it("shows the undelivered speech in its original language exactly once", async () => {
+    const f = fixture();
+    const save = f.arbiter.prepareTurn("a", "Check", null)();
+    const notice =
+      "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002";
+    const done = {
+      type: "reply_done",
+      turn_id: "a",
+      code: "timeout_before_tool",
+      timeout_notice: notice,
+    } as const;
+    f.arbiter.receive(done);
+    f.arbiter.receive(done);
+    await save;
+    expect(f.liveTexts()).toEqual([notice]);
+  });
+
   it("shows one warning after a tool timeout without losing the spoken prefix", async () => {
     const f = fixture();
     const save = f.arbiter.prepareTurn("a", "Set a reminder", null)();
@@ -221,6 +238,12 @@ describe("voice live arbiter", () => {
         marker: { voice_session_id: "live-session", turn_id: "lt_1" },
       },
     ]);
+    await vi.advanceTimersByTimeAsync(45_400 - voiceLiveTurnSettleMs);
+    expect(f.thinking()).toBe(true);
+    f.arbiter.receive({ type: "reply_done", turn_id: "lt_1", text: "Yes." });
+    expect(f.thinking()).toBe(false);
+    expect(f.liveTexts()).toContain("Yes.");
+    expect(f.posts).toHaveLength(1);
   });
 
   it("drops the live marker when an unanswered turn settles on fallback or exit", async () => {

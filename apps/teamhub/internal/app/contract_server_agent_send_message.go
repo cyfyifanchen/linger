@@ -21,6 +21,7 @@ const (
 type agentSendMessageService interface {
 	Send(context.Context, string, agentsendmessage.Input) (agentsendmessage.Result, error)
 	CreateTeamMd(context.Context, string, agentsendmessage.CreateTeamMdInput) (agentsendmessage.TeamMdResult, error)
+	PostComputerScreenshot(context.Context, string, agentsendmessage.ComputerScreenshotInput) (agentsendmessage.ComputerScreenshotResult, error)
 }
 
 func (a *App) writeInvalidAgentSendMessage(c *gin.Context) {

@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import WebSocket from "ws";
 
 import {
+  addSpeechDuration,
   type ASREvent,
   type ASRProvider,
   type ASRStream,
   type ASRWord,
+  dominantLanguage,
   speakerIdFromOneBased,
 } from "./asr.js";
 import { ASREventQueue } from "./event-queue.js";
@@ -21,6 +23,7 @@ export interface SonioxASRConfig {
   apiKey: string;
   model: string;
   languageHints?: string[];
+  identifyLanguage?: boolean;
   webSocketUrl?: string;
   diarization?: boolean;
   dictation?: boolean;
@@ -30,6 +33,7 @@ export interface SonioxASRConfig {
 
 interface SonioxToken {
   text?: string;
+  language?: string;
   is_final?: boolean;
   start_ms?: number;
   end_ms?: number;
@@ -79,6 +83,7 @@ export class SonioxASRProvider implements ASRProvider {
 export function sonioxRealtimeSessionConfig(config: {
   model: string;
   languageHints?: string[];
+  identifyLanguage?: boolean;
   diarization?: boolean;
   dictation?: boolean;
 }) {
@@ -104,6 +109,9 @@ export function sonioxRealtimeSessionConfig(config: {
               }
             : {}),
         }),
+    ...(config.identifyLanguage
+      ? { enable_language_identification: true }
+      : {}),
     ...(config.languageHints?.length
       ? { language_hints: config.languageHints }
       : {}),
@@ -224,6 +232,7 @@ export class SonioxASRStream implements ASRStream {
         sonioxRealtimeSessionConfig({
           model: config.model,
           languageHints: config.languageHints,
+          identifyLanguage: config.identifyLanguage,
           diarization: config.diarization,
           dictation: config.dictation,
         }),
@@ -538,6 +547,19 @@ export class SonioxASRStream implements ASRStream {
       endOffsetMs: endMs,
       text: trimmed,
     };
+    const languageMs = new Map<string, number>();
+    for (const token of timed) {
+      if (!token.language || !/[\p{L}\p{N}]/u.test(token.text ?? "")) continue;
+      addSpeechDuration(
+        languageMs,
+        token.language,
+        token.end_ms! - token.start_ms!,
+      );
+    }
+    if (languageMs.size) {
+      event.languageMs = languageMs;
+      event.language = dominantLanguage(languageMs);
+    }
     const speakerId = sonioxSpeakerId(tokens);
     if (speakerId) event.speakerId = speakerId;
     const words = mapSonioxWords(trimmed, endMs, tokens);

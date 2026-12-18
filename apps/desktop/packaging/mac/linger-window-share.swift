@@ -13,12 +13,13 @@ import ScreenCaptureKit
 // Multi-window macOS 14+ ScreenCaptureKit capture watcher.
 //
 // Reads JSON-line commands from stdin:
-//   {"watch": 12345, "pid": 420, "app_name": "Notes", "bundle_id": "com.apple.Notes"}
+//   {"watch": 12345, "pid": 420, "app_name": "Notes", "bundle_id": "com.apple.Notes", "task_id": "linger-abc"}
 //   {"watch": 12345}
-//   {"activity": {"window_id": 12345, "kind": "click", "nx": 0.5, "ny": 0.5, "sx": 900, "sy": 600}}
+//   {"activity": {"window_id": 12345, "task_id": "linger-abc", "kind": "click", "nx": 0.5, "ny": 0.5, "sx": 900, "sy": 600}}
 //   {"paused": true}
 //   {"pip_visible": true}
 //   {"stop": 12345}
+//   {"stop_task": "linger-abc"}
 //   {"stop_app": {"pid": 420, "bundle_id": "com.apple.Notes"}}
 //   {"stop_all": true}
 //
@@ -100,6 +101,9 @@ private struct ActiveWindow {
     var pid: Int
     var appName: String
     var bundleID: String
+    var aspectRatio: CGFloat
+    var taskIDs: Set<String>
+    var lastTaskID: String
     var stream: SCStream?
     var delegate: WindowStreamDelegate?
 }
@@ -133,16 +137,19 @@ private final class WindowShareManager: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.heylinger.window-share")
     private let sampleQueue = DispatchQueue(label: "com.heylinger.window-share.samples", qos: .utility)
     private var streamsByWindowID: [UInt32: ActiveWindow] = [:]
+    private var windowsByTask: [String: Set<UInt32>] = [:]
+    private var streamFPSByWindowID: [UInt32: Int32] = [:]
+    private var fpsUpdateGeneration: UInt64 = 0
     private let pipController: FloatingPIPController?
-    private var currentFPS: Int32
+    private var activeForegroundWindowID: UInt32 = 0
+    private var pipVisible = false
 
     init(pipEnabled: Bool = false) {
-        self.currentFPS = pipEnabled ? 30 : 15
         if pipEnabled {
             let controller = FloatingPIPController()
             self.pipController = controller
-            controller.onFrameRateChanged = { [weak self] fps in
-                self?.updateFrameRate(fps)
+            controller.onFrameRatesChanged = { [weak self] activeWID, visible in
+                self?.updateFrameRates(activeWindowID: activeWID, visible: visible)
             }
             controller.onStopRequested = { [weak self] wid, pid, bundleID in
                 self?.stopByUser(windowID: wid, fallbackPID: pid, fallbackBundleID: bundleID)
@@ -152,14 +159,38 @@ private final class WindowShareManager: @unchecked Sendable {
         }
     }
 
-    func handleActivity(windowID: UInt32, nx: Double, ny: Double, sx: Double?, sy: Double?) {
+    private func normalizedTaskID(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "default" : trimmed
+    }
+
+    private func targetFPSLocked(for windowID: UInt32) -> Int32 {
+        guard pipController != nil else { return 15 }
+        guard pipVisible else { return 5 }
+        return windowID == activeForegroundWindowID ? 30 : 5
+    }
+
+    func handleActivity(taskID: String = "", windowID: UInt32, nx: Double, ny: Double, sx: Double?, sy: Double?) {
         let screenPoint: CGPoint?
         if let sx, let sy, sx.isFinite, sy.isFinite {
             screenPoint = CGPoint(x: sx, y: sy)
         } else {
             screenPoint = nil
         }
-        pipController?.handleActivity(windowID: windowID, nx: CGFloat(nx), ny: CGFloat(ny), screenPoint: screenPoint)
+        let resolvedTaskID: String = queue.sync {
+            let trimmed = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            return streamsByWindowID[windowID]?.lastTaskID ?? "default"
+        }
+        pipController?.handleActivity(
+            taskID: resolvedTaskID,
+            windowID: windowID,
+            nx: CGFloat(nx),
+            ny: CGFloat(ny),
+            screenPoint: screenPoint
+        )
     }
 
     func setPaused(_ paused: Bool) {
@@ -170,53 +201,111 @@ private final class WindowShareManager: @unchecked Sendable {
         pipController?.setVisible(visible)
     }
 
-    private func updateFrameRate(_ fps: Int32) {
+    private func updateFrameRates(activeWindowID: UInt32, visible: Bool) {
         queue.async { [weak self] in
-            guard let self, self.currentFPS != fps else { return }
-            self.currentFPS = fps
-            let entries = Array(self.streamsByWindowID.values)
-            for entry in entries {
+            guard let self else { return }
+            self.activeForegroundWindowID = activeWindowID
+            self.pipVisible = visible
+            self.fpsUpdateGeneration &+= 1
+            let generation = self.fpsUpdateGeneration
+            var toUpdate: [(UInt32, UUID, SCStream, Int32)] = []
+            for (wid, entry) in self.streamsByWindowID {
                 guard let stream = entry.stream else { continue }
-                let wid = entry.windowID
-                Task {
-                    guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                let desired = self.targetFPSLocked(for: wid)
+                if self.streamFPSByWindowID[wid] != desired {
+                    toUpdate.append((wid, entry.token, stream, desired))
+                }
+            }
+            guard !toUpdate.isEmpty else { return }
+            Task { [weak self] in
+                guard let self,
+                      let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
+                    return
+                }
+                for (wid, token, stream, fps) in toUpdate {
+                    let stillCurrent: Bool = self.queue.sync {
+                        self.fpsUpdateGeneration == generation && self.streamsByWindowID[wid]?.token == token
+                    }
+                    guard stillCurrent,
                           let window = content.windows.first(where: { $0.windowID == wid }) else {
-                        return
+                        continue
                     }
                     let cfg = makeStreamConfiguration(for: window, fps: fps)
-                    try? await stream.updateConfiguration(cfg)
+                    do {
+                        try await stream.updateConfiguration(cfg)
+                        self.queue.sync {
+                            if self.fpsUpdateGeneration == generation && self.streamsByWindowID[wid]?.token == token {
+                                self.streamFPSByWindowID[wid] = fps
+                            }
+                        }
+                    } catch {
+                        // Leave streamFPSByWindowID unchanged so a later update retries cleanly.
+                    }
                 }
             }
         }
+    }
+
+    private func detachWindowFromTasksLocked(_ windowID: UInt32) {
+        for (tid, var wids) in windowsByTask {
+            if wids.remove(windowID) != nil {
+                if wids.isEmpty {
+                    windowsByTask.removeValue(forKey: tid)
+                } else {
+                    windowsByTask[tid] = wids
+                }
+            }
+        }
+        streamFPSByWindowID.removeValue(forKey: windowID)
     }
 
     private func stopByUser(windowID: UInt32, fallbackPID: Int, fallbackBundleID: String) {
         queue.async { [weak self] in
             guard let self else { return }
             let removed = self.streamsByWindowID.removeValue(forKey: windowID)
+            self.detachWindowFromTasksLocked(windowID)
             let pid = removed?.pid ?? fallbackPID
             let bundleID = removed?.bundleID ?? fallbackBundleID
             if let removed {
                 self.teardown(entries: [removed], wait: false)
             }
-            emitJSON([
+            var payload: [String: Any] = [
                 "stopped_by_user": windowID,
                 "pid": pid,
                 "bundle_id": bundleID,
-            ])
+            ]
+            if let removed, removed.taskIDs.count == 1, let onlyTask = removed.taskIDs.first, onlyTask != "default" {
+                payload["task_id"] = onlyTask
+            }
+            emitJSON(payload)
             self.pipController?.removeWindow(windowID: windowID, token: removed?.token)
         }
     }
 
-    func watch(windowID: UInt32, pid: Int, appName: String, bundleID: String) {
+    func watch(windowID: UInt32, pid: Int, appName: String, bundleID: String, taskID: String = "") {
         guard windowID != 0 else { return }
+        let tid = normalizedTaskID(taskID)
         queue.async { [weak self] in
             guard let self else { return }
+            self.windowsByTask[tid, default: []].insert(windowID)
             if var existing = self.streamsByWindowID[windowID] {
                 if pid > 0 { existing.pid = pid }
                 if !appName.isEmpty { existing.appName = appName }
                 if !bundleID.isEmpty { existing.bundleID = bundleID }
+                existing.taskIDs.insert(tid)
+                existing.lastTaskID = tid
                 self.streamsByWindowID[windowID] = existing
+                if existing.stream != nil {
+                    self.pipController?.upsertWindow(WatchedWindowMeta(
+                        taskID: tid,
+                        windowID: windowID,
+                        token: existing.token,
+                        pid: existing.pid,
+                        appName: existing.appName,
+                        bundleID: existing.bundleID,
+                        aspectRatio: existing.aspectRatio
+                    ))
+                }
                 return
             }
 
@@ -227,6 +316,9 @@ private final class WindowShareManager: @unchecked Sendable {
                 pid: pid,
                 appName: appName,
                 bundleID: bundleID,
+                aspectRatio: 16.0 / 10.0,
+                taskIDs: [tid],
+                lastTaskID: tid,
                 stream: nil,
                 delegate: nil
             )
@@ -244,8 +336,12 @@ private final class WindowShareManager: @unchecked Sendable {
                         return
                     }
                     let filter = SCContentFilter(desktopIndependentWindow: window)
-                    let fps = self.queue.sync { self.currentFPS }
-                    let config = makeStreamConfiguration(for: window, fps: fps)
+                    let initialFPS: Int32 = self.queue.sync {
+                        let fps = self.pipController != nil ? Int32(30) : Int32(15)
+                        self.streamFPSByWindowID[windowID] = fps
+                        return fps
+                    }
+                    let config = makeStreamConfiguration(for: window, fps: initialFPS)
                     let delegate = WindowStreamDelegate(
                         windowID: windowID,
                         token: token,
@@ -259,9 +355,9 @@ private final class WindowShareManager: @unchecked Sendable {
                     let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
                     try stream.addStreamOutput(delegate, type: .screen, sampleHandlerQueue: self.sampleQueue)
 
-                    let startedMeta: WatchedWindowMeta? = self.queue.sync {
+                    let registered: Bool = self.queue.sync {
                         guard var current = self.streamsByWindowID[windowID], current.token == token else {
-                            return nil
+                            return false
                         }
                         if current.pid == 0, let owningApp = window.owningApplication {
                             current.pid = Int(owningApp.processID)
@@ -272,29 +368,41 @@ private final class WindowShareManager: @unchecked Sendable {
                         if current.appName.isEmpty, let owningApp = window.owningApplication {
                             current.appName = owningApp.applicationName
                         }
+                        let aspect = window.frame.height > 1 ? (window.frame.width / window.frame.height) : (16.0 / 10.0)
+                        current.aspectRatio = aspect
                         current.stream = stream
                         current.delegate = delegate
                         self.streamsByWindowID[windowID] = current
-                        let aspect = window.frame.height > 1 ? (window.frame.width / window.frame.height) : (16.0 / 10.0)
-                        return WatchedWindowMeta(
-                            windowID: windowID,
-                            token: token,
-                            pid: current.pid,
-                            appName: current.appName,
-                            bundleID: current.bundleID,
-                            aspectRatio: aspect
-                        )
+                        return true
                     }
-                    guard let startedMeta else {
+                    guard registered else {
                         return
                     }
                     try await stream.startCapture()
+                    // Re-read live taskIDs after startCapture() so any task stopped
+                    // during the async await cannot resurrect as a ghost card.
                     let stillActive: Bool = self.queue.sync {
-                        let active = self.streamsByWindowID[windowID]?.token == token
-                        if active {
-                            self.pipController?.upsertWindow(startedMeta)
+                        guard let current = self.streamsByWindowID[windowID],
+                              current.token == token,
+                              !current.taskIDs.isEmpty else {
+                            return false
                         }
-                        return active
+                        var orderedTasks = Array(current.taskIDs.filter { $0 != current.lastTaskID }).sorted()
+                        if current.taskIDs.contains(current.lastTaskID) {
+                            orderedTasks.append(current.lastTaskID)
+                        }
+                        for taskKey in orderedTasks {
+                            self.pipController?.upsertWindow(WatchedWindowMeta(
+                                taskID: taskKey,
+                                windowID: windowID,
+                                token: token,
+                                pid: current.pid,
+                                appName: current.appName,
+                                bundleID: current.bundleID,
+                                aspectRatio: current.aspectRatio
+                            ))
+                        }
+                        return true
                     }
                     if !stillActive {
                         try? await stream.stopCapture()
@@ -312,8 +420,36 @@ private final class WindowShareManager: @unchecked Sendable {
             guard let self, let removed = self.streamsByWindowID.removeValue(forKey: windowID) else {
                 return
             }
+            self.detachWindowFromTasksLocked(windowID)
             self.teardown(entries: [removed], wait: false)
             self.pipController?.removeWindow(windowID: windowID, token: removed.token)
+        }
+    }
+
+    func stopTask(_ taskID: String) {
+        let tid = normalizedTaskID(taskID)
+        queue.async { [weak self] in
+            guard let self else { return }
+            let wids = self.windowsByTask.removeValue(forKey: tid) ?? []
+            self.pipController?.removeTask(tid)
+            var removedEntries: [ActiveWindow] = []
+            for wid in wids {
+                guard var entry = self.streamsByWindowID[wid] else { continue }
+                entry.taskIDs.remove(tid)
+                if entry.taskIDs.isEmpty {
+                    self.streamsByWindowID.removeValue(forKey: wid)
+                    self.streamFPSByWindowID.removeValue(forKey: wid)
+                    removedEntries.append(entry)
+                } else {
+                    if entry.lastTaskID == tid, let fallback = entry.taskIDs.first {
+                        entry.lastTaskID = fallback
+                    }
+                    self.streamsByWindowID[wid] = entry
+                }
+            }
+            if !removedEntries.isEmpty {
+                self.teardown(entries: removedEntries, wait: false)
+            }
         }
     }
 
@@ -329,6 +465,7 @@ private final class WindowShareManager: @unchecked Sendable {
                 if pidMatches || bundleMatches {
                     removed.append(entry)
                     self.streamsByWindowID.removeValue(forKey: id)
+                    self.detachWindowFromTasksLocked(id)
                 }
             }
             if !removed.isEmpty {
@@ -344,6 +481,8 @@ private final class WindowShareManager: @unchecked Sendable {
         let removed: [ActiveWindow] = queue.sync {
             let entries = Array(streamsByWindowID.values)
             streamsByWindowID.removeAll()
+            windowsByTask.removeAll()
+            streamFPSByWindowID.removeAll()
             pipController?.removeAll(tokens: entries.map(\.token))
             return entries
         }
@@ -381,11 +520,16 @@ private final class WindowShareManager: @unchecked Sendable {
                 return
             }
             self.streamsByWindowID.removeValue(forKey: windowID)
-            emitJSON([
+            self.detachWindowFromTasksLocked(windowID)
+            var payload: [String: Any] = [
                 "stopped": windowID,
                 "pid": current.pid,
                 "bundle_id": current.bundleID,
-            ])
+            ]
+            if current.taskIDs.count == 1, let onlyTask = current.taskIDs.first, onlyTask != "default" {
+                payload["task_id"] = onlyTask
+            }
+            emitJSON(payload)
             self.pipController?.removeWindow(windowID: windowID, token: token)
         }
     }
@@ -400,11 +544,16 @@ private final class WindowShareManager: @unchecked Sendable {
             let pid = current.pid
             let bundleID = current.bundleID
             self.streamsByWindowID.removeValue(forKey: windowID)
-            emitJSON([
+            self.detachWindowFromTasksLocked(windowID)
+            var payload: [String: Any] = [
                 byUser ? "stopped_by_user" : "stopped": windowID,
                 "pid": pid,
                 "bundle_id": bundleID,
-            ])
+            ]
+            if current.taskIDs.count == 1, let onlyTask = current.taskIDs.first, onlyTask != "default" {
+                payload["task_id"] = onlyTask
+            }
+            emitJSON(payload)
             self.pipController?.removeWindow(windowID: windowID, token: token)
         }
     }
@@ -1413,23 +1562,28 @@ enum LingerWindowShareMain {
                         let pid = (object["pid"] as? NSNumber)?.intValue ?? 0
                         let appName = (object["app_name"] as? String) ?? ""
                         let bundleID = (object["bundle_id"] as? String) ?? ""
+                        let taskID = (object["task_id"] as? String) ?? ""
                         manager.watch(
                             windowID: raw.uint32Value,
                             pid: pid,
                             appName: appName,
-                            bundleID: bundleID
+                            bundleID: bundleID,
+                            taskID: taskID
                         )
                     } else if let activity = object["activity"] as? [String: Any],
                               let rawWID = activity["window_id"] as? NSNumber {
+                        let taskID = (activity["task_id"] as? String) ?? ""
                         let nx = (activity["nx"] as? NSNumber)?.doubleValue ?? 0.5
                         let ny = (activity["ny"] as? NSNumber)?.doubleValue ?? 0.5
                         let sx = (activity["sx"] as? NSNumber)?.doubleValue
                         let sy = (activity["sy"] as? NSNumber)?.doubleValue
-                        manager.handleActivity(windowID: rawWID.uint32Value, nx: nx, ny: ny, sx: sx, sy: sy)
+                        manager.handleActivity(taskID: taskID, windowID: rawWID.uint32Value, nx: nx, ny: ny, sx: sx, sy: sy)
                     } else if let paused = object["paused"] as? Bool {
                         manager.setPaused(paused)
                     } else if let visible = object["pip_visible"] as? Bool {
                         manager.setPiPVisible(visible)
+                    } else if let taskID = object["stop_task"] as? String {
+                        manager.stopTask(taskID)
                     } else if let raw = object["stop"] as? NSNumber {
                         manager.stop(windowID: raw.uint32Value)
                     } else if let stopApp = object["stop_app"] as? [String: Any] {

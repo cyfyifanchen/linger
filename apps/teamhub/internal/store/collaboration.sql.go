@@ -339,7 +339,7 @@ func (q *Queries) GetDeletingRoomForUpdate(ctx context.Context, roomID string) (
 const getMessageForAccount = `-- name: GetMessageForAccount :one
 SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
-       m.created_at,
+       m.continues, m.created_at,
        m.reply_to_message_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,
@@ -386,6 +386,7 @@ type GetMessageForAccountRow struct {
 	Notice               []byte             `json:"notice"`
 	CardTitle            pgtype.Text        `json:"card_title"`
 	CardKind             pgtype.Text        `json:"card_kind"`
+	Continues            bool               `json:"continues"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	ReplyToMessageID     pgtype.Text        `json:"reply_to_message_id"`
 	HasCard              bool               `json:"has_card"`
@@ -411,6 +412,7 @@ func (q *Queries) GetMessageForAccount(ctx context.Context, arg GetMessageForAcc
 		&i.Notice,
 		&i.CardTitle,
 		&i.CardKind,
+		&i.Continues,
 		&i.CreatedAt,
 		&i.ReplyToMessageID,
 		&i.HasCard,
@@ -737,7 +739,7 @@ WITH message_page AS (
 )
 SELECT m.id, m.tenant_id, m.room_id, m.author_actor_id, m.body, m.segments,
        m.card_context_message_id, m.message_kind, m.notice, m.card_title, m.card_kind,
-       m.created_at,
+       m.continues, m.created_at,
        m.reply_to_message_id,
        (card.message_id IS NOT NULL)::boolean AS has_card,
        author.kind AS author_kind,author.display_name AS author_display_name,
@@ -769,6 +771,7 @@ type ListMessagesForRoomAccountRow struct {
 	Notice               []byte             `json:"notice"`
 	CardTitle            pgtype.Text        `json:"card_title"`
 	CardKind             pgtype.Text        `json:"card_kind"`
+	Continues            bool               `json:"continues"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	ReplyToMessageID     pgtype.Text        `json:"reply_to_message_id"`
 	HasCard              bool               `json:"has_card"`
@@ -805,6 +808,7 @@ func (q *Queries) ListMessagesForRoomAccount(ctx context.Context, arg ListMessag
 			&i.Notice,
 			&i.CardTitle,
 			&i.CardKind,
+			&i.Continues,
 			&i.CreatedAt,
 			&i.ReplyToMessageID,
 			&i.HasCard,

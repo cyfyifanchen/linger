@@ -3,6 +3,7 @@
 package localtools
 
 type windowShareStoppedEvent struct {
+	TaskID        string
 	WindowID      uint32
 	PID           int
 	BundleID      string
@@ -17,8 +18,12 @@ func (*windowShareWatcher) setOnPauseToggled(func(bool))                        
 func (*windowShareWatcher) helperPID() int                                            { return 0 }
 func (*windowShareWatcher) sendActivity(uint32, string, float64, float64, float64, float64, bool) {
 }
-func (*windowShareWatcher) watchWindow(uint32, int, string, string) {}
-func (*windowShareWatcher) stopWindow(uint32)                       {}
-func (*windowShareWatcher) stopApp(string, int)                     {}
-func (*windowShareWatcher) stopAll()                                {}
-func (*windowShareWatcher) close()                                  {}
+func (*windowShareWatcher) sendActivityForTask(string, uint32, string, float64, float64, float64, float64, bool) {
+}
+func (*windowShareWatcher) watchWindow(uint32, int, string, string)                {}
+func (*windowShareWatcher) watchWindowForTask(string, uint32, int, string, string) {}
+func (*windowShareWatcher) stopWindow(uint32)                                      {}
+func (*windowShareWatcher) stopTask(string)                                        {}
+func (*windowShareWatcher) stopApp(string, int)                                    {}
+func (*windowShareWatcher) stopAll()                                               {}
+func (*windowShareWatcher) close()                                                 {}

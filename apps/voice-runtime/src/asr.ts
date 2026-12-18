@@ -19,8 +19,40 @@ export interface ASREvent {
   endOffsetMs: number;
   committedThroughMs?: number;
   text?: string;
+  language?: string;
+  /** Token durations keep mixed windows additive across a spoken turn. */
+  languageMs?: ReadonlyMap<string, number>;
   words?: ASRWord[];
   speakerId?: string;
+}
+
+export function speechLanguage(tag?: string): string | undefined {
+  const language = tag?.trim().toLowerCase().split(/[-_]/, 1)[0];
+  if (!language || language === "auto" || language === "und") return;
+  if (language === "cmn" || language === "yue" || language === "chinese")
+    return "zh";
+  return language === "english" ? "en" : language;
+}
+
+export function addSpeechDuration(
+  totals: Map<string, number>,
+  tag: string | undefined,
+  ms: number,
+) {
+  const language = speechLanguage(tag);
+  if (!language || !Number.isFinite(ms) || ms <= 0) return;
+  totals.set(language, (totals.get(language) ?? 0) + ms);
+}
+
+export function dominantLanguage(totals: ReadonlyMap<string, number>) {
+  let best: string | undefined;
+  let longest = 0;
+  for (const [language, ms] of totals) {
+    if (ms <= longest) continue;
+    best = language;
+    longest = ms;
+  }
+  return best;
 }
 
 export function speakerIdFromZeroBased(

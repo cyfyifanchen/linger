@@ -25,6 +25,7 @@ export function selectAutoOpenMessageFile(
   if (
     message.author.kind !== "agent" ||
     message.message_kind !== "conversation" ||
+    message.continues === true ||
     message.card ||
     // Archive recovery can deliver the recording files after the notes card.
     message.segments.some(

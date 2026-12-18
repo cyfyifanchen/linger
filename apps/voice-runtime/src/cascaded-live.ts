@@ -36,7 +36,7 @@ import {
   type LivePlaybackPosition,
   type LiveSession,
   type LiveSetup,
-  type LiveTimeoutCode,
+  type LiveTimeoutNotice,
 } from "./live-session.js";
 import { cascadedInstructions, localTimeRule } from "./realtime.js";
 import {
@@ -123,8 +123,32 @@ interface ActiveReplyTurn {
   committedToHistory: boolean;
   audioStarted: boolean;
   pendingToolReply: boolean;
-  failureNotice?: LiveTimeoutCode | "failed";
+  failureNotice?: LiveTimeoutNotice | "failed";
   failureHistoryEntry?: ConversationMessage;
+}
+
+// Keep speech in sync with the Web zh-CN.json entries
+// voiceSession.liveTimeoutBeforeTool and voiceSession.liveTimeoutAfterTool.
+function timeoutNotice(
+  afterTool: boolean,
+  language?: string,
+  interfaceLanguage?: string,
+): LiveTimeoutNotice {
+  const chinese =
+    language === "zh" || (language !== "en" && interfaceLanguage === "zh-CN");
+  if (afterTool)
+    return {
+      code: "timeout_after_tool",
+      timeout_notice: chinese
+        ? "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u8bf7\u5148\u786e\u8ba4\u6267\u884c\u7ed3\u679c\uff0c\u518d\u51b3\u5b9a\u662f\u5426\u91cd\u8bd5\u3002"
+        : "My reply timed out. Please check the result before trying again.",
+    };
+  return {
+    code: "timeout_before_tool",
+    timeout_notice: chinese
+      ? "\u521a\u624d\u56de\u590d\u8d85\u65f6\u4e86\uff0c\u6211\u6ca1\u6709\u6267\u884c\u4efb\u4f55\u64cd\u4f5c\u3002"
+      : "My reply timed out. I didn't take any action.",
+  };
 }
 
 function outputGate() {
@@ -231,6 +255,8 @@ export class CascadedLiveSession implements LiveSession {
   readonly #connectionId = randomUUID().slice(0, 8);
   readonly #hasTools: boolean;
   readonly #onTurnMetrics?: (metrics: CascadedLiveTurnMetrics) => void;
+  readonly #interfaceLanguage?: LiveSetup["interfaceLanguage"];
+  #turnLanguage?: string;
   readonly #events = new AsyncEventChannel<LiveEvent>();
   readonly #input: CascadedInputPipeline;
   readonly #llm: CascadedLlmController;
@@ -298,6 +324,7 @@ export class CascadedLiveSession implements LiveSession {
     this.#sessionId = options.voiceSessionId ?? `cascaded_${randomUUID()}`;
     this.#hasTools = setup.tools.length > 0;
     this.#onTurnMetrics = options.onTurnMetrics;
+    this.#interfaceLanguage = setup.interfaceLanguage;
 
     const instructions = cascadedInstructions(setup.instructions, setup.tools);
     this.#llm = new CascadedLlmController({
@@ -482,14 +509,13 @@ export class CascadedLiveSession implements LiveSession {
     });
   }
 
+  get hasActiveUserTurn(): boolean {
+    return this.#activeTurn?.update === false;
+  }
+
   tell(cue: string, allowTools: boolean, id: string): void {
-    if (this.#closed) return;
+    if (this.#closed || this.hasActiveUserTurn) return;
     this.#lastUpdateCue = { id, cue };
-    // Never preempt an active user turn for an incoming background update;
-    // LiveVoiceWorker owns update queueing and retries.
-    if (this.#activeTurn && !this.#activeTurn.update) {
-      return;
-    }
     this.#events.push({ type: "update_accepted", id });
     void this.#runReplyTurn({
       buildInput: () =>
@@ -596,6 +622,7 @@ export class CascadedLiveSession implements LiveSession {
   }
 
   #onUserTurnCommitted(commit: CascadedInputCommit): void {
+    this.#turnLanguage = commit.language;
     const userHistoryEntry: ConversationMessage = {
       role: "user",
       text: commit.text,
@@ -951,11 +978,13 @@ export class CascadedLiveSession implements LiveSession {
           // Drop the unfinished tail. Record the outcome before synthesis so an
           // interrupted notice cannot turn the request into a pending action.
           const timedOut = notice === "timed_out";
-          active.failureNotice = !timedOut
-            ? "failed"
-            : params.afterTool
-              ? "timeout_after_tool"
-              : "timeout_before_tool";
+          active.failureNotice = timedOut
+            ? timeoutNotice(
+                Boolean(params.afterTool),
+                this.#turnLanguage,
+                this.#interfaceLanguage?.(),
+              )
+            : "failed";
           const reason = timedOut ? "timed out" : "failed";
           active.failureHistoryEntry = {
             role: "system",
@@ -966,9 +995,12 @@ export class CascadedLiveSession implements LiveSession {
           this.#llm.pushHistory(active.failureHistoryEntry);
           this.#enqueueSpeechClause(state, {
             index: state.chunker.emittedCount,
-            text: params.afterTool
-              ? `My reply ${reason}. Please check the result before trying again.`
-              : `My reply ${reason}. I didn't take any action.`,
+            text:
+              active.failureNotice !== "failed"
+                ? active.failureNotice.timeout_notice
+                : params.afterTool
+                  ? "My reply failed. Please check the result before trying again."
+                  : "My reply failed. I didn't take any action.",
             pauseAfterMs: 0,
           });
         },
@@ -1156,7 +1188,7 @@ export class CascadedLiveSession implements LiveSession {
         ...(state.active.failureNotice &&
         state.active.failureNotice !== "failed" &&
         !state.tts.lastClauseCompleted
-          ? { timeoutCode: state.active.failureNotice }
+          ? { timeoutNotice: state.active.failureNotice }
           : {}),
         ...(state.params.update && state.params.updateId
           ? { updateId: state.params.updateId }

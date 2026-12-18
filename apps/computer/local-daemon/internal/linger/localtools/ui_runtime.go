@@ -145,17 +145,18 @@ type uiExecution struct {
 	noActionStreak   int
 	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
-	guideInjected    bool
-	injectedAppHints map[string]bool
-	lastAppHintKey   string
-	pendingAppHints  []string
-	appHintPIDLookup func(context.Context, int) (string, string, bool)
-	features         computerconfig.UIFeatures
-	saveReceipts     saveReceiptTracker
-	ledger           uiStateLedger
-	pauseGate        *pauseGate
-	lastPauseRev     uint64
-	onPauseResumed   func()
+	guideInjected     bool
+	injectedAppHints  map[string]bool
+	lastAppHintKey    string
+	pendingAppHints   []string
+	appHintPIDLookup  func(context.Context, int) (string, string, bool)
+	features          computerconfig.UIFeatures
+	saveReceipts      saveReceiptTracker
+	ledger            uiStateLedger
+	pauseGate         *pauseGate
+	lastPauseRev      uint64
+	onPauseResumed    func()
+	progressPublisher *progressScreenshotPublisher
 	// goos overrides runtime.GOOS in tests.
 	goos string
 }
@@ -171,7 +172,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		return errors.New("managed UI JavaScript runtime is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), goos: m.goos}
+	u := &uiExecution{cancel: cancel, set: set, endpoints: map[string]mcpproxy.ToolEndpoint{}, catalogs: map[string][]tool{}, slot: make(chan struct{}, 1), blocked: map[string]bool{}, images: map[string]retainedImage{}, features: m.features(), progressPublisher: m.newProgressScreenshotPublisher(ctx, spec), goos: m.goos}
 	if op := m.operationForIdentity(identity); op != nil {
 		u.phoneBrowser = m.takeover != nil && op.userChrome == nil && !op.live && op.spec.ExecutionRunRef != ""
 		if u.phoneBrowser {
@@ -250,6 +251,7 @@ func unifiedUIToolsForOS(goos string) []tool {
 			InputSchema: schema(map[string]any{
 				"code": map[string]any{"type": "string", "minLength": 1, "maxLength": 65536, "description": "Async JavaScript body. Put repeated decisions in a for loop: inspect v.text, stop on completion or ambiguity, derive values from that view, then assign each awaited action back to v. " +
 					"Return what you read, e.g. return v (or extracted data). Do not yield between known stages. Single-step tasks need no loop."},
+				"summary":    map[string]any{"type": "string", "description": "Optional brief plain-text progress note in the user's language (one short sentence, <= 80 chars, no URLs or @mentions) describing what this step is doing, shown above throttled progress screenshots in chat."},
 				"timeout_ms": map[string]any{"type": "integer", "minimum": minUIExecutionBudget.Milliseconds(), "maximum": 540000},
 			}, "code"),
 		},
@@ -513,6 +515,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	}
 	var input struct {
 		Code      string `json:"code"`
+		Summary   string `json:"summary"`
 		TimeoutMS *int64 `json:"timeout_ms"`
 	}
 	if err := decodeUI(args, &input); err != nil {
@@ -819,6 +822,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			u.viewportDelivered = true
 			u.viewportDeliveredFull = deliveredViewportFull
 			u.viewportDeliveredRects = deliveredViewportRects
+		}
+		if u.progressPublisher != nil {
+			if screenshotPart := lastImageContentPart(content); len(screenshotPart) > 0 {
+				u.progressPublisher.MaybePublish(screenshotPart, input.Summary)
+			}
 		}
 	} else {
 		if u.features.Mask {
@@ -3433,6 +3441,7 @@ func (u *uiExecution) expandContent(raw json.RawMessage, depth int, hasImage, de
 
 func (u *uiExecution) close() error {
 	u.closeOnce.Do(func() {
+		u.progressPublisher.Close()
 		u.cancel()
 		if u.server != nil {
 			_ = u.server.server.Close()

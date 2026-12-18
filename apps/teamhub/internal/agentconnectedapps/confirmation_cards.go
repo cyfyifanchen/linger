@@ -2,9 +2,12 @@ package agentconnectedapps
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -28,17 +31,21 @@ const (
 
 // describeConfirmation builds the card from the stored call alone. Titles and
 // fields come from the call's own arguments, never from text the Agent wrote
-// about the call.
-func describeConfirmation(connection externalsource.AgentToolConnection, action confirmationAction) typedcard.ConnectorWriteView {
+// about the call. It returns complete=false when security-relevant targets or
+// operations cannot be shown in full on the card.
+func describeConfirmation(connection externalsource.AgentToolConnection, action confirmationAction) (typedcard.ConnectorWriteView, bool) {
 	account := connection.IdentityLabel
 	if account == "" {
 		account = connection.DisplayName
 	}
 	card := typedcard.ConnectorWriteView{Kind: "change", App: connection.AppKey, Account: account}
-	card.Tool, card.Input = action.ToolSlug, jsonText(action.Arguments, maxCardInput)
+	card.Tool = action.ToolSlug
 	// A tool without its own layout below shows its exact arguments.
 	card.Title = "Run " + action.ToolSlug
 	args := action.Arguments
+	structured := true
+	complete := true
+	omitRawInput := false
 	switch action.ToolSlug {
 	case "GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD":
 		to := append(strs(args, "recipient_email"), strs(args, "extra_recipients")...)
@@ -76,17 +83,151 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 			Body:        truncate(str(args, "initial_comment"), maxCardBody), Format: "mrkdwn", Attachments: fileNames(args["file"]),
 		}
 	case "GITHUB_CREATE_AN_ISSUE_COMMENT":
-		target := str(args, "owner") + "/" + str(args, "repo") + "#" + str(args, "issue_number")
+		target := githubRepo(args) + "#" + str(args, "issue_number")
+		card.Kind, card.Title = "message", "Comment on "+target
+		card.Message = &typedcard.ConnectorWriteMessage{
+			Destination: "GitHub " + target, Body: truncate(str(args, "body"), maxCardBody), Format: "markdown",
+		}
+	case "GITHUB_CREATE_A_REVIEW_COMMENT_FOR_A_PULL_REQUEST":
+		target := githubRepo(args) + "#" + firstString(args, "pull_number", "pull_request_number")
 		card.Kind, card.Title = "message", "Comment on "+target
 		card.Message = &typedcard.ConnectorWriteMessage{
 			Destination: "GitHub " + target, Body: truncate(str(args, "body"), maxCardBody), Format: "markdown",
 		}
 	case "GITHUB_CREATE_AN_ISSUE":
-		repository := str(args, "owner") + "/" + str(args, "repo")
+		repository := githubRepo(args)
 		card.Kind, card.Title = "message", "Create an issue in "+repository
 		card.Message = &typedcard.ConnectorWriteMessage{
 			Destination: "GitHub " + repository, Subject: str(args, "title"),
 			Body: truncate(str(args, "body"), maxCardBody), Format: "markdown",
+		}
+	case "GITHUB_CREATE_A_PULL_REQUEST":
+		repository := githubRepo(args)
+		card.Title = githubRepoTitle("Create a pull request", repository)
+		card.Fields = fields(
+			"Repository", repository,
+			"Title", str(args, "title"),
+			"Head", str(args, "head"),
+			"Base", str(args, "base"),
+			"Draft", str(args, "draft"),
+			"Body", str(args, "body"),
+		)
+	case "GITHUB_UPDATE_A_PULL_REQUEST":
+		repository := githubRepo(args)
+		pullNumber := firstString(args, "pull_number", "pull_request_number")
+		target := repository
+		if pullNumber != "" {
+			target = repository + "#" + pullNumber
+		}
+		card.Title = "Update pull request " + target
+		card.Fields = fields(
+			"Repository", repository,
+			"Pull request", pullNumber,
+			"Title", str(args, "title"),
+			"State", str(args, "state"),
+			"Base", str(args, "base"),
+			"Body", str(args, "body"),
+		)
+	case "GITHUB_REQUEST_REVIEWERS_FOR_A_PULL_REQUEST":
+		repository := githubRepo(args)
+		pullNumber := firstString(args, "pull_number", "pull_request_number")
+		target := repository
+		if pullNumber != "" {
+			target = repository + "#" + pullNumber
+		}
+		card.Title = "Request reviewers on " + target
+		card.Fields = fields(
+			"Repository", repository,
+			"Pull request", pullNumber,
+			"Reviewers", strings.Join(strs(args, "reviewers"), ", "),
+			"Team reviewers", strings.Join(strs(args, "team_reviewers"), ", "),
+		)
+	case "GITHUB_SYNC_FORK_BRANCH_WITH_UPSTREAM":
+		repository := githubRepo(args)
+		card.Title = githubRepoTitle("Sync fork branch", repository)
+		card.Fields = fields(
+			"Repository", repository,
+			"Branch", str(args, "branch"),
+		)
+	case "GITHUB_CREATE_A_REFERENCE":
+		repository := githubRepo(args)
+		card.Title = githubRepoTitle("Create Git reference", repository)
+		card.Fields = fields(
+			"Repository", repository,
+			"Ref", str(args, "ref"),
+			"SHA", str(args, "sha"),
+		)
+	case "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS":
+		if !argsOnlyHaveKeys(args, "owner", "repo", "path", "branch", "message", "content", "sha", "committer", "author") {
+			structured = false
+			break
+		}
+		authorText, authorOK := githubCommitActorSummary(args["author"])
+		committerText, committerOK := githubCommitActorSummary(args["committer"])
+		if !authorOK || !committerOK {
+			structured = false
+			break
+		}
+		repository := githubRepo(args)
+		path := str(args, "path")
+		if path != "" && repository != "" {
+			card.Title = "Update " + path + " in " + repository
+		} else {
+			card.Title = githubRepoTitle("Update file", repository)
+		}
+		omitRawInput = true
+		card.Fields = fields(
+			"Repository", repository,
+			"Path", path,
+			"Branch", str(args, "branch"),
+			"Author", authorText,
+			"Committer", committerText,
+			"SHA", str(args, "sha"),
+			"Commit message", str(args, "message"),
+			"Content", githubFileContentPreview(str(args, "content")),
+		)
+	case "GITHUB_COMMIT_MULTIPLE_FILES":
+		repository := githubRepo(args)
+		card.Title = githubRepoTitle("Commit files", repository)
+		omitRawInput = true
+		summary, ok := githubCommitSummary(args)
+		if !ok {
+			structured = false
+		} else {
+			card.Fields = fields(
+				"Repository", repository,
+				"Branch", str(args, "branch"),
+				"Base branch", str(args, "base_branch"),
+				"Author", summary.authorText,
+				"Committer", summary.committerText,
+				"Force", summary.forceText,
+				"Create branch", summary.createBranchText,
+				"Commit message", firstString(args, "message", "commit_message"),
+				"Deletes", summary.deletesText,
+				"Upserts", summary.upsertsText,
+			)
+		}
+	case "GITHUB_CREATE_A_TREE":
+		if !argsOnlyHaveKeys(args, "owner", "repo", "base_tree", "tree") {
+			structured = false
+			break
+		}
+		repository := githubRepo(args)
+		card.Title = githubRepoTitle("Create a Git tree", repository)
+		omitRawInput = true
+		entriesText, ok := githubTreeSummary(args)
+		if !ok {
+			structured = false
+		} else {
+			baseTree := str(args, "base_tree")
+			if baseTree == "" {
+				baseTree = "(none - full tree replacement)"
+			}
+			card.Fields = fields(
+				"Repository", repository,
+				"Base tree", baseTree,
+				"Entries", entriesText,
+			)
 		}
 	case "NOTION_CREATE_NOTION_PAGE":
 		card.Title = "Create Notion page: " + str(args, "title")
@@ -135,9 +276,23 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 			"Issue", issue,
 			"Comment", str(args, "body"),
 		)
+	default:
+		structured = false
+	}
+	if !structured {
+		card.Title = "Run " + action.ToolSlug
+		card.Fields = nil
+		card.Message = nil
+		fullJSON := jsonText(action.Arguments, math.MaxInt)
+		card.Input = truncate(fullJSON, maxCardInput)
+		complete = utf8.RuneCountInString(fullJSON) <= maxCardInput
+	} else if omitRawInput {
+		card.Input = ""
+	} else {
+		card.Input = jsonText(action.Arguments, maxCardInput)
 	}
 	card.Title = truncate(card.Title, 200)
-	return card
+	return card, complete
 }
 
 // readDraft reads the draft a send-draft call sends, in the shape the card shows.
@@ -422,4 +577,458 @@ func truncate(value string, limit int) string {
 		return value
 	}
 	return string([]rune(value)[:limit]) + "…"
+}
+
+func githubRepo(args map[string]any) string {
+	owner, repo := str(args, "owner"), str(args, "repo")
+	if owner == "" && repo == "" {
+		return ""
+	}
+	return owner + "/" + repo
+}
+
+func githubRepoTitle(verb, repository string) string {
+	if repository == "" {
+		return verb
+	}
+	return verb + " in " + repository
+}
+
+// githubFileContentPreview keeps a content digest and bounded preview so two
+// different file writes never render identically on the confirmation card.
+func githubFileContentPreview(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	text := raw
+	if decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(raw, "\n", "")); err == nil && utf8.Valid(decoded) && len(decoded) > 0 {
+		text = string(decoded)
+	}
+	sum := sha256.Sum256([]byte(text))
+	header := fmt.Sprintf("(%d bytes, sha256 %s)\n", len(text), hex.EncodeToString(sum[:6]))
+	return header + truncate(text, maxCardValue-utf8.RuneCountInString(header)-1)
+}
+
+func argsOnlyHaveKeys(args map[string]any, allowed ...string) bool {
+	for key := range args {
+		matched := false
+		for _, candidate := range allowed {
+			if key == candidate {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+type githubCommitDisplay struct {
+	upsertsText      string
+	deletesText      string
+	forceText        string
+	createBranchText string
+	authorText       string
+	committerText    string
+}
+
+type githubContentItem struct {
+	header  string
+	preview string
+}
+
+// githubCommitActorSummary formats an optional Git author/committer object or
+// string while rejecting unrecognized shapes so hidden fields fail closed.
+func githubCommitActorSummary(raw any) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	switch typed := raw.(type) {
+	case string:
+		text := strings.TrimSpace(typed)
+		if utf8.RuneCountInString(text) > maxCardValue {
+			return "", false
+		}
+		return text, true
+	case map[string]any:
+		if !argsOnlyHaveKeys(typed, "name", "email", "date") {
+			return "", false
+		}
+		parts := make([]string, 0, 3)
+		for _, key := range []string{"name", "email", "date"} {
+			v, exists := typed[key]
+			if !exists || v == nil {
+				continue
+			}
+			s, ok := v.(string)
+			if !ok {
+				return "", false
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			if key == "email" {
+				parts = append(parts, "<"+s+">")
+			} else {
+				parts = append(parts, s)
+			}
+		}
+		joined := strings.Join(parts, " ")
+		if utf8.RuneCountInString(joined) > maxCardValue {
+			return "", false
+		}
+		return joined, true
+	default:
+		return "", false
+	}
+}
+
+func githubContentDigestAndPreview(raw, encoding string) (string, string) {
+	text := raw
+	if strings.EqualFold(strings.TrimSpace(encoding), "base64") {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(raw, "\n", "")); err == nil && utf8.Valid(decoded) {
+			text = string(decoded)
+		}
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:6]), text
+}
+
+func formatGitHubContentList(label string, items []githubContentItem) (string, bool) {
+	if len(items) == 0 {
+		return "", true
+	}
+	headerLines := make([]string, len(items))
+	headerRunes := utf8.RuneCountInString(fmt.Sprintf("%d %s:\n", len(items), label))
+	previewCount := 0
+	for i, item := range items {
+		headerLines[i] = item.header
+		headerRunes += utf8.RuneCountInString(item.header) + 1
+		if item.preview != "" {
+			previewCount++
+		}
+	}
+	if headerRunes > maxCardValue {
+		return "", false
+	}
+	remaining := maxCardValue - headerRunes
+	perFileBudget := 0
+	if previewCount > 0 {
+		// Reserve space for "\n  " prefix and indentation on each previewed item.
+		perFileBudget = (remaining / previewCount) - 8
+		if perFileBudget < 24 {
+			perFileBudget = 0
+		}
+	}
+	blocks := make([]string, len(items))
+	for i, item := range items {
+		block := item.header
+		if perFileBudget > 0 && item.preview != "" {
+			snippet := truncate(strings.TrimRight(item.preview, "\r\n"), perFileBudget)
+			if snippet != "" {
+				indented := "  " + strings.ReplaceAll(snippet, "\n", "\n  ")
+				block += "\n" + indented
+			}
+		}
+		blocks[i] = block
+	}
+	text := fmt.Sprintf("%d %s:\n%s", len(items), label, strings.Join(blocks, "\n"))
+	if utf8.RuneCountInString(text) > maxCardValue {
+		// Fall back to header-only (path + byte size + sha256/sha) when newlines
+		// push indented previews past maxCardValue.
+		text = fmt.Sprintf("%d %s:\n%s", len(items), label, strings.Join(headerLines, "\n"))
+		if utf8.RuneCountInString(text) > maxCardValue {
+			return "", false
+		}
+	}
+	return text, true
+}
+
+func optionalStringField(item map[string]any, key string) (string, bool) {
+	raw, exists := item[key]
+	if !exists || raw == nil {
+		return "", true
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(value), true
+}
+
+func optionalBoolField(item map[string]any, key string) (bool, bool) {
+	raw, exists := item[key]
+	if !exists || raw == nil {
+		return false, true
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, false
+	}
+	return value, true
+}
+
+func buildGitHubUpsertItem(path string, item map[string]any) (githubContentItem, bool) {
+	content, hasContent := item["content"].(string)
+	if !hasContent {
+		return githubContentItem{}, false
+	}
+	encoding, ok := optionalStringField(item, "encoding")
+	if !ok {
+		return githubContentItem{}, false
+	}
+	mode, ok := optionalStringField(item, "mode")
+	if !ok {
+		return githubContentItem{}, false
+	}
+	digest, preview := githubContentDigestAndPreview(content, encoding)
+	meta := make([]string, 0, 4)
+	if mode != "" {
+		meta = append(meta, mode)
+	}
+	if encoding != "" {
+		meta = append(meta, encoding)
+	}
+	meta = append(meta, fmt.Sprintf("%d bytes", len(content)), "sha256 "+digest)
+	return githubContentItem{
+		header:  fmt.Sprintf("%s (%s)", path, strings.Join(meta, ", ")),
+		preview: preview,
+	}, true
+}
+
+// githubCommitSummary enumerates every upsert (with SHA-256 digest and content
+// preview), delete, author/committer, and semantic flag in full. It returns
+// ok=false if any argument key or field type is unrecognized or if the summary
+// would be truncated, forcing fallback to full JSON or refusing confirmation.
+func githubCommitSummary(args map[string]any) (githubCommitDisplay, bool) {
+	allowedKeys := make([]string, 0, len(githubCommitAllowedKeys)+1)
+	allowedKeys = append(allowedKeys, githubCommitAllowedKeys...)
+	allowedKeys = append(allowedKeys, "files")
+	if !argsOnlyHaveKeys(args, allowedKeys...) {
+		return githubCommitDisplay{}, false
+	}
+	var out githubCommitDisplay
+	forceFlag, ok := optionalBoolField(args, "force")
+	if !ok {
+		return githubCommitDisplay{}, false
+	}
+	if forceFlag {
+		out.forceText = "true (force-update branch)"
+	}
+	createBranchFlag, ok := optionalBoolField(args, "create_branch")
+	if !ok {
+		return githubCommitDisplay{}, false
+	}
+	if createBranchFlag {
+		out.createBranchText = "true"
+	}
+	authorText, ok := githubCommitActorSummary(args["author"])
+	if !ok {
+		return githubCommitDisplay{}, false
+	}
+	out.authorText = authorText
+	committerText, ok := githubCommitActorSummary(args["committer"])
+	if !ok {
+		return githubCommitDisplay{}, false
+	}
+	out.committerText = committerText
+
+	var upsertItems []githubContentItem
+	var deleteLines []string
+	var sawRecognized bool
+
+	if rawUpserts, exists := args["upserts"]; exists && rawUpserts != nil {
+		items, isList := rawUpserts.([]any)
+		if !isList {
+			return githubCommitDisplay{}, false
+		}
+		sawRecognized = true
+		for _, entry := range items {
+			item, isMap := entry.(map[string]any)
+			if !isMap || !argsOnlyHaveKeys(item, "path", "content", "encoding", "mode") {
+				return githubCommitDisplay{}, false
+			}
+			path, pathOK := optionalStringField(item, "path")
+			if !pathOK || path == "" {
+				return githubCommitDisplay{}, false
+			}
+			upsertItem, ok := buildGitHubUpsertItem(path, item)
+			if !ok {
+				return githubCommitDisplay{}, false
+			}
+			upsertItems = append(upsertItems, upsertItem)
+		}
+	}
+
+	if rawDeletes, exists := args["deletes"]; exists && rawDeletes != nil {
+		items, isList := rawDeletes.([]any)
+		if !isList {
+			return githubCommitDisplay{}, false
+		}
+		sawRecognized = true
+		for _, entry := range items {
+			switch typed := entry.(type) {
+			case string:
+				if strings.TrimSpace(typed) == "" {
+					return githubCommitDisplay{}, false
+				}
+				deleteLines = append(deleteLines, strings.TrimSpace(typed))
+			case map[string]any:
+				if !argsOnlyHaveKeys(typed, "path") {
+					return githubCommitDisplay{}, false
+				}
+				path, pathOK := optionalStringField(typed, "path")
+				if !pathOK || path == "" {
+					return githubCommitDisplay{}, false
+				}
+				deleteLines = append(deleteLines, path)
+			default:
+				return githubCommitDisplay{}, false
+			}
+		}
+	}
+
+	if rawFiles, exists := args["files"]; exists && rawFiles != nil {
+		items, isList := rawFiles.([]any)
+		if !isList {
+			return githubCommitDisplay{}, false
+		}
+		sawRecognized = true
+		for _, entry := range items {
+			item, isMap := entry.(map[string]any)
+			if !isMap || !argsOnlyHaveKeys(item, "path", "content", "encoding", "mode", "action", "delete", "deleted") {
+				return githubCommitDisplay{}, false
+			}
+			path, pathOK := optionalStringField(item, "path")
+			if !pathOK || path == "" {
+				return githubCommitDisplay{}, false
+			}
+			deleteFlag, ok := optionalBoolField(item, "delete")
+			if !ok {
+				return githubCommitDisplay{}, false
+			}
+			deletedFlag, ok := optionalBoolField(item, "deleted")
+			if !ok {
+				return githubCommitDisplay{}, false
+			}
+			rawAction, ok := optionalStringField(item, "action")
+			if !ok {
+				return githubCommitDisplay{}, false
+			}
+			action := strings.ToLower(rawAction)
+			switch action {
+			case "", "upsert", "create", "update", "delete":
+			default:
+				return githubCommitDisplay{}, false
+			}
+			if action == "delete" || deleteFlag || deletedFlag {
+				if (action != "" && action != "delete") || item["content"] != nil {
+					return githubCommitDisplay{}, false
+				}
+				deleteLines = append(deleteLines, path)
+				continue
+			}
+			upsertItem, ok := buildGitHubUpsertItem(path, item)
+			if !ok {
+				return githubCommitDisplay{}, false
+			}
+			upsertItems = append(upsertItems, upsertItem)
+		}
+	}
+
+	if !sawRecognized || (len(upsertItems) == 0 && len(deleteLines) == 0) {
+		return githubCommitDisplay{}, false
+	}
+	if len(upsertItems) > 0 {
+		text, ok := formatGitHubContentList("file(s)", upsertItems)
+		if !ok {
+			return githubCommitDisplay{}, false
+		}
+		out.upsertsText = text
+	}
+	if len(deleteLines) > 0 {
+		out.deletesText = fmt.Sprintf("%d file(s) deleted:\n%s", len(deleteLines), strings.Join(deleteLines, "\n"))
+		if utf8.RuneCountInString(out.deletesText) > maxCardValue {
+			return githubCommitDisplay{}, false
+		}
+	}
+	return out, true
+}
+
+// githubTreeSummary enumerates every Git tree entry in full, flagging explicit
+// sha:null deletions, full blob/tree SHAs, and inline content digests/previews.
+// It returns ok=false when any entry key or type is unrecognized or when the
+// summary would be truncated.
+func githubTreeSummary(args map[string]any) (string, bool) {
+	rawTree, exists := args["tree"]
+	if !exists || rawTree == nil {
+		return "", false
+	}
+	items, isList := rawTree.([]any)
+	if !isList || len(items) == 0 {
+		return "", false
+	}
+	contentItems := make([]githubContentItem, 0, len(items))
+	for _, entry := range items {
+		item, isMap := entry.(map[string]any)
+		if !isMap || !argsOnlyHaveKeys(item, "path", "mode", "type", "sha", "content") {
+			return "", false
+		}
+		path, ok := optionalStringField(item, "path")
+		if !ok || path == "" {
+			return "", false
+		}
+		mode, ok := optionalStringField(item, "mode")
+		if !ok {
+			return "", false
+		}
+		kind, ok := optionalStringField(item, "type")
+		if !ok {
+			return "", false
+		}
+		shaVal, hasSHA := item["sha"]
+		if hasSHA && shaVal == nil {
+			if item["content"] != nil {
+				return "", false
+			}
+			contentItems = append(contentItems, githubContentItem{header: "[DELETE] " + path})
+			continue
+		}
+		meta := make([]string, 0, 4)
+		if mode != "" || kind != "" {
+			meta = append(meta, strings.TrimSpace(mode+" "+kind))
+		}
+		var hasTarget bool
+		var preview string
+		if hasSHA {
+			shaStr, isStr := shaVal.(string)
+			shaStr = strings.TrimSpace(shaStr)
+			if !isStr || shaStr == "" {
+				return "", false
+			}
+			meta = append(meta, "sha "+shaStr)
+			hasTarget = true
+		}
+		if rawContent, hasContent := item["content"]; hasContent && rawContent != nil {
+			contentStr, isStr := rawContent.(string)
+			if !isStr {
+				return "", false
+			}
+			digest, text := githubContentDigestAndPreview(contentStr, "")
+			meta = append(meta, fmt.Sprintf("%d bytes", len(contentStr)), "sha256 "+digest)
+			preview = text
+			hasTarget = true
+		}
+		if !hasTarget {
+			return "", false
+		}
+		contentItems = append(contentItems, githubContentItem{
+			header:  fmt.Sprintf("%s (%s)", path, strings.Join(meta, ", ")),
+			preview: preview,
+		})
+	}
+	return formatGitHubContentList("entry(s)", contentItems)
 }

@@ -2214,6 +2214,7 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     });
     expect(first.statefulSession).toBe(true);
     expect(first.sessionInstanceId).toBe("inst_42");
+    expect(invokeModel.mock.calls[0]![1].timeoutMs).toBe(45_000);
 
     invokeModel.mockResolvedValueOnce({
       outcome: "failed",

@@ -222,7 +222,7 @@ func businessAction(action string) bool {
 	case "apply_document_semantic_mutation", "ask_user", "check_task", "create_document", "create_task", "create_room", "create_routine", "create_team_md", "delete_routine", "enable_routine", "get_document_comment_thread", "hand_off_to_room", "list_available_agents", "list_routines", "pause_routine", "replace_document_comment_text", "reply_document_comment", "run_routine", "send_direct_message", "send_emoji", "send_message", "send_message_sequence", "send_task", "show_fragment", "stop_task", "upload_artifact_tree", "upload_artifacts",
 		"add_room_member", "create_agent", "get_agent", "update_agent", "list_connected_apps", "search_app_tools", "execute_app_tool", "manage_auto_reminders",
 		"get_personal_profile", "write_personal_profile", "start_personal_profile_build", "get_account_profile", "update_account_profile",
-		"request_browser_connection", "read_computer_permissions", "request_computer_permission", "web_search":
+		"request_browser_connection", "read_computer_permissions", "request_computer_permission", "post_computer_screenshot", "web_search":
 		return true
 	}
 	return knowledgeAction(action)
@@ -273,6 +273,9 @@ func businessCapability(i Authorization, action string) bool {
 	case "add_room_member":
 		// The member joins the caller's Context Room, from its Meta.
 		return i.ParticipantTaskID == "" && i.Target.Kind == "room" && i.RoomID != ""
+	case "post_computer_screenshot":
+		// Both Meta (room context) and Task (alter_ego) may post Computer Use progress screenshots into their authorized Room.
+		return (i.Target.Kind == "room" || i.Target.Kind == "task") && i.RoomID != ""
 	case "upload_artifacts", "upload_artifact_tree", "list_connected_apps", "search_app_tools", "execute_app_tool":
 		return i.Target.Kind != "document"
 	default:

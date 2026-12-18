@@ -48,7 +48,9 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
   The browser receives only new words with the preceding turn ID in
   `continuation_of`, or null for an independent turn. An empty interruption
   resumes the original reply owner without publishing a new user turn.
-- A resident session recovery shares the original 25-second model budget and
+- Queue background updates while a Standard Live foreground reply owns the
+  session, even when warm-up and speech synthesis extend beyond the model budget.
+- A resident session recovery shares the original 45-second model budget and
   consumes the one pre-output retry. It requires at least two seconds left
   after the stale stream closes. A failed call with no output gives the
   user a short notice without invoking the model again. If that notice also
@@ -56,9 +58,13 @@ A new Live call starts with empty conversation history (pre-call Room chat is no
   request and its failure record from history.
 - A foreground model timeout keeps the user request and its execution status
   in conversation history. Speak a short notice through local TTS without a
-  second model call. After a tool result, retain the result and never infer
-  failure or retry a write from a reply timeout. If the notice cannot play,
-  `reply_done.code` tells the client which notice to show.
+  second model call. Choose the English or Chinese notice by total recognized
+  speech duration in the current turn's final segments. Use the current partial
+  only without a final language, then fall back to the publisher's interface
+  language and English. Keep that language through tool rounds. Retain tool results
+  and never infer failure or retry a write from a reply timeout. If the notice
+  cannot play, send its text in `reply_done.timeout_notice` for display only.
+  Keep `reply_done.code` so older clients can localize it.
 
 - Live speech is warm and short: every reply, a quick yes or a lookup included, opens with a brief reaction or light touch and then the point, within two or three short sentences (about fifteen seconds). Words before a tool react to the user and say the plan in the first person, never a progress label, the user's own sentence or an opener already used in the call. A tool result that leads to another call gets that call without words. Task reports pass on what the user cares about, leaving out technical details unless asked. Accepted work is not finished work. TeamHub owns the matching persona and tool-result guidance; change both together.
 

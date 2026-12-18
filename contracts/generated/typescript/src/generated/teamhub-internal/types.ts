@@ -1870,11 +1870,15 @@ export interface components {
       interrupted?: boolean;
       /** @description On reply_done, timeout_before_tool or timeout_after_tool asks the client to append a localized notice that speech could not deliver. A timeout after a tool call does not imply the action failed. */
       code?: string;
+      /** @description On a reply_done timeout, the localized notice that could not play. Append it once to the caption only. When absent, localize code on the client. */
+      timeout_notice?: string;
     };
-    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by the VoiceSession publisher to Voice Runtime. tool_result answers one tool_request; context silently tells the live model where the Human is, such as the page they opened; audio_stats reports how the browser received the reply audio and sent the microphone since its previous report, only for Voice Runtime to log. These packets only steer the conversation and never authorize writes. */
+    /** @description Reliable LiveKit data packet on topic linger.voice.live sent by the VoiceSession publisher to Voice Runtime. tool_result answers one tool_request; context silently tells the live model where the Human is, such as the page they opened; audio_stats reports how the browser received the reply audio and sent the microphone since its previous report, only for Voice Runtime to log. language supplies the interface language for spoken notices when recognition cannot identify the language. These packets only steer the conversation and never authorize writes. */
     VoiceLiveClientEvent: {
       /** @enum {string} */
-      type: "tool_result" | "context" | "audio_stats";
+      type: "tool_result" | "context" | "audio_stats" | "language";
+      /** @enum {string} */
+      language?: "en" | "zh-CN";
       call_id?: string;
       text?: string;
       audio?: components["schemas"]["VoiceLiveAudioStats"];

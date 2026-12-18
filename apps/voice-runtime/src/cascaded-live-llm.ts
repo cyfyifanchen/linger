@@ -32,7 +32,7 @@ const MAX_HISTORY_MESSAGES = 40;
 const MAX_PENDING_NOTES = 32;
 const DEFAULT_LLM_WARMUP_JOIN_TIMEOUT_MS = 15_000;
 // The full-history recovery is the retry. It shares the original model deadline.
-const LIVE_MODEL_BUDGET_MS = 25_000;
+const LIVE_MODEL_BUDGET_MS = 45_000;
 const COMPACTION_FAILURE_COOLDOWN_TURNS = 3;
 const COMPACTION_SUCCESS_COOLDOWN_TURNS = 3;
 

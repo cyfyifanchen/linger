@@ -474,7 +474,8 @@ func run(args []string) (resultErr error) {
 			ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
 			NativeHostExecutable: localtools.ResolveNativeHostExecutable(executable),
 			CuaEmbedded:          cuaSocket != "", CuaSocket: cuaSocket,
-			UIFeatures: &uiFeatures,
+			UIFeatures:     &uiFeatures,
+			CLICredentials: cliCredentials,
 		})
 		if err != nil {
 			return err

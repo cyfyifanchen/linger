@@ -6,17 +6,43 @@ import CoreMedia
 import Foundation
 import QuartzCore
 
-// macOS floating Picture-in-Picture (PiP) preview HUD for active Linger
-// Computer Use sessions. Compiled alongside linger-window-share.swift.
+// macOS floating Picture-in-Picture (PiP) virtual-screen preview stack for
+// active Linger Computer Use tasks. Compiled alongside linger-window-share.swift.
+//
+// 1 CUA task = 1 clean buttonless preview card (following that task's active
+// window). Multiple concurrent CUA tasks stack into one compact card deck in
+// the corner: hover a back card to peek its title, click a back card to bring
+// it to the front of the deck, click the front card's preview to focus the
+// controlled app window, and drag the front header to move the whole stack.
 
 @available(macOS 14.0, *)
 struct WatchedWindowMeta {
+    let taskID: String
     let windowID: UInt32
     let token: UUID
     var pid: Int
     var appName: String
     var bundleID: String
     var aspectRatio: CGFloat
+
+    init(
+        taskID: String = "default",
+        windowID: UInt32,
+        token: UUID,
+        pid: Int,
+        appName: String,
+        bundleID: String,
+        aspectRatio: CGFloat
+    ) {
+        let trimmed = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.taskID = trimmed.isEmpty ? "default" : trimmed
+        self.windowID = windowID
+        self.token = token
+        self.pid = pid
+        self.appName = appName
+        self.bundleID = bundleID
+        self.aspectRatio = aspectRatio
+    }
 }
 
 @available(macOS 14.0, *)
@@ -137,31 +163,243 @@ final class PIPPreviewCanvasView: NSView {
 }
 
 @available(macOS 14.0, *)
+final class PIPCardView: NSView {
+    let taskID: String
+    let effectView: NSVisualEffectView
+    let titleLabel: NSTextField
+    let canvasView: PIPPreviewCanvasView
+    private let dimOverlayLayer = CALayer()
+    private let activityGlowLayer = CALayer()
+
+    var isFrontCard: Bool = true
+    var stackZOrder: Int = 0
+    var onActivateWindow: ((String) -> Void)?
+    var onPromoteRequested: ((String) -> Void)?
+
+    init(taskID: String, frame frameRect: NSRect) {
+        self.taskID = taskID
+        self.effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: frameRect.size))
+        self.titleLabel = NSTextField(labelWithString: "Linger Live")
+        self.canvasView = PIPPreviewCanvasView(frame: .zero)
+        super.init(frame: frameRect)
+
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.36
+        layer?.shadowRadius = 10
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.blendingMode = .behindWindow
+        effectView.material = .hudWindow
+        effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 12
+        effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 1
+        effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+
+        titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        canvasView.translatesAutoresizingMaskIntoConstraints = false
+        canvasView.onClickCanvas = { [weak self] in
+            guard let self else { return }
+            if self.isFrontCard {
+                self.onActivateWindow?(self.taskID)
+            } else {
+                self.onPromoteRequested?(self.taskID)
+            }
+        }
+
+        effectView.addSubview(titleLabel)
+        effectView.addSubview(canvasView)
+        addSubview(effectView)
+
+        NSLayoutConstraint.activate([
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            titleLabel.topAnchor.constraint(equalTo: effectView.topAnchor, constant: 5),
+            titleLabel.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -10),
+            titleLabel.heightAnchor.constraint(equalToConstant: 16),
+
+            canvasView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
+            canvasView.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 6),
+            canvasView.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -6),
+            canvasView.bottomAnchor.constraint(equalTo: effectView.bottomAnchor, constant: -6),
+        ])
+
+        dimOverlayLayer.backgroundColor = NSColor.black.cgColor
+        dimOverlayLayer.opacity = 0
+        effectView.layer?.addSublayer(dimOverlayLayer)
+
+        activityGlowLayer.backgroundColor = NSColor.systemPurple.withAlphaComponent(0.85).cgColor
+        activityGlowLayer.opacity = 0
+        effectView.layer?.addSublayer(activityGlowLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        if effectView.frame != bounds {
+            effectView.frame = bounds
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dimOverlayLayer.frame = effectView.bounds
+        activityGlowLayer.frame = CGRect(x: 12, y: effectView.bounds.height - 2.5, width: max(0, effectView.bounds.width - 24), height: 2.5)
+        activityGlowLayer.cornerRadius = 1.25
+        CATransaction.commit()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if !isFrontCard {
+            onPromoteRequested?(taskID)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    func applyStackDepth(_ depth: Int, hovered: Bool) {
+        isFrontCard = (depth == 0)
+        let borderAlpha: CGFloat
+        let dimOpacity: Float
+        switch depth {
+        case 0:
+            borderAlpha = 0.18
+            dimOpacity = 0.0
+        case 1:
+            borderAlpha = hovered ? 0.28 : 0.14
+            dimOpacity = hovered ? 0.08 : 0.22
+        default:
+            borderAlpha = hovered ? 0.26 : 0.11
+            dimOpacity = hovered ? 0.12 : 0.36
+        }
+        effectView.layer?.borderColor = NSColor.white.withAlphaComponent(borderAlpha).cgColor
+        dimOverlayLayer.opacity = dimOpacity
+        titleLabel.textColor = (depth == 0 || hovered) ? .labelColor : .secondaryLabelColor
+    }
+
+    func flashActivityPulse() {
+        let pulse = CAKeyframeAnimation(keyPath: "opacity")
+        pulse.values = [0.0, 0.95, 0.0]
+        pulse.keyTimes = [0.0, 0.25, 1.0]
+        pulse.duration = 0.9
+        pulse.isRemovedOnCompletion = true
+        activityGlowLayer.removeAllAnimations()
+        activityGlowLayer.add(pulse, forKey: "pipBackPulse")
+    }
+}
+
+@available(macOS 14.0, *)
+final class PIPStackContainerView: NSView {
+    private var trackingArea: NSTrackingArea?
+    var onHoveredBackTaskChanged: ((String?) -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        for subview in subviews.reversed() where !subview.isHidden {
+            if let hit = subview.hitTest(localPoint) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(atWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(atWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoveredBackTaskChanged?(nil)
+    }
+
+    func topmostCard(at localPoint: NSPoint) -> PIPCardView? {
+        for subview in subviews.reversed() where !subview.isHidden {
+            if let card = subview as? PIPCardView, card.frame.contains(localPoint) {
+                return card
+            }
+        }
+        return nil
+    }
+
+    func updateHover(atWindowPoint windowPoint: NSPoint) {
+        let localPoint = convert(windowPoint, from: nil)
+        if let card = topmostCard(at: localPoint), !card.isFrontCard {
+            onHoveredBackTaskChanged?(card.taskID)
+        } else {
+            onHoveredBackTaskChanged?(nil)
+        }
+    }
+}
+
+@available(macOS 14.0, *)
+private struct TaskCardState {
+    let taskID: String
+    var windows: [WatchedWindowMeta]
+    var activeWindowID: UInt32
+
+    var activeMeta: WatchedWindowMeta? {
+        windows.first(where: { $0.windowID == activeWindowID }) ?? windows.last
+    }
+}
+
+@available(macOS 14.0, *)
 final class FloatingPIPController: NSObject {
-    private let expandedSize = NSSize(width: 320, height: 210)
-    private let collapsedSize = NSSize(width: 224, height: 38)
+    private let baseCardSize = NSSize(width: 320, height: 210)
     private let edgeMargin: CGFloat = 18
+    private let shadowHorizontalMargin: CGFloat = 10
+    private let shadowBottomMargin: CGFloat = 8
+    private let shadowTopMargin: CGFloat = 8
+    private let stackPeekStep: CGFloat = 24
+    private let hoverPeekBoost: CGFloat = 12
+    private let maxVisibleCards = 3
+    private let manualPinDuration: CFTimeInterval = 8.0
 
     private var panel: FloatingPIPPanel?
-    private var rootEffectView: NSVisualEffectView?
-    private var titleLabel: NSTextField?
-    private var tabsStack: NSStackView?
-    private var pauseButton: NSButton?
-    private var collapseButton: NSButton?
-    private var stopButton: NSButton?
-    private var canvasView: PIPPreviewCanvasView?
+    private var containerView: PIPStackContainerView?
+    private var cardViews: [String: PIPCardView] = [:]
 
-    private var windows: [WatchedWindowMeta] = []
+    private var tasks: [String: TaskCardState] = [:]
+    private var taskOrder: [String] = [] // front-to-back; taskOrder[0] is frontmost card
     private var cancelledTokens: Set<UUID> = []
-    private var selectedWindowID: UInt32 = 0
-    private var isPaused = false
-    private var manualCollapsed = false
-    private var autoCollapsedFrontmost = false
+    private var hoveredBackTaskID: String?
+    private var manualSelectionUntil: CFTimeInterval = 0
     private var isVisibleOverride = true
     private var cornerIndex = 3 // 0: topLeft, 1: topRight, 2: bottomLeft, 3: bottomRight
+    private var hasPositionedPanel = false
     private var workspaceObserver: NSObjectProtocol?
 
-    var onFrameRateChanged: ((Int32) -> Void)?
+    var onFrameRatesChanged: ((UInt32, Bool) -> Void)?
     var onStopRequested: ((UInt32, Int, String) -> Void)?
 
     override init() {
@@ -171,7 +409,7 @@ final class FloatingPIPController: NSObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.refreshFrontmostAutoCollapse()
+            self?.layoutStack(animated: false)
         }
     }
 
@@ -181,49 +419,97 @@ final class FloatingPIPController: NSObject {
         }
     }
 
-    var effectiveCollapsed: Bool {
-        manualCollapsed || (autoCollapsedFrontmost && !isPaused)
+    func activeSelectedWindowID() -> UInt32 {
+        guard let tid = visibleTaskOrder().first, let meta = tasks[tid]?.activeMeta else {
+            return 0
+        }
+        return meta.windowID
     }
 
-    func activeSelectedWindowID() -> UInt32 {
-        selectedWindowID
+    func activeTaskID() -> String? {
+        visibleTaskOrder().first
+    }
+
+    func visibleTaskCount() -> Int {
+        visibleTaskOrder().count
     }
 
     func enqueueSampleBuffer(windowID: UInt32, sampleBuffer: CMSampleBuffer) {
         DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  self.selectedWindowID == windowID,
-                  let canvas = self.canvasView else {
-                return
+            guard let self, self.isVisibleOverride else { return }
+            let shown = Array(self.visibleTaskOrder().prefix(self.maxVisibleCards))
+            for tid in shown {
+                guard self.tasks[tid]?.activeWindowID == windowID,
+                      let card = self.cardViews[tid] else {
+                    continue
+                }
+                let renderer = card.canvasView.displayLayer.sampleBufferRenderer
+                if renderer.status == .failed {
+                    renderer.flush()
+                }
+                renderer.enqueue(sampleBuffer)
             }
-            let renderer = canvas.displayLayer.sampleBufferRenderer
-            if renderer.status == .failed {
-                renderer.flush()
-            }
-            renderer.enqueue(sampleBuffer)
         }
     }
 
     func upsertWindow(_ meta: WatchedWindowMeta) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.cancelledTokens.remove(meta.token) != nil {
+            if self.cancelledTokens.contains(meta.token) {
                 return
             }
-            if let idx = self.windows.firstIndex(where: { $0.windowID == meta.windowID }) {
-                self.windows[idx] = meta
+            let tid = meta.taskID
+            let previousWindowID = self.tasks[tid]?.activeWindowID ?? 0
+            if var existingTask = self.tasks[tid] {
+                if let idx = existingTask.windows.firstIndex(where: { $0.windowID == meta.windowID }) {
+                    existingTask.windows.remove(at: idx)
+                }
+                existingTask.windows.append(meta)
+                existingTask.activeWindowID = meta.windowID
+                self.tasks[tid] = existingTask
             } else {
-                self.windows.append(meta)
+                self.tasks[tid] = TaskCardState(
+                    taskID: tid,
+                    windows: [meta],
+                    activeWindowID: meta.windowID
+                )
             }
-            if self.selectedWindowID == 0 || !self.windows.contains(where: { $0.windowID == self.selectedWindowID }) {
-                self.selectedWindowID = meta.windowID
+
+            if !self.taskOrder.contains(tid) {
+                if CACurrentMediaTime() >= self.manualSelectionUntil || self.taskOrder.isEmpty {
+                    self.taskOrder.insert(tid, at: 0)
+                } else {
+                    self.taskOrder.append(tid)
+                }
             }
-            if let current = self.selectedMeta() {
-                self.canvasView?.videoAspectRatio = current.aspectRatio
-            }
+
             self.ensurePanel()
-            self.rebuildHeaderAndVisibility()
-            self.refreshFrontmostAutoCollapse()
+            let card = self.ensureCardView(for: tid)
+            if previousWindowID != 0 && previousWindowID != meta.windowID {
+                card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            }
+            card.canvasView.videoAspectRatio = meta.aspectRatio
+            let labelName = meta.appName.isEmpty ? "Linger Live" : meta.appName
+            card.titleLabel.stringValue = labelName
+            self.layoutStack(animated: self.taskOrder.count > 1)
+        }
+    }
+
+    func removeTask(_ taskID: String) {
+        let trimmed = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tid = trimmed.isEmpty ? "default" : trimmed
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.tasks.removeValue(forKey: tid)
+            self.taskOrder.removeAll { $0 == tid }
+            if self.hoveredBackTaskID == tid {
+                self.hoveredBackTaskID = nil
+            }
+            if let card = self.cardViews.removeValue(forKey: tid) {
+                card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                card.removeFromSuperview()
+            }
+            self.layoutStack(animated: !self.taskOrder.isEmpty)
         }
     }
 
@@ -236,18 +522,40 @@ final class FloatingPIPController: NSObject {
                 }
                 self.cancelledTokens.insert(token)
             }
-            self.windows.removeAll { $0.windowID == windowID }
-            if self.selectedWindowID == windowID {
-                self.selectedWindowID = self.windows.last?.windowID ?? 0
-                self.canvasView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            var emptiedTasks: [String] = []
+            for tid in self.taskOrder {
+                guard var state = self.tasks[tid] else { continue }
+                let hadWindow = state.windows.contains(where: { $0.windowID == windowID })
+                guard hadWindow else { continue }
+                state.windows.removeAll { $0.windowID == windowID }
+                if state.windows.isEmpty {
+                    emptiedTasks.append(tid)
+                } else {
+                    if state.activeWindowID == windowID {
+                        state.activeWindowID = state.windows.last?.windowID ?? 0
+                        if let card = self.cardViews[tid] {
+                            card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                            if let nextMeta = state.activeMeta {
+                                card.canvasView.videoAspectRatio = nextMeta.aspectRatio
+                                card.titleLabel.stringValue = nextMeta.appName.isEmpty ? "Linger Live" : nextMeta.appName
+                            }
+                        }
+                    }
+                    self.tasks[tid] = state
+                }
             }
-            if self.windows.isEmpty {
-                self.isPaused = false
-                self.hidePanel()
-            } else {
-                self.rebuildHeaderAndVisibility()
-                self.refreshFrontmostAutoCollapse()
+            for tid in emptiedTasks {
+                self.tasks.removeValue(forKey: tid)
+                self.taskOrder.removeAll { $0 == tid }
+                if self.hoveredBackTaskID == tid {
+                    self.hoveredBackTaskID = nil
+                }
+                if let card = self.cardViews.removeValue(forKey: tid) {
+                    card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                    card.removeFromSuperview()
+                }
             }
+            self.layoutStack(animated: !self.taskOrder.isEmpty)
         }
     }
 
@@ -260,62 +568,134 @@ final class FloatingPIPController: NSObject {
                 }
                 self.cancelledTokens.insert(token)
             }
-            self.windows.removeAll()
-            self.selectedWindowID = 0
-            self.isPaused = false
-            self.canvasView?.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            self.tasks.removeAll()
+            self.taskOrder.removeAll()
+            self.hoveredBackTaskID = nil
+            for (_, card) in self.cardViews {
+                card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                card.removeFromSuperview()
+            }
+            self.cardViews.removeAll()
             self.hidePanel()
+            self.onFrameRatesChanged?(0, false)
         }
     }
 
     func setExternalPaused(_ paused: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.isPaused = paused
-            self.rebuildHeaderAndVisibility()
-        }
+        _ = paused
     }
 
     func setVisible(_ visible: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isVisibleOverride = visible
-            self.rebuildHeaderAndVisibility()
+            self.layoutStack(animated: false)
         }
     }
 
-    func handleActivity(windowID: UInt32, nx: CGFloat, ny: CGFloat, screenPoint: CGPoint?) {
+    func promoteTask(_ taskID: String, userInitiated: Bool = true) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tasks[taskID] != nil else { return }
+            self.taskOrder.removeAll { $0 == taskID }
+            self.taskOrder.insert(taskID, at: 0)
+            self.hoveredBackTaskID = nil
+            if userInitiated {
+                self.manualSelectionUntil = CACurrentMediaTime() + self.manualPinDuration
+            }
+            self.layoutStack(animated: true)
+        }
+    }
+
+    func setHoveredBackTask(_ taskID: String?) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.windows.contains(where: { $0.windowID == windowID }), self.selectedWindowID != windowID {
-                self.selectedWindowID = windowID
-                self.canvasView?.displayLayer.sampleBufferRenderer.flush()
-                if let current = self.selectedMeta() {
-                    self.canvasView?.videoAspectRatio = current.aspectRatio
+            if self.hoveredBackTaskID == taskID {
+                return
+            }
+            self.hoveredBackTaskID = taskID
+            self.layoutStack(animated: true)
+        }
+    }
+
+    func handleActivity(taskID: String = "", windowID: UInt32, nx: CGFloat, ny: CGFloat, screenPoint: CGPoint?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let trimmed = taskID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTaskID: String?
+            if !trimmed.isEmpty, self.tasks[trimmed] != nil {
+                resolvedTaskID = trimmed
+            } else {
+                resolvedTaskID = self.taskOrder.first(where: { tid in
+                    self.tasks[tid]?.windows.contains(where: { $0.windowID == windowID }) == true
+                })
+            }
+            if let tid = resolvedTaskID, var state = self.tasks[tid] {
+                var windowSwitched = false
+                if state.windows.contains(where: { $0.windowID == windowID }), state.activeWindowID != windowID {
+                    state.activeWindowID = windowID
+                    self.tasks[tid] = state
+                    windowSwitched = true
+                    if let card = self.cardViews[tid] {
+                        card.canvasView.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                        if let meta = state.activeMeta {
+                            card.canvasView.videoAspectRatio = meta.aspectRatio
+                            card.titleLabel.stringValue = meta.appName.isEmpty ? "Linger Live" : meta.appName
+                        }
+                    }
                 }
-                self.rebuildHeaderAndVisibility()
+                let visible = self.visibleTaskOrder()
+                let isFront = visible.first == tid
+                if !isFront {
+                    if CACurrentMediaTime() >= self.manualSelectionUntil {
+                        self.taskOrder.removeAll { $0 == tid }
+                        self.taskOrder.insert(tid, at: 0)
+                        self.hoveredBackTaskID = nil
+                        self.layoutStack(animated: true)
+                    } else {
+                        if windowSwitched {
+                            self.layoutStack(animated: false)
+                        }
+                        if visible.prefix(self.maxVisibleCards).contains(tid) {
+                            self.cardViews[tid]?.flashActivityPulse()
+                        }
+                    }
+                } else if windowSwitched {
+                    self.layoutStack(animated: false)
+                }
+                if let cgPoint = screenPoint {
+                    self.dodgeIfOccluding(cgScreenPoint: cgPoint)
+                }
+                if self.visibleTaskOrder().first == tid && self.isVisibleOverride {
+                    self.cardViews[tid]?.canvasView.showRipple(nx: nx, ny: ny)
+                }
+                return
             }
             if let cgPoint = screenPoint {
                 self.dodgeIfOccluding(cgScreenPoint: cgPoint)
             }
-            if !self.effectiveCollapsed {
-                self.canvasView?.showRipple(nx: nx, ny: ny)
-            }
         }
     }
 
-    private func selectedMeta() -> WatchedWindowMeta? {
-        windows.first(where: { $0.windowID == selectedWindowID }) ?? windows.last
+    private func visibleTaskOrder() -> [String] {
+        let frontPID = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+        return taskOrder.filter { tid in
+            guard let meta = tasks[tid]?.activeMeta else { return false }
+            if meta.pid > 0 && frontPID > 0 && meta.pid == frontPID {
+                return false
+            }
+            return true
+        }
     }
 
     private func ensurePanel() {
         if panel != nil {
             return
         }
-        let initialRect = frameForCorner(cornerIndex, size: expandedSize)
+        let initialSize = containerSize(forShownCount: 1)
+        let initialRect = frameForCorner(cornerIndex, size: initialSize)
         let p = FloatingPIPPanel(
             contentRect: initialRect,
-            styleMask: [.borderless, .nonactivatingPanel, .resizable],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -323,149 +703,170 @@ final class FloatingPIPController: NSObject {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = true
+        p.hasShadow = false
         p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = true
-        p.minSize = NSSize(width: 220, height: 150)
-        p.maxSize = NSSize(width: 560, height: 420)
 
-        let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: initialRect.size))
-        effect.autoresizingMask = [.width, .height]
-        effect.blendingMode = .behindWindow
-        effect.material = .hudWindow
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 1
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 6
-        header.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = NSTextField(labelWithString: "Linger Live")
-        title.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        title.textColor = .labelColor
-        title.lineBreakMode = .byTruncatingTail
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let tabs = NSStackView()
-        tabs.orientation = .horizontal
-        tabs.spacing = 4
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-
-        let pauseBtn = makeActionButton(title: "Pause", action: #selector(onPauseClicked))
-        let collapseBtn = makeActionButton(title: "-", action: #selector(onCollapseClicked))
-        let stopBtn = makeActionButton(title: "Stop", action: #selector(onStopClicked))
-        stopBtn.contentTintColor = .systemRed
-
-        header.addArrangedSubview(title)
-        header.addArrangedSubview(tabs)
-        header.addArrangedSubview(NSView())
-        header.addArrangedSubview(pauseBtn)
-        header.addArrangedSubview(collapseBtn)
-        header.addArrangedSubview(stopBtn)
-
-        let canvas = PIPPreviewCanvasView(frame: .zero)
-        canvas.translatesAutoresizingMaskIntoConstraints = false
-        canvas.onClickCanvas = { [weak self] in
-            self?.activateSelectedWindow()
+        let container = PIPStackContainerView(frame: NSRect(origin: .zero, size: initialRect.size))
+        container.autoresizingMask = [.width, .height]
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        container.onHoveredBackTaskChanged = { [weak self] tid in
+            self?.setHoveredBackTask(tid)
         }
 
-        effect.addSubview(header)
-        effect.addSubview(canvas)
-
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: effect.topAnchor, constant: 6),
-            header.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 10),
-            header.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -8),
-            header.heightAnchor.constraint(equalToConstant: 24),
-
-            canvas.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            canvas.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 6),
-            canvas.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -6),
-            canvas.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -6),
-        ])
-
-        p.contentView = effect
+        p.contentView = container
         self.panel = p
-        self.rootEffectView = effect
-        self.titleLabel = title
-        self.tabsStack = tabs
-        self.pauseButton = pauseBtn
-        self.collapseButton = collapseBtn
-        self.stopButton = stopBtn
-        self.canvasView = canvas
+        self.containerView = container
+        self.hasPositionedPanel = false
     }
 
-    private func makeActionButton(title: String, action: Selector) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: action)
-        btn.bezelStyle = .recessed
-        btn.isBordered = false
-        btn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        return btn
+    private func ensureCardView(for taskID: String) -> PIPCardView {
+        if let existing = cardViews[taskID] {
+            return existing
+        }
+        let card = PIPCardView(taskID: taskID, frame: NSRect(origin: .zero, size: baseCardSize))
+        card.onActivateWindow = { [weak self] tid in
+            self?.activateTaskWindow(tid)
+        }
+        card.onPromoteRequested = { [weak self] tid in
+            self?.promoteTask(tid, userInitiated: true)
+        }
+        cardViews[taskID] = card
+        containerView?.addSubview(card)
+        return card
+    }
+
+    private func containerSize(forShownCount shownCount: Int) -> NSSize {
+        let clamped = max(1, min(maxVisibleCards, shownCount))
+        let extraStack = CGFloat(clamped - 1) * stackPeekStep
+        let hoverHeadroom: CGFloat = clamped > 1 ? hoverPeekBoost : 0
+        return NSSize(
+            width: baseCardSize.width + shadowHorizontalMargin * 2,
+            height: baseCardSize.height + extraStack + hoverHeadroom + shadowBottomMargin + shadowTopMargin
+        )
     }
 
     private func hidePanel() {
         panel?.orderOut(nil)
     }
 
-    private func rebuildHeaderAndVisibility() {
-        guard let panel else { return }
-        if windows.isEmpty || !isVisibleOverride {
+    private func layoutStack(animated: Bool) {
+        guard let panel, let containerView else { return }
+        let visibleIDs = visibleTaskOrder()
+        if visibleIDs.isEmpty || !isVisibleOverride {
+            hoveredBackTaskID = nil
             panel.orderOut(nil)
+            onFrameRatesChanged?(0, false)
             return
         }
-        let meta = selectedMeta()
-        let labelName = meta?.appName.isEmpty == false ? meta!.appName : "Linger Live"
-        titleLabel?.stringValue = isPaused ? "\(labelName) (Paused)" : labelName
-        pauseButton?.title = isPaused ? "Resume" : "Pause"
-        collapseButton?.title = effectiveCollapsed ? "+" : "-"
 
-        if let tabsStack {
-            for view in tabsStack.arrangedSubviews {
-                tabsStack.removeArrangedSubview(view)
-                view.removeFromSuperview()
-            }
-            if windows.count > 1 && !effectiveCollapsed {
-                for (index, item) in windows.prefix(4).enumerated() {
-                    let tab = NSButton(title: "\(index + 1)", target: self, action: #selector(onTabClicked(_:)))
-                    tab.tag = Int(item.windowID)
-                    tab.bezelStyle = .recessed
-                    tab.isBordered = false
-                    tab.font = NSFont.systemFont(ofSize: 10, weight: item.windowID == selectedWindowID ? .bold : .regular)
-                    tabsStack.addArrangedSubview(tab)
+        let shownIDs = Array(visibleIDs.prefix(maxVisibleCards))
+        let shownSet = Set(shownIDs)
+        if let hovered = hoveredBackTaskID, !shownSet.contains(hovered) || shownIDs.first == hovered {
+            hoveredBackTaskID = nil
+        }
+
+        let targetSize = containerSize(forShownCount: shownIDs.count)
+        let targetPanelFrame: NSRect
+        if !hasPositionedPanel {
+            targetPanelFrame = frameForCorner(cornerIndex, size: targetSize)
+            hasPositionedPanel = true
+        } else {
+            // Preserve the bottom edge of the front card as tasks stack/unstack above it.
+            let origin = clampedOrigin(panel.frame.origin, for: targetSize)
+            targetPanelFrame = NSRect(origin: origin, size: targetSize)
+        }
+        if abs(panel.frame.width - targetPanelFrame.width) > 0.5
+            || abs(panel.frame.height - targetPanelFrame.height) > 0.5
+            || abs(panel.frame.origin.x - targetPanelFrame.origin.x) > 0.5
+            || abs(panel.frame.origin.y - targetPanelFrame.origin.y) > 0.5 {
+            panel.setFrame(targetPanelFrame, display: true, animate: false)
+        }
+
+        // Hide cards beyond maxVisibleCards or belonging to frontmost app.
+        for (tid, card) in cardViews where !shownSet.contains(tid) {
+            card.isHidden = true
+        }
+
+        // Reorder visible cards back-to-front without detaching them from the view tree
+        // so animations and tracking areas remain intact.
+        for (rank, tid) in shownIDs.reversed().enumerated() {
+            let card = ensureCardView(for: tid)
+            card.isHidden = false
+            card.stackZOrder = rank
+        }
+        containerView.sortSubviews({ lhs, rhs, _ in
+            let lRank = (lhs as? PIPCardView)?.stackZOrder ?? -1
+            let rRank = (rhs as? PIPCardView)?.stackZOrder ?? -1
+            if lRank < rRank { return .orderedAscending }
+            if lRank > rRank { return .orderedDescending }
+            return .orderedSame
+        }, context: nil)
+
+        let hoveredIdx = hoveredBackTaskID.flatMap { shownIDs.firstIndex(of: $0) }
+        let applyFrames = {
+            for (index, tid) in shownIDs.enumerated() {
+                guard let card = self.cardViews[tid] else { continue }
+                if let meta = self.tasks[tid]?.activeMeta {
+                    let labelName = meta.appName.isEmpty ? "Linger Live" : meta.appName
+                    if card.titleLabel.stringValue != labelName {
+                        card.titleLabel.stringValue = labelName
+                    }
+                    card.canvasView.videoAspectRatio = meta.aspectRatio
                 }
+                let scale = max(0.86, 1.0 - CGFloat(index) * 0.06)
+                let width = (self.baseCardSize.width * scale).rounded()
+                let height = self.baseCardSize.height
+                let x = ((targetSize.width - width) * 0.5).rounded()
+                var y = self.shadowBottomMargin + CGFloat(index) * self.stackPeekStep
+                if let hoveredIdx, index >= hoveredIdx && index > 0 {
+                    y += self.hoverPeekBoost
+                }
+                let nextFrame = NSRect(x: x, y: y, width: width, height: height)
+                let alpha: CGFloat = index == 0 ? 1.0 : (index == 1 ? 0.96 : 0.90)
+                let isHovered = (self.hoveredBackTaskID == tid)
+                card.applyStackDepth(index, hovered: isHovered)
+                if animated {
+                    card.animator().frame = nextFrame
+                    card.animator().alphaValue = alpha
+                } else {
+                    card.frame = nextFrame
+                    card.alphaValue = alpha
+                }
+                card.needsLayout = true
             }
         }
 
-        let collapsed = effectiveCollapsed
-        canvasView?.isHidden = collapsed
-        let targetSize = collapsed ? collapsedSize : expandedSize
-        if abs(panel.frame.width - targetSize.width) > 4 || abs(panel.frame.height - targetSize.height) > 4 {
-            let nextFrame = frameForCorner(cornerIndex, size: targetSize)
-            panel.setFrame(nextFrame, display: true, animate: false)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.allowsImplicitAnimation = true
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                applyFrames()
+            }
+        } else {
+            applyFrames()
         }
-        onFrameRateChanged?(collapsed ? 5 : 30)
+
+        let frontWID = tasks[shownIDs[0]]?.activeWindowID ?? 0
+        onFrameRatesChanged?(frontWID, true)
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
     }
 
-    private func refreshFrontmostAutoCollapse() {
-        guard let meta = selectedMeta(), meta.pid > 0 else {
-            return
-        }
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        let shouldAutoCollapse = (Int(frontPID) == meta.pid) && !isPaused
-        if shouldAutoCollapse != autoCollapsedFrontmost {
-            autoCollapsedFrontmost = shouldAutoCollapse
-            rebuildHeaderAndVisibility()
-        }
+    private func clampedOrigin(_ origin: NSPoint, for size: NSSize) -> NSPoint {
+        let screen = panel?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let minX = visible.minX + 4
+        let maxX = max(minX, visible.maxX - size.width - 4)
+        let minY = visible.minY + 4
+        let maxY = max(minY, visible.maxY - size.height - 4)
+        return NSPoint(
+            x: max(minX, min(maxX, origin.x)),
+            y: max(minY, min(maxY, origin.y))
+        )
     }
 
     private func dodgeIfOccluding(cgScreenPoint: CGPoint) {
@@ -474,40 +875,59 @@ final class FloatingPIPController: NSObject {
         let appKitPoint = CGPoint(x: cgScreenPoint.x, y: primaryHeight - cgScreenPoint.y)
         let guarded = panel.frame.insetBy(dx: -24, dy: -24)
         guard guarded.contains(appKitPoint) else { return }
-        // Move to diagonally opposite corner so the PiP panel never occludes clicks.
-        cornerIndex = 3 - cornerIndex
-        let nextFrame = frameForCorner(cornerIndex, size: panel.frame.size)
-        panel.setFrame(nextFrame, display: true, animate: false)
+        // Pick the corner on the panel's current screen farthest from the click
+        // point (handles user-dragged panels without landing back on the click).
+        let targetScreen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        var bestCorner = 3 - cornerIndex
+        var bestFrame = frameForCorner(bestCorner, size: panel.frame.size, screen: targetScreen)
+        var bestDistSq: CGFloat = -1
+        for candidate in 0..<4 {
+            let candidateFrame = frameForCorner(candidate, size: panel.frame.size, screen: targetScreen)
+            if candidateFrame.insetBy(dx: -24, dy: -24).contains(appKitPoint) {
+                continue
+            }
+            let cx = candidateFrame.midX - appKitPoint.x
+            let cy = candidateFrame.midY - appKitPoint.y
+            let distSq = cx * cx + cy * cy
+            if distSq > bestDistSq {
+                bestDistSq = distSq
+                bestCorner = candidate
+                bestFrame = candidateFrame
+            }
+        }
+        cornerIndex = bestCorner
+        panel.setFrame(bestFrame, display: true, animate: false)
     }
 
-    private func frameForCorner(_ corner: Int, size: NSSize) -> NSRect {
-        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    private func frameForCorner(_ corner: Int, size: NSSize, screen: NSScreen? = nil) -> NSRect {
+        let visible = (screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let x: CGFloat
         let y: CGFloat
         switch corner {
         case 0: // top-left
-            x = visible.minX + edgeMargin
-            y = visible.maxY - size.height - edgeMargin
+            x = visible.minX + edgeMargin - shadowHorizontalMargin
+            y = visible.maxY - size.height - edgeMargin + shadowTopMargin
         case 1: // top-right
-            x = visible.maxX - size.width - edgeMargin
-            y = visible.maxY - size.height - edgeMargin
+            x = visible.maxX - size.width - edgeMargin + shadowHorizontalMargin
+            y = visible.maxY - size.height - edgeMargin + shadowTopMargin
         case 2: // bottom-left
-            x = visible.minX + edgeMargin
-            y = visible.minY + edgeMargin
+            x = visible.minX + edgeMargin - shadowHorizontalMargin
+            y = visible.minY + edgeMargin - shadowBottomMargin
         default: // bottom-right
-            x = visible.maxX - size.width - edgeMargin
-            y = visible.minY + edgeMargin
+            x = visible.maxX - size.width - edgeMargin + shadowHorizontalMargin
+            y = visible.minY + edgeMargin - shadowBottomMargin
         }
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    private func activateSelectedWindow() {
-        guard let meta = selectedMeta(), meta.pid > 0 else { return }
+    private func activateTaskWindow(_ taskID: String) {
+        guard let meta = tasks[taskID]?.activeMeta, meta.pid > 0 else { return }
         _ = activateWatchedPID(meta.pid)
         raiseAXWindow(pid: meta.pid, windowID: meta.windowID)
         emitJSON([
             "window_activated_by_user": meta.windowID,
             "pid": meta.pid,
+            "task_id": taskID,
         ])
     }
 
@@ -521,6 +941,7 @@ final class FloatingPIPController: NSObject {
             return
         }
         for axWin in axWindows {
+            AXUIElementSetMessagingTimeout(axWin, 0.25)
             var wid: CGWindowID = 0
             if getAXWindowID(axWin, &wid) == .success, wid == windowID {
                 _ = AXUIElementPerformAction(axWin, kAXRaiseAction as CFString)
@@ -528,43 +949,4 @@ final class FloatingPIPController: NSObject {
             }
         }
     }
-
-    @objc private func onTabClicked(_ sender: NSButton) {
-        let wid = UInt32(sender.tag)
-        guard windows.contains(where: { $0.windowID == wid }) else { return }
-        selectedWindowID = wid
-        canvasView?.displayLayer.sampleBufferRenderer.flush()
-        if let meta = selectedMeta() {
-            canvasView?.videoAspectRatio = meta.aspectRatio
-        }
-        rebuildHeaderAndVisibility()
-        refreshFrontmostAutoCollapse()
-    }
-
-    @objc private func onCollapseClicked() {
-        manualCollapsed.toggle()
-        rebuildHeaderAndVisibility()
-    }
-
-    @objc private func onPauseClicked() {
-        guard let meta = selectedMeta() else { return }
-        isPaused.toggle()
-        if isPaused {
-            _ = activateWatchedPID(meta.pid)
-            raiseAXWindow(pid: meta.pid, windowID: meta.windowID)
-        }
-        emitJSON([
-            "pause_toggled": true,
-            "paused": isPaused,
-            "window_id": meta.windowID,
-            "pid": meta.pid,
-        ])
-        rebuildHeaderAndVisibility()
-    }
-
-    @objc private func onStopClicked() {
-        guard let meta = selectedMeta() else { return }
-        onStopRequested?(meta.windowID, meta.pid, meta.bundleID)
-    }
 }
-

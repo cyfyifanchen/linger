@@ -84,6 +84,13 @@ components:
         reply_to_message_id:
           $ref: "./common.yaml#/components/schemas/Id"
           description: Formal Message in this Room that this Message directly answers.
+        continues:
+          type: boolean
+          description: >-
+            Present and true on an interim Agent progress Message while the
+            Agent is still working (such as --continuing updates or throttled
+            Computer Use progress screenshots); Web keeps these attachments
+            inline instead of auto-opening the side panel.
         thread:
           $ref: "#/components/schemas/MessageThreadSummary"
           description: Shared Thread rooted at this parent-timeline Message. Omitted until the Thread room exists.

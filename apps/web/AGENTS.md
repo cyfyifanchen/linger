@@ -500,8 +500,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   including deliberate repetition. Older runtimes may omit the field and
   send cumulative transcripts. Keep unsaved Live replies in spoken order
   before the next queued or saved turn in Chat, as in the voice window.
-  Display a localized timeout notice when Live
-  cannot play it, distinguishing an unstarted action from an uncertain result.
+  The 20-second save deadline does not end the thinking indicator. Clear it on
+  reply, interruption or exit. Send Standard Live the interface language for
+  spoken notices on connection and language changes. Show an unplayed
+  `timeout_notice` once, falling back to localizing the code for older runtimes.
+  Distinguish an unstarted action from an uncertain result.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a
