@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const card: DecisionMessageCard = {
@@ -53,7 +53,7 @@ function setup(
       }
     >
       <TeamHubRuntimeProvider runtime={{ client } as never}>
-        <DecisionCard
+        <RoomMessageCard
           card={next}
           currentActorId={actorId}
           messageId="message-1"

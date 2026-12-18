@@ -1,4 +1,8 @@
-import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import {
+  Cursor01Icon,
+  CommandLineIcon,
+  SquareLock02Icon,
+} from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -6,18 +10,146 @@ import { useT } from "@/i18n/use-translation";
 
 import { DetailBlock, FullCallBlock } from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./room-message-card-contract";
+import { ApprovalDetails, ApprovalFooter } from "./approval-card";
+import { decisionCardHeading } from "./card-prompts";
+import { CardBox, CardContext } from "./card-shell";
+import { useCardDecision } from "./use-card-decision";
+import type {
+  DecisionMessageCard,
+  RoomMessageCardProps,
+} from "./room-message-card-contract";
 
 type RuntimePermissionView = NonNullable<
   DecisionMessageCard["runtime_permission"]
 >;
+
+export function RuntimePermissionDecision(props: RoomMessageCardProps) {
+  const t = useT();
+  const decision = useCardDecision(props);
+  const { card, owner, submit } = decision;
+  const [open, setOpen] = useState(false);
+  const permission = card.runtime_permission;
+  if (!permission) return null;
+  const app = permission.computer_app;
+  const detail = permissionDetail(permission);
+  const title =
+    app?.app_name ||
+    app?.bundle_id ||
+    (permission.title === card.title.trim()
+      ? permission.tool
+      : permission.title);
+
+  const pending = card.status === "pending";
+  const scope = card.answer?.approval_scope;
+  const screenshot = permission.screenshot ? (
+    <PermissionScreenshot
+      canSee={owner}
+      ownerName={card.decision_owner.display_name}
+      screenshot={permission.screenshot}
+    />
+  ) : null;
+  return (
+    <CardBox
+      wide={open}
+      label={t(cardsMessages.labelPermissionRequest)}
+      heading={decisionCardHeading(card, t)}
+      context={
+        <CardContext>
+          <Icon
+            icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
+            size={17}
+          />
+          {t(cardsMessages.runtimeAccess)}
+        </CardContext>
+      }
+    >
+      {app ? (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {t(cardsMessages.windowOnlyCapture)}
+          </span>
+        </div>
+      ) : null}
+      {permission.rationale?.trim() ? (
+        <p className="-mt-1.5 mb-3 text-sm text-app-muted [overflow-wrap:anywhere]">
+          {permission.rationale}
+        </p>
+      ) : null}
+
+      <ApprovalDetails
+        open={open}
+        onOpenChange={setOpen}
+        title={
+          permission.patch
+            ? t(open ? cardsMessages.hideChanges : cardsMessages.viewChanges)
+            : title
+        }
+        detail={
+          app?.bundle_id ??
+          (detail === title || permission.patch ? undefined : detail)
+        }
+        preview={
+          permission.patch ? (
+            <DiffBlock patch={permission.patch} compactLabel={title} />
+          ) : null
+        }
+      >
+        {!pending ? screenshot : null}
+        <RuntimePermissionDecisionView view={permission} />
+      </ApprovalDetails>
+      {pending && screenshot ? <div className="pb-2">{screenshot}</div> : null}
+      <ApprovalFooter
+        decision={decision}
+        reasonMode={app ? "none" : "optional"}
+        approvalScope={app ? "task" : undefined}
+        remember={
+          app?.can_remember
+            ? {
+                label: t(cardsMessages.alwaysAllowApp, {
+                  app: app.app_name || app.bundle_id,
+                }),
+                onApprove: () =>
+                  void submit({ decision: "approve", approvalScope: "always" }),
+              }
+            : undefined
+        }
+        words={{
+          approve: app
+            ? cardsMessages.allowForThisTask
+            : cardsMessages.allowOnce,
+          approved:
+            scope === "always"
+              ? cardsMessages.alwaysAllowed
+              : app && scope === "task"
+                ? cardsMessages.allowedForThisTask
+                : cardsMessages.allowedOnce,
+          deny: cardsMessages.dontAllow,
+          denied: cardsMessages.notAllowed,
+          running: cardsMessages.running,
+        }}
+      />
+    </CardBox>
+  );
+}
+
+function permissionDetail(view: RuntimePermissionView) {
+  if (view.script) return view.script.path;
+  if (view.page) {
+    try {
+      return new URL(view.page.url).host;
+    } catch {
+      return view.page.url;
+    }
+  }
+  return view.tool;
+}
 
 /**
  * The full Runtime tool call waiting for approval: the call, and the diff,
  * script, or page element it acts on. The judge's reason reads in the card's
  * prompt and the screen before a GUI action shows on its own.
  */
-export function RuntimePermissionDecisionView({
+function RuntimePermissionDecisionView({
   view,
 }: {
   view: RuntimePermissionView;
@@ -36,7 +168,7 @@ export function RuntimePermissionDecisionView({
  * The screen the host captured before a GUI action, target marked. TeamHub
  * serves it to the decision owner only, so everyone else sees a note.
  */
-export function PermissionScreenshot({
+function PermissionScreenshot({
   canSee,
   ownerName,
   screenshot,
@@ -76,7 +208,7 @@ export function PermissionScreenshot({
 }
 
 /** Keep a short excerpt with the totals. The full view includes every line. */
-export function DiffBlock({
+function DiffBlock({
   patch,
   compactLabel,
 }: {

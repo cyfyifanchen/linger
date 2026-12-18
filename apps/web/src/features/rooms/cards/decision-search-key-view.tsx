@@ -17,10 +17,12 @@ import {
 } from "@/features/web-search/web-search-key-form";
 import { WebSearchKeysUnavailable } from "@/features/web-search/web-search-keys-unavailable";
 import { webSearchBackendLogo } from "@/features/web-search/web-search-logos";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { webSearchBackendDescription } from "@/features/web-search/web-search-backend-text";
 
 import { decisionCardHeading } from "./card-prompts";
+import { cardButtonClassName } from "./card-button-styles";
 import {
   CardActions,
   CardBox,
@@ -135,13 +137,26 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
           {shown && webSearchBackendDescription(shown, t)}
         </p>
       ) : null}
+      {canDecide && !notice && list.isError ? (
+        <div className="flex items-center justify-between gap-2">
+          <CardError>{list.error.message}</CardError>
+          <CardButton
+            inline
+            tone="subtle"
+            disabled={busy || list.isFetching}
+            onClick={() => void list.refetch()}
+          >
+            {t(commonMessages.retry)}
+          </CardButton>
+        </div>
+      ) : null}
       {notice ??
         (canDecide ? (
           canSave ? (
             <fieldset className="min-w-0 pt-1.5" disabled={busy}>
               <WebSearchKeyForm
                 onSaved={onSaved}
-                submitClassName="card-action card-primary"
+                submitClassName={cardButtonClassName("primary")}
                 key={target.id}
                 renderProvider={(saving) => (
                   <div className="mb-2">
@@ -174,7 +189,9 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
             </fieldset>
           ) : (
             <div className="px-2 text-xs">
-              {!list.isPending ? <WebSearchKeysUnavailable /> : null}
+              {list.data?.can_save_keys === false ? (
+                <WebSearchKeysUnavailable />
+              ) : null}
               {actions()}
             </div>
           )

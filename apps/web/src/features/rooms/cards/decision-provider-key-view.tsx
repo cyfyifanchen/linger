@@ -9,6 +9,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import { decisionCardHeading } from "./card-prompts";
+import { cardButtonClassName } from "./card-button-styles";
 import {
   CardActions,
   CardBox,
@@ -93,7 +94,7 @@ function KeyEntry({
 }) {
   const t = useT();
   const form = useComposioKeyForm({
-    submitClassName: "card-action card-primary",
+    submitClassName: cardButtonClassName("primary"),
     onSaved,
   });
   return (

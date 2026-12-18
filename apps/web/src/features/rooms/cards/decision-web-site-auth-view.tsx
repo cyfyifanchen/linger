@@ -12,7 +12,6 @@ import { useT } from "@/i18n/use-translation";
 import { DecisionActions } from "./approval-card-parts";
 import { decisionCardHeading } from "./card-prompts";
 import {
-  CardActions,
   CardBox,
   CardContext,
   CardDone,
@@ -63,26 +62,24 @@ export function WebSiteAuthDecision(props: DecisionProps) {
       ) : canDecide ? (
         <>
           <p className="text-xs text-app-muted">{t(m.webSiteAuthDetail)}</p>
-          <CardActions>
-            <DecisionActions
-              reasonMode="none"
-              approveLabel={t(m.allowSiteOnce)}
-              approveRisk="confirm"
-              denyLabel={t(m.deny)}
-              denyRisk="confirm"
-              disabled={submitting}
-              onApprove={() =>
-                void submit({ decision: "approve", approvalScope: "once" })
-              }
-              onDeny={() => void submit({ decision: "deny" })}
-              remember={{
-                label: t(m.alwaysAllowSite, { site: view.site_domain }),
-                voiceRisk: "confirm",
-                onApprove: () =>
-                  void submit({ decision: "approve", approvalScope: "always" }),
-              }}
-            />
-          </CardActions>
+          <DecisionActions
+            reasonMode="none"
+            approveLabel={t(m.allowSiteOnce)}
+            approveRisk="confirm"
+            denyLabel={t(m.deny)}
+            denyRisk="confirm"
+            disabled={submitting}
+            onApprove={() =>
+              void submit({ decision: "approve", approvalScope: "once" })
+            }
+            onDeny={() => void submit({ decision: "deny" })}
+            remember={{
+              label: t(m.alwaysAllowSite, { site: view.site_domain }),
+              voiceRisk: "confirm",
+              onApprove: () =>
+                void submit({ decision: "approve", approvalScope: "always" }),
+            }}
+          />
         </>
       ) : null}
       {error ? <CardError>{error}</CardError> : null}

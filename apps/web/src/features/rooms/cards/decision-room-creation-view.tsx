@@ -6,17 +6,67 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { cardsMessages } from "./cards.messages";
 import { CreationMessagePreview } from "./creation-message-preview";
-import type { DecisionMessageCard } from "./room-message-card-contract";
+import { ApprovalFooter } from "./approval-card";
+import { decisionCardHeading } from "./card-prompts";
+import { CardBox, CardContext } from "./card-shell";
+import { useCardDecision } from "./use-card-decision";
+import type {
+  DecisionMessageCard,
+  RoomMessageCardProps,
+} from "./room-message-card-contract";
 
 type RoomCreationView = NonNullable<DecisionMessageCard["room_creation"]>;
 
 const emptyActorDisplayNames: Readonly<Record<string, string>> = {};
 
+export function RoomCreationDecision(props: RoomMessageCardProps) {
+  const t = useT();
+  const decision = useCardDecision(props);
+  const { card } = decision;
+  const view = card.room_creation;
+  if (!view) return null;
+  return (
+    <CardBox
+      label={t(cardsMessages.labelRoomCreation)}
+      heading={decisionCardHeading(card, t)}
+      context={
+        <CardContext>
+          <Icon icon={UserGroupIcon} size={17} />
+          {t(cardsMessages.roomRequest)}
+        </CardContext>
+      }
+    >
+      <RoomCreationDecisionView
+        view={view}
+        actorDisplayNames={props.actorDisplayNames}
+      />
+      <ApprovalFooter
+        decision={decision}
+        reasonMode="required"
+        words={{
+          approve: cardsMessages.createRoom,
+          approved: cardsMessages.created,
+          deny: cardsMessages.dontCreate,
+          denied: cardsMessages.notCreated,
+          running: cardsMessages.creating,
+        }}
+      >
+        {view.created_room_id ? (
+          <OpenCreatedRoomLink
+            roomId={view.created_room_id}
+            tenantId={props.tenantId}
+          />
+        ) : null}
+      </ApprovalFooter>
+    </CardBox>
+  );
+}
+
 /**
  * The Room an Agent asked to create, as TeamHub froze it: its members and
  * first message.
  */
-export function RoomCreationDecisionView({
+function RoomCreationDecisionView({
   actorDisplayNames = emptyActorDisplayNames,
   view,
 }: {
@@ -50,7 +100,7 @@ export function RoomCreationDecisionView({
 }
 
 /** The link to a Room TeamHub created from an approved request. */
-export function OpenCreatedRoomLink({
+function OpenCreatedRoomLink({
   roomId,
   tenantId,
 }: {
@@ -60,7 +110,7 @@ export function OpenCreatedRoomLink({
   const t = useT();
   return (
     <Link
-      className="typed-card-link"
+      className="card-link card-secondary max-w-[50%]"
       to={`/t/${encodeURIComponent(tenantId)}/rooms/${encodeURIComponent(
         roomId,
       )}/chat`}

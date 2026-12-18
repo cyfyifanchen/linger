@@ -294,12 +294,18 @@ describe("Room Chat", () => {
     const email = await screen.findByRole("region", { name: "Email" });
     expect(email).toHaveTextContent("Updated invitation");
     const recipients = within(email).getByText("To lisa@acme.com");
-    expect(recipients).toHaveClass("line-clamp-2", "min-w-0");
+    expect(email.closest(".room-message-card")).toHaveClass("has-wide-card");
+    expect(recipients).toHaveClass("line-clamp-2", "min-w-0", "flex-1");
     expect(recipients).not.toHaveClass("block");
     expect(recipients).toHaveAttribute("title", "lisa@acme.com");
-    expect(within(email).getByRole("button", { name: "Send" })).toBeVisible();
+    const actions = within(email).getByRole("group", {
+      name: "Approval actions",
+    });
+    expect(actions).toHaveClass("card-actions");
+    expect(actions.children).toHaveLength(2);
+    expect(within(actions).getByRole("button", { name: "Send" })).toBeVisible();
     expect(
-      within(email).getByRole("button", { name: "Don't send" }),
+      within(actions).getByRole("button", { name: "Don't send" }),
     ).toBeVisible();
     expect(
       await within(email).findByRole("combobox", { name: "Send from" }),

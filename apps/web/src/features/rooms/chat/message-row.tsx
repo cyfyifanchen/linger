@@ -339,7 +339,12 @@ function ConversationMessageRow({
     ),
   );
   const hasRichContent = bodyBlocks.some(
-    (block) => block.kind === "html_fragment" || block.kind === "meeting_notes",
+    (block) =>
+      block.kind === "html_fragment" ||
+      block.kind === "meeting_notes" ||
+      block.kind === "artifact_tree" ||
+      (block.kind === "document_card" &&
+        block.segment.presentation === "canvas"),
   );
   // Cards and inline HTML take the full lane on narrow screens.
   const wideCard = Boolean(card || message.card_title || hasRichContent);
@@ -528,7 +533,9 @@ function ConversationMessageRow({
             sourceFilename={
               metadata?.version?.filename ??
               attachment?.filename ??
-              `document.${metadata?.representation_format}`
+              (metadata?.representation_format
+                ? `document.${metadata.representation_format}`
+                : undefined)
             }
             versionId={
               metadata?.current_version?.id ??
@@ -708,7 +715,12 @@ function ConversationMessageRow({
           />
         ) : null}
         <div className="room-message-body-line flex min-w-0 items-end">
-          <div className={cn("room-message-body-main min-w-0")}>
+          <div
+            className={cn(
+              "room-message-body-main min-w-0",
+              card && "space-y-1.5 pt-1.5",
+            )}
+          >
             {message.card_title ? (
               <MessageCard
                 files={
@@ -735,15 +747,7 @@ function ConversationMessageRow({
                     : undefined
                 }
                 title={message.card_title}
-                wide={
-                  hasRichContent ||
-                  bodyBlocks.some(
-                    (block) =>
-                      block.kind === "artifact_tree" ||
-                      (block.kind === "document_card" &&
-                        block.segment.presentation === "canvas"),
-                  )
-                }
+                wide={hasRichContent}
               >
                 {profileDelivery
                   ? profileBlocks.map(renderProfileBlock)
@@ -753,7 +757,7 @@ function ConversationMessageRow({
               </MessageCard>
             ) : (
               bodyRuns.map((run, index) => {
-                const spaced = index > 0 && "mt-1.5";
+                const spaced = !card && index > 0 && "mt-1.5";
                 if (run.kind !== "bubble") {
                   return (
                     <div

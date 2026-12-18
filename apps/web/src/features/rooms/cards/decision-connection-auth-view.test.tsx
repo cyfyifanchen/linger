@@ -15,7 +15,7 @@ import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Card = DecisionMessageCard;
@@ -88,7 +88,7 @@ async function setup(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <TeamHubRuntimeProvider runtime={runtime}>
-          <DecisionCard
+          <RoomMessageCard
             tenantId="tenant_one"
             card={current}
             currentActorId={actorId}
@@ -358,6 +358,21 @@ describe("Chat connection authorization", () => {
     );
   });
 
+  it("does not start OAuth when a decline has already begun in the same render", async () => {
+    const { runtime, decision } = await setup(card, "alice", false);
+    const create = vi.spyOn(runtime.client, "createExternalConnection");
+    const approve = await enabledButton("Connect Notion");
+    const decline = await enabledButton("Not now");
+    await act(async () => {
+      decline.click();
+      approve.click();
+    });
+    expect(decision).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ decision: "deny" }),
+    );
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("saves pending consent before opening OAuth and recovers a blocked popup", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { runtime, decision, connection } = await setup(card, "alice", false);
@@ -368,7 +383,11 @@ describe("Chat connection authorization", () => {
         status: "pending",
         connect_url: "https://connect.example.test/notion",
       });
-    fireEvent.click(await enabledButton("Connect Notion"));
+    const connect = await enabledButton("Connect Notion");
+    act(() => {
+      connect.click();
+      connect.click();
+    });
     await waitFor(() =>
       expect(decision).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -377,6 +396,7 @@ describe("Chat connection authorization", () => {
         }),
       ),
     );
+    expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith("notion");
     expect(
       await screen.findByRole("button", { name: "Open authorization window" }),
@@ -417,6 +437,12 @@ describe("Chat connection authorization", () => {
     expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
     expect(screen.queryByText(/does not enable them/)).not.toBeInTheDocument();
     expect(decision).not.toHaveBeenCalled();
+    decision.mockRejectedValueOnce(new Error("Decline failed"));
+    fireEvent.click(await enabledButton("Not now"));
+    expect(await screen.findByText("Decline failed")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /Open permissions page/ }),
+    ).toBeVisible();
   });
 
   it.each([
