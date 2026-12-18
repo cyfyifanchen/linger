@@ -1006,3 +1006,58 @@ func TestAntigravityResidentRuntimeHomePrestartRecycleAndTargetedStop(t *testing
 		}
 	})
 }
+
+func TestAntigravityResidentReusesCleanlyAfterSkippingSameDefaultModelOnTurnOne(t *testing.T) {
+	h := newAgyResidentHarness(t, "turn", nil)
+	// Turn 1 uses default model gemini-pro with non-default effort high:
+	// skips model set_config_option, sends only thought_level=high.
+	r1, err := h.runtime().Start(t.Context(), "t1", RunSpec{
+		Dir: h.dir, Model: "gemini-pro", Effort: "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out1 := drainAgy(t, r1)
+	if out1.Status != statusCompleted || out1.ExitConfirmed {
+		t.Fatalf("turn1=%+v", out1)
+	}
+
+	// Turn 2 clears effort while staying on gemini-pro: reverts thought_level
+	// in place without recycling.
+	c2 := &ReadinessCounters{}
+	r2, err := h.runtime().Start(t.Context(), "t2", RunSpec{
+		Dir: h.dir, ResumeID: out1.SessionID, Model: "gemini-pro", Effort: "", Readiness: c2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out2 := drainAgy(t, r2); out2.Status != statusCompleted || c2.spawns != 0 {
+		t.Fatalf("turn2=%+v spawns=%d, want reuse without recycle", out2, c2.spawns)
+	}
+
+	// Turn 3 switches to gemini-flash with effort medium: updates in place
+	// without recycling.
+	c3 := &ReadinessCounters{}
+	r3, err := h.runtime().Start(t.Context(), "t3", RunSpec{
+		Dir: h.dir, ResumeID: out1.SessionID, Model: "gemini-flash", Effort: "medium", Readiness: c3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out3 := drainAgy(t, r3); out3.Status != statusCompleted || c3.spawns != 0 {
+		t.Fatalf("turn3=%+v spawns=%d, want reuse without recycle", out3, c3.spawns)
+	}
+
+	if pids := h.pids(); len(pids) != 1 {
+		t.Fatalf("pids=%v, want 1 reused PID across all turns", pids)
+	}
+	var options []string
+	for _, frame := range h.requests()["session/set_config_option"] {
+		params := frame["params"].(map[string]any)
+		options = append(options, params["configId"].(string)+"="+params["value"].(string))
+	}
+	want := []string{"thought_level=high", "thought_level=low", "model=gemini-flash", "thought_level=medium"}
+	if !reflect.DeepEqual(options, want) {
+		t.Fatalf("options=%v, want %v", options, want)
+	}
+}

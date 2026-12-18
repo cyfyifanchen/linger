@@ -26,6 +26,10 @@ var errProbeOutputLimit = errors.New("Runtime probe output exceeded one MiB")
 // probe runs.
 var authProbeCap = 15 * time.Second
 
+// antigravityAuthProbeCap bounds Antigravity ACP authentication and catalog
+// probes; tests lower it while no probe runs.
+var antigravityAuthProbeCap = 30 * time.Second
+
 type runtimeProbeOutcome struct {
 	Status           string
 	Code             string
@@ -286,6 +290,14 @@ func boundedAuthTimeout(timeout time.Duration) time.Duration {
 	// five second budget and flipped a working Agent to unavailable. Preserve
 	// shorter caller budgets and the enclosing discovery context.
 	maximum := authProbeCap
+	if timeout <= 0 || timeout > maximum {
+		return maximum
+	}
+	return timeout
+}
+
+func boundedAntigravityAuthTimeout(timeout time.Duration) time.Duration {
+	maximum := antigravityAuthProbeCap
 	if timeout <= 0 || timeout > maximum {
 		return maximum
 	}

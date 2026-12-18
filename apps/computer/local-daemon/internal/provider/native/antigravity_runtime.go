@@ -1054,18 +1054,20 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 		t.proc.explicitEffortSet = false
 		t.proc.mu.Unlock()
 
-		if spec.Model != "" && spec.Model != antigravityDefaultModel {
+		appliedEffort := defaultEffort
+		if spec.Model != "" && spec.Model != antigravityDefaultModel && spec.Model != defaultModel {
 			options, err := t.configure(sessionID, "model", spec.Model)
 			if err != nil {
 				return failed(acpOptionFailure(err), "Antigravity model "+spec.Model+" could not be selected: "+err.Error())
 			}
+			appliedEffort = acpConfigValue(options, "thought_level")
 			t.proc.mu.Lock()
 			t.proc.appliedModel = spec.Model
 			t.proc.explicitModelSet = true
-			t.proc.appliedEffort = acpConfigValue(options, "thought_level")
+			t.proc.appliedEffort = appliedEffort
 			t.proc.mu.Unlock()
 		}
-		if spec.Effort != "" {
+		if spec.Effort != "" && spec.Effort != appliedEffort {
 			if _, err := t.configure(sessionID, "thought_level", spec.Effort); err != nil {
 				return failed(acpOptionFailure(err), "Antigravity thinking level "+spec.Effort+" could not be selected: "+err.Error())
 			}

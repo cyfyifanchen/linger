@@ -15,7 +15,7 @@ import (
 // a Google sign-in nor a Gemini API key is available.
 func probeAntigravityAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, boundedAuthTimeout(timeout))
+	ctx, cancel := context.WithTimeout(ctx, boundedAntigravityAuthTimeout(timeout))
 	defer cancel()
 	probe, err := native.ProbeAntigravityWithOptions(
 		ctx,

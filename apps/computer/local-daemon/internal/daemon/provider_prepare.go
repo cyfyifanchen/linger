@@ -74,6 +74,9 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 	if !d.runtimeEnabled(command.RuntimeType) {
 		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "not_eligible", "Runtime is not enabled on this Computer", 0)
 	}
+	if !supportsProviderPrepareRuntime(command.RuntimeType) {
+		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, and Antigravity", 0)
+	}
 	key := command.ExecutionContextKey
 	slog.Info("runner.provider.prepare", "phase", "received", "prepare_id", request.PrepareID,
 		"execution_context_key", key, "agent_id", command.AgentID)
@@ -93,23 +96,45 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 		d.admissionMu.Unlock()
 		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "not_eligible", "Agent Runner is locally stopped", 0)
 	}
+	var supersedes *providerPrepare
 	d.providerPrepareMu.Lock()
 	if inFlight := d.providerPrepares[key]; inFlight != nil {
-		d.providerPrepareMu.Unlock()
-		d.admissionMu.Unlock()
 		if inFlight.id == request.PrepareID {
+			d.providerPrepareMu.Unlock()
+			d.admissionMu.Unlock()
 			// The in-flight prepare's own receipt answers the repeated id.
 			return nil
 		}
-		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already being prepared for this Context", 0)
-	}
-	// Every presence hint is a prepare; a Context that already has a parked
-	// process is ready without resolving or projecting anything again, while
-	// renewing an unadopted prestart's idle deadline. A Run whose inputs
-	// changed replaces that process when it takes it.
-	if native.TouchParkedResidentForContext(key) {
+		if inFlight.runtimeType == command.RuntimeType {
+			d.providerPrepareMu.Unlock()
+			d.admissionMu.Unlock()
+			return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already being prepared for this Context", 0)
+		}
+		inFlight.mu.Lock()
+		inFlight.canceled = true
+		inFlight.mu.Unlock()
+		if inFlight.cancel != nil {
+			inFlight.cancel()
+		}
+		slog.Info("runner.provider.prepare", "phase", "cancel_requested", "prepare_id", inFlight.id,
+			"execution_context_key", inFlight.contextKey, "cancellation_source", "runtime_switched")
+		supersedes = inFlight
+	} else if native.TouchParkedResidentForContextRuntime(command.RuntimeType, key) {
+		// Every presence hint is a prepare; a Context that already has a parked
+		// process for the requested Runtime is ready without resolving or
+		// projecting anything again, while renewing an unadopted prestart's
+		// idle deadline and retiring stale parked processes of other Runtimes.
+		retireOther := native.RetireOtherParkedResidentsForContext(command.RuntimeType, key)
+		d.cleanupWG.Add(1)
 		d.providerPrepareMu.Unlock()
 		d.admissionMu.Unlock()
+		go func() {
+			defer d.cleanupWG.Done()
+			if _, err := retireOther(); err != nil {
+				slog.Warn("runner.resident.stop_failed", "provider", command.RuntimeType,
+					"execution_context_key", key, "reason", "runtime_switched", "error", err)
+			}
+		}()
 		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already parked for this Context", 0)
 	}
 	prepareCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeoutFor(command.RuntimeType))
@@ -118,21 +143,43 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 		cancel: cancel, done: make(chan struct{}),
 	}
 	d.providerPrepares[key] = entry
+	d.preparationWG.Add(1)
 	d.providerPrepareMu.Unlock()
 	d.admissionMu.Unlock()
 
-	d.preparationWG.Add(1)
 	go func() {
 		defer d.preparationWG.Done()
-		d.runProviderPrepare(prepareCtx, stream, command, request, entry)
+		d.runProviderPrepare(prepareCtx, stream, command, request, entry, supersedes)
 	}()
 	return nil
 }
 
-func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream, command protocol.Command, request providerPrepareRequest, entry *providerPrepare) {
-	// A compaction holds the Context's parked process; the prepare runs after it.
-	d.interruptSessionCompact(ctx, entry.contextKey, "provider_prepare")
-	outcome, reason := d.executeProviderPrepare(ctx, command, request)
+func supportsProviderPrepareRuntime(runtimeType string) bool {
+	return runtimeType == "codex" || runtimeType == "claude" || runtimeType == "pi" || runtimeType == "antigravity"
+}
+
+func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream, command protocol.Command, request providerPrepareRequest, entry *providerPrepare, supersedes *providerPrepare) {
+	if supersedes != nil {
+		// Wait unconditionally for the canceled predecessor to release its
+		// runtime home before this prepare either runs or clears providerPrepares.
+		<-supersedes.done
+	}
+	var outcome, reason string
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			outcome, reason = "canceled", "Provider prepare canceled"
+		} else {
+			outcome, reason = "failed", "Provider prepare deadline exceeded"
+		}
+	} else {
+		// A compaction holds the Context's parked process; the prepare runs after it.
+		d.interruptSessionCompact(ctx, entry.contextKey, "provider_prepare")
+		if _, err := native.StopOtherParkedResidentsForContext(entry.runtimeType, entry.contextKey); err != nil {
+			slog.Warn("runner.resident.stop_failed", "provider", entry.runtimeType,
+				"execution_context_key", entry.contextKey, "reason", "runtime_switched", "error", err)
+		}
+		outcome, reason = d.executeProviderPrepare(ctx, command, request)
+	}
 	// A parked process is detached from this context, so releasing it here
 	// only frees the deadline timer.
 	entry.cancel()
@@ -161,7 +208,7 @@ func (d *Daemon) runProviderPrepare(ctx context.Context, stream transport.Stream
 // pre-started CLI (Claude, Pi, Antigravity). It never submits a turn and never
 // fails a real start.
 func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Command, request providerPrepareRequest) (outcome, reason string) {
-	if command.RuntimeType != "codex" && command.RuntimeType != "claude" && command.RuntimeType != "pi" && command.RuntimeType != "antigravity" {
+	if !supportsProviderPrepareRuntime(command.RuntimeType) {
 		return "not_eligible", "Provider prepare is supported only for Codex, Claude, Pi, and Antigravity"
 	}
 	start := map[string]any{
@@ -266,7 +313,9 @@ func (d *Daemon) providerPrepareInFlight(contextKey string) bool {
 
 // joinProviderPrepare lets a start wait for an in-flight prepare of its Context
 // so the start adopts the parked process instead of spawning a second one. A
-// failed or absent prepare changes nothing for the start.
+// stale prepare of a different Runtime is canceled first so a cross-Runtime
+// start does not wait for the wrong process to finish warming. A failed or
+// absent prepare changes nothing for the start.
 func (d *Daemon) joinProviderPrepare(ctx context.Context, command protocol.Command) {
 	key := command.ExecutionContextKey
 	if key == "" {
@@ -274,6 +323,16 @@ func (d *Daemon) joinProviderPrepare(ctx context.Context, command protocol.Comma
 	}
 	d.providerPrepareMu.Lock()
 	entry := d.providerPrepares[key]
+	if entry != nil && entry.runtimeType != "" && command.RuntimeType != "" && entry.runtimeType != command.RuntimeType {
+		entry.mu.Lock()
+		entry.canceled = true
+		entry.mu.Unlock()
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+		slog.Info("runner.provider.prepare", "phase", "cancel_requested", "prepare_id", entry.id,
+			"execution_context_key", key, "cancellation_source", "runtime_switched", "operation_id", command.OperationID)
+	}
 	d.providerPrepareMu.Unlock()
 	if entry == nil {
 		return

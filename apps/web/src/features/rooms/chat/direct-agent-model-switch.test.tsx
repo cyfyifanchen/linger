@@ -847,17 +847,105 @@ describe("Direct Agent runtime settings", () => {
     fireEvent.focus(byokTrigger);
     expect(localModelsFetch).not.toHaveBeenCalled();
   });
+
+  it("sends a Room presence hint after saving when roomId is provided", async () => {
+    const updateTenantAgent = vi.fn(({ body }: { body: unknown }) => ({
+      ...localAgent(),
+      runtime: (body as TeamHubTenantAgentUpdateInput).runtime!,
+      configuration_revision: 5,
+    }));
+    const onPresence = vi.fn(() => undefined);
+    renderSwitch({
+      onPresence,
+      roomId: "room-direct-1",
+      updateTenantAgent,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "5.4 Sol · Thinking: Medium" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
+    fireEvent.click(await screen.findByRole("option", { name: /5\.4 Luna/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(onPresence).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: { roomId: "room-direct-1" },
+        }),
+      ),
+    );
+  });
+
+  it("still closes the dialog and invalidates queries when the presence hint fails", async () => {
+    const updateTenantAgent = vi.fn(({ body }: { body: unknown }) => ({
+      ...localAgent(),
+      runtime: (body as TeamHubTenantAgentUpdateInput).runtime!,
+      configuration_revision: 5,
+    }));
+    const onPresence = vi.fn(() => new Response(null, { status: 500 }));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    renderSwitch({
+      onPresence,
+      queryClient,
+      roomId: "room-direct-1",
+      updateTenantAgent,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "5.4 Sol · Thinking: Medium" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
+    fireEvent.click(await screen.findByRole("option", { name: /5\.4 Luna/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(onPresence).toHaveBeenCalledTimes(1));
+    expect(invalidateSpy).toHaveBeenCalled();
+  });
+
+  it("omits the Room presence hint after saving when roomId is omitted", async () => {
+    const updateTenantAgent = vi.fn(({ body }: { body: unknown }) => ({
+      ...localAgent(),
+      runtime: (body as TeamHubTenantAgentUpdateInput).runtime!,
+      configuration_revision: 5,
+    }));
+    const onPresence = vi.fn(() => undefined);
+    renderSwitch({
+      onPresence,
+      updateTenantAgent,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "5.4 Sol · Thinking: Medium" }),
+    );
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    fireEvent.click(screen.getByRole("combobox", { name: "Agent model" }));
+    fireEvent.click(await screen.findByRole("option", { name: /5\.4 Luna/u }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onPresence).not.toHaveBeenCalled();
+  });
 });
 
 function renderSwitch({
   busy = false,
   currentActorId = "actor-jenny",
+  onPresence,
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  }),
   registration = localAgent(),
+  roomId,
   updateTenantAgent = vi.fn(),
 }: {
   busy?: boolean;
   currentActorId?: string;
+  onPresence?: TestRouteHandler;
+  queryClient?: QueryClient;
   registration?: TeamHubTenantAgent;
+  roomId?: string;
   updateTenantAgent?: TestRouteHandler;
 }) {
   const runtime = createTestTeamHubRuntime();
@@ -866,6 +954,9 @@ function renderSwitch({
     "/v0/tenants/{tenantId}/agents/{agentId}",
     updateTenantAgent,
   );
+  if (onPresence) {
+    runtime.server.on("POST", "/v0/rooms/{roomId}/presence", onPresence);
+  }
   runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
     items: [
       {
@@ -885,18 +976,13 @@ function renderSwitch({
   }));
   render(
     <MemoryRouter>
-      <QueryClientProvider
-        client={
-          new QueryClient({
-            defaultOptions: { queries: { retry: false } },
-          })
-        }
-      >
+      <QueryClientProvider client={queryClient}>
         <DirectAgentModelSwitch
           busy={busy}
           client={runtime.client}
           currentActorId={currentActorId}
           registration={registration}
+          roomId={roomId}
           tenantId="tenant-northstar"
         />
       </QueryClientProvider>

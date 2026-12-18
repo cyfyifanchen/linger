@@ -271,6 +271,7 @@ export function RoomChatComposerSection({
                 client={client}
                 currentActorId={currentActorId}
                 registration={directAgentRegistration}
+                roomId={roomId}
                 busy={
                   (agentAvailability.data?.items.find(
                     (item) =>

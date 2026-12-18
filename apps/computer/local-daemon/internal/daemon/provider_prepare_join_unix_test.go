@@ -761,3 +761,215 @@ func TestProviderPrepareAntigravityJoinedStartAdoptsPreparedProcess(t *testing.T
 		t.Fatalf("unexpected ACP method sequence:\n%s", text)
 	}
 }
+
+func newCrossRuntimeJoinFixture(t *testing.T, contextKey string) (d *Daemon, stream *fakeStream, codexLaunchLog, agyLaunchLog, codexRelease, agyRelease, codexPIDFile string) {
+	t.Helper()
+	root := t.TempDir()
+	sed, err := exec.LookPath("sed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexScript := filepath.Join(root, "codex")
+	agyScript := filepath.Join(root, "antigravity")
+	if err := os.WriteFile(codexScript, []byte(joinCodexScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyScript, []byte(joinAntigravityScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codexLaunchLog = filepath.Join(root, "codex-launches")
+	agyLaunchLog = filepath.Join(root, "agy-launches")
+	codexRelease = filepath.Join(root, "codex-release")
+	agyRelease = filepath.Join(root, "agy-release")
+	codexPIDFile = filepath.Join(root, "codex-pid")
+	agyPIDFile := filepath.Join(root, "agy-pid")
+
+	baseEnv := func(launchLog, releaseGate, pidFile string) map[string]string {
+		return map[string]string{
+			"HOME": root, "CODEX_HOME": filepath.Join(root, ".codex"), "PATH": "/usr/bin:/bin",
+			"LAUNCH_LOG": launchLog, "RELEASE_GATE": releaseGate, "PID_FILE": pidFile,
+			"LINGER_TEST_SED": sed, "LINGER_TEST_SLEEP": sleep,
+		}
+	}
+	specs := map[string]provider.OperationSpec{
+		"codex": {
+			OperationKind: "run.start", Provider: "codex", ExecutablePath: codexScript, WorkingDirectory: root,
+			CodexVersion: "0.0.0-test", Environment: baseEnv(codexLaunchLog, codexRelease, codexPIDFile),
+			TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: contextKey,
+			ResumeSessionID: "thread-1", Timeout: 30 * time.Second,
+		},
+		"antigravity": {
+			OperationKind: "run.start", Provider: "antigravity", ExecutablePath: agyScript, WorkingDirectory: root,
+			CodexVersion: "0.0.0-test", Environment: baseEnv(agyLaunchLog, agyRelease, agyPIDFile),
+			TenantID: "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: contextKey,
+			Timeout: 30 * time.Second,
+		},
+	}
+	stream = &fakeStream{}
+	d, err = newTestDaemon(t, Options{
+		ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+		OperationResolver: multiRuntimePrepareResolver{specs: specs},
+		Executor:          provider.Executor{RuntimeHomeRoot: filepath.Join(root, "runtime-homes"), TempBase: filepath.Join(root, "temp")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.operationStream = stream
+	t.Cleanup(func() {
+		_ = os.WriteFile(codexRelease, nil, 0o600)
+		_ = os.WriteFile(agyRelease, nil, 0o600)
+		d.cancelProviderPrepares(providerPrepareAll, "test_cleanup")
+		_, _ = native.StopParkedResidentsForContext(contextKey)
+		d.WaitForOperations()
+		native.FlushTimings()
+	})
+	return d, stream, codexLaunchLog, agyLaunchLog, codexRelease, agyRelease, codexPIDFile
+}
+
+func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *testing.T) {
+	launchCount := func(t *testing.T, logPath string) int {
+		t.Helper()
+		data, err := os.ReadFile(logPath)
+		if os.IsNotExist(err) {
+			return 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), "x")
+	}
+
+	makePrepareCmd := func(contextKey, runtimeType, prepareID string) protocol.Command {
+		cmd := providerPrepareCommand(prepareID)
+		cmd.ExecutionContextKey = contextKey
+		cmd.RuntimeType = runtimeType
+		session := map[string]any{"threadId": "thread-1"}
+		if runtimeType == "antigravity" {
+			session = map[string]any{"threadId": ""}
+		}
+		cmd.Payload = mustJSON(map[string]any{
+			"prepare_id": prepareID,
+			"runtime":    map[string]any{"type": runtimeType},
+			"session":    session,
+		})
+		return cmd
+	}
+
+	t.Run("parked_codex_replaced_by_antigravity_and_same_runtime_renews_idle", func(t *testing.T) {
+		const contextKey = "context-cross-parked"
+		d, stream, codexLog, agyLog, codexRelease, agyRelease, codexPIDFile := newCrossRuntimeJoinFixture(t, contextKey)
+		if err := os.WriteFile(codexRelease, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(agyRelease, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Park Codex first.
+		if err := d.handleProviderPrepare(context.Background(), stream, makePrepareCmd(contextKey, "codex", "prep-codex-1")); err != nil {
+			t.Fatal(err)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prep-codex-1"); payload["outcome"] != "ready" {
+			t.Fatalf("codex prepare = %v, want ready", payload)
+		}
+		if !native.TouchParkedResidentForContextRuntime("codex", contextKey) {
+			t.Fatal("expected parked codex resident")
+		}
+		codexPIDBytes, err := os.ReadFile(codexPIDFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codexPID, err := strconv.Atoi(strings.TrimSpace(string(codexPIDBytes)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Switching the same Context to Antigravity must NOT return already_ready:
+		// it stops the parked Codex resident and prestarts Antigravity.
+		if err := d.handleProviderPrepare(context.Background(), stream, makePrepareCmd(contextKey, "antigravity", "prep-agy-1")); err != nil {
+			t.Fatal(err)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prep-agy-1"); payload["outcome"] != "ready" {
+			t.Fatalf("antigravity prepare after codex parked = %v, want ready", payload)
+		}
+		if got := launchCount(t, agyLog); got != 1 {
+			t.Fatalf("antigravity launches = %d, want 1", got)
+		}
+		if got := launchCount(t, codexLog); got != 1 {
+			t.Fatalf("codex launches = %d, want 1", got)
+		}
+		if native.TouchParkedResidentForContextRuntime("codex", contextKey) {
+			t.Fatal("parked codex resident should have been retired and stopped")
+		}
+		if !native.TouchParkedResidentForContextRuntime("antigravity", contextKey) {
+			t.Fatal("expected parked antigravity resident")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for syscall.Kill(codexPID, 0) == nil && time.Now().Before(deadline) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		if syscall.Kill(codexPID, 0) == nil {
+			t.Fatalf("old codex resident pid %d is still alive", codexPID)
+		}
+
+		// Repeated same-runtime prepare still returns already_ready and renews
+		// the parked prestart idle generation.
+		seqBefore := native.PrestartIdleSeqForContext(contextKey)
+		if err := d.handleProviderPrepare(context.Background(), stream, makePrepareCmd(contextKey, "antigravity", "prep-agy-2")); err != nil {
+			t.Fatal(err)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prep-agy-2"); payload["outcome"] != "already_ready" {
+			t.Fatalf("repeated antigravity prepare = %v, want already_ready", payload)
+		}
+		if got := launchCount(t, agyLog); got != 1 {
+			t.Fatalf("antigravity launches after heartbeat = %d, want still 1", got)
+		}
+		if seqAfter := native.PrestartIdleSeqForContext(contextKey); seqAfter <= seqBefore {
+			t.Fatalf("prestart idle seq = %d, want > %d", seqAfter, seqBefore)
+		}
+		d.WaitForOperations()
+	})
+
+	t.Run("inflight_codex_prepare_canceled_by_antigravity_prepare", func(t *testing.T) {
+		const contextKey = "context-cross-inflight"
+		d, stream, codexLog, agyLog, _, agyRelease, _ := newCrossRuntimeJoinFixture(t, contextKey)
+		if err := os.WriteFile(agyRelease, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := d.handleProviderPrepare(context.Background(), stream, makePrepareCmd(contextKey, "codex", "prep-codex-inflight")); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for launchCount(t, codexLog) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("codex prepare did not spawn")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if err := d.handleProviderPrepare(context.Background(), stream, makePrepareCmd(contextKey, "antigravity", "prep-agy-supersede")); err != nil {
+			t.Fatal(err)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prep-codex-inflight"); payload["outcome"] != "canceled" {
+			t.Fatalf("superseded codex prepare = %v, want canceled", payload)
+		}
+		if payload := waitForProviderPrepared(t, stream, "prep-agy-supersede"); payload["outcome"] != "ready" {
+			t.Fatalf("antigravity replacement prepare = %v, want ready", payload)
+		}
+		if got := launchCount(t, agyLog); got != 1 {
+			t.Fatalf("antigravity launches = %d, want 1", got)
+		}
+		if !native.TouchParkedResidentForContextRuntime("antigravity", contextKey) {
+			t.Fatal("expected parked antigravity resident after superseding codex")
+		}
+		if native.TouchParkedResidentForContextRuntime("codex", contextKey) {
+			t.Fatal("canceled codex prepare must not remain parked")
+		}
+		d.WaitForOperations()
+	})
+}

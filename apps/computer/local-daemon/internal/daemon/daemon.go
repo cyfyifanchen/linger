@@ -326,32 +326,33 @@ type Daemon struct {
 	ttsStreams       map[string]context.CancelFunc
 	// welcomeBootstrapMu serializes and cancels overlapping welcome capability
 	// refreshes so reconnects never launch a 3-way parallel Python startup burst.
-	welcomeBootstrapMu      sync.Mutex
-	welcomeBootstrapCancel  context.CancelFunc
-	welcomeRefreshStagger   time.Duration
-	operationWG             sync.WaitGroup
-	inputWG                 sync.WaitGroup
-	preparationWG           sync.WaitGroup
-	cleanupWG               sync.WaitGroup
-	draining                bool
-	closing                 bool
-	selfUpdate              SelfUpdater
-	retryDelay              func(int) time.Duration
-	stableConnection        time.Duration
-	now                     func() time.Time
-	displayName             string
-	runtimes                []string
-	runtimeDiagnostics      json.RawMessage
-	workspaceGrants         json.RawMessage
-	stateDirectory          string
-	runtimeHomeRoot         string
-	antigravityHome         string
-	runtimeObservations     []transport.RegistrationObservation
-	inventoryMu             sync.RWMutex
-	diagnosticsRevision     uint64
-	connectionMu            sync.Mutex
-	diagnosticsStream       transport.Stream
-	sentDiagnosticsRevision uint64
+	welcomeBootstrapMu          sync.Mutex
+	welcomeBootstrapCancel      context.CancelFunc
+	welcomeRefreshStagger       time.Duration
+	operationWG                 sync.WaitGroup
+	inputWG                     sync.WaitGroup
+	preparationWG               sync.WaitGroup
+	cleanupWG                   sync.WaitGroup
+	draining                    bool
+	closing                     bool
+	selfUpdate                  SelfUpdater
+	retryDelay                  func(int) time.Duration
+	stableConnection            time.Duration
+	now                         func() time.Time
+	displayName                 string
+	runtimes                    []string
+	runtimeDiagnostics          json.RawMessage
+	lastReadyAntigravityVersion string
+	workspaceGrants             json.RawMessage
+	stateDirectory              string
+	runtimeHomeRoot             string
+	antigravityHome             string
+	runtimeObservations         []transport.RegistrationObservation
+	inventoryMu                 sync.RWMutex
+	diagnosticsRevision         uint64
+	connectionMu                sync.Mutex
+	diagnosticsStream           transport.Stream
+	sentDiagnosticsRevision     uint64
 	// localModelsStream is the live connection when its Agent Service
 	// accepts runner.local_models; nil otherwise.
 	localModelsStream transport.Stream

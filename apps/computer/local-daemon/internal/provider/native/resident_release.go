@@ -31,16 +31,38 @@ func residentStores() []residentStore {
 	return out
 }
 
-// retireScopes marks the matching entries of every provider and returns
-// the wait that stops them all. A failure in one provider never skips the
-// others.
-func retireScopes(match func(*residency) bool) func() (int, error) {
+// residentStoreForRuntime returns the interactive Context resident table for
+// runtimeType, or nil when runtimeType has no Context resident table.
+func residentStoreForRuntime(runtimeType string) residentStore {
+	switch runtimeType {
+	case "codex":
+		if codexResidents == nil {
+			return nil
+		}
+		return codexResidents
+	case "claude":
+		if claudeResidents == nil {
+			return nil
+		}
+		return claudeResidents
+	case "pi":
+		return piResidentStore()
+	case "antigravity":
+		return antigravityResidentStore()
+	default:
+		return nil
+	}
+}
+
+// retireStores marks the matching entries of every given store and returns
+// the wait that stops them all. A failure in one store never skips the others.
+func retireStores(stores []residentStore, match func(*residency) bool) func() (int, error) {
 	type pending struct {
 		count int
 		wait  func() error
 	}
 	var marked []pending
-	for _, store := range residentStores() {
+	for _, store := range stores {
 		count, wait := store.retireScope(match)
 		marked = append(marked, pending{count, wait})
 	}
@@ -55,6 +77,13 @@ func retireScopes(match func(*residency) bool) func() (int, error) {
 		}
 		return total, errors.Join(errs...)
 	}
+}
+
+// retireScopes marks the matching entries of every provider and returns
+// the wait that stops them all. A failure in one provider never skips the
+// others.
+func retireScopes(match func(*residency) bool) func() (int, error) {
+	return retireStores(residentStores(), match)
 }
 
 // RetireParkedResidentsForContext stops reuse of a Context's parked
@@ -101,20 +130,51 @@ func ContextHasParkedResident(contextKey string) bool {
 	return false
 }
 
-// TouchParkedResidentForContext reports whether a live process of any provider
-// is parked for a Context, and renews the idle reclaim deadline of every
-// matching unadopted prestart without short-circuiting across providers.
-func TouchParkedResidentForContext(contextKey string) bool {
+// TouchParkedResidentForContextRuntime reports whether a live process of
+// runtimeType is parked for a Context, and renews the idle reclaim deadline of
+// matching unadopted prestarts for that Runtime only.
+func TouchParkedResidentForContextRuntime(runtimeType, contextKey string) bool {
 	if contextKey == "" {
 		return false
 	}
-	found := false
-	for _, store := range residentStores() {
-		if store.touchParkedFor(contextKey) {
-			found = true
-		}
+	store := residentStoreForRuntime(runtimeType)
+	if store == nil {
+		return false
 	}
-	return found
+	return store.touchParkedFor(contextKey)
+}
+
+// RetireOtherParkedResidentsForContext marks parked interactive Context
+// processes of every Runtime other than keepRuntimeType as retiring and
+// returns the wait that stops them. It does not advance the Context release
+// fence so keepRuntimeType can park for the same Context.
+func RetireOtherParkedResidentsForContext(keepRuntimeType, contextKey string) func() (int, error) {
+	if contextKey == "" {
+		return func() (int, error) { return 0, nil }
+	}
+	keep := residentStoreForRuntime(keepRuntimeType)
+	var stores []residentStore
+	for _, runtimeType := range []string{"codex", "claude", "pi", "antigravity"} {
+		if runtimeType == keepRuntimeType {
+			continue
+		}
+		store := residentStoreForRuntime(runtimeType)
+		if store == nil || store == keep {
+			continue
+		}
+		stores = append(stores, store)
+	}
+	return retireStores(stores, func(r *residency) bool { return r.contextKey == contextKey })
+}
+
+// StopOtherParkedResidentsForContext stops a Context's parked processes of
+// every interactive Runtime other than keepRuntimeType and waits for their
+// exit.
+func StopOtherParkedResidentsForContext(keepRuntimeType, contextKey string) (int, error) {
+	if contextKey == "" {
+		return 0, nil
+	}
+	return RetireOtherParkedResidentsForContext(keepRuntimeType, contextKey)()
 }
 
 // PrestartIdleSeqForContext returns the idle timer generation of a live,

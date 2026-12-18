@@ -30,9 +30,20 @@ const (
 	maxFramePayload = maxNoiseMessage - 16 - frameHeaderSize
 	// dataChunk keeps body frames well below the frame limit.
 	dataChunk = 60 * 1024
+	// relayBulkDataChunk uses smaller frames for bulk responses over Relay so
+	// control, voice, and interactive traffic preempt frequently and individual
+	// Relay writes stay short on slow mobile links.
+	relayBulkDataChunk = 16 * 1024
+	// bulkStreamThreshold is the cumulative non-SSE response body bytes after
+	// which a stream demotes from interactive to bulk scheduling.
+	bulkStreamThreshold = 128 * 1024
 	// streamWindow is how many unacknowledged body bytes the phone may send
 	// on one stream before it waits for a window frame.
 	streamWindow = 256 * 1024
+	// minDownlinkWindow and maxDownlinkWindow bound the optional per-stream
+	// computer -> phone flow-control window negotiated during the handshake.
+	minDownlinkWindow = 64 * 1024
+	maxDownlinkWindow = 4 * 1024 * 1024
 	// maxOpenStreams bounds the streams one session holds open at once.
 	maxOpenStreams = 64
 	// controlStream carries session-level control messages.

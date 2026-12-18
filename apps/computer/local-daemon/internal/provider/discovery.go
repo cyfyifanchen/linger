@@ -480,7 +480,11 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	}
 	// A cold --version process may exhaust its attempt under startup load.
 	// Protocol/authentication still receive their own bounded phase afterward.
-	probe, cancel := context.WithTimeout(ctx, budget)
+	probeBudget := budget
+	if kind == "antigravity" && options.Timeout <= 0 {
+		probeBudget = max(budget, antigravityAuthProbeCap)
+	}
+	probe, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	environment := options.Environment
 	if kind == "codex" {
@@ -493,7 +497,7 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 		defer release()
 		environment = prepared
 	}
-	outcome := probeRuntime(probe, kind, candidate.canonical, environment, budget, probeOptions{
+	outcome := probeRuntime(probe, kind, candidate.canonical, environment, probeBudget, probeOptions{
 		runtimeHomeRoot:               options.RuntimeHomeRoot,
 		tempBase:                      options.TempBase,
 		skipModelCatalog:              options.SkipModelCatalog,
@@ -509,7 +513,7 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 	// Logged-out Claude must not receive an initialize request.
 	catalogAllowed := !options.SkipModelCatalog && (outcome.Status == "ready" || ((kind == "codex" || kind == "pi") && outcome.Status == "authentication_required"))
 	if catalogAllowed {
-		catalogCtx, stop := context.WithTimeout(ctx, budget)
+		catalogCtx, stop := context.WithTimeout(ctx, probeBudget)
 		observation.Models, observation.ModelCatalogError = probedRuntimeModels(catalogCtx, kind, candidate.canonical, environment, outcome, options.TempBase)
 		if observation.ModelCatalogError == "" {
 			getModelLink := newGetModelLink(catalogCtx, kind, environment)

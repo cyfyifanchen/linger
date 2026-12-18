@@ -2859,3 +2859,70 @@ func TestAntigravityPromptQueuePreservesErrorBeforeCloseAndWireOrder(t *testing.
 		}
 	})
 }
+
+func TestAntigravityFirstTurnSkipsRedundantModelAndEffortConfigOptions(t *testing.T) {
+	t.Run("same_default_model_skips_model_and_applies_non_default_effort", func(t *testing.T) {
+		h := newAgyHarness(t, "turn", nil)
+		// Fake defaults are model=gemini-pro, thought_level=low.
+		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
+			Dir:    h.dir,
+			Model:  "gemini-pro",
+			Effort: "high",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, out := drainAgy(t, run); out.Status != statusCompleted {
+			t.Fatalf("outcome=%+v", out)
+		}
+		var options []string
+		for _, frame := range h.requests(t)["session/set_config_option"] {
+			params := frame["params"].(map[string]any)
+			options = append(options, params["configId"].(string)+"="+params["value"].(string))
+		}
+		if !reflect.DeepEqual(options, []string{"thought_level=high"}) {
+			t.Fatalf("options=%v, want [thought_level=high]", options)
+		}
+	})
+
+	t.Run("same_default_model_and_same_default_effort_skips_both", func(t *testing.T) {
+		h := newAgyHarness(t, "turn", nil)
+		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
+			Dir:    h.dir,
+			Model:  "gemini-pro",
+			Effort: "low",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, out := drainAgy(t, run); out.Status != statusCompleted {
+			t.Fatalf("outcome=%+v", out)
+		}
+		if got := len(h.requests(t)["session/set_config_option"]); got != 0 {
+			t.Fatalf("set_config_option count=%d, want 0", got)
+		}
+	})
+
+	t.Run("non_default_model_sends_both_model_and_effort", func(t *testing.T) {
+		h := newAgyHarness(t, "turn", nil)
+		run, err := h.runtime.Start(t.Context(), "hi", RunSpec{
+			Dir:    h.dir,
+			Model:  "gemini-flash",
+			Effort: "medium",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, out := drainAgy(t, run); out.Status != statusCompleted {
+			t.Fatalf("outcome=%+v", out)
+		}
+		var options []string
+		for _, frame := range h.requests(t)["session/set_config_option"] {
+			params := frame["params"].(map[string]any)
+			options = append(options, params["configId"].(string)+"="+params["value"].(string))
+		}
+		if !reflect.DeepEqual(options, []string{"model=gemini-flash", "thought_level=medium"}) {
+			t.Fatalf("options=%v, want [model=gemini-flash thought_level=medium]", options)
+		}
+	})
+}

@@ -1040,7 +1040,12 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   `runner.runtime_auth.prepare_failed`, or
   `runner.runtime_models.prepare_failed`) rather than `RUNTIME_INCOMPATIBLE`.
   ACP's authentication-required error (`-32000`) on `session/new` means signed
-  out. No prompt is sent, so a probe stores no conversation.
+  out. No prompt is sent, so a probe stores no conversation. Antigravity
+  authentication and catalog probes use a 30-second timeout cap; while `ready`
+  and its local authentication fingerprint is unchanged, steady-state monitor
+  refreshes run every 4 ticks (and probe immediately on the next tick when
+  local credentials change, invalidating parked residents independently of
+  public status changes).
 - When `session/new` needs authentication and the environment carries
   `GEMINI_API_KEY` or `GOOGLE_API_KEY`, the adapter selects the
   `gemini-api-key` method once and retries. A Google sign-in is never
@@ -1052,7 +1057,8 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   (switching families via `session/set_config_option` during discovery, then
   verifying deferred or deduplicated models on fresh sessions against an
   alternate-size anchor without timer-based carry-forward). A Run selects them
-  with `session/set_config_option` (`model`, then `thought_level`).
+  with `session/set_config_option` (`model`, then `thought_level`) only when
+  the requested value differs from the session's current default.
 - Each Antigravity Context gets an owner- and scope-isolated Runtime home under
   `<RuntimeHomeRoot>/antigravity/<hash>` (`--gemini-dir <home>/gemini`,
   `--log-file <home>/acp.log`), plus per-Agent redacted
@@ -1091,9 +1097,12 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   `model` or `thought_level` hot-updates via `session/set_config_option`.
 - A parked Antigravity process is recycled on MCP server set changes, stdio
   MCP configurations, executable/working-directory/environment/skill/auth file
-  changes, logout or re-login diagnostics transitions, Agent stop or removal,
-  and Daemon shutdown. Cancelled, timed-out, failed, or background-continuation
-  turns never park and confirm process-tree exit.
+  changes, real logout (`authentication_required`), binary removal or
+  incompatibility, version upgrades, Agent stop or removal, and Daemon
+  shutdown. Transient `ready <-> error` diagnostic transitions preserve parked
+  residents unless a changed executable version is observed. Cancelled,
+  timed-out, failed, or background-continuation turns never park and confirm
+  process-tree exit.
 - Idle session compaction (`session_compact`, Computer 0.66.0 or later) takes a
   parked Antigravity process (never an unadopted pre-start), rejects every
   `session/request_permission` and every matched `PreToolUse` call during

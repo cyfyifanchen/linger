@@ -2,6 +2,7 @@ package mobilegateway
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,10 @@ type wire interface {
 const (
 	handshakeTimeout = 10 * time.Second
 	writeTimeout     = 30 * time.Second
-	sendQueueDepth   = 256
+	// sessionWriteTimeout bounds a single phone session wire write. It matches
+	// the Relay's 60-second silence budget while staying below the phone's
+	// 70-second silence limit and the Gateway's 90-second idle timeout.
+	sessionWriteTimeout = 60 * time.Second
 	// idleTimeout closes a session that sent nothing, not even a ping.
 	idleTimeout = 90 * time.Second
 )
@@ -44,6 +48,9 @@ type helloPayload struct {
 	Invite   string `json:"invite,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Platform string `json:"platform,omitempty"`
+	// DownlinkWindow optionally requests per-stream computer -> phone window
+	// flow control in bytes; older phones omit it.
+	DownlinkWindow int `json:"downlink_window,omitempty"`
 }
 
 type welcomePayload struct {
@@ -55,6 +62,15 @@ type welcomePayload struct {
 	Relay  string  `json:"relay,omitempty"`
 	Relays []Relay `json:"relays"`
 	Code   string  `json:"code,omitempty"`
+	// DownlinkWindow confirms the negotiated computer -> phone stream window.
+	DownlinkWindow int `json:"downlink_window,omitempty"`
+}
+
+func negotiateDownlinkWindow(requested int) int {
+	if requested <= 0 {
+		return 0
+	}
+	return min(max(requested, minDownlinkWindow), maxDownlinkWindow)
 }
 
 type controlMessage struct {
@@ -64,19 +80,20 @@ type controlMessage struct {
 
 // session is one authenticated phone connection.
 type session struct {
-	gateway *Gateway
-	phone   Phone
-	wire    wire
-	recv    *noise.CipherState
-	send    *noise.CipherState
-	logger  *slog.Logger
+	gateway        *Gateway
+	phone          Phone
+	wire           wire
+	route          string
+	downlinkWindow int
+	writeTimeout   time.Duration
+	recv           *noise.CipherState
+	send           *noise.CipherState
+	logger         *slog.Logger
 
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	// out carries request frames; urgent carries socket and control frames,
-	// which the writer sends first so a download never delays audio.
-	out    chan []byte
-	urgent chan []byte
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	outbound *outboundQueue
+	pacer    *bulkPacer
 
 	mu      sync.Mutex
 	streams map[uint32]*stream
@@ -125,12 +142,13 @@ func (g *Gateway) serve(parent context.Context, w wire, route string) {
 	if len(relays) > 0 {
 		firstRelay = relays[0].URL
 	}
-	welcome := welcomePayload{Type: "welcome", PhoneID: phone.ID, Name: g.computerName, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays}
+	downlinkWindow := negotiateDownlinkWindow(hello.DownlinkWindow)
+	welcome := welcomePayload{Type: "welcome", PhoneID: phone.ID, Name: g.computerName, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
 	switch {
 	case code != "":
 		welcome = welcomePayload{Type: "error", Code: code, LAN: []string{}}
 	case phone.Pending:
-		welcome = welcomePayload{Type: "pending", PhoneID: phone.ID, Name: g.computerName, Code: phone.ConfirmationCode, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays}
+		welcome = welcomePayload{Type: "pending", PhoneID: phone.ID, Name: g.computerName, Code: phone.ConfirmationCode, LAN: g.lanEndpoints(), Relay: firstRelay, Relays: relays, DownlinkWindow: downlinkWindow}
 	}
 	encoded, err := json.Marshal(welcome)
 	if err != nil {
@@ -148,12 +166,20 @@ func (g *Gateway) serve(parent context.Context, w wire, route string) {
 	cancel()
 	sessionCtx, sessionCancel := context.WithCancelCause(context.WithValue(parent, connectionIDKey{}, ids.New("connection")))
 	s := &session{
-		gateway: g, phone: phone, wire: w, recv: recv, send: send,
-		logger: g.logger.With("phone_id", phone.ID, "route", route),
-		ctx:    sessionCtx, cancel: sessionCancel,
-		out:     make(chan []byte, sendQueueDepth),
-		urgent:  make(chan []byte, sendQueueDepth),
-		streams: map[uint32]*stream{},
+		gateway:        g,
+		phone:          phone,
+		wire:           w,
+		route:          route,
+		downlinkWindow: downlinkWindow,
+		writeTimeout:   sessionWriteTimeout,
+		recv:           recv,
+		send:           send,
+		logger:         g.logger.With("phone_id", phone.ID, "route", route),
+		ctx:            sessionCtx,
+		cancel:         sessionCancel,
+		outbound:       newOutboundQueue(sessionCtx),
+		pacer:          newBulkPacer(route == "relay" && downlinkWindow == 0, time.Now),
+		streams:        map[uint32]*stream{},
 	}
 	g.track(s)
 	defer g.untrack(s)
@@ -238,37 +264,71 @@ func (s *session) shutdown(cause error) {
 		cause = io.EOF
 	}
 	s.cancel(cause)
+	s.outbound.close()
 	for _, st := range streams {
 		st.abort(cause)
 	}
 }
 
 func (s *session) writeLoop() {
-	for {
-		var plaintext []byte
-		select {
-		case plaintext = <-s.urgent:
-		default:
-			select {
-			case <-s.ctx.Done():
-				return
-			case plaintext = <-s.urgent:
-			case plaintext = <-s.out:
-			}
+	var bulkTimer *time.Timer
+	defer func() {
+		if bulkTimer != nil {
+			bulkTimer.Stop()
 		}
-		{
-			ciphertext, err := s.send.Encrypt(nil, nil, plaintext)
-			if err != nil {
-				s.shutdown(fmt.Errorf("encrypt: %w", err))
-				return
+	}()
+	for {
+		if s.ctx.Err() != nil {
+			return
+		}
+		item, waitFor, ok := s.outbound.next(s.pacer.now(), s.pacer)
+		if !ok {
+			if waitFor > 0 {
+				if bulkTimer == nil {
+					bulkTimer = time.NewTimer(waitFor)
+				} else {
+					if !bulkTimer.Stop() {
+						select {
+						case <-bulkTimer.C:
+						default:
+						}
+					}
+					bulkTimer.Reset(waitFor)
+				}
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-s.outbound.notify:
+				case <-bulkTimer.C:
+				}
+			} else {
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-s.outbound.notify:
+				}
 			}
-			ctx, cancel := context.WithTimeout(s.ctx, writeTimeout)
-			err = s.wire.Write(ctx, ciphertext)
-			cancel()
-			if err != nil {
-				s.shutdown(fmt.Errorf("write: %w", err))
-				return
-			}
+			continue
+		}
+		ciphertext, err := s.send.Encrypt(nil, nil, item.plaintext)
+		if err != nil {
+			s.shutdown(fmt.Errorf("encrypt: %w", err))
+			return
+		}
+		start := s.pacer.now()
+		ctx, cancel := context.WithTimeout(s.ctx, s.writeTimeout)
+		err = s.wire.Write(ctx, ciphertext)
+		cancel()
+		if err != nil {
+			s.shutdown(fmt.Errorf("write: %w", err))
+			return
+		}
+		now := s.pacer.now()
+		elapsed := now.Sub(start)
+		if item.bulk {
+			s.pacer.recordBulkWrite(now, item.payloadBytes, elapsed)
+		} else if elapsed >= slowWriteThreshold {
+			s.pacer.recordCongestion(now, elapsed)
 		}
 	}
 }
@@ -298,38 +358,45 @@ func (s *session) readLoop() error {
 	}
 }
 
-// emit queues one request frame for the writer. It blocks while the queue is
-// full, which is how a fast response waits for a slow socket.
-func (s *session) emit(ctx context.Context, kind frameType, streamID uint32, payload []byte) error {
-	return s.enqueue(ctx, s.out, kind, streamID, payload)
-}
-
-// emitUrgent queues a socket or control frame ahead of request frames.
-func (s *session) emitUrgent(ctx context.Context, kind frameType, streamID uint32, payload []byte) error {
-	return s.enqueue(ctx, s.urgent, kind, streamID, payload)
-}
-
-func (s *session) enqueue(ctx context.Context, queue chan []byte, kind frameType, streamID uint32, payload []byte) error {
+// emitStream queues one HTTP response frame into its per-stream FIFO queue.
+// It blocks when the stream's bounded queue is full so downloads apply
+// backpressure without starving interactive requests, voice, or heartbeats.
+func (s *session) emitStream(ctx context.Context, streamID uint32, kind frameType, payload []byte, class streamClass) error {
 	encoded, err := encodeFrame(kind, streamID, payload)
 	if err != nil {
 		return err
 	}
-	select {
-	case queue <- encoded:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-s.ctx.Done():
-		return context.Cause(s.ctx)
+	payloadBytes := 0
+	if kind == frameData {
+		payloadBytes = len(payload)
 	}
+	return s.outbound.enqueueStream(ctx, streamID, encoded, payloadBytes, class)
 }
 
-func (s *session) emitJSON(ctx context.Context, kind frameType, streamID uint32, value any) error {
+func (s *session) emitStreamJSON(ctx context.Context, streamID uint32, kind frameType, value any, class streamClass) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	return s.emit(ctx, kind, streamID, encoded)
+	return s.emitStream(ctx, streamID, kind, encoded, class)
+}
+
+// emitUrgent queues a socket, upload-window, or reset frame ahead of HTTP
+// response streams.
+func (s *session) emitUrgent(ctx context.Context, kind frameType, streamID uint32, payload []byte) error {
+	encoded, err := encodeFrame(kind, streamID, payload)
+	if err != nil {
+		return err
+	}
+	return s.outbound.enqueueUrgent(ctx, encoded)
+}
+
+func (s *session) emitUrgentJSON(ctx context.Context, kind frameType, streamID uint32, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return s.emitUrgent(ctx, kind, streamID, encoded)
 }
 
 func (s *session) handle(f frame) error {
@@ -351,7 +418,7 @@ func (s *session) handle(f frame) error {
 			return nil
 		}
 		go func() {
-			_ = s.emitJSON(s.ctx, frameReset, f.stream, resetPayload{Code: "PAIRING_PENDING"})
+			_ = s.emitUrgentJSON(s.ctx, frameReset, f.stream, resetPayload{Code: "PAIRING_PENDING"})
 		}()
 		return nil
 	}
@@ -364,6 +431,18 @@ func (s *session) handle(f frame) error {
 			return nil // a late frame for a stream that already ended
 		}
 		return st.deliver(f.kind, f.payload)
+	case frameWindow:
+		if s.downlinkWindow <= 0 || len(f.payload) != 4 {
+			return errMalformedFrame
+		}
+		increment := binary.BigEndian.Uint32(f.payload)
+		if increment == 0 {
+			return errMalformedFrame
+		}
+		if st := s.lookup(f.stream); st != nil {
+			st.grantSendWindow(increment)
+		}
+		return nil
 	case frameEnd:
 		if st := s.lookup(f.stream); st != nil {
 			st.finishInput()
@@ -373,6 +452,7 @@ func (s *session) handle(f frame) error {
 		if st := s.lookup(f.stream); st != nil {
 			st.abort(errStreamReset)
 		}
+		s.outbound.purgeStream(f.stream)
 		return nil
 	default:
 		return errMalformedFrame
@@ -384,7 +464,11 @@ func (s *session) emitControl(message controlMessage) error {
 	if err != nil {
 		return err
 	}
-	return s.emitUrgent(s.ctx, frameControl, controlStream, encoded)
+	frameBytes, err := encodeFrame(frameControl, controlStream, encoded)
+	if err != nil {
+		return err
+	}
+	return s.outbound.enqueueControl(s.ctx, frameBytes)
 }
 
 func (s *session) pending() bool {
@@ -436,7 +520,7 @@ func (s *session) open(f frame) error {
 	if len(s.streams) >= maxOpenStreams {
 		s.mu.Unlock()
 		go func() {
-			_ = s.emitJSON(s.ctx, frameReset, f.stream, controlMessage{Type: "reset", Code: "TOO_MANY_STREAMS"})
+			_ = s.emitUrgentJSON(s.ctx, frameReset, f.stream, controlMessage{Type: "reset", Code: "TOO_MANY_STREAMS"})
 		}()
 		return nil
 	}
