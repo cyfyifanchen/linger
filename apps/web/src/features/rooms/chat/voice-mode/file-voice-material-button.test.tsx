@@ -1,10 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { defineGlobalProperty } from "@/test/global-properties";
 
 import { isVoiceDocumentSelection } from "../../room-drafts";
-import { FileVoiceMaterialButton } from "./file-voice-material-button";
+import { MessageFileAttachment } from "../../files/message-file-attachment";
 import {
   useOptionalVoiceMaterials,
   VoiceMaterialsProvider,
@@ -25,15 +27,18 @@ function EnterVoiceMode({ entered }: { entered: boolean }) {
   return null;
 }
 
-function renderButton(entered: boolean) {
+function renderButton(entered: boolean, filename = "Q3 report.pdf") {
   return render(
     <VoiceMaterialsProvider enabled scope={scope}>
       <EnterVoiceMode entered={entered} />
-      <FileVoiceMaterialButton
-        documentId="doc-report"
-        filename="Q3 report.pdf"
-        versionId="version-1"
-      />
+      <TeamHubRuntimeProvider runtime={createTestTeamHubRuntime()}>
+        <MessageFileAttachment
+          onOpen={() => {}}
+          documentId="doc-report"
+          filename={filename}
+          versionId="version-1"
+        />
+      </TeamHubRuntimeProvider>
       <VoiceMaterialsPreview />
     </VoiceMaterialsProvider>,
   );
@@ -65,21 +70,34 @@ describe("FileVoiceMaterialButton", () => {
     ).toBeInTheDocument();
   });
 
-  it("floats below the card and reveals only on hover or keyboard focus", () => {
+  it("puts the icon beside the download action without a second row or nested buttons", () => {
     renderButton(true);
     const button = screen.getByRole("button", {
       name: "Add Q3 report.pdf to voice",
     });
-    const wrapper = button.closest("[data-file-voice-material]");
-    // Button carries its own `relative`; the float must live on the wrapper.
-    expect(wrapper?.className).toContain("absolute");
-    expect(wrapper?.className).toContain("top-full");
-    expect(wrapper?.className).toContain("left-1/2");
-    expect(wrapper?.className).toContain("-translate-x-1/2");
-    expect(wrapper?.className).toContain("opacity-0");
-    expect(wrapper?.className).toContain("group-hover/file:opacity-100");
-    expect(wrapper?.className).toContain("focus-within:opacity-100");
-    expect(button.className).not.toContain("absolute");
+    const file = button.closest("[data-message-file-item]");
+    expect(file).not.toBeNull();
+    expect(button.parentElement).toBe(
+      screen.getByRole("button", { name: "Download Q3 report.pdf" })
+        .parentElement,
+    );
+    expect(button.parentElement?.closest("button")).toBeNull();
+    expect(button).toHaveAttribute("title", "Add to voice");
+  });
+
+  it("keeps one voice action when a video falls back to its file row", () => {
+    renderButton(true, "clip.mp4");
+    const voiceButton = () =>
+      screen.getByRole("button", { name: "Add clip.mp4 to voice" });
+    expect(voiceButton().closest("[data-message-file-item]")).toBeNull();
+
+    fireEvent.error(screen.getByLabelText("clip.mp4"));
+
+    expect(voiceButton().closest("[data-message-file-item]")).not.toBeNull();
+    fireEvent.click(voiceButton());
+    expect(
+      screen.getByRole("button", { name: "clip.mp4 added to voice" }),
+    ).toBeDisabled();
   });
 
   it("stays hidden outside Voice Mode", () => {

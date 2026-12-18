@@ -138,20 +138,18 @@ describe("web search in the language on screen", () => {
     });
     expect(box).toHaveTextContent(cards.requested);
     expect(box).toHaveTextContent(
-      cards.searchKeyNoLongerAccepted.replace("{backend}", "Tavily"),
+      zhCN.cardPrompts.searchKeyRejected.replace("{backend}", "Tavily"),
     );
     expect(
       within(box).getByRole("button", { name: cards.notNow }),
     ).toBeVisible();
-    const others = await within(box).findByRole("button", {
-      name: (name) => name.startsWith(cards.otherProviders),
+    const picker = await within(box).findByRole("combobox", {
+      name: cards.searchProvider,
     });
-    fireEvent.click(others);
+    expect(picker).toHaveTextContent("Tavily");
+    fireEvent.click(picker);
     expect(
-      within(box).getByRole("button", { name: cards.hideOtherProviders }),
+      await screen.findByRole("option", { name: "Brave Search" }),
     ).toBeVisible();
-    expect(
-      within(box).getByRole("list", { name: cards.otherProviders }),
-    ).toBeInTheDocument();
   });
 });

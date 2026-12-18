@@ -1,7 +1,9 @@
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
+import { formatBytes } from "@/lib/format-bytes";
 
 import { chatMessages } from "../chat/chat.messages";
+import { officePreviewMediaTypes } from "./office-preview-file-metadata";
 
 const archiveExtensions = new Set([
   "7z",
@@ -156,6 +158,11 @@ export function artifactFileTypeLabel(
   return typeof label === "string" ? label : t(label);
 }
 
+/** "Markdown · 12 KB", or just the type when the size is unknown. */
+export function fileItemDetail(typeLabel: string, sizeBytes?: number) {
+  return sizeBytes ? `${typeLabel} · ${formatBytes(sizeBytes)}` : typeLabel;
+}
+
 function fileExtension(filename: string) {
   const separator = filename.lastIndexOf(".");
   if (separator >= 0) {
@@ -180,7 +187,11 @@ function kindFromMediaType(
   if (normalized === "application/pdf") return "pdf";
   if (normalized === "text/html") return "html";
   if (normalized === "text/markdown") return "markdown";
-  if (normalized === "text/csv" || normalized.includes("spreadsheet")) {
+  if (
+    normalized === "text/csv" ||
+    normalized === officePreviewMediaTypes.xls ||
+    normalized.includes("spreadsheet")
+  ) {
     return "spreadsheet";
   }
   if (

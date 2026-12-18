@@ -17,6 +17,10 @@ import {
   artifactFileKind,
   type ArtifactFileKind,
 } from "@/features/rooms/files/artifact-file-kind";
+import {
+  getOfficePreviewExtension,
+  officePreviewMediaTypes,
+} from "@/features/rooms/files/office-preview-file-metadata";
 
 const icons = {
   pdf: { icon: Pdf02Icon, tone: "bg-sun-500/15 text-sun-700" },
@@ -70,11 +74,17 @@ function tintFor(name: string): string {
   return tints[hash % tints.length]!;
 }
 
-/**
- * A file in a chat Message: the type's line icon (PDF, slides, sheet,
- * image…), its lines colored by file name, with no tile behind it so the
- * file card holds no box inside its box.
- */
+function isExcelFile(filename: string, mediaType?: string) {
+  const extension = getOfficePreviewExtension(filename);
+  if (extension) return extension === "xls" || extension === "xlsx";
+  const mime = mediaType?.toLowerCase().split(";", 1)[0]?.trim();
+  return (
+    mime === officePreviewMediaTypes.xls ||
+    mime === officePreviewMediaTypes.xlsx
+  );
+}
+
+/** Chat icons use the source metadata, independent of the editable file title. */
 export function FileTypeIcon({
   filename,
   folder = false,
@@ -87,13 +97,19 @@ export function FileTypeIcon({
   mediaType?: string;
 }) {
   const kind = iconKind(filename, mediaType, explicitKind);
+  const excel =
+    !folder && kind === "spreadsheet" && isExcelFile(filename, mediaType);
   return (
     <span
       aria-hidden="true"
       className={`flex size-10 shrink-0 items-center justify-center ${tintFor(filename)}`}
       data-kind={folder ? "folder" : kind}
     >
-      <Icon icon={folder ? Folder01Icon : icons[kind].icon} size={30} />
+      {excel ? (
+        <img alt="" src="/card-logos/excel.svg" className="size-10" />
+      ) : (
+        <Icon icon={folder ? Folder01Icon : icons[kind].icon} size={30} />
+      )}
     </span>
   );
 }

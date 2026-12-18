@@ -4,12 +4,11 @@ import {
   CalendarCheckIn01Icon,
   Folder01Icon,
   GameController03Icon,
-  GitForkIcon,
-  Mail01Icon,
+  GithubIcon,
   Megaphone01Icon,
-  Message01Icon,
+  Mail01Icon,
+  SlackIcon,
   Note01Icon,
-  Notebook01Icon,
   PaintBrush01Icon,
   Plug01Icon,
   SparklesIcon,
@@ -22,25 +21,26 @@ import type { TeamHubExternalAppKey } from "@/features/teamhub/teamhub-types";
 
 import { isConnectedAppKey } from "./connected-app-names";
 
-const APP_ICONS: Record<TeamHubExternalAppKey, IconSvgElement> = {
+const APP_ICONS: Record<TeamHubExternalAppKey, IconSvgElement | string> = {
   calendly: CalendarCheckIn01Icon,
   canva: PaintBrush01Icon,
   discord: GameController03Icon,
   facebook: Megaphone01Icon,
   fal_ai: SparklesIcon,
+  feishu_mail: Mail01Icon,
   figma: PaintBrush01Icon,
-  github: GitForkIcon,
-  gmail: Mail01Icon,
-  google_calendar: Calendar03Icon,
+  github: GithubIcon,
+  gmail: "/card-logos/gmail.svg",
+  google_calendar: "/card-logos/google_calendar.svg",
   google_meet: Video01Icon,
   googledrive: Folder01Icon,
   granola: Note01Icon,
   higgsfield: AiImageIcon,
   linear: Task01Icon,
-  notion: Notebook01Icon,
-  outlook: Mail01Icon,
+  notion: "/card-logos/notion.svg",
+  outlook: "/card-logos/outlook.svg",
   outlook_calendar: Calendar03Icon,
-  slack: Message01Icon,
+  slack: SlackIcon,
 };
 
 export function ConnectedAppIcon({
@@ -56,5 +56,10 @@ export function ConnectedAppIcon({
     appKey && isConnectedAppKey(appKey)
       ? (APP_ICONS[appKey] ?? Plug01Icon)
       : Plug01Icon;
+  if (typeof icon === "string") {
+    return (
+      <img alt="" className={className} width={size} height={size} src={icon} />
+    );
+  }
   return <Icon className={className} icon={icon} size={size} />;
 }

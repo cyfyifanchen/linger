@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -14,7 +15,8 @@ import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Card = DecisionMessageCard;
 const card: Card = {
@@ -82,13 +84,13 @@ async function setup(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  render(
+  const view = (current: Card) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <TeamHubRuntimeProvider runtime={runtime}>
           <DecisionCard
             tenantId="tenant_one"
-            card={next}
+            card={current}
             currentActorId={actorId}
             messageId="message-1"
             onDecision={decision}
@@ -96,9 +98,16 @@ async function setup(
           />
         </TeamHubRuntimeProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
-  return { runtime, decision, connection };
+  const { rerender, unmount } = render(view(next));
+  return {
+    runtime,
+    decision,
+    connection,
+    update: (current: Card) => rerender(view(current)),
+    unmount,
+  };
 }
 
 // Actions render disabled until the connections load, and a click before then
@@ -116,14 +125,155 @@ describe("Chat connection authorization", () => {
     resetLanguageForTest();
   });
 
+  it("checks the deadline before creating a connection even if the timer hasn't run", async () => {
+    const deadline = Date.now() + 60_000;
+    const { runtime, decision } = await setup(
+      { ...card, expires_at: new Date(deadline).toISOString() },
+      "alice",
+      false,
+    );
+    const create = vi.spyOn(runtime.client, "createExternalConnection");
+    const button = await enabledButton("Connect Notion");
+    vi.spyOn(Date, "now").mockReturnValue(deadline);
+    fireEvent.click(button);
+    expect(create).not.toHaveBeenCalled();
+    expect(decision).not.toHaveBeenCalled();
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("stops if the deadline passes while looking up a pending connection", async () => {
+    const deadline = Date.now() + 60_000;
+    const { runtime, decision } = await setup(
+      { ...card, expires_at: new Date(deadline).toISOString() },
+      "alice",
+      true,
+      "pending",
+    );
+    const create = vi.spyOn(runtime.client, "createExternalConnection");
+    const read = vi
+      .spyOn(runtime.client, "getExternalConnection")
+      .mockImplementation(async () => {
+        vi.spyOn(Date, "now").mockReturnValue(deadline);
+        throw new Error("gone");
+      });
+
+    fireEvent.click(await enabledButton("Connect Notion"));
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    fireEvent(document, new Event("visibilitychange"));
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(create).not.toHaveBeenCalled();
+    expect(decision).not.toHaveBeenCalled();
+  });
+
+  it.each(["denied", "updated", "unmounted"])(
+    "stops a connection lookup when the request is %s",
+    async (change) => {
+      const { runtime, decision, update, unmount } = await setup(
+        card,
+        "alice",
+        true,
+        "pending",
+      );
+      let rejectLookup!: (error: Error) => void;
+      const lookup = new Promise<TeamHubExternalConnection>((_, reject) => {
+        rejectLookup = reject;
+      });
+      const read = vi
+        .spyOn(runtime.client, "getExternalConnection")
+        .mockReturnValue(lookup);
+      const create = vi.spyOn(runtime.client, "createExternalConnection");
+      fireEvent.click(await enabledButton("Connect Notion"));
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      if (change === "unmounted") unmount();
+      else
+        update({
+          ...card,
+          version: 2,
+          status: change === "denied" ? "denied" : "pending",
+        });
+      await act(async () => rejectLookup(new Error("gone")));
+      expect(create).not.toHaveBeenCalled();
+      expect(decision).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not submit an already created connection after another device declines", async () => {
+    const { runtime, decision, update, connection } = await setup(
+      card,
+      "alice",
+      false,
+    );
+    let finish!: (value: TeamHubExternalConnection) => void;
+    const created = new Promise<TeamHubExternalConnection>((resolve) => {
+      finish = resolve;
+    });
+    const create = vi
+      .spyOn(runtime.client, "createExternalConnection")
+      .mockReturnValue(created);
+    fireEvent.click(await enabledButton("Connect Notion"));
+    await waitFor(() => expect(create).toHaveBeenCalledOnce());
+    update({ ...card, version: 2, status: "denied" });
+    await act(async () => finish({ ...connection, status: "pending" }));
+    expect(decision).not.toHaveBeenCalled();
+  });
+
+  it.each(["denied", "authorizing"] as const)(
+    "checks the confirmed connection before opening OAuth when status is %s",
+    async (status) => {
+      const { runtime, decision, update, connection } = await setup(
+        card,
+        "alice",
+        false,
+      );
+      const open = vi
+        .spyOn(window, "open")
+        .mockReturnValue({ opener: null } as unknown as Window);
+      vi.spyOn(runtime.client, "createExternalConnection").mockResolvedValue({
+        ...connection,
+        status: "pending",
+        connect_url: "https://connect.example.test/new",
+      });
+      let finish!: () => void;
+      decision.mockReturnValue(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      fireEvent.click(await enabledButton("Connect Notion"));
+      await waitFor(() => expect(decision).toHaveBeenCalledOnce());
+      update({
+        ...card,
+        status,
+        version: 2,
+        connection_auth: { app_key: "notion", connection_id: connection.id },
+      });
+      await act(async () => finish());
+      expect(open).toHaveBeenCalledTimes(status === "authorizing" ? 1 : 0);
+    },
+  );
+
+  it("retires an expired authorization without opening its saved link", async () => {
+    await setup({
+      ...card,
+      status: "authorizing",
+      connection_auth: { app_key: "notion", connection_id: "notion-1" },
+      expires_at: "2020-01-01T00:00:00Z",
+    });
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("asks explicit consent for the named general Agent and selected connection", async () => {
     const { decision } = await setup();
-    expect(await screen.findByText("Notion")).toBeVisible();
     expect(
-      await screen.findByRole("heading", {
-        level: 3,
-        name: "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
-      }),
+      await screen.findByRole("heading", { level: 3, name: "Connect Notion" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText(
+        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+      ),
     ).toBeVisible();
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(screen.queryByText(/Asks you|Authorizing/)).not.toBeInTheDocument();
@@ -140,7 +290,7 @@ describe("Chat connection authorization", () => {
     );
   });
 
-  it("shows the long ask as the heading, never on a button", async () => {
+  it("identifies the requester separately from the short app heading", async () => {
     const prompt =
       "Please connect and authorize your Notion account so I can continue.";
     await setup(
@@ -155,11 +305,15 @@ describe("Chat connection authorization", () => {
       "alice",
       false,
     );
-    expect(await screen.findByText("Notion")).toBeVisible();
-    expect(screen.queryByText("alex.doe's AnotherMe")).not.toBeInTheDocument();
-    const heading = screen.getByRole("heading", { level: 3, name: prompt });
-    expect(heading).toHaveClass("[overflow-wrap:anywhere]");
-    expect(screen.getAllByText(prompt)).toHaveLength(1);
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Connect Notion" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Allow alex.doe's AnotherMe to access your Notion account",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(prompt)).toBeNull();
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(
       await screen.findByRole("button", {
@@ -175,7 +329,9 @@ describe("Chat connection authorization", () => {
 
   it("does not let another Room member connect or grant", async () => {
     const { runtime } = await setup(card, "bob");
-    expect(await screen.findByText("Notion")).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "Connect Notion" }),
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: /Allow|Connect|Not now|Cancel/ }),
     ).not.toBeInTheDocument();
@@ -595,8 +751,8 @@ describe("Chat connection authorization", () => {
     });
     const create = vi.spyOn(runtime.client, "createExternalConnection");
     expect(
-      screen.queryByRole("combobox", { name: "Notion account" }),
-    ).not.toBeInTheDocument();
+      await screen.findByRole("combobox", { name: "Notion account" }),
+    ).toHaveTextContent("Connect a new account");
     fireEvent.click(await enabledButton("Connect Notion"));
     await waitFor(() =>
       expect(window.open).toHaveBeenCalledWith(

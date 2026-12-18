@@ -8,7 +8,6 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import type { IconSvgElement } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
 import {
@@ -41,21 +40,23 @@ import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
-import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError, CardRow } from "./approval-card-parts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import {
+  CardActions,
+  CardAppHeading,
+  CardBox,
+  CardButton,
+  CardDone,
+  CardError,
+  type ReceiptTone,
+} from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import { ConnectedAppIcon } from "./connected-app-identity";
 import { connectedAppDisplayName } from "./connected-app-names";
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
-
-interface Props {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-}
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 /** The account picker value for a new account; never a connection id. */
 const NEW_ACCOUNT = "__new_account__";
@@ -66,11 +67,9 @@ const NEW_ACCOUNT = "__new_account__";
  * before OAuth starts; TeamHub settles the card once the Connection is
  * active, and that wakes the Agent.
  */
-export function ConnectionAuthDecision({
-  card,
-  currentActorId,
-  ...rest
-}: Props) {
+export function ConnectionAuthDecision(props: DecisionProps) {
+  const decision = useCardDecision(props);
+  const { card, owner } = decision;
   const t = useT();
   const { client } = useTeamHubRuntime();
   const catalog = useQuery(externalAppsQueryOptions(client));
@@ -97,12 +96,11 @@ export function ConnectionAuthDecision({
     );
   }
 
-  return currentActorId === card.decision_owner.id ? (
+  return owner ? (
     <ConnectionAuthorizationActions
       appKey={appKey}
       appName={appName}
-      card={card}
-      {...rest}
+      decision={decision}
     />
   ) : (
     <ConnectionAuthCard appKey={appKey} appName={appName} card={card} />
@@ -134,35 +132,47 @@ function ConnectionAuthCard({
 }) {
   const t = useT();
   return (
-    <>
-      <CardBox
-        heading={heading ?? decisionCardHeading(card, t, { app: appName })}
-        label={t(cardsMessages.labelAppAuthorization)}
-      >
-        <CardRow
-          icon={<ConnectedAppIcon appKey={appKey} size={16} />}
-          title={appName}
-        />
-        {card.connection_auth?.account ? (
-          <p className="pb-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
-            {t(cardsMessages.requestedAccount, {
-              account: card.connection_auth.account,
-            })}
-          </p>
-        ) : null}
-        {children}
-        {done ??
-          (card.status === "authorizing" ? (
-            <CardDone
-              icon={Loading03Icon}
-              text={t(cardsMessages.authorizing)}
-              tone="muted"
+    <CardBox
+      context={
+        <CardAppHeading
+          logo={
+            <ConnectedAppIcon
+              className="size-[37px] shrink-0 object-contain"
+              appKey={appKey}
+              size={37}
             />
-          ) : null)}
-        {actions ? <CardActions>{actions}</CardActions> : null}
-        {guide ?? (error ? <CardError>{error}</CardError> : null)}
-      </CardBox>
-    </>
+          }
+          title={t(cardsMessages.connectApp, { name: appName })}
+          description={
+            heading ??
+            t(cardsMessages.allowAccountAccess, {
+              agent: card.requester.display_name,
+              app: appName,
+            })
+          }
+        />
+      }
+      label={t(cardsMessages.labelAppAuthorization)}
+    >
+      {card.connection_auth?.account ? (
+        <p className="pt-2 text-sm text-app-muted [overflow-wrap:anywhere]">
+          {t(cardsMessages.requestedAccount, {
+            account: card.connection_auth.account,
+          })}
+        </p>
+      ) : null}
+      {children}
+      {done ??
+        (card.status === "authorizing" ? (
+          <CardDone
+            icon={Loading03Icon}
+            text={t(cardsMessages.authorizing)}
+            tone="muted"
+          />
+        ) : null)}
+      {actions ? <CardActions>{actions}</CardActions> : null}
+      {guide ?? (error ? <CardError>{error}</CardError> : null)}
+    </CardBox>
   );
 }
 
@@ -188,13 +198,16 @@ function authorizationResult(card: DecisionMessageCard): {
     case "expired":
       return {
         icon:
-          card.outcome_code === "withdrawn_by_agent"
+          card.outcome_code === "withdrawn_by_agent" ||
+          card.outcome_code === "stopped_by_user"
             ? Cancel01Icon
             : Clock01Icon,
         text:
           card.outcome_code === "withdrawn_by_agent"
             ? cardsMessages.withdrawn
-            : cardsMessages.expired,
+            : card.outcome_code === "stopped_by_user"
+              ? cardsMessages.stopped
+              : cardsMessages.expired,
         tone: "muted",
       };
     default:
@@ -209,16 +222,20 @@ function authorizationResult(card: DecisionMessageCard): {
 function ConnectionAuthorizationActions({
   appKey,
   appName: fallbackAppName,
-  card,
-  messageId,
-  onDecision,
-}: Omit<Props, "currentActorId"> & { appKey: string; appName: string }) {
+  decision,
+}: {
+  decision: ReturnType<typeof useCardDecision>;
+  appKey: string;
+  appName: string;
+}) {
+  const { card, submit, isCurrent } = decision;
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState("");
   const [created, setCreated] = useState<TeamHubExternalConnection>();
-  const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const busy = connecting || decision.submitting;
   const [error, setError] = useState("");
   // A Feishu Mail connection the owner's Computer cannot make yet gets steps
   // instead of an error line.
@@ -298,22 +315,9 @@ function ConnectionAuthorizationActions({
     reauthorizationConnectUrl(bound.data) ||
     usableConnectUrl(bound.data);
 
-  async function decide(
-    decision: "approve" | "deny",
-    connectionId?: string,
-    remember?: boolean,
-  ) {
-    await onDecision({
-      decision,
-      connectionId,
-      expectedVersion: card.version,
-      messageId,
-      ...(remember ? { remember: true } : {}),
-      requestId: card.decision_id,
-    });
-  }
   async function authorize(newAccount: boolean, remember = false) {
-    setBusy(true);
+    if (!isCurrent()) return;
+    setConnecting(true);
     setError("");
     setFeishuError(undefined);
     try {
@@ -332,6 +336,7 @@ function ConnectionAuthorizationActions({
           connection = undefined;
         } else {
           const detail = await client.getExternalConnection(connection.id);
+          if (!isCurrent()) return;
           connectUrl = usableConnectUrl(detail) ?? "";
           if (!connectUrl) connection = undefined;
         }
@@ -350,24 +355,40 @@ function ConnectionAuthorizationActions({
               .getExternalConnection(pending.id)
               .catch(() => undefined)
           : undefined;
+        if (!isCurrent()) return;
         connectUrl = usableConnectUrl(detail) ?? "";
         connection =
           detail && connectUrl
             ? detail
             : await client.createExternalConnection(app.key);
         if (!connectUrl) connectUrl = connection.connect_url ?? "";
+        if (!isCurrent()) return;
         setCreated(connection);
         setSelectedId(connection.id);
       } else if (connection.status !== "active" && !connectUrl) {
+        if (!isCurrent()) return;
         connectUrl = (await startReauthorization(client, connection)) ?? "";
       }
       // Consent is durable before OAuth navigation; backend confirmation publishes the completion.
-      await decide(
-        "approve",
-        connection.id,
-        remember && connection.status === "active",
-      );
-      if (connectUrl) {
+      if (
+        !(await submit({
+          decision: "approve",
+          connectionId: connection.id,
+          ...(remember && connection.status === "active"
+            ? { remember: true }
+            : {}),
+        }))
+      )
+        return;
+      // A successful approval can already have advanced this request to
+      // authorizing. Only follow a link for that same connection.
+      const latest = decision.currentCard();
+      if (
+        connectUrl &&
+        (isCurrent() ||
+          (latest?.status === "authorizing" &&
+            latest.connection_auth?.connection_id === connection.id))
+      ) {
         setFallbackUrl(connectUrl);
         if (openOAuthUrl(connectUrl)) setFallbackUrl("");
       }
@@ -375,6 +396,7 @@ function ConnectionAuthorizationActions({
         queryKey: externalConnectionsQueryKey(),
       });
     } catch (cause) {
+      if (!isCurrent()) return;
       if (isFeishuConnectError(cause)) setFeishuError(cause);
       else
         setError(
@@ -383,30 +405,14 @@ function ConnectionAuthorizationActions({
             : translate(cardsMessages.authorizationNotStarted),
         );
     } finally {
-      setBusy(false);
-    }
-  }
-  async function cancel() {
-    setBusy(true);
-    setError("");
-    try {
-      await decide("deny");
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : translate(cardsMessages.authorizationNotCancelled),
-      );
-    } finally {
-      setBusy(false);
+      setConnecting(false);
     }
   }
   const loadError = apps.error ?? connections.error ?? bound.error;
   const loading = !authorizing && (connections.isPending || apps.isPending);
   const showPicker =
-    !authorizing &&
-    available.length > 0 &&
-    (canConnectNew || available.length > 1);
+  const showPicker =
+    !authorizing && !loading && (canConnectNew || available.length > 1);
   const activeSelected =
     !authorizing && selected?.status === "active" ? selected : undefined;
   const activeAccountLabel = activeSelected
@@ -431,33 +437,31 @@ function ConnectionAuthorizationActions({
     Boolean(activeSelected) &&
     Boolean(card.connection_auth?.can_remember_active);
   const primaryAction = resumeUrl ? (
-    <Button
+    <CardButton
       aria-label={t(cardsMessages.openAuthorizationWindow)}
       disabled={busy}
-      size="large"
       tone="primary"
       onClick={() => {
-        if (!openOAuthUrl(resumeUrl))
+        if (isCurrent() && !openOAuthUrl(resumeUrl))
           setError(translate(cardsMessages.popupBlocked));
       }}
     >
       {t(commonMessages.open)}
-    </Button>
+    </CardButton>
   ) : authorizing ? null : setupError ? (
-    <Button
+    <CardButton
       disabled={busy || setup.isFetching}
       onClick={() => {
         setFeishuError(undefined);
         void setup.refetch();
       }}
-      size="large"
       tone="primary"
     >
       {t(connectorMessages.feishuCheckAgain)}
-    </Button>
+    </CardButton>
   ) : selected ? (
     <>
-      <Button
+      <CardButton
         aria-label={
           selected.status === "active"
             ? t(cardsMessages.allowAgent, { name: agentName })
@@ -466,7 +470,6 @@ function ConnectionAuthorizationActions({
         data-voice-risk={selected.status === "active" ? "confirm" : undefined}
         disabled={busy || checkingSetup}
         onClick={() => void authorize(false)}
-        size="large"
         tone="primary"
       >
         {t(
@@ -474,9 +477,9 @@ function ConnectionAuthorizationActions({
             ? cardsMessages.allow
             : cardsMessages.connect,
         )}
-      </Button>
+      </CardButton>
       {canRememberActive ? (
-        <Button
+        <CardButton
           aria-label={t(cardsMessages.allowAndAlwaysAllowAccount, {
             account: activeAccountLabel || appName,
             agent: agentName,
@@ -485,38 +488,38 @@ function ConnectionAuthorizationActions({
           data-voice-risk="never"
           disabled={busy || checkingSetup}
           onClick={() => void authorize(false, true)}
-          size="large"
-          tone="secondary"
+          tone="subtle"
         >
           {t(cardsMessages.allowAndAlwaysAllow)}
-        </Button>
+        </CardButton>
       ) : null}
     </>
   ) : loading || canConnectNew ? (
-    <Button
+    <CardButton
       aria-label={t(cardsMessages.connectApp, { name: appName })}
       disabled={busy || loading || checkingSetup}
       onClick={() => void authorize(true)}
-      size="large"
       tone="primary"
     >
-      {t(cardsMessages.connect)}
-    </Button>
+      {t(cardsMessages.continueAuthorization)}
+    </CardButton>
   ) : null;
 
   return (
     <ConnectionAuthCard
       actions={
         <>
-          {primaryAction}
-          <Button
+          <CardButton
             disabled={busy}
-            onClick={() => void cancel()}
-            size="large"
+            onClick={() => {
+              setError("");
+              void submit({ decision: "deny" });
+            }}
             tone="subtle"
           >
             {t(authorizing ? commonMessages.cancel : cardsMessages.notNow)}
-          </Button>
+          </CardButton>
+          {primaryAction}
         </>
       }
       appKey={appKey}
@@ -530,6 +533,7 @@ function ConnectionAuthorizationActions({
       }
       error={
         error ||
+        decision.error ||
         (setupError instanceof Error && !guideError
           ? setupError.message
           : undefined) ||
@@ -541,10 +545,13 @@ function ConnectionAuthorizationActions({
       }
     >
       {showPicker ? (
-        <div className="pb-1">
+        <div className="pt-4">
+          <p className="mb-1.5 text-xs font-medium">
+            {t(cardsMessages.authorizeAccount)}
+          </p>
           <Select
             aria-label={t(cardsMessages.appAccount, { app: appName })}
-            className="h-8 w-full px-2.5 text-sm"
+            className="w-full"
             disabled={busy}
             onValueChange={(id) => {
               setSelectedId(id);

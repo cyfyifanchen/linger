@@ -1,6 +1,9 @@
 import {
   ArrowDown01Icon,
   Cancel01Icon,
+  CheckmarkCircle01Icon,
+  GridViewIcon,
+  Upload01Icon,
   Clock01Icon,
   File01Icon,
   Link01Icon,
@@ -51,24 +54,27 @@ import type {
   TeamHubMessageAttachmentUpload,
 } from "@/features/teamhub/teamhub-types";
 
-import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError } from "./approval-card-parts";
-import { CardBox, CardDone } from "./card-shell";
+import {
+  CardActions,
+  CardBox,
+  CardButton,
+  CardContext,
+  CardDone,
+  CardError,
+} from "./card-shell";
+import { cardPromptsMessages } from "./card-prompts.messages";
 import { cardsMessages } from "./cards.messages";
+import { ConnectedAppIcon } from "./connected-app-identity";
 import { connectedAppDisplayName } from "./connected-app-names";
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 type Card = DecisionMessageCard;
-type SetupDecision = "connected" | "done" | "skipped";
 
-interface Props {
-  card: Card;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-  roomId: string;
-}
+type Props = DecisionProps & { roomId: string };
 
 // The sources card mirrors TeamHub's answer limits.
 const MAX_LINKS = 5;
@@ -93,33 +99,71 @@ export function ProfileSetupDecision(props: Props) {
 
 /** The Agent's ask, then the rows and the replies, or how it ended. */
 function SetupCard({
+  connectedCount = 0,
   actions,
   card,
   children,
   error,
 }: {
   actions?: ReactNode;
+  connectedCount?: number;
   card: Card;
   children?: ReactNode;
   error?: string | null;
 }) {
   const t = useT();
   const done = card.status === "pending" ? null : setupDone(card, t);
+  const apps = card.kind === "profile_setup_apps";
+  const search = card.kind === "profile_setup_web_search";
+  const hint = search
+    ? cardPromptsMessages.profileSetupWebSearch
+    : actions && !apps
+      ? cardsMessages.setupSourcesHint
+      : undefined;
   return (
-    <>
-      <CardBox
-        heading={decisionCardHeading(card, t)}
-        label={t(cardsMessages.labelAnotherMeSetup)}
-      >
-        {children}
-        {done ? (
-          <CardDone icon={done.icon} text={done.text} tone={done.tone} />
-        ) : actions ? (
-          <CardActions>{actions}</CardActions>
-        ) : null}
-        {error ? <CardError>{error}</CardError> : null}
-      </CardBox>
-    </>
+    <CardBox
+      context={
+        <CardContext>
+          <Icon icon={apps ? GridViewIcon : Link01Icon} size={17} />
+          <span className="tabular-nums">
+            {search
+              ? t(cardsMessages.webSearch)
+              : t(cardsMessages.setupStep, { step: apps ? 1 : 2 })}
+          </span>
+          {actions && connectedCount > 0 ? (
+            <span className="ml-auto flex items-center gap-1.5 text-xs text-app-success">
+              <Icon icon={CheckmarkCircle01Icon} size={15} />
+              {t(cardsMessages.connectedCount, { count: connectedCount })}
+            </span>
+          ) : null}
+          {actions && !apps ? (
+            <span className="ml-auto flex items-center gap-2 text-xs">
+              <span className="size-1.5 rounded-full bg-current" />
+              {t(cardsMessages.optional)}
+            </span>
+          ) : null}
+        </CardContext>
+      }
+      heading={t(
+        apps
+          ? cardsMessages.setupAppsTitle
+          : search
+            ? cardsMessages.connectWebSearch
+            : cardsMessages.setupSourcesTitle,
+      )}
+      label={t(cardsMessages.labelAnotherMeSetup)}
+    >
+      {hint ? (
+        <p className="-mt-1.5 mb-4 text-sm text-app-muted">{t(hint)}</p>
+      ) : null}
+      {children}
+      {done ? (
+        <CardDone icon={done.icon} text={done.text} tone={done.tone} />
+      ) : actions ? (
+        <CardActions>{actions}</CardActions>
+      ) : null}
+      {error ? <CardError>{error}</CardError> : null}
+    </CardBox>
   );
 }
 
@@ -191,52 +235,22 @@ function SharedSources({ card }: { card: Card }) {
   );
 }
 
-function useSetupDecision({ card, messageId, onDecision }: Props) {
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function decide(
-    decision: SetupDecision,
-    sources: { attachmentUploadIds?: string[]; links?: string[] } = {},
-  ) {
-    setError(null);
-    setSubmitting(true);
-    try {
-      await onDecision({
-        ...sources,
-        decision,
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
-      });
-    } catch (caught) {
-      setError(
-        caught instanceof TeamHubError &&
-          caught.code === "ATTACHMENT_UPLOAD_UNAVAILABLE"
-          ? translate(cardsMessages.fileNoLongerAvailable)
-          : caught instanceof Error
-            ? caught.message
-            : translate(cardsMessages.cardDecisionFailed),
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-  return { decide, error, submitting };
-}
-
 function ProfileSetupWebSearch(props: Props) {
   const t = useT();
-  const { card, currentActorId } = props;
+  const decision = useCardDecision(props);
+  const { card, canDecide } = decision;
   const { client } = useTeamHubRuntime();
   const list = useQuery(webSearchBackendInfoQueryOptions(client));
-  const canDecide =
-    currentActorId === card.decision_owner.id && card.status === "pending";
-  const decision = useSetupDecision(props);
   const keyBackends = (list.data?.backends ?? []).filter(isWebSearchKeyBackend);
   const recommended = card.profile_setup?.web_search_backends ?? [
     "exa",
     "tavily",
   ];
+  // Providers without a key-check endpoint can be ready with an unverified key.
+  const providers = recommended.map((id) => {
+    const backend = keyBackends.find((item) => item.id === id);
+    return { id, backend, ready: backend?.status === "ready" };
+  });
   const canSave = list.data?.can_save_keys !== false;
 
   return (
@@ -245,13 +259,7 @@ function ProfileSetupWebSearch(props: Props) {
         canDecide ? (
           <SetupReplies
             decision={decision}
-            replies={[
-              {
-                decision: "connected",
-                label: t(cardsMessages.replyConnected),
-              },
-              { decision: "skipped", label: t(cardsMessages.skipForNow) },
-            ]}
+            confirmDisabled={!providers.some((provider) => provider.ready)}
           />
         ) : undefined
       }
@@ -262,30 +270,25 @@ function ProfileSetupWebSearch(props: Props) {
         aria-label={t(cardsMessages.connectWebSearch)}
         className={listClassName}
       >
-        {recommended.map((id) => {
-          const backend = keyBackends.find((item) => item.id === id);
+        {providers.map(({ id, backend, ready }) => {
           const name = backend?.name ?? webSearchBackendName(id);
-          const saved =
-            backend !== undefined &&
-            backend.key_state !== "none" &&
-            backend.key_state !== "rejected";
           const freeTier = backend && webSearchBackendFreeTier(backend, t);
           return (
             <div className="flex flex-col gap-1.5 p-2" key={id}>
               <div className="flex min-w-0 items-center gap-2.5">
                 <AppLogoTile name={name} small url={webSearchBackendLogo(id)} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">
+                  <p className="truncate text-sm font-medium text-app-ink">
                     {name}
                   </p>
                   {freeTier ? (
-                    <p className="truncate text-xs text-muted-foreground">
+                    <p className="text-xs text-pretty text-app-muted [overflow-wrap:anywhere]">
                       {freeTier}
                     </p>
                   ) : null}
                 </div>
-                {saved ? (
-                  <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                {ready ? (
+                  <span className="flex shrink-0 items-center gap-1.5 text-xs text-app-muted">
                     <span
                       aria-hidden
                       className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-success-text)]"
@@ -294,12 +297,11 @@ function ProfileSetupWebSearch(props: Props) {
                   </span>
                 ) : null}
               </div>
-              {canDecide && !saved && canSave ? (
+              {canDecide && !ready && canSave ? (
                 <div className="sm:pl-9.5">
                   <WebSearchKeyForm
                     backend={backend ?? { id, name }}
-                    compact
-                    tone="secondary"
+                    submitClassName="card-inline-action card-primary"
                   />
                 </div>
               ) : null}
@@ -318,44 +320,37 @@ function ProfileSetupWebSearch(props: Props) {
 
 function ProfileSetupApps(props: Props) {
   const t = useT();
-  const { card, currentActorId } = props;
+  const decision = useCardDecision(props);
+  const { card, canDecide } = decision;
   const { client } = useTeamHubRuntime();
   const catalog = useQuery(externalAppsQueryOptions(client));
-  const canDecide =
-    currentActorId === card.decision_owner.id && card.status === "pending";
   const connections = useQuery({
     ...externalConnectionsQueryOptions(client),
     enabled: canDecide,
   });
   const [expanded, setExpanded] = useState(false);
-  const decision = useSetupDecision(props);
   const apps = card.profile_setup?.apps ?? [];
   const moreApps = card.profile_setup?.more_apps ?? [];
+  const connectedApps = new Set(
+    activeExternalConnections(connections.data?.connections ?? []).map(
+      (connection) => connection.provider,
+    ),
+  );
   const catalogApp = (key: string) =>
     catalog.data?.apps.find((app) => app.key === key);
 
   return (
     <SetupCard
-      actions={
-        canDecide ? (
-          <SetupReplies
-            decision={decision}
-            replies={[
-              {
-                decision: "connected",
-                label: t(cardsMessages.replyConnected),
-              },
-              { decision: "skipped", label: t(cardsMessages.skipForNow) },
-            ]}
-          />
-        ) : undefined
+      connectedCount={
+        [...apps, ...moreApps].filter((key) => connectedApps.has(key)).length
       }
+      actions={canDecide ? <SetupReplies decision={decision} /> : undefined}
       card={card}
       error={decision.error}
     >
       <section
         aria-label={t(cardsMessages.connectYourApps)}
-        className={listClassName}
+        className="flex flex-col gap-[7px]"
       >
         {[...apps, ...(expanded ? moreApps : [])].map((key) => (
           <SetupAppRow
@@ -372,25 +367,11 @@ function ProfileSetupApps(props: Props) {
         ))}
         {moreApps.length > 0 && !expanded && card.status === "pending" ? (
           <button
-            className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+            className="mt-1 flex min-h-7 items-center gap-2 self-start rounded-md text-xs font-medium text-app-muted hover:text-app-ink"
             onClick={() => setExpanded(true)}
             type="button"
           >
-            <span className="flex -space-x-1">
-              {moreApps.map((key) => (
-                <span
-                  className="flex size-5 items-center justify-center rounded-full bg-card shadow-outline"
-                  key={key}
-                >
-                  <AppLogo
-                    name={appName(catalogApp(key), key)}
-                    size="sm"
-                    url={catalogApp(key)?.logo_url}
-                  />
-                </span>
-              ))}
-            </span>
-            <span className="flex-1">{t(cardsMessages.more)}</span>
+            {t(cardsMessages.more)}
             <Icon icon={ArrowDown01Icon} size={14} />
           </button>
         ) : null}
@@ -427,20 +408,21 @@ function SetupAppRow({
       connection.status_error_code === "provider_identity_unavailable",
   );
   return (
-    <div className="p-2">
-      <div className="flex min-h-8 items-center gap-2.5">
-        <span className="flex size-10 shrink-0 items-center justify-center [&>svg]:size-6 [&>img]:size-7">
-          <AppLogo name={name} size="profile" url={app?.logo_url} />
+    <div>
+      <div className="flex min-h-12 items-center gap-3">
+        <span className="flex size-5 shrink-0 items-center justify-center [&>img]:size-5 [&>img]:object-contain">
+          {app?.logo_url ? (
+            <AppLogo name={name} size="sm" url={app.logo_url} />
+          ) : (
+            <ConnectedAppIcon appKey={appKey} size={20} />
+          )}
         </span>
-        <span className="min-w-0 flex-1 truncate text-sm text-foreground">
+        <span className="min-w-0 flex-auto truncate font-medium text-app-ink">
           {name}
         </span>
         {active ? (
-          <span className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
-            <span
-              aria-hidden
-              className="size-1.5 shrink-0 rounded-full bg-[var(--app-status-success-text)]"
-            />
+          <span className="flex min-w-0 max-w-[60%] items-center gap-1.5 text-xs text-app-success">
+            <Icon icon={CheckmarkCircle01Icon} size={15} className="shrink-0" />
             <span className="truncate">
               {accountIdentityText(active.provider, active.identity_label) ??
                 t(cardsMessages.connected)}
@@ -451,13 +433,13 @@ function SetupAppRow({
             {t(cardsMessages.verifyingConnection)}
           </span>
         ) : app && showConnections ? (
-          <Button
+          <CardButton
             aria-label={t(cardsMessages.connectApp, { name })}
             disabled={
               !interactive || !flow.canStart(app) || flow.connection.isPending
             }
             onClick={() => flow.start(app, pending)}
-            size="large"
+            inline
             tone="subtle"
           >
             {t(
@@ -465,7 +447,7 @@ function SetupAppRow({
                 ? cardsMessages.continueConnecting
                 : cardsMessages.connect,
             )}
-          </Button>
+          </CardButton>
         ) : showConnections && catalogLoaded && !app ? (
           <span className="text-xs text-muted-foreground">
             {t(cardsMessages.notAvailableYet)}
@@ -491,15 +473,19 @@ type SourceItem =
 
 function ProfileSetupSources(props: Props) {
   const t = useT();
-  const { card, currentActorId, roomId } = props;
+  const { roomId } = props;
+  const decision = useCardDecision(props, (cause) =>
+    cause instanceof TeamHubError &&
+    cause.code === "ATTACHMENT_UPLOAD_UNAVAILABLE"
+      ? translate(cardsMessages.fileNoLongerAvailable)
+      : undefined,
+  );
+  const { card, canDecide } = decision;
   const { client } = useTeamHubRuntime();
   const [items, setItems] = useState<SourceItem[]>([]);
   const [draft, setDraft] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const decision = useSetupDecision(props);
-  const canDecide =
-    currentActorId === card.decision_owner.id && card.status === "pending";
   const links = items.flatMap((item) =>
     item.kind === "link" ? [item.url] : [],
   );
@@ -604,7 +590,7 @@ function ProfileSetupSources(props: Props) {
         canDecide ? (
           <SetupReplies
             decision={decision}
-            doneDisabled={uploading || failedUpload}
+            confirmDisabled={uploading || failedUpload}
             onDone={() => {
               const pendingLink = draft.trim();
               const error = pendingLink ? validateLink(pendingLink) : null;
@@ -612,17 +598,14 @@ function ProfileSetupSources(props: Props) {
                 setInputError(error);
                 return;
               }
-              void decision.decide("done", {
+              void decision.submit({
+                decision: "done",
                 attachmentUploadIds: files.flatMap((item) =>
                   item.kind === "file" && item.upload ? [item.upload.id] : [],
                 ),
                 links: pendingLink ? [...links, pendingLink] : links,
               });
             }}
-            replies={[
-              { decision: "done", label: t(cardsMessages.thatsAll) },
-              { decision: "skipped", label: t(cardsMessages.skip) },
-            ]}
           />
         ) : undefined
       }
@@ -682,10 +665,13 @@ function ProfileSetupSources(props: Props) {
                 />
               ),
             )}
-            <div className={rowClassName}>
+            <p className="mb-1.5 text-xs font-medium">
+              {t(cardsMessages.personalLink)}
+            </p>
+            <div className="flex items-center gap-2">
               <input
                 aria-label={t(cardsMessages.pasteLink)}
-                className="h-8 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-app-placeholder"
+                className="ui-field-control min-w-0 flex-1 px-3 text-sm text-foreground outline-app-focus placeholder:text-app-placeholder"
                 onChange={(event) => {
                   setDraft(event.target.value);
                   setInputError(null);
@@ -700,36 +686,41 @@ function ProfileSetupSources(props: Props) {
                 placeholder={t(cardsMessages.pasteLink)}
                 value={draft}
               />
-              <Button
+              <CardButton
                 disabled={!draft.trim()}
                 onClick={addLink}
-                size="large"
+                inline
                 tone="subtle"
               >
                 {t(cardsMessages.addLink)}
-              </Button>
-              <Button
-                disabled={files.length >= MAX_FILES}
-                onClick={() => fileInput.current?.click()}
-                size="large"
-                tone="subtle"
-              >
-                {t(cardsMessages.uploadFiles)}
-              </Button>
-              <input
-                aria-label={t(cardsMessages.uploadFiles)}
-                className="hidden"
-                multiple
-                onChange={(event) => {
-                  addFiles(Array.from(event.target.files ?? []));
-                  event.target.value = "";
-                }}
-                ref={fileInput}
-                type="file"
-              />
+              </CardButton>
             </div>
+            <Button
+              disabled={files.length >= MAX_FILES}
+              onClick={() => fileInput.current?.click()}
+              className="mt-2 gap-2 self-start px-0 text-app-muted"
+              size="compact"
+              tone="ghost"
+            >
+              <Icon icon={Upload01Icon} size={15} />
+              {t(cardsMessages.uploadFiles)}
+            </Button>
+            <input
+              aria-label={t(cardsMessages.uploadFiles)}
+              className="hidden"
+              multiple
+              onChange={(event) => {
+                addFiles(Array.from(event.target.files ?? []));
+                event.target.value = "";
+              }}
+              ref={fileInput}
+              type="file"
+            />
           </section>
-          <p className="pb-1 text-xs text-app-muted" role="status">
+          <p
+            className={items.length ? "pb-1 text-xs text-app-muted" : "sr-only"}
+            role="status"
+          >
             {items.length
               ? t(cardsMessages.sourcesAddedHint)
               : t(cardsMessages.sourcesEmptyHint)}
@@ -795,35 +786,36 @@ function SourceRow({
   );
 }
 
-/** The replies of a pending setup card; the first one is the main answer. */
 function SetupReplies({
   decision,
-  doneDisabled = false,
+  confirmDisabled,
   onDone,
-  replies,
 }: {
-  decision: ReturnType<typeof useSetupDecision>;
-  doneDisabled?: boolean;
+  decision: ReturnType<typeof useCardDecision>;
+  confirmDisabled?: boolean;
   onDone?: () => void;
-  replies: { decision: SetupDecision; label: string }[];
 }) {
-  return replies.map((reply, index) => (
-    <Button
-      disabled={
-        decision.submitting || (reply.decision === "done" && doneDisabled)
-      }
-      key={reply.decision}
-      onClick={() =>
-        reply.decision === "done" && onDone
-          ? onDone()
-          : void decision.decide(reply.decision)
-      }
-      size="large"
-      tone={index === 0 ? "primary" : "subtle"}
-    >
-      {reply.label}
-    </Button>
-  ));
+  const t = useT();
+  return (
+    <>
+      <CardButton
+        disabled={decision.submitting}
+        onClick={() => void decision.submit({ decision: "skipped" })}
+        tone="subtle"
+      >
+        {t(onDone ? cardsMessages.skip : cardsMessages.skipForNow)}
+      </CardButton>
+      <CardButton
+        disabled={decision.submitting || confirmDisabled}
+        onClick={
+          onDone ?? (() => void decision.submit({ decision: "connected" }))
+        }
+        tone="primary"
+      >
+        {t(onDone ? cardsMessages.thatsAll : cardsMessages.replyConnected)}
+      </CardButton>
+    </>
+  );
 }
 
 function appName(app: TeamHubExternalApp | undefined, key: string) {

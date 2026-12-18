@@ -293,7 +293,10 @@ describe("Room Chat", () => {
 
     const email = await screen.findByRole("region", { name: "Email" });
     expect(email).toHaveTextContent("Updated invitation");
-    expect(email).toHaveTextContent("To lisa@acme.com");
+    const recipients = within(email).getByText("To lisa@acme.com");
+    expect(recipients).toHaveClass("line-clamp-2", "min-w-0");
+    expect(recipients).not.toHaveClass("block");
+    expect(recipients).toHaveAttribute("title", "lisa@acme.com");
     expect(within(email).getByRole("button", { name: "Send" })).toBeVisible();
     expect(
       within(email).getByRole("button", { name: "Don't send" }),

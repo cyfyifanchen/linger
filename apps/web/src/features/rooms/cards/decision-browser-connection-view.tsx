@@ -6,19 +6,26 @@ import {
 } from "@hugeicons/core-free-icons";
 import { lazy, Suspense, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import type { IconSvgElement } from "@/components/ui/icon";
 import chromeLogo from "@/features/local-computer/logos/chrome.svg";
-import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
-import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError, CardRow } from "./approval-card-parts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import {
+  CardActions,
+  CardAppHeading,
+  CardBox,
+  CardButton,
+  CardDone,
+  CardError,
+  type ReceiptTone,
+} from "./card-shell";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 const BrowserConnectionDialog = lazy(() =>
   import("@/features/local-computer/browser-connection/browser-connection-dialog").then(
@@ -32,101 +39,83 @@ const BrowserConnectionDialog = lazy(() =>
  * confirms the connection, which wakes the Agent. Closing the dialog leaves
  * the card waiting.
  */
-export function BrowserConnectionDecision({
-  card,
-  currentActorId,
-  messageId,
-  onDecision,
-  tenantId,
-}: {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-  tenantId: string;
-}) {
+export function BrowserConnectionDecision(
+  props: DecisionProps & { tenantId: string },
+) {
   const t = useT();
+  const { tenantId } = props;
+  const {
+    card,
+    canDecide,
+    submitting: busy,
+    error,
+    submit,
+    isCurrent,
+  } = useCardDecision(props);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const owner = currentActorId === card.decision_owner.id;
-
-  async function decide(decision: "deny" | "skipped") {
-    setBusy(true);
-    setError("");
-    try {
-      await onDecision({
-        decision,
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
-      });
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : translate(cardsMessages.cardUpdateFailed),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const [remember, setRemember] = useState(false);
   const result = card.status === "pending" ? null : browserResult(card);
   return (
     <>
       <CardBox
-        heading={decisionCardHeading(card, t)}
+        context={
+          <CardAppHeading
+            logo={
+              <img alt="" className="size-[37px] shrink-0" src={chromeLogo} />
+            }
+            title={t(cardsMessages.connectApp, { name: "Chrome" })}
+            description={t(cardsMessages.everydayChrome)}
+          />
+        }
         label={t(cardsMessages.labelBrowserConnection)}
       >
-        <CardRow
-          icon={
-            <img
-              alt=""
-              aria-hidden
-              className="size-6 shrink-0 object-contain"
-              src={chromeLogo}
-            />
-          }
-          title={t(cardsMessages.everydayChrome)}
-        />
         {result ? (
           <CardDone
             icon={result.icon}
             text={t(result.text)}
             tone={result.tone}
           />
-        ) : owner ? (
-          <CardActions>
-            <Button
-              disabled={busy}
-              onClick={() => setOpen(true)}
-              size="large"
-              tone="primary"
-            >
-              {t(cardsMessages.connect)}
-            </Button>
-            <Button
-              disabled={busy}
-              onClick={() => void decide("deny")}
-              size="large"
-              tone="subtle"
-            >
-              {t(cardsMessages.notNow)}
-            </Button>
-            <Button
-              disabled={busy}
-              onClick={() => void decide("skipped")}
-              size="large"
-              tone="ghost"
-            >
-              {t(cardsMessages.skipAndRemember)}
-            </Button>
-          </CardActions>
+        ) : canDecide ? (
+          <>
+            <label className="mt-4 flex items-center gap-2 text-sm text-app-muted">
+              <input
+                className="size-4 shrink-0 accent-app-ink"
+                type="checkbox"
+                checked={remember}
+                disabled={busy}
+                onChange={(event) => setRemember(event.target.checked)}
+              />
+              {t(cardsMessages.rememberBrowser)}
+            </label>
+            <CardActions>
+              <CardButton
+                disabled={busy}
+                onClick={() =>
+                  void submit({ decision: remember ? "skipped" : "deny" })
+                }
+                tone="subtle"
+              >
+                {t(
+                  remember
+                    ? cardsMessages.skipAndRemember
+                    : cardsMessages.skipOnce,
+                )}
+              </CardButton>
+              <CardButton
+                disabled={busy}
+                onClick={() => {
+                  if (isCurrent()) setOpen(true);
+                }}
+                tone="primary"
+              >
+                {t(cardsMessages.connectApp, { name: "Chrome" })}
+              </CardButton>
+            </CardActions>
+          </>
         ) : null}
         {error ? <CardError>{error}</CardError> : null}
       </CardBox>
-      {open && owner && !result ? (
+      {open && canDecide ? (
         <Suspense fallback={null}>
           <BrowserConnectionDialog
             computerId={card.browser_connection?.computer_id ?? ""}

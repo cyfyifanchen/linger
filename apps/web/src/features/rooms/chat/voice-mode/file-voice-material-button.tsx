@@ -1,18 +1,10 @@
 import { QuoteDownIcon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { Button } from "@/components/ui/button";
+import { CardIconButton } from "../../cards/card-shell";
 import { Icon } from "@/components/ui/icon";
 import { useOptionalVoiceMaterials } from "./voice-materials-context";
 import { useT } from "@/i18n/use-translation";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 
-/**
- * Offers a whole chat file as voice material while Voice Mode is on. Like the
- * text-selection action, it floats centred just below the card, and appears only while
- * the card (`group/file`) is hovered or the button has keyboard focus; touch
- * screens without hover always show it. Top padding, not margin, bridges the
- * gap so the pointer can travel from the card to the button.
- * Positioning lives on the wrapper because Button already carries `relative`.
- */
 export function FileVoiceMaterialButton({
   documentId,
   filename,
@@ -29,34 +21,24 @@ export function FileVoiceMaterialButton({
   const added = materials.materials.some(
     (item) => item.documentId === documentId && !item.quote,
   );
+  const label = t(added ? m.fileAdded : m.addFile, { filename });
   return (
-    <span
-      className="absolute left-1/2 top-full z-10 -translate-x-1/2 pt-1.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/file:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-100"
+    <CardIconButton
+      aria-label={label}
+      title={t(added ? m.addedToVoice : m.addToVoice)}
       data-file-voice-material
+      disabled={added}
+      onClick={() =>
+        materials.addSelection({
+          documentId,
+          quote: "",
+          title: filename,
+          ...(versionId ? { versionId } : {}),
+        })
+      }
+      type="button"
     >
-      <Button
-        aria-label={t(added ? m.fileAdded : m.addFile, { filename })}
-        className="shadow-md"
-        disabled={added}
-        onClick={() =>
-          materials.addSelection({
-            documentId,
-            quote: "",
-            title: filename,
-            ...(versionId ? { versionId } : {}),
-          })
-        }
-        size="compact"
-        tone="secondary"
-        type="button"
-      >
-        {added ? (
-          <Icon icon={Tick02Icon} size={14} />
-        ) : (
-          <Icon icon={QuoteDownIcon} size={14} />
-        )}
-        {t(added ? m.addedToVoice : m.addToVoice)}
-      </Button>
-    </span>
+      <Icon icon={added ? Tick02Icon : QuoteDownIcon} size={16} />
+    </CardIconButton>
   );
 }

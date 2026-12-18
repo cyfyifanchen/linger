@@ -10,7 +10,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const card: DecisionMessageCard = {
   card_type: "personal_notice",
@@ -31,7 +33,9 @@ function setup(
   actorId = "alice",
   canSave = true,
 ) {
+  const runtime = createTestTeamHubRuntime();
   const client = {
+    api: runtime.client.api,
     listExternalApps: vi.fn().mockResolvedValue({
       apps: [],
       provider_configured: false,
@@ -60,19 +64,34 @@ function setup(
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  return { client, decision };
+  return { client, decision, runtime };
 }
 
 describe("Composio key card", () => {
-  it("saves the key from its dialog without answering the card itself", async () => {
-    const { client, decision } = setup();
+  it("shows a neutral receipt at the local deadline", async () => {
+    setup({ ...card, expires_at: "2001-01-01T00:00:00Z" });
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("keeps a pending request actionable after saving the masked key", async () => {
+    const { client, decision, runtime } = setup();
+    runtime.server.on("GET", "/v0/rooms/{roomId}/messages/{messageId}", () => ({
+      id: "message-1",
+      tenant_id: "tenant_one",
+      room_id: "room-1",
+      author: { tenant_id: "tenant_one" },
+      card,
+    }));
     const box = await screen.findByRole("region", {
       name: "Composio API key requested",
     });
     expect(box).toHaveTextContent(
-      "Please add a Composio API key so I can connect Higgsfield.",
+      "This key connects Higgsfield for this deployment.",
     );
-    fireEvent.click(within(box).getByRole("button", { name: "Add key" }));
+    expect(
+      await within(box).findByLabelText("Composio API key"),
+    ).toHaveAttribute("type", "password");
     fireEvent.change(await screen.findByLabelText("Composio API key"), {
       target: { value: " ak_secret " },
     });
@@ -85,21 +104,26 @@ describe("Composio key card", () => {
         screen.queryByLabelText("Composio API key"),
       ).not.toBeInTheDocument(),
     );
+    expect(
+      await screen.findByText("Key saved. This request is still pending."),
+    ).toBeVisible();
+    expect(screen.queryByText("Key added")).toBeNull();
     expect(decision).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(decision).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: "deny" }),
+    );
   });
 
   it("asks for the key for every app when the command named none", async () => {
     setup({ ...card, provider_key: {} });
     expect(
       await screen.findByRole("region", { name: "Composio API key requested" }),
-    ).toHaveTextContent(
-      "Please add a Composio API key so I can use connected apps.",
-    );
+    ).toHaveTextContent("This key enables connected apps for this deployment.");
   });
 
   it("tells the owner how to set the key when TeamHub cannot store one", async () => {
     setup(card, "alice", false);
-    fireEvent.click(await screen.findByRole("button", { name: "Add key" }));
     expect(await screen.findByText(/COMPOSIO_API_KEY/)).toBeVisible();
     expect(screen.queryByLabelText("Composio API key")).not.toBeInTheDocument();
   });

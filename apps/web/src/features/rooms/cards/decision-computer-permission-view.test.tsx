@@ -12,7 +12,8 @@ import { createTeamHubApi } from "@/features/teamhub/teamhub-api";
 import { fetchDouble } from "@/features/teamhub/teamhub-client-test-support";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Card = DecisionMessageCard;
 interface Entry {
@@ -121,6 +122,7 @@ function setup({
     }),
     onAuthenticationRequired: vi.fn(),
   });
+  const onDecision = vi.fn();
   render(
     <QueryClientProvider
       client={
@@ -138,18 +140,18 @@ function setup({
           card={next}
           currentActorId={actorId}
           messageId="message-1"
-          onDecision={vi.fn()}
+          onDecision={onDecision}
           roomId="room-1"
           tenantId="tenant_one"
         />
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  return { requests };
+  return { requests, onDecision };
 }
 
 describe("Computer permission card", () => {
-  it("shows the owner on that Mac one card and one step per permission", async () => {
+  it("shows the owner on that Mac one request with a step per permission", async () => {
     desktopOn("computer-mac");
     const { requests } = setup();
     const group = await screen.findByRole("group", {
@@ -163,7 +165,7 @@ describe("Computer permission card", () => {
     });
     expect(
       within(screenCard).getByRole("heading", {
-        level: 3,
+        level: 4,
         name: "Screen Recording",
       }),
     ).toBeVisible();
@@ -180,7 +182,12 @@ describe("Computer permission card", () => {
     const allow = await within(screenCard).findByRole("button", {
       name: "Allow",
     });
-    expect(allow).toHaveClass("w-full", "bg-secondary");
+    expect(within(group).getByText("0 / 2")).toBeVisible();
+    expect(
+      within(group).getByRole("heading", {
+        name: card.computer_permission!.reason,
+      }),
+    ).toBeVisible();
     fireEvent.click(allow);
     // One step runs at a time; the next button returns once it answered.
     const settings = screen.getByRole("button", { name: "Open Settings" });
@@ -213,6 +220,44 @@ describe("Computer permission card", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("declines the request without changing permissions on the Mac", async () => {
+    const { onDecision, requests } = setup();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Decline request" }),
+    );
+    await waitFor(() =>
+      expect(onDecision).toHaveBeenCalledWith({
+        decision: "deny",
+        expectedVersion: 1,
+        messageId: "message-1",
+        requestId: card.decision_id,
+      }),
+    );
+    expect(requests.some(({ method }) => method === "POST")).toBe(false);
+  });
+
+  it("keeps a failed decline actionable and reports the error", async () => {
+    const { onDecision } = setup();
+    onDecision.mockRejectedValueOnce(new Error("Try again"));
+    const decline = await screen.findByRole("button", {
+      name: "Decline request",
+    });
+    expect(decline).toHaveAttribute("data-voice-risk", "confirm");
+    fireEvent.click(decline);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+    expect(decline).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Allow" })).toBeEnabled();
+  });
+
+  it("does not poll or offer actions after the request expires", async () => {
+    const { requests } = setup({
+      next: { ...card, expires_at: "2020-01-01T00:00:00Z" },
+    });
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(requests).toEqual([]);
+  });
+
   it("offers a relaunch and marks granted permissions", async () => {
     desktopOn("computer-mac");
     const { requests } = setup({
@@ -225,6 +270,7 @@ describe("Computer permission card", () => {
       await screen.findByRole("button", { name: "Relaunch Linger" }),
     );
     expect(screen.getByText("Allowed")).toBeVisible();
+    expect(screen.getByText("1 / 2")).toBeVisible();
     await waitFor(() =>
       expect(requests.at(-1)).toEqual({
         method: "POST",
@@ -423,15 +469,15 @@ describe("Computer permission card", () => {
     ],
     [{ status: "expired" }, "Expired", "text-app-muted"],
   ] as const)(
-    "puts a done line in place of each card's step for %j",
+    "shows a single request receipt outside the permission rows for %j",
     async (settled, done, tone) => {
       desktopOn("computer-mac");
       const { requests } = setup({ next: { ...card, ...settled } });
-      const lines = await screen.findAllByText(done);
-      expect(lines).toHaveLength(2);
-      for (const line of lines) expect(line).toHaveClass(tone);
+      const receipt = await screen.findByText(done);
+      expect(receipt).toHaveClass(tone);
+      expect(receipt.closest("section")?.getAttribute("role")).toBe("group");
       expect(
-        screen.getByRole("heading", { level: 3, name: "Screen Recording" }),
+        screen.getByRole("heading", { level: 4, name: "Screen Recording" }),
       ).toBeVisible();
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
       expect(requests).toEqual([]);

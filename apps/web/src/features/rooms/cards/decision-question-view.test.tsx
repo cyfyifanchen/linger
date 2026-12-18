@@ -6,7 +6,7 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 
 import { agentOpeningMessages as opening } from "./agent-opening.messages";
 import { decisionCardHeading } from "./card-prompts";
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
 import { QuestionDecision } from "./decision-question-view";
 
@@ -126,6 +126,8 @@ describe("QuestionDecision", () => {
     ).toBeVisible();
     await act(() => setLanguage("zh-CN"));
     expect(decisionCardHeading(card, translate)).toBe(zhCN.agentOpening.title);
+    expect(screen.getByText(zhCN.agentOpening.title)).toBeVisible();
+    expect(screen.queryByText(opening.title.source)).toBeNull();
     expect(
       screen.getByRole("heading", { name: zhCN.agentOpening.question }),
     ).toBeVisible();
@@ -134,6 +136,7 @@ describe("QuestionDecision", () => {
         name: zhCN.agentOpening.opening_review_code,
       }),
     );
+    fireEvent.click(screen.getByRole("button", { name: zhCN.cards.send }));
     await vi.waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -234,6 +237,7 @@ describe("QuestionDecision", () => {
     fireEvent.click(
       screen.getByRole("button", { name: opening.opening_plan_week.source }),
     );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await vi.waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith(
         expect.objectContaining({ answers: { q1: "opening_plan_week" } }),
@@ -249,6 +253,7 @@ describe("QuestionDecision", () => {
         name: zhCN.agentOpening.opening_track_project,
       }),
     );
+    fireEvent.click(screen.getByRole("button", { name: zhCN.cards.send }));
     await vi.waitFor(() =>
       expect(onDecision).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -263,6 +268,7 @@ describe("QuestionDecision", () => {
         name: opening.opening_write_scripts.source,
       }),
     );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await vi.waitFor(() =>
       expect(onDecision).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -272,7 +278,7 @@ describe("QuestionDecision", () => {
     );
   });
 
-  it("puts the question in the box as its heading, with plain option rows", async () => {
+  it("lets the owner change a single choice before explicitly submitting", async () => {
     const onDecision = vi.fn();
     renderCard(questionsCard("pending"), onDecision);
     expect(
@@ -284,12 +290,21 @@ describe("QuestionDecision", () => {
     // Options carry no letter keys.
     expect(screen.queryByText("A")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Go for a walk" }));
-    // The chosen row stays lit for a beat before the next question.
+    expect(
+      screen.getByRole("button", { name: "Go for a walk" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(
       await screen.findByRole("heading", { name: "Which day?" }),
     ).toBeVisible();
     expect(onDecision).not.toHaveBeenCalled();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Sunday" }));
     fireEvent.click(screen.getByRole("button", { name: "Saturday" }));
+    expect(onDecision).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    expect(onDecision).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(onDecision).toHaveBeenCalled());
     expect(onDecision).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -311,6 +326,7 @@ describe("QuestionDecision", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.click(screen.getByRole("button", { name: "Sunday" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await vi.waitFor(() => expect(onDecision).toHaveBeenCalled());
     expect(onDecision).toHaveBeenCalledWith(
       expect.objectContaining({ answers: { day: "sun", hobby: "Go hiking" } }),
@@ -386,6 +402,30 @@ describe("QuestionDecision", () => {
       "mallory answered “Which day?” with “Sunday”",
       "mallory added “Back by six.”",
     ]);
+  });
+
+  it("keeps a receipt when the question expires before the Room event", () => {
+    renderCard({
+      ...questionsCard("pending"),
+      expires_at: "2001-01-01T00:00:00Z",
+    });
+    expect(screen.getByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("announces a failed answer and leaves the draft available", async () => {
+    renderCard(
+      questionsCard("pending"),
+      vi.fn().mockRejectedValue(new Error("Try again")),
+    );
+    for (const name of ["Go for a walk", "Next", "Sunday", "Send"]) {
+      fireEvent.click(await screen.findByRole("button", { name }));
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again");
+    expect(screen.getByRole("button", { name: "Sunday" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("says an expired question went unanswered", () => {
