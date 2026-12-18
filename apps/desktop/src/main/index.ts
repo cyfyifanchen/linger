@@ -105,6 +105,7 @@ import {
   type PowerApi,
 } from "./power-guard.js";
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
+import { SetupTelemetryController } from "./setup-telemetry.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
@@ -1139,6 +1140,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           typeof __BUNDLED_CHANGELOG__ !== "undefined"
             ? __BUNDLED_CHANGELOG__
             : null,
+        fetch: outboundFetch,
+        log,
+      }),
+      setupTelemetry: new SetupTelemetryController({
+        config,
+        currentVersion: activeAppVersion,
         fetch: outboundFetch,
         log,
       }),
