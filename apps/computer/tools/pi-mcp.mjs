@@ -3894,6 +3894,7 @@ export function registerCompactionGuard(
       isLocal &&
       event.reason === "threshold" &&
       (result.failureKind === "too_long" ||
+        result.failureKind === "length_exhausted" ||
         observer.hasEmptyOrPlaceholderResponse())
     ) {
       if (

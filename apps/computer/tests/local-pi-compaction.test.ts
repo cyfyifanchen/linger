@@ -3558,6 +3558,80 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     "## Critical Context",
     "- [ ]",
   ].join("\n");
+  const allQuotedNoneSummary = [
+    "## Goal",
+    '"None"',
+    "",
+    "## Constraints & Preferences",
+    '- "None".',
+    "",
+    "## Progress",
+    "### Done",
+    "- 'None'",
+    "### In Progress",
+    '- ("None")',
+    "### Blocked",
+    '- *"None"*',
+    "",
+    "## Key Decisions",
+    '"None."',
+    "",
+    "## Next Steps",
+    '- "None"',
+    "",
+    "## Critical Context",
+    '"None"',
+  ].join("\n");
+  const mixedRealAndQuotedNoneSummary = [
+    "## Goal",
+    "Finish MIGRATE-AUTH-TOKENS-V2 rollout on staging.",
+    "",
+    "## Constraints & Preferences",
+    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING.",
+    "",
+    "## Progress",
+    "### Done",
+    "- Updated token issuer config.",
+    "### In Progress",
+    "- Running staging smoke checks.",
+    "### Blocked",
+    '- "None"',
+    "",
+    "## Key Decisions",
+    '"None"',
+    "",
+    "## Next Steps",
+    "- Verify refresh token rotation.",
+    "",
+    "## Critical Context",
+    '"None".',
+  ].join("\n");
+  const singleMarkdownFencedAllNone = [
+    "```markdown",
+    allPlaceholderNoneSummary,
+    "```",
+  ].join("\n");
+  const singleMdFencedAllNone = [
+    "```md",
+    allPlaceholderNoneSummary,
+    "```",
+  ].join("\n");
+  const singlePlainFencedAllNone = [
+    "```",
+    allPlaceholderNoneSummary,
+    "```",
+  ].join("\n");
+  const outerMarkdownWrappingBashFence = [
+    "````markdown",
+    "## Goal",
+    "None",
+    "",
+    "## Critical Context",
+    "```bash",
+    "# DO-NOT-DEPLOY-EXCEPT-ON-STAGING",
+    "```",
+    "````",
+  ].join("\n");
   const mixedRealAndNoneSummary = [
     "## Goal",
     "Finish MIGRATE-AUTH-TOKENS-V2 rollout on staging.",
@@ -3593,11 +3667,15 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     isValidPrefixCompactionSummary(level3ProgressUnrelatedSubheadingOnly),
   ).toBe(false);
   expect(isValidPrefixCompactionSummary(mixedRealAndNoneSummary)).toBe(true);
+  expect(isValidPrefixCompactionSummary(mixedRealAndQuotedNoneSummary)).toBe(
+    true,
+  );
   expect(isValidPrefixCompactionSummary(allPlaceholderNoneSummary)).toBe(false);
   expect(isValidPrefixCompactionSummary(fencedNoneSummary)).toBe(false);
   expect(isValidPrefixCompactionSummary(allTaskBoxPlaceholderSummary)).toBe(
     false,
   );
+  expect(isValidPrefixCompactionSummary(allQuotedNoneSummary)).toBe(false);
   expect(hasSubstantiveCompactionText("")).toBe(false);
   expect(hasSubstantiveCompactionText("   \n\t  ")).toBe(false);
   expect(hasSubstantiveCompactionText(null)).toBe(false);
@@ -3607,6 +3685,36 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
   expect(hasSubstantiveCompactionText(allTaskBoxPlaceholderSummary)).toBe(
     false,
   );
+  expect(hasSubstantiveCompactionText(allQuotedNoneSummary)).toBe(false);
+  expect(hasSubstantiveCompactionText('"None"')).toBe(false);
+  expect(hasSubstantiveCompactionText("'None'")).toBe(false);
+  expect(hasSubstantiveCompactionText('"None".')).toBe(false);
+  expect(hasSubstantiveCompactionText('"None."')).toBe(false);
+  expect(hasSubstantiveCompactionText('("None")')).toBe(false);
+  expect(hasSubstantiveCompactionText('- "None"')).toBe(false);
+  expect(hasSubstantiveCompactionText('*"None"*')).toBe(false);
+  expect(hasSubstantiveCompactionText('"None" is not allowed')).toBe(true);
+  expect(hasSubstantiveCompactionText('"Keep staging"')).toBe(true);
+  expect(hasSubstantiveCompactionText('"None" / "Staging"')).toBe(true);
+  expect(hasSubstantiveCompactionText(mixedRealAndQuotedNoneSummary)).toBe(
+    true,
+  );
+  expect(hasSubstantiveCompactionText(singleMarkdownFencedAllNone)).toBe(false);
+  expect(hasSubstantiveCompactionText(singleMdFencedAllNone)).toBe(false);
+  expect(hasSubstantiveCompactionText(singlePlainFencedAllNone)).toBe(false);
+  expect(hasSubstantiveCompactionText("```bash\n# DO-NOT-DEPLOY\n```")).toBe(
+    true,
+  );
+  expect(hasSubstantiveCompactionText("```ts\nconst x = 1;\n```")).toBe(true);
+  expect(hasSubstantiveCompactionText("```\nconst x = 1;\n```")).toBe(true);
+  expect(hasSubstantiveCompactionText(outerMarkdownWrappingBashFence)).toBe(
+    true,
+  );
+  expect(
+    hasSubstantiveCompactionText(
+      "```markdown\n## Goal\nNone\n```\n```markdown\n## Goal\nReal\n```",
+    ),
+  ).toBe(true);
   expect(hasSubstantiveCompactionText("- [x] (none)")).toBe(false);
   expect(hasSubstantiveCompactionText("- [ ] (none)")).toBe(false);
   expect(hasSubstantiveCompactionText("- [X] None.")).toBe(false);
@@ -3928,6 +4036,14 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
         : "- MISSING",
     ].join("\n");
 
+  const validFencedCodeEchoReply = (rawBody: string) =>
+    [
+      "```ts",
+      `// ${rawBody.includes(constraintMarker) ? constraintMarker : "MISSING"} ${rawBody.includes(taskMarker) ? taskMarker : "MISSING"}`,
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
   const placeholderScenarios: PlaceholderWireScenario[] = [
     {
       name: "Group C all-None -> Group B valid summary",
@@ -3943,6 +4059,33 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
       ],
       expectedRequests: 2,
       expectCheckpoint: false,
+    },
+    {
+      name: 'Group C quoted "None" -> Group B valid summary',
+      replies: [() => allQuotedNoneSummary, validEchoReply],
+      expectedRequests: 2,
+      expectCheckpoint: true,
+    },
+    {
+      name: 'Group C quoted "None" -> Group B quoted "None" cancels without checkpoint',
+      replies: [() => allQuotedNoneSummary, () => allQuotedNoneSummary],
+      expectedRequests: 2,
+      expectCheckpoint: false,
+    },
+    {
+      name: "Group C all-None -> Group B single markdown fence wrapping all-None cancels without checkpoint",
+      replies: [
+        () => allPlaceholderNoneSummary,
+        () => singleMarkdownFencedAllNone,
+      ],
+      expectedRequests: 2,
+      expectCheckpoint: false,
+    },
+    {
+      name: "Group C all-None -> Group B genuine fenced code commits checkpoint",
+      replies: [() => allPlaceholderNoneSummary, validFencedCodeEchoReply],
+      expectedRequests: 2,
+      expectCheckpoint: true,
     },
     {
       name: "Group C all-None -> Group B GFM task-box placeholders cancel without checkpoint",
@@ -4821,6 +4964,199 @@ it("skips one duplicate pre-run threshold check after post_run local too_long ca
       )) as BeforeCompactReturn;
       expect(resAfter503.compaction).toBeDefined();
       expect(wireRequests).toBe(3);
+
+      // Post-run threshold length_exhausted (merged request + split history
+      // retry both hitting finish_reason: "length" at completion_tokens: 2048)
+      // also arms the one-shot pre-run skip (2 post-run + 0 pre-run requests),
+      // while remaining strictly one-shot, respecting model/branch/session/
+      // overflow/manual invalidations, and leaving overflow length_exhausted ->
+      // Group D emergency compaction intact.
+      const writeLengthExhaustedReply: WireHandler = (res, count) => {
+        writeSseCompletion(res, {
+          id: `chatcmpl_skip_len_${count}`,
+          content: "## Goal\nTruncated at local 2048 cap...",
+          finishReason: "length",
+          usage: {
+            prompt_tokens: 2400,
+            completion_tokens: 2048,
+            total_tokens: 4448,
+          },
+        });
+      };
+      const lenSkipBranch = makeWireSkipBranchEntries();
+      const lenSkipPrep = makeSplitPreparation({ tokensBefore: 12000 });
+
+      wireRequests = 0;
+      activeWireHandler = writeLengthExhaustedReply;
+      const harnessLen = createMockPi(["read"]);
+      registerCompactionGuard(harnessLen.pi, { retryDelayMs: 0 });
+      const ctxLen = {
+        model: wireModel,
+        thinkingLevel: "high",
+        getSystemPrompt: () => "System prompt.",
+        modelRegistry,
+        ui: { setStatus: () => undefined },
+        abort: () => undefined,
+      };
+      await harnessLen.emit("agent_start", {}, ctxLen);
+      await harnessLen.emit(
+        "agent_end",
+        {
+          messages: [
+            {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "Done." }],
+            },
+          ],
+        },
+        ctxLen,
+      );
+      const postRunLenRes = (await harnessLen.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: lenSkipPrep,
+          branchEntries: lenSkipBranch,
+        },
+        ctxLen,
+      )) as BeforeCompactReturn;
+      expect(postRunLenRes).toEqual({ cancel: true });
+      expect(wireRequests).toBe(2);
+
+      await harnessLen.emit("agent_settled", {}, ctxLen);
+
+      const preRunLenSkipped = (await harnessLen.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: lenSkipPrep,
+          branchEntries: lenSkipBranch,
+        },
+        ctxLen,
+      )) as BeforeCompactReturn;
+      expect(preRunLenSkipped).toEqual({ cancel: true });
+      expect(wireRequests).toBe(2);
+
+      // Strictly one-shot: the following pre-run threshold check runs normally.
+      activeWireHandler = writeValidReply;
+      const secondPreRunLen = (await harnessLen.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: lenSkipPrep,
+          branchEntries: lenSkipBranch,
+        },
+        ctxLen,
+      )) as BeforeCompactReturn;
+      expect(secondPreRunLen.compaction).toBeDefined();
+      expect(wireRequests).toBe(3);
+
+      // Scoped invalidations after post_run length_exhausted cancellation.
+      for (const mode of [
+        "different-model",
+        "new-branch-tip",
+        "session_start",
+        "session_tree",
+        "overflow",
+        "manual",
+      ] as const) {
+        wireRequests = 0;
+        activeWireHandler = writeLengthExhaustedReply;
+        const h = createMockPi(["read"]);
+        registerCompactionGuard(h.pi, { retryDelayMs: 0 });
+        const c = {
+          model: wireModel,
+          thinkingLevel: "high",
+          getSystemPrompt: () => "System prompt.",
+          modelRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        };
+        await h.emit("agent_start", {}, c);
+        await h.emit(
+          "agent_end",
+          {
+            messages: [
+              {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "Done." }],
+              },
+            ],
+          },
+          c,
+        );
+        const postCancel = (await h.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: lenSkipPrep,
+            branchEntries: lenSkipBranch,
+          },
+          c,
+        )) as BeforeCompactReturn;
+        expect(postCancel, `length-skip:${mode}`).toEqual({ cancel: true });
+        expect(wireRequests, `length-skip:${mode}`).toBe(2);
+
+        await h.emit("agent_settled", {}, c);
+        if (mode === "session_start" || mode === "session_tree") {
+          await h.emit(mode, {}, c);
+        }
+        // Keep length_exhausted active for overflow to prove Group D still runs.
+        if (mode !== "overflow") {
+          activeWireHandler = writeValidReply;
+        }
+        const nextCtx =
+          mode === "different-model"
+            ? { ...c, model: { ...wireModel, id: "qwen4-24k-alt" } }
+            : c;
+        const nextBranch =
+          mode === "new-branch-tip"
+            ? [
+                ...lenSkipBranch,
+                {
+                  type: "message",
+                  id: "u-tip-after-length",
+                  parentId: "a-skip",
+                  timestamp: "2026-01-01T00:02:00.000Z",
+                  message: {
+                    role: "user",
+                    content: [{ type: "text", text: "Next prompt." }],
+                    timestamp: 2500,
+                  },
+                },
+              ]
+            : lenSkipBranch;
+        const nextReason =
+          mode === "overflow"
+            ? "overflow"
+            : mode === "manual"
+              ? "manual"
+              : "threshold";
+        const nextRes = (await h.emit(
+          "session_before_compact",
+          {
+            reason: nextReason,
+            preparation: lenSkipPrep,
+            branchEntries: nextBranch,
+          },
+          nextCtx,
+        )) as BeforeCompactReturn | undefined;
+        if (mode === "manual") {
+          expect(nextRes, `length-skip:${mode}`).toBeUndefined();
+          expect(wireRequests, `length-skip:${mode}`).toBe(2);
+        } else if (mode === "overflow") {
+          expect(nextRes?.cancel, `length-skip:${mode}`).toBeUndefined();
+          expect(nextRes?.compaction?.summary, `length-skip:${mode}`).toContain(
+            "Emergency Local Context Summary",
+          );
+          expect(wireRequests, `length-skip:${mode}`).toBe(4);
+        } else {
+          expect(nextRes?.compaction, `length-skip:${mode}`).toBeDefined();
+          expect(wireRequests, `length-skip:${mode}`).toBe(3);
+        }
+      }
     },
   );
 });
@@ -5791,6 +6127,182 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
         expect(projectedJson, variant.name).toContain(turnConstraint);
         if (variant.previousSummary !== undefined) {
           expect(projectedJson, variant.name).toContain(prevConstraint);
+        }
+      }
+    },
+  );
+
+  // Oversized empty-history single-turn split (~76 tool call/result pairs
+  // whose Tier-2 soft-clipped estimate still exceeds safeLimit):
+  // resolveLocalGroupBPreparation must apply level-1 clipping so Group B runs
+  // in 1 model request instead of dropping into 0-request emergency compaction,
+  // preserving the first user message constraint (after char 400) and any
+  // leading constraint in a long previousSummary across disk reopen for both
+  // threshold and overflow reasons.
+  const { resolveLocalGroupBPreparation } = await loadLocalCompaction();
+  const { clipCompactionPreparation } = await loadPiMcp();
+  const oversizedSingleTurnMessages: TestMessage[] = [
+    {
+      role: "user",
+      content: [{ type: "text", text: userMessageWithLateConstraint }],
+      timestamp: 1000,
+    },
+    ...Array.from({ length: 76 }, (_, idx) => [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: `call_ov_${idx}`,
+            name: "read",
+            arguments: { path: `src/file-${String(idx).padStart(2, "0")}.ts` },
+          },
+        ],
+        stopReason: "toolUse",
+        timestamp: 1010 + idx * 2,
+      },
+      {
+        role: "toolResult",
+        toolCallId: `call_ov_${idx}`,
+        toolName: "read",
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: `result-${String(idx).padStart(2, "0")} ${"r".repeat(920)}`,
+          },
+        ],
+        timestamp: 1011 + idx * 2,
+      },
+    ]).flat(),
+  ];
+
+  const oversizedBodies: string[] = [];
+  await withLocalWireModel(
+    "linger-local-compact-oversized-single-turn-",
+    ({ rawBody, res }) => {
+      oversizedBodies.push(rawBody);
+      const echoedTurnConstraint = rawBody.includes(turnConstraint)
+        ? `- ${turnConstraint}`
+        : "- MISSING-TURN-CONSTRAINT";
+      writeSseCompletion(res, {
+        id: `chatcmpl_ov_st_${oversizedBodies.length}`,
+        content: [
+          "## Original Request",
+          "Continue oversized single-turn migration.",
+          "",
+          "## Context Needed to Continue",
+          echoedTurnConstraint,
+        ].join("\n"),
+        usage: {
+          prompt_tokens: 9800,
+          completion_tokens: 90,
+          total_tokens: 9890,
+        },
+      });
+    },
+    async ({ modelRegistry, wireModel, tmpRoot }) => {
+      for (const reason of ["threshold", "overflow"] as const) {
+        for (const variant of [
+          { name: "no-prior-history", previousSummary: undefined },
+          {
+            name: "with-long-previous-summary",
+            previousSummary: longPreviousSummary,
+          },
+        ] as const) {
+          const label = `oversized:${reason}:${variant.name}`;
+          oversizedBodies.length = 0;
+          const { keptEntryId, persistAndReloadProjection } =
+            await createDiskSessionFixture(
+              tmpRoot,
+              `sessions-ov-${reason}-${variant.name}`,
+              oversizedSingleTurnMessages,
+              "Kept tail entry after oversized single-turn split.",
+              variant.previousSummary,
+            );
+          const oversizedPrep = makeSplitPreparation({
+            firstKeptEntryId: keptEntryId,
+            isSplitTurn: true,
+            messagesToSummarize: [],
+            turnPrefixMessages: oversizedSingleTurnMessages,
+            ...(variant.previousSummary !== undefined
+              ? { previousSummary: variant.previousSummary }
+              : {}),
+            tokensBefore: 22100,
+          });
+
+          // Confirm Tier-2 soft-clip fails admission while level-1 selection
+          // yields an executable preparation.
+          expect(
+            evaluateCompactionAdmission(oversizedPrep, 24576).executable,
+            label,
+          ).toBe(false);
+          const resolvedPrep = resolveLocalGroupBPreparation(
+            {
+              preparation: oversizedPrep,
+              effectivePreparation: oversizedPrep,
+              contextWindow: 24576,
+            },
+            { evaluateCompactionAdmission, clipCompactionPreparation },
+          );
+          expect(
+            evaluateCompactionAdmission(resolvedPrep, 24576).executable,
+            label,
+          ).toBe(true);
+
+          const harness = createMockPi(["read"]);
+          let nowMs = 17_000_000;
+          registerCompactionGuard(harness.pi, {
+            retryDelayMs: 0,
+            nowFn: () => nowMs,
+          });
+          const ctx = {
+            model: wireModel,
+            thinkingLevel: "high",
+            getSystemPrompt: () => "System prompt.",
+            modelRegistry,
+            ui: { setStatus: () => undefined },
+            abort: () => undefined,
+          };
+          // Even when KV is warm, tokensBefore = 22100 leaves insufficient
+          // headroom for Group C, routing cleanly into Group B.
+          await warmForegroundTurn(harness, ctx, []);
+          nowMs += 1_000;
+
+          const res = (await harness.emit(
+            "session_before_compact",
+            {
+              reason,
+              preparation: oversizedPrep,
+              branchEntries: makeBranchEntries({ tailRole: "assistant" }),
+            },
+            ctx,
+          )) as BeforeCompactReturn;
+
+          expect(oversizedBodies, label).toHaveLength(1);
+          expect(oversizedBodies[0], label).toContain(turnConstraint);
+          expect(res.cancel, label).toBeUndefined();
+          expect(res.compaction, label).toBeDefined();
+          expect(res.compaction?.summary, label).not.toContain(
+            "Emergency Local Context Summary",
+          );
+          expect(res.compaction?.summary, label).toContain(turnConstraint);
+          if (variant.previousSummary !== undefined) {
+            expect(res.compaction?.summary, label).toContain(prevConstraint);
+          }
+
+          const reopened = persistAndReloadProjection(res.compaction!);
+          const expectedCompactionEntries =
+            variant.previousSummary !== undefined ? 2 : 1;
+          expect(
+            reopened.entries.filter((e) => e.type === "compaction"),
+            label,
+          ).toHaveLength(expectedCompactionEntries);
+          const projectedJson = JSON.stringify(reopened.messages);
+          expect(projectedJson, label).toContain(turnConstraint);
+          if (variant.previousSummary !== undefined) {
+            expect(projectedJson, label).toContain(prevConstraint);
+          }
         }
       }
     },

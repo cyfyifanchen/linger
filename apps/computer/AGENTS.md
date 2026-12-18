@@ -663,10 +663,11 @@
   single pass when the merged input fits intact (single-turn splits with empty
   `messagesToSummarize` stay 1-pass directly; otherwise preferring an intact
   original 2-pass split, then non-dropping Tier-2 soft-clipping, before
-  resorting to level-1 message-dropping clipping, and when a consolidated
-  single-pass attempt fails with `too_long` or `length_exhausted`, the guarded
-  retry prefers an admitted original split preparation before level-1
-  message-dropping clipping), thinking is disabled
+  resorting to level-1 message-dropping clipping — including for oversized
+  empty-history single-turn splits whose soft-clipped input still exceeds the
+  safe limit — and when a consolidated single-pass attempt fails with `too_long`
+  or `length_exhausted`, the guarded retry prefers an admitted original split
+  preparation before level-1 message-dropping clipping), thinking is disabled
   via the model's explicit `thinkingLevelMap.off` string (or
   `qwen-chat-template`/`qwen` controls) and stepped down to the lowest non-null
   level when `thinkingLevelMap.off === null`, and output is capped at
@@ -679,8 +680,9 @@
   with nonempty content and at least one section contains substantive content
   beyond the `"None"` placeholder) before falling back to guarded summarization
   (which also stops proactive `threshold` fallback at the first raw model
-  response containing only empty or `"None"` placeholder text, including empty
-  GFM task boxes such as `- [x] (none)` / `- [ ] (none)`, and cancels cleanly).
+  response containing only empty or `"None"` placeholder text — including paired
+  quotes like `"None"`, empty GFM task boxes such as `- [x] (none)` /
+  `- [ ] (none)`, and single enclosing Markdown fences — and cancels cleanly).
   Deterministic zero-LLM emergency compaction triggers only on an explicit
   allowlist of context/output-limit failures (`unexecutable` `admission` on any
   reason, `unexecutable` `too_long` on `overflow`, or `overflow` with
@@ -688,9 +690,10 @@
   server outages, auth/missing-model errors, and unclassified stream/provider
   errors cancel cleanly without aborting or writing a lossy checkpoint,
   preserving intact conversation history (and a `post_run` local `threshold`
-  cancellation for `too_long` or an empty/placeholder summary skips one
-  immediately following pre-run `threshold` check on the same unchanged branch
-  tip and model). Cloud and BYOK models remain on the standard path.
+  cancellation for `too_long`, `length_exhausted`, or an empty/placeholder
+  summary skips one immediately following pre-run `threshold` check on the same
+  unchanged branch tip and model). Cloud and BYOK models remain on the standard
+  path.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

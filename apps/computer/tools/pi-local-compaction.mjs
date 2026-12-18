@@ -236,16 +236,24 @@ export function stripMarkdownBodyMarkers(line) {
 
 /**
  * Reports whether `text` matches only the compaction template's explicit
- * placeholder token after stripping optional Markdown emphasis and punctuation.
+ * placeholder token after stripping optional Markdown emphasis, paired quotes,
+ * and punctuation.
  */
 export function isTemplatePlaceholderBody(text) {
   let normalized = text.trim();
   for (;;) {
-    const next = normalized
+    let next = normalized
       .replace(/^[(*_`]+/, "")
       .replace(/[)*_`]+$/, "")
       .replace(/[.;]+$/, "")
       .trim();
+    if (
+      next.length >= 2 &&
+      ((next.startsWith('"') && next.endsWith('"')) ||
+        (next.startsWith("'") && next.endsWith("'")))
+    ) {
+      next = next.slice(1, -1).trim();
+    }
     if (next === normalized) {
       break;
     }
@@ -266,7 +274,11 @@ function matchFenceOpen(line) {
   if (fenceChar !== "~" && infoString.includes("`")) {
     return null;
   }
-  return { fenceChar, fenceLen: openMatch[1].length };
+  return {
+    fenceChar,
+    fenceLen: openMatch[1].length,
+    infoString: infoString.trim(),
+  };
 }
 
 function isFenceClose(line, fenceChar, fenceLen) {
@@ -276,6 +288,32 @@ function isFenceClose(line, fenceChar, fenceLen) {
     closeMatch[1][0] === fenceChar &&
     closeMatch[1].length >= fenceLen,
   );
+}
+
+function unwrapSingleEnclosingMarkdownFence(trimmed) {
+  const lines = trimmed.split(/\r?\n/u);
+  if (lines.length < 2) {
+    return trimmed;
+  }
+  const open = matchFenceOpen(lines[0].trim());
+  if (!open) {
+    return trimmed;
+  }
+  const lang = open.infoString.split(/\s+/u)[0]?.toLowerCase() ?? "";
+  if (lang !== "" && lang !== "md" && lang !== "markdown") {
+    return trimmed;
+  }
+  if (
+    !isFenceClose(lines[lines.length - 1].trim(), open.fenceChar, open.fenceLen)
+  ) {
+    return trimmed;
+  }
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    if (isFenceClose(lines[i].trim(), open.fenceChar, open.fenceLen)) {
+      return trimmed;
+    }
+  }
+  return lines.slice(1, -1).join("\n");
 }
 
 /**
@@ -382,18 +420,28 @@ export function extractAssistantText(response) {
  * non-heading, non-divider line beyond the template placeholder.
  */
 export function hasSubstantiveCompactionText(text) {
-  let found = false;
-  forEachMarkdownContentLine(text, ({ line, inFence, headingLevel }) => {
-    if (!inFence && headingLevel > 0) {
-      return false;
-    }
-    const body = stripMarkdownBodyMarkers(line);
-    if (body.length > 0 && !isTemplatePlaceholderBody(body)) {
-      found = true;
-      return true;
-    }
+  if (typeof text !== "string") {
     return false;
-  });
+  }
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  let found = false;
+  forEachMarkdownContentLine(
+    unwrapSingleEnclosingMarkdownFence(trimmed),
+    ({ line, inFence, headingLevel }) => {
+      if (!inFence && headingLevel > 0) {
+        return false;
+      }
+      const body = stripMarkdownBodyMarkers(line);
+      if (body.length > 0 && !isTemplatePlaceholderBody(body)) {
+        found = true;
+        return true;
+      }
+      return false;
+    },
+  );
   return found;
 }
 
@@ -614,14 +662,15 @@ export function modelIdentityKey(model) {
  * 3. Intact Tier-3 original 2-pass split input is preferred over any clipping.
  * 4. Non-dropping Tier-2 soft-clipped input (consolidated, then original split)
  *    is preferred over dropping oldest messages.
- * 5. Level-1 aggressive single-pass clipping runs only when neither intact nor
- *    Tier-2 soft-clipped admission fits.
+ * 5. Level-1 aggressive clipping runs only when neither intact nor Tier-2
+ *    soft-clipped admission fits (covering both 2-part splits and oversized
+ *    empty-history single-turn splits).
  */
 export function resolveLocalGroupBPreparation(
   { preparation, effectivePreparation, contextWindow, customInstructions },
   { evaluateCompactionAdmission, clipCompactionPreparation },
 ) {
-  if (effectivePreparation === preparation) {
+  if (!preparation?.isSplitTurn && effectivePreparation === preparation) {
     return effectivePreparation;
   }
   const consolidatedAdmission = evaluateCompactionAdmission(
@@ -632,11 +681,14 @@ export function resolveLocalGroupBPreparation(
   if (consolidatedAdmission.executable && consolidatedAdmission.tier === 3) {
     return effectivePreparation;
   }
-  const originalAdmission = evaluateCompactionAdmission(
-    preparation,
-    contextWindow,
-    customInstructions,
-  );
+  const originalAdmission =
+    effectivePreparation === preparation
+      ? consolidatedAdmission
+      : evaluateCompactionAdmission(
+          preparation,
+          contextWindow,
+          customInstructions,
+        );
   if (originalAdmission.executable && originalAdmission.tier === 3) {
     return preparation;
   }
