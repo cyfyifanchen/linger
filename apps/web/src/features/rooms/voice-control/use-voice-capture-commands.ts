@@ -178,12 +178,7 @@ export function useVoiceCaptureCommands({
 
   const startNewCapture = useCallback(async () => {
     const previous = refs.captureRef.current;
-    if (
-      !previous ||
-      isForegroundCapture(previous) ||
-      previous.status === "finalizing" ||
-      previous.status === "recovering"
-    ) {
+    if (!previous || isActiveCapture(previous)) {
       await startCapture();
       return;
     }

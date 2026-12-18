@@ -564,14 +564,16 @@ describe("activity panels in the language on screen", () => {
         "bg-app-warning",
         "motion-safe:animate-pulse",
       );
-      expect(screen.queryByText("Raw failure diagnostic")).toBeNull();
+      expect(
+        screen.queryByText(zhCN.runtimeStatus.failureExecutionFailed),
+      ).toBeNull();
       expect(screen.queryByText(zhCN.runtimeStatus.runStopped)).toBeNull();
 
       rerender(view("2026-10-09T08:59:59Z"));
       expect(
         await screen.findByText(
           outcome === "failed"
-            ? "Raw failure diagnostic"
+            ? zhCN.runtimeStatus.failureExecutionFailed
             : zhCN.runtimeStatus.runStopped,
         ),
       ).toBeVisible();

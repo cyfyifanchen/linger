@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
+import { projectCapture } from "./voice-control-helpers";
 import { RecordingEntry } from "./recording-entry";
 import {
   VoiceCapabilitiesContext,
@@ -74,7 +75,7 @@ const capture = {
   transcript_recovery_progress_ms: 400,
   transcript_recovery_total_ms: 1000,
   transcript_recovery_attempt: 2,
-  transcript_recovery_max_attempts: 8,
+  transcript_recovery_max_attempts: 3,
 } as TeamHubVoiceCapture;
 
 function renderWithVoice(
@@ -120,41 +121,26 @@ describe("RecordingEntry saving and recovery", () => {
     expect(failed.querySelector(".bg-app-danger")).not.toBeNull();
   });
 
-  it("shows the recovery attempt instead of spinning", () => {
-    renderWithVoice({ capture, status: "recovering" });
-    const button = screen.getByRole("button", { name: "View save progress" });
-    expect(button.querySelector(".animate-spin")).toBeNull();
-    expect(button).toHaveTextContent("Recovering 2/8");
-    expect(button).toHaveAttribute(
-      "title",
-      "Recovering transcript (attempt 2 of 8)",
-    );
-  });
-
-  it("shows the recovery progress from a TeamHub without attempts", () => {
-    const { transcript_recovery_attempt: _attempt, ...older } = capture;
-    renderWithVoice({ capture: older, status: "recovering" });
-    const button = screen.getByRole("button", { name: "View save progress" });
-    expect(button.querySelector(".animate-spin")).toBeNull();
-    expect(button).toHaveAttribute("title", "Recovering transcript 40%");
-  });
-
-  it("opens a failed recovery without starting a recording", async () => {
-    renderWithVoice({
-      capture: { ...capture, transcript_recovery_status: "failed" },
-      status: "recovering",
-    });
-    const button = screen.getByRole("button", { name: "Meetings" });
-    expect(button.querySelector(".animate-spin")).toBeNull();
-    expect(button).toHaveAttribute(
-      "title",
-      "Transcript recovery failed. Open to retry.",
-    );
-    fireEvent.click(button);
-    await waitFor(() =>
-      expect(recordingWindow.open).toHaveBeenCalledWith({ autoStart: false }),
-    );
-  });
+  it.each(["failed", "pending", "running", "succeeded"] as const)(
+    "shows only the ordinary Meeting entry during %s archive recovery",
+    async (recoveryStatus) => {
+      renderWithVoice(
+        projectCapture({
+          ...capture,
+          transcript_recovery_status: recoveryStatus,
+        }),
+      );
+      const button = screen.getByRole("button");
+      expect(button).toHaveAccessibleName("Meetings");
+      expect(button).toHaveAttribute("title", "Meetings");
+      expect(button.querySelector(".animate-spin")).toBeNull();
+      expect(button.querySelector(".bg-app-warning")).toBeNull();
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(recordingWindow.open).toHaveBeenCalledWith({ autoStart: true }),
+      );
+    },
+  );
 
   it("returns to a running Meeting after its Computer drops instead of asking for a key", async () => {
     const recording = { ...capture, status: "recording" } as const;

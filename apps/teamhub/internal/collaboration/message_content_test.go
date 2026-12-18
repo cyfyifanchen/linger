@@ -30,6 +30,7 @@ func TestNormalizeMessageCreateRequest(t *testing.T) {
 		{name: "reconstruction mismatch", request: `{"raw_message":"one","segments":[{"type":"text","content":"two"}]}`, wantInvalid: true},
 		{name: "invalid skill token", request: `{"raw_message":"summarize","segments":[{"type":"skill","content":"summarize","target":"agent_reviewer","skill_id":"skill_summarize","manifest_version":"1.0.0"}]}`, wantInvalid: true},
 		{name: "client supplied file metadata", request: `{"raw_message":"report","segments":[{"type":"file","content":"report","document_id":"document_1","document_version_id":"version_1","filename":"spoof.pdf","media_type":"application/pdf"}]}`, wantInvalid: true},
+		{name: "Human recording marker rejected", request: `{"raw_message":"Audio","segments":[{"type":"document","content":"Audio","document_id":"document_1","presentation":"card","capture_id":"capture_1"}]}`, wantInvalid: true},
 		{name: "Human meeting notes rejected", request: `{"raw_message":"Meeting summary","segments":[{"type":"meeting_notes","content":"Meeting summary","capture_id":"capture_1"}]}`, wantInvalid: true},
 		{name: "invalid Document presentation", request: `{"raw_message":"report","segments":[{"type":"document","content":"report","document_id":"document_1","presentation":"banner"}]}`, wantInvalid: true},
 	}
@@ -133,6 +134,18 @@ func TestStoredArtifactTreeMessageCanBeReadAndForwarded(t *testing.T) {
 	tooMany := []byte(`[{"type":"artifact_tree","content":"Too many","publication_group_id":"document_publication_group_3","root_path":"test-map","file_count":4,"directory_count":1,"total_bytes":4096,"preview_items":[{"document_id":"doc_1","document_version_id":"ver_1","relative_path":"a.md","name":"a.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_2","document_version_id":"ver_2","relative_path":"b.md","name":"b.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_3","document_version_id":"ver_3","relative_path":"c.md","name":"c.md","media_type":"text/markdown","size_bytes":1},{"document_id":"doc_4","document_version_id":"ver_4","relative_path":"d.md","name":"d.md","media_type":"text/markdown","size_bytes":1}]}]`)
 	if _, err := storedMessageContent("Too many", tooMany); err == nil {
 		t.Fatal("expected artifact_tree with >3 preview_items to be rejected")
+	}
+}
+
+func TestStoredRecordingFileForwardsWithoutCaptureID(t *testing.T) {
+	encoded := []byte(`[{"type":"document","content":"Audio","document_id":"document_1","presentation":"card","capture_id":"capture_1"}]`)
+	forwarded, err := forwardedMessageContent("Audio", encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := forwarded.segments[0].AsDocumentSegment()
+	if err != nil || file.CaptureId != nil || file.DocumentId != "document_1" {
+		t.Fatalf("forwarded file=%+v err=%v", file, err)
 	}
 }
 

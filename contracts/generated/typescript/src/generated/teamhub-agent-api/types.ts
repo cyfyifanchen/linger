@@ -1578,6 +1578,8 @@ export interface components {
       content: string;
       /** @description Stable unified Document ID. The referenced Document must have an active Context Binding or Room/message share source for this Room; the reference never grants access by itself. */
       document_id: components["schemas"]["Id"];
+      /** @description TeamHub-only recording delivery marker on a Document card. Keep these files in the conversation without opening the side panel, even if notes arrived earlier. */
+      capture_id?: components["schemas"]["Id"];
       /**
        * @description Optional presentation intent. inline preserves an in-text @Document reference; card presents a delivered Document with the shared Human/Agent Document card; canvas presents the card and asks clients viewing the Room live to open the Document in the side panel. Omitted values remain inline for historical compatibility.
        * @enum {string}
@@ -1631,7 +1633,7 @@ export interface components {
       entry_document_version_id?: components["schemas"]["Id"];
       preview_items?: components["schemas"]["ArtifactTreePreviewItem"][];
     } & (unknown | unknown);
-    /** @description A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it. */
+    /** @description A recording's quick notes. TeamHub may post this segment before the recording and transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub creates it. */
     MeetingNotesSegment: {
       /**
        * @description discriminator enum property added by openapi-typescript
@@ -2865,6 +2867,18 @@ export interface components {
       /** @description When true, the caller reports a lightweight Room notice only after local fallback search actually succeeds, so TeamHub suppresses pre-fallback tip cards on 503/402. */
       client_fallback_receipt?: boolean;
     };
+    /**
+     * @description A backend reported on a search response, including managed sidecar metasearch (rustxng) alongside key-backed providers.
+     * @enum {string}
+     */
+    WebSearchResponseBackend:
+      | "tavily"
+      | "brave"
+      | "firecrawl"
+      | "exa"
+      | "rustxng"
+      | "you"
+      | "duckduckgo";
     WebSearchResult: {
       title: string;
       /** Format: uri */
@@ -2875,7 +2889,9 @@ export interface components {
     };
     WebSearchResponse: {
       /** @description The backend that ran this search. */
-      backend?: components["schemas"]["WebSearchSearchBackend"];
+      backend?: components["schemas"]["WebSearchResponseBackend"];
+      /** @description Upstream engines that contributed results for metasearch backends. */
+      engines_used?: string[];
       results: components["schemas"]["WebSearchResult"][];
     };
     WebOpenRequest: {

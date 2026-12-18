@@ -98,6 +98,36 @@ Gateway and runs Agents. The daemon exits with the app.
   DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
   status summary, tray menu and tray icons, drawn from the logo PNGs in
   `resources/tray/` with a status badge.
+- `src/main/power-guard.ts`: Keep Online uses the saved `preventSleep`
+  preference (off by default) on AC and battery, including after a restart.
+  A `prevent-app-suspension` request lets the screen sleep and lock normally.
+  Only the explicit preference requests closed-lid operation. A helper
+  acknowledges the request with a byte and holds it until stdin closes,
+  including when Electron crashes. The tray, setup and Settings report a
+  failed request separately from the saved switch. A locked desktop still
+  requires the user to unlock it for desktop control.
+  - macOS runs the shell's signed `LingerWindowShare.app` in headless
+    `--keep-online` mode. It refreshes the shared IOKit flag across power and
+    display changes without capture, elevation or persistent settings.
+    Wake and AC/battery events prompt an immediate refresh through stdin.
+    A nonempty per-user lock file marks an outstanding claim. A separate
+    `.change` lock serializes startup and release so a concurrent recovery
+    can retry a failed release. The last holder releases the claim, preserving
+    docked operation. If Desktop cancels startup before acknowledgement,
+    the helper recovers abandoned claims and releases any pending hold.
+    Termination signals wake the input loop through a separate pipe so
+    repeated signals cannot close a reused lock descriptor. Failed releases
+    and startup with the switch off run `--restore-power`.
+  - Windows runs the shell's bundled `linger-computer-daemon.exe --keep-online`
+    to save, set and verify the active plan's AC and battery lid actions and
+    idle sleep timeouts. The last holder restores the saved values. Desktop
+    retries interrupted restoration with `--restore-power` after failures
+    and at startup with the switch off. The helper listens for plan changes
+    and session end even without an Electron window. See `apps/computer/AGENTS.md`.
+  - Linux runs `systemd-inhibit` or `elogind-inhibit` with blocking
+    `handle-lid-switch` and `sleep` locks. It leaves screen locking and
+    display timers alone. Missing tools or denied locks leave only the
+    Electron request active.
 - `src/main/config.ts`: the desktop settings, `<userData>/config.json`. A
   leading UTF-8 byte order mark (Windows PowerShell writes one) is skipped.
   Only a missing file means a new computer: one that exists but cannot be
@@ -1002,8 +1032,9 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/preload/index.ts`: the only SPA API, `window.lingerDesktop`. Its
   `update` reads the Updater's state (without the release page URL) and runs
   the tray's install and check, for the SPA's account menu; `settings` exposes
-  `preventSleep` (`get`, `set`, `onChange`) so Settings › Computers mirrors and
-  stays in sync with the tray's Prevent Sleep toggle; `driverUpdate`
+  `preventSleep` (`get`, `set`, `onChange`) and the optional read-only
+  `closedLid` status so Settings › General and a local host's Settings › Phones
+  mirror the tray's Keep Online toggle. `driverUpdate`
   (`src/main/driver-updater.ts`, `src/main/windows-driver-platform.ts`) detects
   and launches NVIDIA App / GeForce Experience on Windows, opens the allowlisted
   NVIDIA download/guide URLs, and on Windows x64 runs verified one-click GeForce
@@ -1066,7 +1097,17 @@ Gateway and runs Agents. The daemon exits with the app.
   daemon's log records, when present, or the `panic:` line for a Go panic.
   A synchronous launch failure logs the error as `computer_daemon.launch_failed`.
   Invalid launch arguments are reported without their values.
-  New folders or a new name restart the daemon once tasks finish.
+  New folders, a new name, or a Desktop `updateChannel` change that alters
+  the resolved `LINGER_LOCALMODELS_UPDATE_CHANNEL` (`beta`/`canary` -> `next`,
+  `stable` -> `stable`, honoring explicit env overrides) restart the daemon
+  once tasks finish (`update.channel_changed` emitted by `IPC.updateSetChannel`).
+  Before writing `computer/config.json` on launch or restart (strictly after
+  stopping any running daemon), `ComputerDaemonModule` awaits
+  `LocalServerModule.reconcileLocalmodelsRuntimeEnvironment` so persisted
+  `config.runtimeEnvironment` paths are reconciled against `distribution.json`
+  and `active.json` for the effective channel (retiring disallowed `next` kits
+  so later restarts cannot resurrect them, while preserving working prior kit
+  paths on Shell upgrades until the newly bundled kit is unpacked).
   On macOS it writes `{"type":"hello","features":["permissions.v1"]}` to
   the daemon's stdin after spawn and answers `permission.request` lines with
   `permission.response` from `src/main/system-permissions.ts` (the app's
@@ -1668,8 +1709,11 @@ building a package.
 
 ## V2 Modular Incremental Updates
 
-- Desktop supports V2 2+1 split-bundle updates (`web` + `backend` + shared
-  `node-native-deps`) alongside full Shell updates, managed by
+- Desktop supports V2 modular split-bundle updates (`web` + `backend` + shared
+  `node-native-deps`, plus optional externally hosted `localmodels` and
+  `localmodels-python` entries derived from `apps/desktop/distribution/*.json`
+  and recorded in `seed-manifest.json` / `LocalReleaseDescriptor.modules`)
+  alongside full Shell updates, managed by
   `BundleStoreModule` (`bundle-store.ts`), `BundleUpdaterModule`
   (`bundle-updater.ts`), `ReleaseOrchestratorModule` (`release-orchestrator.ts`),
   and `HealthWatchdogModule` (`health-watchdog.ts`).
@@ -1720,6 +1764,15 @@ building a package.
   window on entering `"applying"`, records a one-time `completedUpdate` notice
   across the post-commit renderer reload (exposed via `IPC.updateInfo`,
   filtered/cleared via `IPC.updateMarkChangelogSeen`, and cleared on rollback),
+  supports 3+1 dual-track localmodels hot-swapping (`BundleUpdaterModule`
+  stages changed `localmodels` / `localmodels-python` `.tgz` archives with
+  zero-upload HTTPS headers/redirects and persists signed `app-manifest.json(.sig)`
+  snapshots; pure `localmodels` releases auto-apply silently via
+  `ComputerDaemonModule.applyUnifiedLocalmodels` with zero overlay and zero
+  service restarts, while combined `web`/`backend` + `localmodels` updates apply
+  `localmodels` after `web`/`backend` commits in an isolated failure domain backed
+  by `state/localmodels-denylist.json` so a `localmodels` failure never rolls back
+  `web`/`backend`),
   treats `node-native-deps`-only updates as
   backend restarts, suspends `LocalServer` auto-recovery during
   transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded

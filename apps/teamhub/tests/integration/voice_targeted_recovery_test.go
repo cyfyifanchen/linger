@@ -123,15 +123,44 @@ func TestVoiceTargetedRecoveryRetriesPlannedIntervals(t *testing.T) {
 	if err != nil || job.TranscriptRecoveryProgressMs != 78000 || job.TranscriptRecoveryStatus.String != "pending" {
 		t.Fatalf("invalid resume cursor: %+v %v", job, err)
 	}
-	if _, err = q.RetryVoiceTranscriptRecovery(ctx, store.RetryVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, AccountID: "account_alice"}); err != nil {
-		t.Fatal(err)
-	}
+	makeRecoveryDue(t, env, capture.ID)
 	if _, err := service.RunJobStepForTest(ctx, voicemedia.TranscriptRecoveryArgs{CaptureSessionID: capture.ID}); err != nil {
 		t.Fatal("resume", err)
 	}
 	job, err = q.GetCaptureSessionForAccount(ctx, aliceCapture(capture.ID))
 	if err != nil || job.TranscriptRecoveryStatus.String != "succeeded" || job.TranscriptRecoveryProgressMs != 120000 || calls != 4 {
 		t.Fatalf("retry did not read both planned intervals again: %+v calls=%d %v", job, calls, err)
+	}
+}
+
+func TestVoiceUnsafeLocalizedBoundaryRetriesOnlyMissingAudio(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, q, capture, service := newTargetedRecoveryFixture(t, 120_000)
+	ctx := t.Context()
+	if _, err := env.pool.Exec(ctx, "INSERT INTO capture_transcript_coverage(session_id,stream_id,lane,start_offset_ms,end_offset_ms) VALUES($1,'before','live',5000,45000),($1,'after','live',80000,125000)", capture.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.QueueVoiceTranscriptRecovery(ctx, store.QueueVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, SourceDurationMs: 120000}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	service.SetArchiveTranscriber(targetedRecoveryASR(func(_ context.Context, pcm []byte) ([]voicetranscription.StreamingResult, error) {
+		calls++
+		duration := int64(len(pcm) / 32)
+		if calls == 1 && duration == 41000 {
+			return []voicetranscription.StreamingResult{{Text: "crossing", StartMS: 1000, EndMS: 3000, Final: true}}, nil
+		}
+		if calls != 2 || duration != 39000 {
+			t.Fatalf("unexpected read %d of %dms", calls, duration)
+		}
+		return []voicetranscription.StreamingResult{{Text: "repaired", StartMS: 0, EndMS: duration, Final: true}}, nil
+	}), strings.TrimSpace)
+	if _, err := service.RunJobStepForTest(ctx, voicemedia.TranscriptRecoveryArgs{CaptureSessionID: capture.ID}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := q.ListCaptureTranscriptSegments(ctx, store.ListCaptureTranscriptSegmentsParams{CaptureSessionID: capture.ID, EndOffsetMs: 1 << 62})
+	if err != nil || calls != 2 || len(rows) != 1 || rows[0].Text != "repaired" || rows[0].StartOffsetMs != 43000 || rows[0].EndOffsetMs != 82000 {
+		t.Fatalf("unexpected localized transcript: %+v calls=%d err=%v", rows, calls, err)
 	}
 }
 
@@ -154,14 +183,17 @@ func TestVoiceUnsafeLocalizedBoundaryFallsBackToFullRecovery(t *testing.T) {
 		if calls == 1 {
 			return []voicetranscription.StreamingResult{{Text: "untimed crossing", StartMS: 1000, EndMS: 3000, Final: true}}, nil
 		}
+		if calls == 2 {
+			return nil, voicetranscription.ErrInvalidProviderResponse
+		}
 		return []voicetranscription.StreamingResult{{Text: fmt.Sprintf("full%d", calls), StartMS: 3000, EndMS: 4000, Final: true}}, nil
 	}), strings.TrimSpace)
 	if _, err := service.RunJobStepForTest(ctx, voicemedia.TranscriptRecoveryArgs{CaptureSessionID: capture.ID}); err != nil {
 		t.Fatal("fallback", err)
 	}
 	job, err := q.GetCaptureSessionForAccount(ctx, aliceCapture(capture.ID))
-	// The failed targeted call and the two blocks of the whole archive.
-	if err != nil || calls != 3 || job.TranscriptRecoveryStatus.String != "succeeded" || job.TranscriptRecoveryProgressMs != 60000 {
+	// Both targeted reads failed, then two blocks covered the whole archive.
+	if err != nil || calls != 4 || job.TranscriptRecoveryStatus.String != "succeeded" || job.TranscriptRecoveryProgressMs != 60000 {
 		t.Fatalf("fallback did not replace partial plan: %+v calls=%d %v", job, calls, err)
 	}
 	rows, err := q.ListCaptureTranscriptSegments(ctx, store.ListCaptureTranscriptSegmentsParams{CaptureSessionID: capture.ID, EndOffsetMs: 1 << 62})
@@ -297,9 +329,17 @@ func TestVoiceTargetedRecoveryPreservesUntouchedLiveTranscript(t *testing.T) {
 	}
 }
 
-func TestVoiceRecoverySpliceFailureFailsUntilRetried(t *testing.T) {
+func makeRecoveryDue(t *testing.T, env *testEnv, id string) {
+	t.Helper()
+	tag, err := env.pool.Exec(t.Context(), "UPDATE capture_sessions SET transcript_recovery_retry_at=now() WHERE id=$1 AND transcript_recovery_status='pending' AND transcript_recovery_retry_at IS NOT NULL", id)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("no scheduled automatic recovery: %v", err)
+	}
+}
+
+func TestVoiceRecoverySpliceFailureRetriesAutomatically(t *testing.T) {
 	allowParallelIntegrationTest(t)
-	_, q, capture, service := newTargetedRecoveryFixture(t, 90_000)
+	env, q, capture, service := newTargetedRecoveryFixture(t, 90_000)
 	ctx := t.Context()
 	if _, err := q.QueueVoiceTranscriptRecovery(ctx, store.QueueVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, SourceDurationMs: 90000}); err != nil {
 		t.Fatal(err)
@@ -323,13 +363,11 @@ func TestVoiceRecoverySpliceFailureFailsUntilRetried(t *testing.T) {
 		t.Fatalf("expected failed splice: %v", err)
 	}
 	job, err := q.GetCaptureSessionForAccount(ctx, aliceCapture(capture.ID))
-	if err != nil || job.TranscriptRecoveryProgressMs != 30300 || job.TranscriptRecoveryStatus.String != "failed" {
+	if err != nil || job.TranscriptRecoveryProgressMs != 30300 || job.TranscriptRecoveryStatus.String != "pending" || job.TranscriptRecoveryFailures != 1 {
 		t.Fatalf("poison advanced cursor: %+v %v", job, err)
 	}
 	broken = false
-	if _, err = q.RetryVoiceTranscriptRecovery(ctx, store.RetryVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, AccountID: "account_alice"}); err != nil {
-		t.Fatal(err)
-	}
+	makeRecoveryDue(t, env, capture.ID)
 	if _, err := service.RunJobStepForTest(ctx, voicemedia.TranscriptRecoveryArgs{CaptureSessionID: capture.ID}); err != nil {
 		t.Fatalf("retried recovery: %v", err)
 	}

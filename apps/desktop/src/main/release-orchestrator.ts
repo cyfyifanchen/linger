@@ -19,9 +19,20 @@ import {
 export interface ReleaseDiff {
   readonly changedModules: readonly BundleModuleId[];
   readonly nodeDepsChanged: boolean;
+  readonly localmodelsChanged?: boolean;
   readonly scope: UpdateScope;
   readonly action: UpdateActionKind;
   readonly requiresDrain: boolean;
+}
+
+export interface LocalmodelsApplyOutcome {
+  readonly ok: boolean;
+  readonly version?: string;
+  readonly previousVersion?: string;
+  readonly noOp?: boolean;
+  readonly rolledBack?: boolean;
+  readonly errorCode?: string;
+  readonly error?: string;
 }
 
 export interface RollbackNotice {
@@ -88,6 +99,14 @@ export interface ReleaseOrchestratorHooks {
   readonly restoreBaselineServices?: (
     changed: readonly BundleModuleId[],
   ) => Promise<void>;
+  /**
+   * Delegates localmodels kit hot-swapping to Go `linger-computer-daemon`
+   * (`KitUpdater.ApplyUnified`). Always executes in an isolated failure domain:
+   * failures roll back only localmodels and never roll back web/backend.
+   */
+  readonly applyLocalmodels?: (
+    release: LocalReleaseDescriptor,
+  ) => Promise<LocalmodelsApplyOutcome>;
   readonly buildHealthProbes: (
     release: LocalReleaseDescriptor | undefined,
     changed: readonly BundleModuleId[],
@@ -157,10 +176,49 @@ export type OrchestratorState =
 
 const ALL_MODULES: readonly BundleModuleId[] = ["web", "backend"];
 const DEFAULT_SHUTDOWN_WAIT_MS = 15_000;
+const PERMANENT_LOCALMODELS_ERROR_CODES = new Set<string>([
+  "smoke_test_failed",
+  "unpack_verify_failed",
+  "size_mismatch",
+  "kit_rejected",
+  "live_verify_failed",
+  "kit_migrate_failed",
+  "checksum_mismatch",
+  "invalid_signature",
+  "invalid_manifest",
+  "invalid_kit",
+  "unsupported_schema",
+  "unsupported_target",
+  "incompatible_cli_contract",
+  "incompatible_linger_version",
+  "incompatible_runtime_baseline",
+]);
+const NON_PENALIZED_LOCALMODELS_ERROR_CODES = new Set<string>([
+  "canceled",
+  "library_stopping",
+  "daemon_restarting",
+  "daemon_stopping",
+  "updater_disabled",
+  "update_in_progress",
+]);
+
+function isPermanentLocalmodelsError(errorCode: string | undefined): boolean {
+  return Boolean(errorCode && PERMANENT_LOCALMODELS_ERROR_CODES.has(errorCode));
+}
+
+function isNonPenalizedLocalmodelsError(
+  errorCode: string | undefined,
+): boolean {
+  return Boolean(
+    errorCode && NON_PENALIZED_LOCALMODELS_ERROR_CODES.has(errorCode),
+  );
+}
 
 /**
- * Computes the minimal set of changed modules between two 2+1 release descriptors
- * and derives one of two clean update paths:
+ * Computes the minimal set of changed modules between two 3+1 release descriptors
+ * and derives one of three clean update paths:
+ *   - localmodels-only (with unchanged web/backend/nodeDeps): silent background
+ *     hot-swap via Go KitUpdater without overlays or service restarts (`scope: "localmodels"`)
  *   - web-only (with unchanged nodeDeps): 0-downtime static-host hot reload (`scope: "web"`)
  *   - backend or nodeDeps changed: atomic backend drain + rolling restart/rollback (`scope: "backend"`)
  */
@@ -180,6 +238,30 @@ export function diffReleaseModules(
     changed.push("backend");
   }
 
+  const localmodelsChanged = Boolean(
+    next.modules.localmodels &&
+    (current?.modules.localmodels?.sha256 !== next.modules.localmodels.sha256 ||
+      (next.modules["localmodels-python"] &&
+        current?.modules["localmodels-python"]?.sha256 !==
+          next.modules["localmodels-python"].sha256)),
+  );
+
+  if (
+    current !== undefined &&
+    !nodeDepsChanged &&
+    changed.length === 0 &&
+    localmodelsChanged
+  ) {
+    return {
+      changedModules: [],
+      nodeDepsChanged: false,
+      localmodelsChanged: true,
+      scope: "localmodels",
+      action: "hot-swap-localmodels",
+      requiresDrain: false,
+    };
+  }
+
   const onlyWeb =
     !nodeDepsChanged && changed.length === 1 && changed[0] === "web";
 
@@ -187,6 +269,7 @@ export function diffReleaseModules(
     return {
       changedModules: changed,
       nodeDepsChanged,
+      localmodelsChanged,
       scope: "web",
       action: "reload-page",
       requiresDrain: false,
@@ -195,6 +278,7 @@ export function diffReleaseModules(
   return {
     changedModules: changed,
     nodeDepsChanged,
+    localmodelsChanged,
     scope: "backend",
     action: "restart-services",
     requiresDrain: true,
@@ -218,6 +302,7 @@ export class ReleaseOrchestratorModule implements Module {
   #deferredStagedVersion: string | undefined;
   #stagingPromise: Promise<void> | undefined;
   #applyingPromise: Promise<boolean> | undefined;
+  #localmodelsPostCommitPromise: Promise<void> | undefined;
   #recoveryPromise: Promise<boolean> | undefined;
   #activeRollback:
     | Promise<{ readonly manualRecoveryBlocked: boolean }>
@@ -269,6 +354,13 @@ export class ReleaseOrchestratorModule implements Module {
 
   waitForStaging(): Promise<void> {
     return this.#stagingPromise?.catch(() => undefined) ?? Promise.resolve();
+  }
+
+  waitForLocalmodelsPostCommit(): Promise<void> {
+    return (
+      this.#localmodelsPostCommitPromise?.catch(() => undefined) ??
+      Promise.resolve()
+    );
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -436,14 +528,29 @@ export class ReleaseOrchestratorModule implements Module {
         this.#setState({ kind: "waiting", version: appVersion, diff });
         return;
       }
+      let shouldAutoApplySilent = false;
       this.#stagedVersion = appVersion;
       this.#setState({ kind: "ready", version: appVersion, diff });
+      if (diff.scope === "localmodels" && this.#hooks.applyLocalmodels) {
+        shouldAutoApplySilent = true;
+      }
+      return shouldAutoApplySilent;
     })();
-    const tracked = task.finally(() => {
-      if (this.#stagingPromise === tracked) this.#stagingPromise = undefined;
-    });
+    const tracked = task
+      .then(() => undefined)
+      .finally(() => {
+        if (this.#stagingPromise === tracked) this.#stagingPromise = undefined;
+      });
     this.#stagingPromise = tracked;
-    await tracked;
+    const shouldAutoApplySilent = await task;
+    if (shouldAutoApplySilent && !this.#shuttingDown) {
+      void this.applyStaged().catch((err) => {
+        this.#ctx?.log.warn("release_orchestrator.silent_localmodels_failed", {
+          appVersion,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
   }
 
   applyStaged(): Promise<boolean> {
@@ -493,6 +600,18 @@ export class ReleaseOrchestratorModule implements Module {
     if (!next) return false;
     const current = await store.currentRelease();
     const diff = diffReleaseModules(current, next);
+
+    // Track 1: pure localmodels change — completely silent background hot-swap.
+    // Never displays overlays, never restarts web/backend/teamhub/daemon, and
+    // never rolls back or denylists the app release if localmodels fails.
+    if (diff.scope === "localmodels") {
+      return await this.#applyPureLocalmodelsRelease(
+        store,
+        current,
+        next,
+        diff,
+      );
+    }
 
     if (diff.requiresDrain) {
       const busy =
@@ -749,6 +868,27 @@ export class ReleaseOrchestratorModule implements Module {
         });
       }
 
+      // Track 2: combined web/backend + localmodels update.
+      // Execute localmodels hot-swap strictly AFTER web/backend has committed
+      // and passed health verification, in an isolated failure domain so a
+      // localmodels failure never rolls back the committed web/backend release.
+      if (
+        !this.#shuttingDown &&
+        diff.localmodelsChanged &&
+        this.#hooks.applyLocalmodels
+      ) {
+        const postCommit = this.#applyLocalmodelsAfterAppCommit(
+          store,
+          current,
+          next,
+        ).finally(() => {
+          if (this.#localmodelsPostCommitPromise === postCommit) {
+            this.#localmodelsPostCommitPromise = undefined;
+          }
+        });
+        this.#localmodelsPostCommitPromise = postCommit;
+      }
+
       // Async GC in background after a healthy commit.
       void store.gc().catch(() => undefined);
       return true;
@@ -831,6 +971,195 @@ export class ReleaseOrchestratorModule implements Module {
       return false;
     } finally {
       releaseRecoveryGuard?.();
+    }
+  }
+
+  async #applyPureLocalmodelsRelease(
+    store: BundleStoreModule,
+    current: LocalReleaseDescriptor | undefined,
+    next: LocalReleaseDescriptor,
+    diff: ReleaseDiff,
+  ): Promise<boolean> {
+    const ctx = this.#ctx!;
+    const version = next.appVersion;
+    const lmEntry = next.modules.localmodels;
+    const lmVersion = lmEntry?.version ?? version;
+    const lmSha = lmEntry?.sha256 ?? "";
+
+    if (!this.#hooks.applyLocalmodels) {
+      ctx.log.warn("release_orchestrator.localmodels_hook_missing", {
+        appVersion: version,
+      });
+      this.#stagedVersion = undefined;
+      this.#setState({ kind: "idle" });
+      ctx.bus.emit(
+        "release.localmodels_failed",
+        version,
+        "localmodels_hook_missing",
+      );
+      return false;
+    }
+
+    this.#setState({ kind: "applying", version, diff });
+    let outcome: LocalmodelsApplyOutcome;
+    try {
+      outcome = await this.#hooks.applyLocalmodels(next);
+    } catch (error) {
+      outcome = {
+        ok: false,
+        errorCode: "apply_exception",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    if (this.#shuttingDown) {
+      this.#setState({ kind: "idle" });
+      return false;
+    }
+
+    if (!outcome.ok) {
+      const reason =
+        outcome.error ?? outcome.errorCode ?? "localmodels swap failed";
+      ctx.log.warn("release_orchestrator.localmodels_hot_swap_failed", {
+        appVersion: version,
+        localmodelsVersion: lmVersion,
+        errorCode: outcome.errorCode,
+        rolledBack: Boolean(outcome.rolledBack),
+        error: reason,
+      });
+      if (lmSha && !isNonPenalizedLocalmodelsError(outcome.errorCode)) {
+        await store
+          .recordLocalmodelsFailure({
+            version: lmVersion,
+            sha256: lmSha,
+            reason,
+            permanent: isPermanentLocalmodelsError(outcome.errorCode),
+          })
+          .catch(() => undefined);
+      }
+      this.#stagedVersion = undefined;
+      this.#setState({ kind: "idle" });
+      ctx.bus.emit("release.localmodels_failed", version, reason);
+      return false;
+    }
+
+    if (lmSha) {
+      await store
+        .clearLocalmodelsFailure(lmVersion, lmSha)
+        .catch(() => undefined);
+    }
+
+    await store.beginPending({
+      appVersion: version,
+      releaseFile: `releases/${version}/release.json`,
+      updatedAt: new Date().toISOString(),
+    });
+    await store.commitPending();
+    this.#stagedVersion = undefined;
+    this.#rollbackNotice = undefined;
+    this.#state = { kind: "idle" };
+    ctx.log.info("release_orchestrator.localmodels_committed", {
+      appVersion: version,
+      localmodelsVersion: outcome.version ?? lmVersion,
+      previousAppVersion: current?.appVersion,
+      noOp: Boolean(outcome.noOp),
+    });
+    ctx.bus.emit("release.committed", version);
+    ctx.bus.emit("update.changed", "idle");
+    void store.gc().catch(() => undefined);
+    return true;
+  }
+
+  async #applyLocalmodelsAfterAppCommit(
+    store: BundleStoreModule,
+    previous: LocalReleaseDescriptor | undefined,
+    committed: LocalReleaseDescriptor,
+  ): Promise<void> {
+    const ctx = this.#ctx;
+    const applyLocalmodels = this.#hooks.applyLocalmodels;
+    const lmEntry = committed.modules.localmodels;
+    if (!ctx || !applyLocalmodels || !lmEntry) return;
+    const lmVersion = lmEntry.version ?? committed.appVersion;
+    const lmSha = lmEntry.sha256;
+
+    let outcome: LocalmodelsApplyOutcome;
+    try {
+      outcome = await applyLocalmodels(committed);
+    } catch (error) {
+      outcome = {
+        ok: false,
+        errorCode: "apply_exception",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    if (outcome.ok) {
+      await store
+        .clearLocalmodelsFailure(lmVersion, lmSha)
+        .catch(() => undefined);
+      ctx.log.info("release_orchestrator.combined_localmodels_committed", {
+        appVersion: committed.appVersion,
+        localmodelsVersion: outcome.version ?? lmVersion,
+        noOp: Boolean(outcome.noOp),
+      });
+      return;
+    }
+
+    const reason =
+      outcome.error ?? outcome.errorCode ?? "localmodels swap failed";
+    ctx.log.warn("release_orchestrator.combined_localmodels_failed_isolated", {
+      appVersion: committed.appVersion,
+      localmodelsVersion: lmVersion,
+      errorCode: outcome.errorCode,
+      rolledBack: Boolean(outcome.rolledBack),
+      error: reason,
+    });
+    if (
+      !this.#shuttingDown &&
+      !isNonPenalizedLocalmodelsError(outcome.errorCode)
+    ) {
+      await store
+        .recordLocalmodelsFailure({
+          version: lmVersion,
+          sha256: lmSha,
+          reason,
+          permanent: isPermanentLocalmodelsError(outcome.errorCode),
+        })
+        .catch(() => undefined);
+    }
+
+    // Revert ONLY the localmodels module pointers in the committed release
+    // descriptor so web/backend remain intact at `committed.appVersion` while
+    // future checks know localmodels stayed on its previous kit.
+    try {
+      const latest = await store.readRelease(committed.appVersion);
+      if (!latest) return;
+      const revertedModules = { ...latest.modules };
+      if (previous?.modules.localmodels) {
+        revertedModules.localmodels = { ...previous.modules.localmodels };
+      } else {
+        delete revertedModules.localmodels;
+      }
+      if (previous?.modules["localmodels-python"]) {
+        revertedModules["localmodels-python"] = {
+          ...previous.modules["localmodels-python"],
+        };
+      } else {
+        delete revertedModules["localmodels-python"];
+      }
+      await store.writeReleaseDescriptor({
+        ...latest,
+        modules: revertedModules,
+      });
+    } catch (patchErr) {
+      ctx.log.warn(
+        "release_orchestrator.localmodels_descriptor_revert_failed",
+        {
+          appVersion: committed.appVersion,
+          error:
+            patchErr instanceof Error ? patchErr.message : String(patchErr),
+        },
+      );
     }
   }
 

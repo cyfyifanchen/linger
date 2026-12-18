@@ -43,12 +43,13 @@ var allowedWindowsConsoleSpawns = map[string]string{
 	"internal/computercli/runtime_login.go:executeRuntimeLogin": "Interactive runtime sign-in intentionally uses process.PrepareForeground",
 
 	// Visible GUI application and browser launches must not hide their GUI windows.
-	"internal/platform/winupdate/apply_windows.go:launchDetached":               "Relaunches Electron GUI Linger.exe detached without hiding its main window",
-	"internal/computercli/setup.go:openBrowser":                                 "Opens the user's visible browser (open/xdg-open on POSIX, GUI rundll32.exe on Windows)",
-	"internal/linger/localtools/agent_browser_win.go:windowsAgentBrowserLaunch": "Launches the user's visible GUI browser window for Computer Use",
-	"internal/linger/localtools/browser_pairing.go:launchChromeURL":             "Launches the user's visible Chrome GUI window for extension pairing",
-	"internal/linger/localtools/native_browser.go:nativeBrowserFor":             "Launches a visible managed Chrome window via process.RunWindowed",
-	"internal/linger/webaccess/headless.go:startHeadlessBrowser":                "Launches GUI-subsystem Chrome/Edge in --headless=new via process.RunWindowed",
+	"internal/platform/winupdate/apply_windows.go:launchDetached":                  "Relaunches Electron GUI Linger.exe detached without hiding its main window",
+	"internal/computercli/setup.go:openBrowser":                                    "Opens the user's visible browser (open/xdg-open on POSIX, GUI rundll32.exe on Windows)",
+	"internal/linger/localtools/agent_browser_win.go:windowsAgentBrowserLaunch":    "Launches the user's visible GUI browser window for Computer Use",
+	"internal/linger/localtools/browser_pairing.go:launchChromeURL":                "Launches the user's visible Chrome GUI window for extension pairing",
+	"internal/linger/localtools/native_browser.go:nativeBrowserFor":                "Launches a visible managed Chrome window via process.RunWindowed",
+	"internal/linger/webaccess/headless.go:startHeadlessBrowser":                   "Launches GUI-subsystem Chrome/Edge in --headless=new via process.RunWindowed",
+	"internal/linger/webaccess/window_windows.go:waitWindowsEverydayBrowserSettle": "Launches the user's visible everyday GUI browser on cold start so restored windows settle before CH4 opens its own window",
 
 	// Delegated builders whose sole callers enforce CREATE_NO_WINDOW + HideWindow.
 	"internal/computercli/launcher.go:startDetachedDaemon":   "Builder closure passed to startDetached (CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)",

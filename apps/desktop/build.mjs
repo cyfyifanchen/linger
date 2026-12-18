@@ -201,8 +201,10 @@ const buildDaemonAndTools = async () => {
 const buildShellSeed = async () => {
   const seedDir = path.join(desktopDir, "dist", "seed");
   await rm(seedDir, { recursive: true, force: true });
+  const target = daemonTargets.length === 1 ? daemonTargets[0] : undefined;
   const { outFile, bytes } = await writeShellSeedManifest({
     appVersion: version,
+    ...(target ? { target } : {}),
     outFile: path.join(seedDir, "seed-manifest.json"),
   });
   console.log(`Shell seed manifest (${version}): ${outFile} (${bytes} bytes)`);

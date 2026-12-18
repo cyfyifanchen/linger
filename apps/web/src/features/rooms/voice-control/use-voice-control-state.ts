@@ -31,7 +31,7 @@ import type {
   VoiceTranscriptItem,
   VoiceTranscriptStatus,
 } from "./voice-control-context";
-import { projectCapture } from "./voice-control-helpers";
+import { isActiveCapture, projectCapture } from "./voice-control-helpers";
 import {
   readDeviceBinding,
   rememberVoiceListeningCapture,
@@ -251,12 +251,7 @@ export function useVoiceControlState(
         Date.parse(capture.updated_at) < Date.parse(previous.updated_at)
       )
         return;
-      if (
-        !capture ||
-        capture.status === "finalized" ||
-        capture.status === "failed"
-      )
-        refs.captureResyncRef.current = undefined;
+      if (!isActiveCapture(capture)) refs.captureResyncRef.current = undefined;
       if (capture?.id !== refs.captureRef.current?.id)
         setPartialTranscript(undefined);
       if (

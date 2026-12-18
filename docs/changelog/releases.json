@@ -2,6 +2,70 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.6",
+      "publishedAt": "2026-12-17",
+      "zh": {
+        "headline": "本地优先网页搜索与已登录站点授权、GPT-Live 1.1 语音与本地模型全面升级",
+        "highlights": [
+          {
+            "icon": "sparkles",
+            "title": "本地优先网页搜索、已登录站点授权与手机协同验证",
+            "summary": "升级多引擎本地优先网页搜索（内置原生聚合搜索支持，并可在连接应用中选配搜索密钥提速）；支持在房间卡片中按站点授权 Agent 使用常用浏览器读取已登录页面并留存阅读回执；遇到需要人工登录或验证的网页时，可通过已配对手机直接接管并返回任务。"
+          },
+          {
+            "icon": "message",
+            "title": "新增 GPT-Live 1.1 云端实时语音与更流畅的本地语音及会议体验",
+            "summary": "云端语音模式在 Grok 之外新增 GPT-Live 1.1 选项并独立管理密钥；缩短会议启动与录音就绪耗时，优化 MOSS 流式播报节奏、静默衔接与打断处理，并降低本地语音识别与朗读在并发推理下的 CPU 争抢。"
+          },
+          {
+            "icon": "cpu",
+            "title": "黑色主题、合盖保持在线、统一更新体验与本地模型升级",
+            "summary": "通用设置新增黑色主题，电脑设置新增「合盖保持在线」开关，聊天图片与文字新增原生右键菜单，侧边栏与活动面板实时显示后台任务与上下文预填充进度；统一桌面与增量更新体验并新增更新完成提示，随包本地模型工具链升级至 0.2.5rc1（支持零拷贝本地 GGUF 导入扫描、新增多款候选模型并升级 PolyStrata 与 llama.cpp 引擎）。"
+          }
+        ],
+        "fixes": [
+          "消除 Windows 后台辅助进程启动时的控制台黑框闪烁",
+          "按运行时连接解析系统代理（含 SOCKS4 与本地回环范围隔离），并加固 Antigravity 工作区路径校验",
+          "修复首次安装完成后偶发的路由卡死问题，优化手动停止后 Pi 复用与长会话自动恢复",
+          "优化本地模型首次安装内存估算、下载停滞提示、BYOK 推理档位与上下文探测，以及 Apple Silicon 与 Windows 内存准入",
+          "恢复 SenseVoice Small 作为精简档本地语音识别模型，并修复实时语音误打断、重复播报与重复消息问题",
+          "兼容更多 Chromium 内核浏览器的扩展配对，支持复用空闲标签页及按需开启本地文件地址访问",
+          "在清理过期设备会话时保留已配对手机连接，并修复已发布 Wiki 页面中的相对链接",
+          "提升 Slack、Notion、邮件与 Figma 导入还原度，并在定时任务中拒绝依赖宿主机的本地时区输入"
+        ]
+      },
+      "en": {
+        "headline": "Local-first web search, signed-in site access, GPT-Live 1.1 voice, and upgraded local models",
+        "highlights": [
+          {
+            "icon": "sparkles",
+            "title": "Local-first web search, signed-in site access, and phone verification handoff",
+            "summary": "Introduces local-first multi-engine web search with bundled native metasearch support and optional search API keys in Connected Apps. Agents can request per-site authorization to read pages through your everyday browser with Room receipts, and paired phones can take over blocked tabs to complete sign-in or verification."
+          },
+          {
+            "icon": "message",
+            "title": "GPT-Live 1.1 cloud voice and smoother local voice and meetings",
+            "summary": "Adds GPT-Live 1.1 alongside Grok for cloud Voice Mode with separate provider keys, speeds up meeting startup and recording confirmation, smooths MOSS streaming speech pacing and barge-in recovery, and reduces local speech and TTS CPU contention during concurrent local model runs."
+          },
+          {
+            "icon": "cpu",
+            "title": "Black theme, stay awake with lid closed, unified updates, and local models 0.2.5rc1",
+            "summary": "Adds a Black theme in General settings, a Stay awake with lid closed option in Settings → Computers, native context menus for chat images and text, live background task and context prefill indicators, unified desktop and incremental updates with completion toasts, and bundled localmodels 0.2.5rc1 with zero-copy local GGUF scanning and import, new model candidates, and upgraded PolyStrata and llama.cpp engines."
+          }
+        ],
+        "fixes": [
+          "Eliminated console window flashes on Windows when background helper processes start",
+          "Resolved system proxies per runtime connection (including SOCKS4 and loopback scoping) and tightened Antigravity workspace path validation",
+          "Prevented stuck route errors on first launch after setup and improved Pi reuse after cancellation and automatic recovery on long local sessions",
+          "Improved local-model onboarding memory estimation, download stall reporting, BYOK effort and context-window discovery, and Apple Silicon and Windows memory admission",
+          "Restored SenseVoice Small as the Tiny local speech model and prevented false barge-ins, replayed phrases, and duplicate messages in Live voice",
+          "Expanded Chrome extension pairing to additional Chromium browsers, reused idle Linger tabs, and added optional local file URL access",
+          "Kept paired phone sessions intact during stale device cleanup and preserved relative links in published Wiki pages",
+          "Improved Slack, Notion, mail, and Figma import fidelity and rejected host-dependent local timezones in Routine schedules"
+        ]
+      }
+    },
+    {
       "version": "0.2.5",
       "publishedAt": "2026-12-11",
       "zh": {

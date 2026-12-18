@@ -20,7 +20,11 @@ import {
 } from "electron";
 
 import { lingerHome } from "@linger/local-installation/home";
-import { isValidSemver } from "@linger/local-installation/localmodels-active";
+import {
+  ENV_DESKTOP_UPDATE_CHANNEL,
+  ENV_LOCALMODELS_UPDATE_CHANNEL,
+  isValidSemver,
+} from "@linger/local-installation/localmodels-active";
 
 import { matchLanguage, translator } from "../i18n/language.js";
 import { syncAboutPanelVersion } from "./about-panel.js";
@@ -98,7 +102,11 @@ import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { parseServerUrl } from "./navigation.js";
 import { retainNotification } from "./notification-lifecycle.js";
 import { openWithXdg } from "./open-url.js";
-import { PowerGuardModule, type PowerApi } from "./power-guard.js";
+import {
+  closedLidHelper,
+  PowerGuardModule,
+  type PowerApi,
+} from "./power-guard.js";
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
@@ -572,6 +580,9 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       initialDaemon.appVersion || shellVersion,
     ),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    reconcileLocalmodelsRuntime: async (ctx, env) => {
+      await localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx, env });
+    },
     ...(devLocalmodels ? { devLocalmodels } : {}),
     ...(process.platform === "win32"
       ? { protect: protectWithDaemon(initialDaemon.daemonPath) }
@@ -888,6 +899,49 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         verifyServiceProcess: (service, expectedReleaseVersion) =>
           localServer.verifyServiceProcess(service, expectedReleaseVersion),
         verifyLocalIdentity: () => localServer.verifyLocalIdentity(),
+      });
+    },
+    applyLocalmodels: async (release) => {
+      const lmEntry = release.modules.localmodels;
+      if (!lmEntry || lmEntry.source === "shell") {
+        return { ok: true, noOp: true };
+      }
+      const signed = await bundleStore.readSignedManifestSnapshot(
+        release.appVersion,
+      );
+      if (!signed) {
+        return {
+          ok: false,
+          errorCode: "missing_manifest_snapshot",
+          error: `Signed app-manifest.json snapshot missing for ${release.appVersion}`,
+        };
+      }
+      const kitArchivePath = bundleStore.localmodelsArchivePath(
+        "localmodels",
+        lmEntry.artifactId,
+      );
+      const pyEntry = release.modules["localmodels-python"];
+      const pythonArchivePath =
+        pyEntry && pyEntry.source !== "shell"
+          ? bundleStore.localmodelsArchivePath(
+              "localmodels-python",
+              pyEntry.artifactId,
+            )
+          : undefined;
+      const ready = await computerDaemon.waitUntilReady(15_000);
+      if (!ready) {
+        return {
+          ok: false,
+          errorCode: "daemon_unavailable",
+          error: "Local computer daemon did not become ready in time",
+        };
+      }
+      return await computerDaemon.applyUnifiedLocalmodels({
+        appManifestRaw: signed.rawBytes.toString("utf8"),
+        appManifestSignature: signed.signature,
+        target: bundleTarget,
+        kitArchivePath,
+        ...(pythonArchivePath ? { pythonArchivePath } : {}),
       });
     },
     suspendAutoRecovery: (reason) => localServer.suspendRecovery(reason),
@@ -1358,14 +1412,13 @@ function daemonExecutable(): string {
       : "linger-computer-daemon";
   if (process.env.LINGER_COMPUTER_DAEMON)
     return path.resolve(process.env.LINGER_COMPUTER_DAEMON);
+  return path.join(shellComputerDirectory(), name);
+}
+
+function shellComputerDirectory(): string {
   return app.isPackaged
-    ? path.join(process.resourcesPath, "computer", name)
-    : path.join(
-        here,
-        "../computer",
-        `${process.platform}-${process.arch}`,
-        name,
-      );
+    ? path.join(process.resourcesPath, "computer")
+    : path.join(here, "../computer", `${process.platform}-${process.arch}`);
 }
 
 // Shell-bundled computer tools (CuaDriver.app, Playwright, QuickJS). Kept in
@@ -1399,15 +1452,31 @@ function isLoopbackOrigin(origin: string): boolean {
 
 function electronPower(): PowerApi {
   return {
+    closedLidHelper: closedLidHelper(
+      process.platform,
+      shellComputerDirectory(),
+    ),
     block: () => powerSaveBlocker.start("prevent-app-suspension"),
     unblock: (id) => powerSaveBlocker.stop(id),
     onPowerEvent: (listener) => {
       const suspend = (): void => listener("suspend");
       const resume = (): void => listener("resume");
+      const ac = (): void => listener("on-ac");
+      const battery = (): void => listener("on-battery");
+      const lock = (): void => listener("lock-screen");
+      const unlock = (): void => listener("unlock-screen");
       powerMonitor.on("suspend", suspend);
+      powerMonitor.on("on-ac", ac);
+      powerMonitor.on("on-battery", battery);
+      powerMonitor.on("lock-screen", lock);
+      powerMonitor.on("unlock-screen", unlock);
       powerMonitor.on("resume", resume);
       return () => {
         powerMonitor.off("suspend", suspend);
+        powerMonitor.off("on-ac", ac);
+        powerMonitor.off("on-battery", battery);
+        powerMonitor.off("lock-screen", lock);
+        powerMonitor.off("unlock-screen", unlock);
         powerMonitor.off("resume", resume);
       };
     },
@@ -1471,6 +1540,18 @@ async function daemonEnv(
   const kitFeedUrl = process.env.LINGER_LOCALMODELS_KIT_FEED_URL?.trim();
   if (kitFeedUrl) {
     env.LINGER_LOCALMODELS_KIT_FEED_URL = kitFeedUrl;
+  }
+  const kitAutoUpdate = process.env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE?.trim();
+  if (kitAutoUpdate) {
+    env.LINGER_LOCALMODELS_KIT_AUTO_UPDATE = kitAutoUpdate;
+  }
+  const kitUpdateChannel = process.env[ENV_LOCALMODELS_UPDATE_CHANNEL]?.trim();
+  if (kitUpdateChannel) {
+    env[ENV_LOCALMODELS_UPDATE_CHANNEL] = kitUpdateChannel;
+  }
+  const desktopUpdateChannel = process.env[ENV_DESKTOP_UPDATE_CHANNEL]?.trim();
+  if (desktopUpdateChannel) {
+    env[ENV_DESKTOP_UPDATE_CHANNEL] = desktopUpdateChannel;
   }
   if (toolsNodePath) env.LINGER_TOOLS_NODE_PATH = toolsNodePath;
   const toolsDir = computerToolsDirectory();

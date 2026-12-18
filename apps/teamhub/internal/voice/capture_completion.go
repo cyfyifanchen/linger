@@ -87,7 +87,9 @@ func (s *Service) completeCaptureRecording(
 	if err != nil {
 		return idempotency.Result{}, err
 	}
-	if acceptedOffsetMS < session.TranscriptEndOffsetMs.Int64 {
+	// Failed recovery deliberately leaves the coverage and uncertainty rows
+	// intact. Only this terminal outcome can deliver a partial transcript.
+	if acceptedOffsetMS < session.TranscriptEndOffsetMs.Int64 && session.TranscriptRecoveryStatus.String != "failed" {
 		return idempotency.Result{}, errCaptureTranscriptIncomplete
 	}
 	rendered, err := s.renderCaptureTranscript(ctx, session, generatedAt)
@@ -126,17 +128,22 @@ func captureAudioMatches(session store.CaptureSession, audio *document.Version) 
 		session.DocumentVersionID.String == audio.ID && session.DocumentID.String == audio.DocumentID
 }
 
+const (
+	missingAudioNotice   = "The audio of this recording could not be saved. This transcript comes from live transcription."
+	liveTranscriptNotice = "This transcript is based on the available live speech and may be incomplete."
+)
+
 func renderCaptureTranscriptFrom(
 	segments []store.VoiceTranscriptSegment,
 	baseOffsetMS int64,
 	gapRanges []voicemedia.MediaTimeRange,
 	generatedAt time.Time,
-	withoutAudio bool,
+	notice string,
 ) string {
 	var output strings.Builder
 	output.WriteString(captureTranscriptHeading(generatedAt))
-	if withoutAudio {
-		output.WriteString("> The audio of this recording could not be saved. This transcript comes from live transcription.\n\n")
+	if notice != "" {
+		output.WriteString("> " + notice + "\n\n")
 	}
 	normalizedGaps := captureTranscriptTimeRanges(gapRanges)
 	if len(normalizedGaps) > 0 {
@@ -342,9 +349,8 @@ func (s *Service) commitCaptureCompletion(
 		if peerErr != nil || !peer.Active || (audio != nil && audio.CreatedBy.Kind == "agent" && audio.CreatedBy.ID != peer.ID) || (version.CreatedBy.Kind == "agent" && version.CreatedBy.ID != peer.ID) {
 			return idempotency.Result{}, errors.Join(errCaptureCompletionAgentUnavailable, peerErr)
 		}
-		// The recording and transcript go out now; quick notes follow under
-		// them once written, without holding this Message.
-		withNotes := s.quickNotes != nil
+		// A recovery may already have posted the quick notes card.
+		withNotes := s.quickNotes != nil && !lockedSession.QuickNotesState.Valid
 		content, normalizeErr := messagecreation.Normalize(captureCompletionSegments(session.ID, audio, version, withNotes))
 		if normalizeErr != nil {
 			return idempotency.Result{}, normalizeErr
@@ -389,21 +395,27 @@ func captureTranscriptObjectKey(sessionID string) string {
 // transcript cards, then the quick notes the Capture will hold. A nil audio
 // leaves only the transcript card and says the audio was not saved.
 func captureCompletionSegments(captureID string, audio *document.Version, transcript document.Version, withNotes bool) []messagecreation.Segment {
+	// Keep background files in chat when the notes card arrived separately.
+	fileCard := func(version document.Version) messagecreation.Segment {
+		card := messagecreation.Segment{Type: "document", Content: version.Filename, DocumentID: version.DocumentID, Presentation: "card"}
+		if !withNotes {
+			card.CaptureID = captureID
+		}
+		return card
+	}
 	segments := []messagecreation.Segment{{Type: "text", Content: captureCompletionWithoutAudioMessage + "\n"}}
 	if audio != nil {
 		segments = []messagecreation.Segment{
 			{Type: "text", Content: captureCompletionMessage + "\n"},
-			{Type: "document", Content: audio.Filename, DocumentID: audio.DocumentID, Presentation: "card"},
+			fileCard(*audio),
 			{Type: "text", Content: "\n"},
 		}
 	}
-	segments = append(segments,
-		messagecreation.Segment{Type: "document", Content: transcript.Filename, DocumentID: transcript.DocumentID, Presentation: "card"},
-	)
+	segments = append(segments, fileCard(transcript))
 	if withNotes {
 		segments = append(segments,
 			messagecreation.Segment{Type: "text", Content: "\n"},
-			messagecreation.Segment{Type: "meeting_notes", Content: "Meeting summary", CaptureID: captureID},
+			captureNotesSegment(captureID),
 		)
 	}
 	return segments
@@ -424,7 +436,28 @@ func (s *Service) renderCaptureTranscript(ctx context.Context, session store.Cap
 	if err != nil {
 		return "", err
 	}
-	return renderCaptureTranscriptFrom(segments, session.TranscriptStartOffsetMs.Int64, captureGapExclusionRanges(mediaRanges), generatedAt, !session.DocumentVersionID.Valid), nil
+	var notice string
+	if !session.DocumentVersionID.Valid {
+		notice = missingAudioNotice
+	} else if session.TranscriptRecoveryStatus.String == "failed" {
+		notice = liveTranscriptNotice
+		uncertain, err := s.queries.ListVoiceTranscriptUncertainties(ctx, session.ID)
+		if err != nil {
+			return "", err
+		}
+		var windows []string
+		for _, span := range uncertain {
+			start := max(session.TranscriptStartOffsetMs.Int64, span.StartOffsetMs)
+			end := min(session.TranscriptEndOffsetMs.Int64, span.EndOffsetMs)
+			if !span.RecoveredAt.Valid && end > start {
+				windows = append(windows, formatVoiceTranscriptRange(start-session.TranscriptStartOffsetMs.Int64, end-session.TranscriptStartOffsetMs.Int64))
+			}
+		}
+		if len(windows) > 0 {
+			notice += " Unverified recording intervals " + strings.Join(windows, ", ") + "."
+		}
+	}
+	return renderCaptureTranscriptFrom(segments, session.TranscriptStartOffsetMs.Int64, captureGapExclusionRanges(mediaRanges), generatedAt, notice), nil
 }
 
 func captureCompletionAttachments(audio *document.Version, transcript document.Version) []string {

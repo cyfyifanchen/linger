@@ -71,6 +71,29 @@ func transcribeRecoveryRangeWithOptions(ctx context.Context, reader io.ReaderAt,
 	return recoveryBlock{Start: start, End: end, Read: read, Segments: segments}, nil
 }
 
+// A crossing utterance proves there was speech at this boundary. Re-read
+// just the new audio, without guessing which words belong to the overlap.
+func transcribeRecoveryWithoutOverlap(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, block recoveryBlock, opts recoveryBlockOptions) (recoveryBlock, error) {
+	opts.overlapMS = 0
+	exact, err := transcribeRecoveryRangeWithOptions(ctx, reader, asr, block.Start, block.End, opts)
+	if err != nil {
+		return recoveryBlock{}, err
+	}
+	if !recoveryHasSpeechAfter(exact.Segments, block.Start) {
+		return recoveryBlock{}, voicetranscription.ErrInvalidProviderResponse
+	}
+	return exact, nil
+}
+
+func recoveryHasSpeechAfter(segments []voicetranscription.StreamingResult, boundary int64) bool {
+	for _, segment := range segments {
+		if segment.EndMS > max(segment.StartMS, boundary) && len(recoveryNormalized(segment.Text)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // transcribeRecoveryShortBlockWithOptions deliberately accepts a quiet-point end
 // chosen by readRecoveryBlockWithOptions. A provider can reject the requested
 // window after the full block was already shortened at a quiet boundary;
@@ -181,8 +204,21 @@ func repairRecoveryBoundaryWithOptions(ctx context.Context, reader io.ReaderAt, 
 		if len(blocks) != len(ends) {
 			continue
 		}
-		if _, err := mergeRecoveryBlocks(prefix, blocks); err == nil {
+		if merged, err := mergeRecoveryBlocks(prefix, blocks); err == nil && recoveryHasSpeechAfter(merged, right.Start) {
 			return blocks, nil
+		}
+	}
+	// Keep the accepted left block, including its splice with the prefix.
+	// Only the conflicting right block loses its leading context.
+	if right.Read < right.Start && opts.overlapMS > 0 {
+		exact, err := transcribeRecoveryWithoutOverlap(ctx, reader, asr, right, opts)
+		if err == nil {
+			blocks := []recoveryBlock{left, exact}
+			if _, err := mergeRecoveryBlocks(prefix, blocks); err == nil {
+				return blocks, nil
+			}
+		} else if !errors.Is(err, voicetranscription.ErrInvalidProviderResponse) {
+			return nil, err
 		}
 	}
 	return nil, errors.Join(voicetranscription.ErrInvalidProviderResponse, errRecoverySpliceConflict)

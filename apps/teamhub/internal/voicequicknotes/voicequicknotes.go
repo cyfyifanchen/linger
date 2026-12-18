@@ -1,6 +1,5 @@
-// Package voicequicknotes writes the quick notes TeamHub shows under a
-// recording's transcript seconds after it ends, minutes before the full
-// meeting notes.
+// Package voicequicknotes writes quick notes from the available transcript
+// independently of archive recovery and final meeting notes.
 package voicequicknotes
 
 import (
@@ -18,8 +17,7 @@ import (
 // Timeout bounds the model attempt once the Runtime starts it; waiting for a
 // place goes before chat. The attempt includes starting the Runtime's CLI or
 // loading a local model on the owner's Computer and prefilling the transcript.
-// The recording and transcript are already posted, and without notes they stay
-// as they are.
+// File delivery and final meeting notes are independent of this attempt.
 const Timeout = 2 * time.Minute
 
 const (

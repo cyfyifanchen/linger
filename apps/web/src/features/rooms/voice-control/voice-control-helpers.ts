@@ -65,8 +65,8 @@ export function projectCapture(
       return { capture, status: "recording" };
     case "finalizing":
       return { capture, status: "finalizing" };
+    // The audio is saved. Archive work belongs to the meeting notes card.
     case "recovering":
-      return { capture, status: "recovering" };
     case "finalized":
       return { capture, status: "completed" };
     case "failed":

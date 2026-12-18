@@ -239,7 +239,7 @@ func run(args []string) (resultErr error) {
 			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
 	}
-	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsTool(localModelsTool, environment, true)
+	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithChannel(localModelsTool, computer.LocalModelsUpdateChannel, environment, true, nil)
 	bundledLocalModelsTool := startupKitRes.BundledTool
 	if bundledLocalModelsTool == nil && localModelsTool != nil {
 		copied := *localModelsTool
@@ -560,7 +560,7 @@ func run(args []string) (resultErr error) {
 		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },
 	})
 	defer localTts.Close()
-	antigravityExecutable := &antigravityExecutableTracker{path: discovered.Installations["antigravity"].ExecutablePath}
+	antigravityExecutable := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(discovered)}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
 		if antigravityExecutable.changed(next) && localDaemon != nil {
 			localDaemon.InvalidateAntigravityResidents("executable_changed")
@@ -735,12 +735,14 @@ func run(args []string) (resultErr error) {
 		localModelsStateDir,
 		resolveLingerAppVersion(environment),
 		resolveKitFeedURL(environment),
+		resolveKitAutoUpdateOverride(environment),
 		baseProviderEnvironment,
 		localModels,
 		localSpeech,
 		localTts,
 	)
 	defer kitUpdater.Close()
+	kitUpdater.SetActiveInferenceCount(localDaemon.ActiveModelInvokeCount)
 	localDaemon.SetLocalModelsKitUpdater(kitUpdater)
 	// The Desktop app ships and updates its Daemon; an upgrade request only
 	// shows as the upgrade-required Gateway state.
@@ -789,8 +791,13 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	if desktop != nil {
+		stopDesktopCtx := context.AfterFunc(ctx, desktop.close)
+		defer stopDesktopCtx()
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
+		desktop.onApplyUnifiedLocalmodels = func(reqCtx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult {
+			return kitUpdater.ApplyUnified(reqCtx, req)
+		}
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
@@ -801,16 +808,17 @@ func run(args []string) (resultErr error) {
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
-			Initial:               rawDiscovered,
-			InitialPublished:      &discovered,
-			BackfillRuntimes:      backfillRuntimes,
-			Discovery:             currentDiscoveryOptions(),
-			ResolveDiscovery:      currentDiscoveryOptions,
-			TerminalEnvironment:   terminalCache,
-			Shape:                 shapeDiscovered,
-			RefreshInterval:       15 * time.Second,
-			FullRefreshEveryTicks: 4,
-			BeforePeriodicRefresh: modelSource.RefreshAutomaticByokWindow,
+			Initial:                     rawDiscovered,
+			InitialPublished:            &discovered,
+			BackfillRuntimes:            backfillRuntimes,
+			Discovery:                   currentDiscoveryOptions(),
+			ResolveDiscovery:            currentDiscoveryOptions,
+			TerminalEnvironment:         terminalCache,
+			Shape:                       shapeDiscovered,
+			RefreshInterval:             15 * time.Second,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			BeforePeriodicRefresh:       modelSource.RefreshAutomaticByokWindow,
 			RefreshAllowed: func() bool {
 				return runtimeRefreshAllowed(localDaemon.GatewayState())
 			},
@@ -821,6 +829,11 @@ func run(args []string) (resultErr error) {
 				return localDaemon.ActiveOperationCount() > 0
 			},
 			Refresh: runtimeRefresh,
+			OnAntigravityCredentialsChanged: func() {
+				if localDaemon != nil {
+					localDaemon.InvalidateAntigravityResidents("credentials_changed")
+				}
+			},
 			OnChanged: func(next provider.DiscoveryResult) error {
 				return applyDiscovered(ctx, next)
 			},
@@ -1078,6 +1091,14 @@ func (c *controlController) LocalModelsKitUpdateAction(ctx context.Context, req 
 		status, err = c.kitUpdater.Rollback(ctx)
 	case "dismiss":
 		return c.kitUpdater.Dismiss(), nil
+	case "set_auto_update":
+		if req.AutoUpdateEnabled == nil {
+			return nil, errors.New("set_auto_update requires auto_update_enabled")
+		}
+		status, err = c.kitUpdater.SetAutoUpdateEnabled(*req.AutoUpdateEnabled)
+		if errors.Is(err, localmodels.ErrKitAutoUpdateEnvForced) {
+			return nil, lingercontrol.ErrLocalModelsKitUpdateDisabled
+		}
 	default:
 		return nil, errors.New("unsupported localmodels kit update action")
 	}
@@ -1100,6 +1121,7 @@ func buildDaemonKitUpdater(
 	localModelsStateDir string,
 	lingerVersion string,
 	feedBaseURL string,
+	autoUpdateOverride *bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1113,6 +1135,7 @@ func buildDaemonKitUpdater(
 		localModelsStateDir,
 		lingerVersion,
 		feedBaseURL,
+		autoUpdateOverride,
 		environment,
 		library,
 		speech,
@@ -1128,6 +1151,7 @@ func buildDaemonKitUpdaterOptions(
 	localModelsStateDir string,
 	lingerVersion string,
 	feedBaseURL string,
+	autoUpdateOverride *bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
@@ -1157,6 +1181,7 @@ func buildDaemonKitUpdaterOptions(
 			return computerconfig.UpdateLocalModelsTool(absoluteConfig, pythonPath, moduleDir)
 		}
 	}
+	desktopManaged := computer.Desktop != nil
 	return localmodels.KitUpdaterOptions{
 		ToolHandle:           toolHandle,
 		BundledTool:          bundledTool,
@@ -1172,12 +1197,37 @@ func buildDaemonKitUpdaterOptions(
 		Tts:                  tts,
 		UpdateComputerConfig: updateConfig,
 		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
-		Logger:               slog.Default(),
+		UpdateChannel:        computer.LocalModelsUpdateChannel,
+		// Unified 3+1 update convergence: when managed by Desktop (desktop config
+		// present), Desktop's BundleUpdater is the sole update decision source via
+		// signed Schema 3 app-manifest.json. Disable KitUpdater's independent
+		// periodic v4/stable polling and background auto-apply in Desktop mode
+		// while preserving standalone headless daemon polling, zero-upload HTTP
+		// hardening, isolated smoke/migrate checks, manual CLI commands, and
+		// ApplyUnified hot-swaps.
+		DisableAutoCheck:      desktopManaged,
+		DisableAutoUpdate:     desktopManaged,
+		AutoUpdateEnvOverride: autoUpdateOverride,
+		Logger:                slog.Default(),
 	}
 }
 
 func resolveKitFeedURL(environment map[string]string) string {
 	return strings.TrimSpace(environment["LINGER_LOCALMODELS_KIT_FEED_URL"])
+}
+
+func resolveKitAutoUpdateOverride(environment map[string]string) *bool {
+	enabled, forced := localmodels.ParseKitAutoUpdateEnv(environment)
+	if !forced {
+		if invalidVal := localmodels.UnrecognizedKitAutoUpdateEnv(environment); invalidVal != "" {
+			slog.Warn("localmodels.kit_update.invalid_auto_update_env",
+				"env", localmodels.KitAutoUpdateEnvVar,
+				"value", invalidVal,
+			)
+		}
+		return nil
+	}
+	return &enabled
 }
 
 func resolveLingerAppVersion(environment map[string]string) string {
@@ -1228,6 +1278,25 @@ func runtimeRefreshAllowed(gatewayState string) bool {
 	}
 }
 
+func antigravityExecutablePathFromDiscovery(result provider.DiscoveryResult) string {
+	for _, diag := range result.Diagnostics {
+		if diag.Type == "antigravity" {
+			switch diag.Status {
+			case "ready", "authentication_required":
+				if diag.ExecutablePath != "" {
+					return diag.ExecutablePath
+				}
+				return result.Installations["antigravity"].ExecutablePath
+			case "error":
+				return diag.ExecutablePath
+			default:
+				return ""
+			}
+		}
+	}
+	return result.Installations["antigravity"].ExecutablePath
+}
+
 // antigravityExecutableTracker detects changes to Antigravity's discovered
 // executable path across refreshes so parked residents are invalidated even
 // when status and version stay identical.
@@ -1237,9 +1306,54 @@ type antigravityExecutableTracker struct {
 }
 
 func (t *antigravityExecutableTracker) changed(next provider.DiscoveryResult) bool {
-	nextPath := next.Installations["antigravity"].ExecutablePath
+	var (
+		diag    provider.RuntimeDiagnostic
+		hasDiag bool
+	)
+	for _, candidate := range next.Diagnostics {
+		if candidate.Type == "antigravity" {
+			diag = candidate
+			hasDiag = true
+			break
+		}
+	}
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	if hasDiag {
+		switch diag.Status {
+		case "error":
+			if diag.ExecutablePath == "" {
+				// Preserve the tracked path across transient diagnostic errors
+				// so ready -> error -> ready does not evict parked residents.
+				return false
+			}
+			if t.path == diag.ExecutablePath {
+				return false
+			}
+			t.path = diag.ExecutablePath
+			return true
+		case "ready", "authentication_required":
+			nextPath := diag.ExecutablePath
+			if nextPath == "" {
+				nextPath = next.Installations["antigravity"].ExecutablePath
+			}
+			if t.path == nextPath {
+				return false
+			}
+			t.path = nextPath
+			return true
+		default:
+			if t.path == "" {
+				return false
+			}
+			t.path = ""
+			return true
+		}
+	}
+
+	nextPath := next.Installations["antigravity"].ExecutablePath
 	if t.path == nextPath {
 		return false
 	}
@@ -1918,6 +2032,16 @@ func resolveStartupLocalModelsToolWithKeys(
 	retireStale bool,
 	publicKeys map[string]ed25519.PublicKey,
 ) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
+	return resolveStartupLocalModelsToolWithChannel(cfgTool, "", environment, retireStale, publicKeys)
+}
+
+func resolveStartupLocalModelsToolWithChannel(
+	cfgTool *localmodels.Tool,
+	configuredChannel string,
+	environment map[string]string,
+	retireStale bool,
+	publicKeys map[string]ed25519.PublicKey,
+) (*localmodels.ToolHandle, localmodels.EffectiveKitResolution) {
 	if cfgTool == nil {
 		res := localmodels.EffectiveKitResolution{
 			Origin: localmodels.KitOriginBundled,
@@ -1950,13 +2074,15 @@ func resolveStartupLocalModelsToolWithKeys(
 		daemonVersion = transport.ReleaseVersion
 	}
 	lingerVersion := resolveLingerAppVersion(environment)
+	updateChannel := localmodels.ResolveConfiguredKitChannel(configuredChannel, environment)
 	resolution := localmodels.ResolveEffectiveKit(toolsRoot, cfgTool, localmodels.ResolveEffectiveKitOptions{
 		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{
 			PublicKeys:    publicKeys,
 			LingerVersion: lingerVersion,
 			DaemonVersion: daemonVersion,
 		},
-		RetireStale: retireStale,
+		UpdateChannel: updateChannel,
+		RetireStale:   retireStale,
 	})
 	switch {
 	case resolution.Origin == localmodels.KitOriginActive && resolution.Active != nil:

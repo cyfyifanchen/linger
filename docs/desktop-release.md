@@ -60,9 +60,12 @@ monotonic sequence:
   [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml)
   automatically bumps `compat.minShellVersion` to `<X.Y.Z>` when shell files
   changed since the previous `minShellVersion`, and inherits the previous
-  `minShellVersion` otherwise so compatible installed clients take lightweight
-  `2+1` hot-updates instead of downloading full installers. Dispatch
-  `desktop-release.yml` manually with `min_shell_version=A.B.C` and
+  `minShellVersion` otherwise (including when `apps/desktop/distribution/*.json`
+  changes only `localmodelsTool` / `pythonRuntime` / `runtimeBaselines` pins
+  without touching `nativeSources`, `voiceTools`, or other shell pins) so
+  compatible installed clients take lightweight 3+1 incremental updates instead
+  of downloading full installers.
+  Dispatch `desktop-release.yml` manually with `min_shell_version=A.B.C` and
   `publish=true` if you need to override it.
 - **Legacy `0.2.4` cutover switch (`--sync-channel-stable`)**: During the 1-2
   transition releases after switching `stable` clients to
@@ -240,8 +243,8 @@ gh release upload native-deps <archive> --repo simplexai-labs/linger
 ```
 
 Apple inspects the archives inside a notarized app, so the macOS archives
-(PostgreSQL and the voice tools) carry a Developer ID signature with the
-hardened runtime on every Mach-O file inside them. Their builds leave only the
+(PostgreSQL, the voice tools, and the search tools) carry a Developer ID
+signature with the hardened runtime on every Mach-O file inside them. Their builds leave only the
 linker's ad-hoc signature, so after pinning a new macOS archive (uploaded as
 above), sign it once with Actions → Sign macOS native archives → Run workflow
 on the branch that pins it
@@ -344,18 +347,18 @@ linked; verify the file bytes and Agent logs separately with
 
 ## Release Files
 
-| File                                                               | Contents                                                                            |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                  |
-| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                            |
-| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                      |
-| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                        |
-| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                      |
-| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed          |
-| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages` and `2+1` bundle digests) |
-| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients            |
-| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed               |
-| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                         |
+| File                                                               | Contents                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Linger-<version>-macos-arm64.dmg`                                 | macOS 14.0 or later, Apple silicon                                                                                                                                                                 |
+| `Linger-<version>-linux-x64.tar.gz`                                | Linux x64 (requires glibc 2.35 or newer)                                                                                                                                                           |
+| `Linger-<version>-windows-x64-setup.exe`                           | Windows x64 per-user installer                                                                                                                                                                     |
+| `Linger-<version>-windows-x64-portable.zip`                        | Windows x64 folder to run without installing                                                                                                                                                       |
+| `Linger-<version>-macos-arm64.app.tar.gz`                          | macOS app the updater swaps in                                                                                                                                                                     |
+| `manifest.json`, `manifest.json.sig`                               | only with the update key: legacy Schema 2 [auto-update](#auto-update) feed                                                                                                                         |
+| `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
+| `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
+| `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in
@@ -569,8 +572,9 @@ to the next one when a host fails or stalls, and the SHA-256 still decides.
 Native installs also need the publisher's pinned localmodels tool and native
 PostgreSQL package for the target. They are pinned in
 `distribution/<target>.json`, in the shape `packages/local-installation/src/native-dependencies.ts` reads
-(`platform`, `arch`, `localmodelsTool`, `nativeSources`, `voiceTools`, each
-source with an optional `mirrors` list of https URLs for the same file). The build copies the
+(`platform`, `arch`, `localmodelsTool`, `nativeSources`, `voiceTools`,
+`searchTools`, each source with an optional `mirrors` list of https URLs for
+the same file). The build copies the
 file of its target (`LINGER_DESKTOP_DAEMON_TARGETS`, else this machine) beside
 the bundled installer, which reads it at start; `LINGER_DESKTOP_DISTRIBUTION`
 names another file instead. A source with `file` (Windows) instead of `url`
@@ -753,10 +757,27 @@ start `livekit-server` once the core services are ready; subsequent starts
 reuse the extracted tools directly. ICE over TCP stays off because
 LiveKit binds it on every interface. Without the tools for the computer, or
 when they fail to prepare, Native logs it, keeps voice off, gives TeamHub
-`TEAMHUB_VOICE_MEDIA=off` and finishes the install. The macOS tools live in
-the archive, outside the app's signature, like PostgreSQL; their Mach-O files
-are signed with the Developer ID before the archive is pinned (see
-[Bundled archives](#bundled-archives)).
+`TEAMHUB_VOICE_MEDIA=off` and finishes the install. The macOS tools live in the archive, outside the app's signature, like
+PostgreSQL; their Mach-O files are signed with the Developer ID before the
+archive is pinned (see [Bundled archives](#bundled-archives)).
+
+Every target also bundles the optional RustXNG metasearch sidecar
+(`searchTools`, about 13–15 MB each: `bin/rustxng`, `settings.toml`, and
+upstream licenses under `licenses/`). Build an archive with
+`node scripts/prepare-native-search-tools.mjs --target <target> --output DIR`,
+upload it to the `native-deps` prerelease (signing the macOS Mach-O archive via
+`.github/workflows/sign-macos-native-archives.yml` /
+`apps/desktop/packaging/mac/sign_native_archives.py` before pinning), copy the
+archive into `LINGER_NATIVE_POSTGRES_DIR`, and pin the resulting
+`search-tools-<target>.json` metadata in `searchTools` inside
+`distribution/<target>.json`. During Native startup, `prepareNativeSearchTools`
+extracts the archive and verifies `rustxng --version`, then `startNativeRustXNG`
+runs `rustxng` on a free `127.0.0.1` loopback port persisted in `rustxng.env`
+with logs in `native/logs/rustxng.log`. Because RustXNG is an optional
+fast-path search tier, if the binary is missing, fails its version check, or
+fails to start, Native logs a warning, stops any partial child process, clears
+`RUSTXNG_URL` for TeamHub, and completes startup so search falls back to saved
+API keys or Local Computer browser search.
 
 A build with a source package for `win32-x64`, `linux-x64` or `darwin-arm64`
 also ships TeamHub prebuilt (`scripts/build-teamhub.mjs`): build.mjs

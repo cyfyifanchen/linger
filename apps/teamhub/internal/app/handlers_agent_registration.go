@@ -233,6 +233,9 @@ func (a *App) updateTenantAgent(c *gin.Context) {
 	case err != nil:
 		a.internalError(c, "update Agent", err)
 	default:
+		if request.Runtime != nil {
+			a.prepareUpdatedRoomAgents(c, currentPrincipal(c).Session.AccountID, []string{agent.Actor.Id})
+		}
 		c.JSON(http.StatusOK, agent)
 	}
 }

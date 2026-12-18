@@ -22,10 +22,10 @@ import (
 // A recovery keeps its provider blocks in memory until it publishes, so an
 // attempt that runs out of time or stops starts over from the source audio.
 // Each attempt may take the base plus the source duration; after the failure
-// budget the recovery fails and waits for the account to retry it.
+// budget the live transcript is delivered with its gaps disclosed.
 const (
 	transcriptRecoveryBaseTimeout     = 10 * time.Minute
-	transcriptRecoveryFailureBudget   = 8
+	transcriptRecoveryFailureBudget   = 3
 	transcriptRecoveryUnavailableCode = "asr_recovery_unavailable"
 	localRecoveryForegroundYieldDelay = 15 * time.Second
 )
@@ -52,15 +52,17 @@ func (s *Service) queueTranscriptRecovery(ctx context.Context, job store.GetVoic
 	if err = roomevent.AppendCaptureSessionChanged(ctx, q, job.TenantID, job.RoomID, job.CreatedByActorID, job.CaptureSessionID, "recovering"); err != nil {
 		return err
 	}
-	if err = enqueue(ctx, tx, TranscriptRecoveryArgs{CaptureSessionID: job.CaptureSessionID}); err != nil {
+	if err = enqueue(ctx, tx,
+		CaptureCompletionArgs{CaptureSessionID: job.CaptureSessionID},
+		TranscriptRecoveryArgs{CaptureSessionID: job.CaptureSessionID},
+	); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// recoverTranscriptStep transcribes the Capture's archive again while its
-// recovery is due. A provider rejection fails the recovery until the account
-// retries it; other failures retry with backoff.
+// A stopped worker spends an attempt just like a provider failure. Local
+// boundary repairs within a running attempt share its deadline and budget.
 func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (time.Duration, error) {
 	audioProvider := s.materializer.(recoveryAudioProvider)
 	job, err := s.queries.ClaimVoiceTranscriptRecovery(ctx, captureID)
@@ -71,6 +73,9 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 	if err != nil {
 		return jobErrorWait, err
 	}
+	if job.TranscriptRecoveryFailures >= transcriptRecoveryFailureBudget {
+		return s.releaseRecovery(ctx, job, transcriptRecoveryUnavailableCode)
+	}
 	total := job.TranscriptRecoveryTotalMs.Int64
 	ctx, cancel := context.WithTimeout(ctx, transcriptRecoveryTimeout(total))
 	defer cancel()
@@ -78,7 +83,7 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 	if errors.Is(err, errRecoveryLocalizedBoundary) {
 		// A targeted plan whose boundary cannot be clipped falls back to the
 		// whole archive; the cursor restarts at the beginning.
-		if _, err = s.queries.ClaimVoiceTranscriptRecovery(ctx, captureID); err == nil {
+		if _, err = s.queries.RestartVoiceRecoveryFromBeginning(ctx, captureID); err == nil {
 			err = s.recoverTranscript(ctx, audioProvider, job.ID, total, []recoveryRange{{0, total}})
 		}
 	}
@@ -96,33 +101,50 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 		}
 		return localRecoveryForegroundYieldDelay, nil
 	}
-	status, code := "pending", transcriptRecoveryUnavailableCode
+	code := transcriptRecoveryUnavailableCode
 	var constraint *pgconn.PgError
-	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderPayload) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
-		status, code = "failed", "asr_recovery_rejected"
+	switch {
+	case errors.Is(err, errRecoverySpliceConflict):
+		code = "asr_recovery_splice_conflict"
+	case errors.Is(err, voicetranscription.ErrProviderRejected):
+		code = "asr_recovery_provider_rejected"
+	case errors.Is(err, voicetranscription.ErrInvalidProviderResponse):
+		code = "asr_recovery_invalid_timing"
+	case errors.Is(err, voicetranscription.ErrInvalidProviderPayload), errors.Is(err, voicetranscription.ErrInvalidInput), errors.Is(err, pgx.ErrNoRows), errors.As(err, &constraint) && constraint.Code == "23505":
+		code = "asr_recovery_rejected"
 	}
-	if errors.Is(err, errRecoverySpliceConflict) {
-		status, code = "failed", "asr_recovery_splice_conflict"
-	} else if errors.Is(err, voicetranscription.ErrProviderRejected) {
-		status, code = "failed", "asr_recovery_provider_rejected"
-	} else if errors.Is(err, voicetranscription.ErrInvalidProviderResponse) {
-		status, code = "failed", "asr_recovery_invalid_timing"
+	return s.releaseRecovery(ctx, job, code)
+}
+
+func (s *Service) releaseRecovery(ctx context.Context, job store.CaptureSession, code string) (time.Duration, error) {
+	failures := min(job.TranscriptRecoveryFailures+1, transcriptRecoveryFailureBudget)
+	status, delay := "pending", 5*time.Second
+	if failures == transcriptRecoveryFailureBudget {
+		status, delay = "failed", JobDone
+	} else if failures == 2 {
+		delay = 15 * time.Second
 	}
-	if status == "pending" && job.TranscriptRecoveryFailures+1 >= transcriptRecoveryFailureBudget {
-		status = "failed"
-	}
-	delay := min(5*time.Minute, 5*time.Second*time.Duration(1<<min(job.TranscriptRecoveryFailures, 6)))
 	cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	if releaseErr := s.queries.ReleaseVoiceTranscriptRecovery(cleanupCtx, store.ReleaseVoiceTranscriptRecoveryParams{CaptureSessionID: job.ID, Status: status, FailureCode: code, RetryDelay: durationInterval(delay)}); releaseErr != nil {
-		return jobErrorWait, releaseErr
-	}
-	next := delay
-	if status == "failed" {
-		next = JobDone
+	// Publish exhaustion and wake finalization in the same commit. No archive
+	// block from an unsuccessful attempt has replaced the original live rows.
+	err := pgx.BeginFunc(cleanupCtx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		if _, err := q.ReleaseVoiceTranscriptRecovery(cleanupCtx, store.ReleaseVoiceTranscriptRecoveryParams{
+			CaptureSessionID: job.ID, Status: status, Failures: failures, FailureCode: code, RetryDelay: durationInterval(delay),
+		}); err != nil {
+			return err
+		}
+		if status == "failed" {
+			return enqueue(cleanupCtx, tx, CaptureMaterializeArgs{CaptureSessionID: job.ID})
+		}
+		return nil
+	})
+	if err != nil {
+		return jobErrorWait, err
 	}
 	// Expose a stable class rather than provider response bodies or transcript text.
-	return next, errors.New(code)
+	return delay, errors.New(code)
 }
 
 // recoverTranscript transcribes the planned spans of the Capture's source
@@ -246,15 +268,12 @@ func (s *Service) transcribeRecoveryBlocks(
 		if _, err := s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{ID: captureID, AccountID: pgtype.Text{String: accountID, Valid: true}}); err != nil {
 			return recoveryBlock{}, err
 		}
-		// The worker re-reads its planned block from the source file; an
-		// inconsistent provider response shortens only this block and the
-		// pipeline replans the remaining audio from the actual end.
-		return transcribeNextRecoveryBlockWithOptions(ctx, audio, asr, cursor, end, blockOpts)
+		return transcribePlannedBlock(ctx, audio, asr, start, cursor, end, blockOpts)
 	}
 	commit := func(ctx context.Context, block recoveryBlock) error {
 		next, err := mergeRecoveryBlocks(merged, []recoveryBlock{block})
 		if err != nil {
-			if len(blocks) == 0 || blocks[len(blocks)-1].End != block.Start {
+			if !errors.Is(err, errRecoverySpliceConflict) || len(blocks) == 0 || blocks[len(blocks)-1].End != block.Start {
 				return err
 			}
 			prefix, prefixErr := mergeRecoveryBlocks(nil, blocks[:len(blocks)-1])
@@ -282,6 +301,26 @@ func (s *Service) transcribeRecoveryBlocks(
 	}
 	err := runRecoveryBlockPipelineWithOptions(ctx, audio, start, end, concurrency, blockOpts, transcribe, commit)
 	return blocks, err
+}
+
+func transcribePlannedBlock(ctx context.Context, audio io.ReaderAt, asr voicetranscription.ArchiveTranscriber, start, cursor, end int64, blockOpts recoveryBlockOptions) (recoveryBlock, error) {
+	// The worker re-reads its planned block from the source file; an
+	// inconsistent provider response shortens only this block and the
+	// pipeline replans the remaining audio from the actual end.
+	block, err := transcribeNextRecoveryBlockWithOptions(ctx, audio, asr, cursor, end, blockOpts)
+	if err != nil || cursor != start || block.Read >= start {
+		return block, err
+	}
+	// The first block of a localized repair overlaps verified live speech.
+	// Try the exact interval before escalating to a full archive replay.
+	if _, err := clipLocalizedRecovery(block.Segments, start); err == nil {
+		return block, nil
+	}
+	exact, err := transcribeRecoveryWithoutOverlap(ctx, audio, asr, block, blockOpts)
+	if errors.Is(err, voicetranscription.ErrInvalidProviderResponse) {
+		return recoveryBlock{}, errRecoveryLocalizedBoundary
+	}
+	return exact, err
 }
 
 // advanceRecoveryCursor moves the progress the Capture shows from start to
@@ -522,18 +561,34 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 	}
 	// Touched segments are superseded by the recovered ones; the rest stay.
 	var preservedSpeech []string
+	replaced := make([]bool, len(plan))
 	for _, segment := range old {
 		windows := sourceRecoveryRanges([]recoveryRange{{segment.StartOffsetMs, segment.EndOffsetMs}}, ranges, capture.TranscriptStartOffsetMs.Int64)
 		touched := false
 		for _, window := range windows {
-			for _, span := range plan {
+			for i, span := range plan {
 				if window.Start < span.End && window.End > span.Start {
 					touched = true
+					replaced[i] = true
 				}
 			}
 		}
 		if !touched {
 			preservedSpeech = append(preservedSpeech, segment.ID)
+		}
+	}
+	normalize := s.normalizeTranscript
+	if normalize == nil {
+		normalize = strings.TrimSpace
+	}
+	// An empty recognition of an interval that already contained speech
+	// cannot replace that speech, even if the provider acknowledged silence.
+	for i, span := range plan {
+		if replaced[i] && !slices.ContainsFunc(recovered, func(segment voicetranscription.StreamingResult) bool {
+			return segment.StartMS >= span.Start && segment.EndMS <= span.End &&
+				recoveredTranscriptInsertable(segment.Text, normalize(segment.Text), segment.StartMS, segment.EndMS)
+		}) {
+			return voicetranscription.ErrInvalidProviderResponse
 		}
 	}
 	if err = q.SupersedeVoiceRecoverySpeech(ctx, store.SupersedeVoiceRecoverySpeechParams{CaptureSessionID: captureID, PreservedIds: preservedSpeech}); err != nil {
@@ -542,10 +597,7 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 	for index, segment := range recovered {
 		start := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.StartMS, true)
 		end := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.EndMS, false)
-		normalized := strings.TrimSpace(segment.Text)
-		if s.normalizeTranscript != nil {
-			normalized = s.normalizeTranscript(segment.Text)
-		}
+		normalized := normalize(segment.Text)
 		if !recoveredTranscriptInsertable(segment.Text, normalized, start, end) {
 			continue
 		}

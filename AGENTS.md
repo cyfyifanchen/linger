@@ -10,9 +10,9 @@ Wiki, Memory, and Voice services.
   in the current worktree when needed.
 - `pnpm dev`: migrate the PostgreSQL that `TEAMHUB_DATABASE_URL` names, then run
   Web, TeamHub, and the node-services process (Agent Service, Memory, LLM Wiki,
-  Document Runtime, Voice, Channels) on this machine, plus `livekit-server` from `PATH`
-  whether or not a voice key is set. It starts no containers; the developer runs
-  PostgreSQL.
+  Document Runtime, Voice, Channels) on this machine, plus `livekit-server` and
+  `rustxng` from `PATH` when available. It starts no containers; the developer
+  runs PostgreSQL.
 - `docker compose up --build`: build and run every service in containers,
   PostgreSQL and LiveKit included.
 - `pnpm --filter @linger/web test <test-file>`: run one Web test (the script sets the Node flags jsdom needs).

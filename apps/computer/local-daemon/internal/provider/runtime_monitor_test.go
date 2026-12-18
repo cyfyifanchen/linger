@@ -729,12 +729,76 @@ func TestRetainRulesFollowThePublishedStatus(t *testing.T) {
 			if got := busy.Diagnostics[0].Status; got != tc.want {
 				t.Fatalf("inconclusive probe: status %s, want %s", got, tc.want)
 			}
-			transient := retainReadyRuntimesDuringTransientFailures(result(tc.current), result(tc.published), result(failed), map[string]int{}, false)
+			transient := retainReadyRuntimesDuringTransientFailures(result(tc.current), result(tc.published), result(failed), map[string]int{}, false, nil)
 			if got := transient.Diagnostics[0].Status; got != tc.want {
 				t.Fatalf("first transient failure: status %s, want %s", got, tc.want)
 			}
 		})
 	}
+
+	t.Run("antigravity_in_place_version_change_bypasses_retention", func(t *testing.T) {
+		agyReady := RuntimeDiagnostic{
+			Type: "antigravity", Status: "ready", Version: "1.5.16", ExecutablePath: "/agy",
+			Models: []RuntimeModel{{ID: "gemini-pro", AllowedReasoningEffort: []string{}}},
+		}
+		agyErrorNewVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "1.5.17", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+		agyIncompatNewVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "incompatible", Version: "1.5.17", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_INCOMPATIBLE"},
+		}
+		agyErrorSameVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "1.5.16", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+		agyErrorEmptyVer := RuntimeDiagnostic{
+			Type: "antigravity", Status: "error", Version: "", ExecutablePath: "/agy",
+			Models: []RuntimeModel{}, Error: &DiagnosticError{Code: "RUNTIME_DIAGNOSTIC_FAILED"},
+		}
+
+		// ready (1.5.16) -> error (1.5.17) bypasses retention and clears old models and failure count.
+		failures := map[string]int{"antigravity": 1}
+		got := retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "error" || got.Diagnostics[0].Version != "1.5.17" || len(got.Diagnostics[0].Models) != 0 || failures["antigravity"] != 0 {
+			t.Fatalf("ready -> error (new version): diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// ready (1.5.16) -> incompatible (1.5.17) also bypasses retention immediately.
+		failures = map[string]int{"antigravity": 1}
+		got = retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyIncompatNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "incompatible" || got.Diagnostics[0].Version != "1.5.17" || failures["antigravity"] != 0 {
+			t.Fatalf("ready -> incompatible (new version): diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// Same-version error retains ready, then a subsequent new-version error bypasses retention immediately.
+		failures = map[string]int{}
+		retained := retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorSameVer), failures, false, nil)
+		if retained.Diagnostics[0].Status != "ready" || failures["antigravity"] != 1 {
+			t.Fatalf("same-version first error: diag=%+v failures=%v", retained.Diagnostics[0], failures)
+		}
+		upgraded := retainReadyRuntimesDuringTransientFailures(retained, retained, result(agyErrorNewVer), failures, false, nil)
+		if upgraded.Diagnostics[0].Status != "error" || upgraded.Diagnostics[0].Version != "1.5.17" || failures["antigravity"] != 0 {
+			t.Fatalf("subsequent new-version error: diag=%+v failures=%v", upgraded.Diagnostics[0], failures)
+		}
+
+		// Empty-version error keeps transient retention.
+		failures = map[string]int{}
+		got = retainReadyRuntimesDuringTransientFailures(result(agyReady), result(agyReady), result(agyErrorEmptyVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "ready" || failures["antigravity"] != 1 {
+			t.Fatalf("empty-version error: diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+
+		// Non-Antigravity runtimes keep existing transient retention behavior.
+		codexReady := RuntimeDiagnostic{Type: "codex", Status: "ready", Version: "0.171.0", ExecutablePath: "/codex"}
+		codexErrNewVer := RuntimeDiagnostic{Type: "codex", Status: "error", Version: "0.172.0", ExecutablePath: "/codex"}
+		failures = map[string]int{}
+		got = retainReadyRuntimesDuringTransientFailures(result(codexReady), result(codexReady), result(codexErrNewVer), failures, false, nil)
+		if got.Diagnostics[0].Status != "ready" || failures["codex"] != 1 {
+			t.Fatalf("codex new-version error: diag=%+v failures=%v", got.Diagnostics[0], failures)
+		}
+	})
 }
 
 // The monitor's first comparison is against what the caller published, such
@@ -2037,4 +2101,618 @@ func TestRuntimeMonitorDebouncesTransientEmptyReadyCatalog(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("monitor exited with %v", err)
 	}
+}
+
+func TestRuntimeMonitorAntigravitySteadyAuthCadence(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := canonicalExecutable(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probeCount := func(traceFile string) int {
+		data, readErr := os.ReadFile(traceFile)
+		if errors.Is(readErr, os.ErrNotExist) {
+			return 0
+		}
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		trimmed := strings.TrimSpace(string(data))
+		if trimmed == "" {
+			return 0
+		}
+		return len(strings.Split(trimmed, "\n"))
+	}
+
+	setup := func(t *testing.T, status, mode string) (home, tokenPath, traceFile, modeFile string, initial DiscoveryResult, discovery DiscoveryOptions) {
+		t.Helper()
+		root := t.TempDir()
+		home = filepath.Join(root, "home")
+		appData := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(appData, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tokenPath = filepath.Join(appData, "antigravity-oauth-token")
+		if err := os.WriteFile(tokenPath, []byte("initial-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		traceFile = filepath.Join(root, "trace.jsonl")
+		modeFile = filepath.Join(root, "mode.txt")
+		if err := os.WriteFile(modeFile, []byte(mode), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initial = DiscoveryResult{Diagnostics: []RuntimeDiagnostic{{
+			Type:           "antigravity",
+			Status:         status,
+			Protocol:       "acp",
+			Version:        "1.5.16",
+			ExecutablePath: canonical,
+			EntryPath:      executable,
+			Models: []RuntimeModel{{
+				ID:                     "gemini-pro",
+				Label:                  "Gemini Pro",
+				AllowedReasoningEffort: []string{},
+				Link:                   linkSubscription,
+			}},
+		}}}
+		discovery = DiscoveryOptions{
+			TempBase: filepath.Join(root, "operation-tmp"),
+			Timeout:  5 * time.Second,
+			Environment: map[string]string{
+				"HOME":                     home,
+				"USERPROFILE":              home,
+				testAgyProtocolHelperEnv:   filepath.Join(root, "meta.json"),
+				testAgyProtocolTraceEnv:    traceFile,
+				testAgyProtocolModeFileEnv: modeFile,
+			},
+		}
+		return home, tokenPath, traceFile, modeFile, initial, discovery
+	}
+
+	t.Run("skips_ticks_1_to_3_and_probes_on_tick_4_while_ready_and_unchanged", func(t *testing.T) {
+		_, _, traceFile, _, initial, discovery := setup(t, "ready", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var countsAtTickStart []int
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				if n <= 5 {
+					countsAtTickStart = append(countsAtTickStart, probeCount(traceFile))
+				}
+				if n > 4 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(DiscoveryResult) error { return nil },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		// Before ticks 1, 2, 3, and 4 no probe ran (0, 0, 0, 0); after tick 4 exactly 1 probe ran.
+		wantBefore := []int{0, 0, 0, 0, 1}
+		if !reflect.DeepEqual(countsAtTickStart, wantBefore) {
+			t.Fatalf("probe counts at tick starts = %v, want %v", countsAtTickStart, wantBefore)
+		}
+		if got := probeCount(traceFile); got != 1 {
+			t.Fatalf("total probes after 4 ticks = %d, want 1", got)
+		}
+	})
+
+	t.Run("probes_immediately_when_oauth_token_file_changes", func(t *testing.T) {
+		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var probedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				if n == 2 {
+					// Simulate local logout between tick 1 and tick 2.
+					if err := os.WriteFile(modeFile, []byte("auth-required"), 0o600); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(tokenPath, []byte("changed-token"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				if n > 3 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				probedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedStatus != "authentication_required" || probedOnTick != 2 {
+			t.Fatalf("status=%q on tick %d, want authentication_required on tick 2", observedStatus, probedOnTick)
+		}
+		if got := probeCount(traceFile); got != 1 {
+			t.Fatalf("total probes = %d, want 1 (skipped tick 1, probed tick 2)", got)
+		}
+	})
+
+	t.Run("probes_every_tick_while_authentication_required", func(t *testing.T) {
+		_, _, traceFile, _, initial, discovery := setup(t, "authentication_required", "auth-required")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 3 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(DiscoveryResult) error { return nil },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if got := probeCount(traceFile); got != 3 {
+			t.Fatalf("total probes over 3 ticks while authentication_required = %d, want 3", got)
+		}
+	})
+
+	t.Run("retries_immediately_on_next_tick_after_transient_probe_error_following_fingerprint_change", func(t *testing.T) {
+		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var detectedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				switch n {
+				case 2:
+					// Logout occurs before tick 2, and tick 2's probe hits a transient error (retained as ready).
+					if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(tokenPath, []byte("changed-token"), 0o600); err != nil {
+						t.Error(err)
+					}
+				case 3:
+					// On tick 3, probe recovers to report authentication_required.
+					if err := os.WriteFile(modeFile, []byte("auth-required"), 0o600); err != nil {
+						t.Error(err)
+					}
+				default:
+					if n >= 4 {
+						cancel()
+						return false
+					}
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				detectedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedStatus != "authentication_required" || detectedOnTick != 3 {
+			t.Fatalf("status=%q on tick %d, want authentication_required on tick 3", observedStatus, detectedOnTick)
+		}
+		if got := probeCount(traceFile); got != 2 {
+			t.Fatalf("total probes = %d, want 2 (skipped tick 1, transient error tick 2, retried tick 3)", got)
+		}
+	})
+
+	t.Run("detects_credential_change_during_full_discovery_on_next_tick", func(t *testing.T) {
+		_, tokenPath, traceFile, modeFile, initial, discovery := setup(t, "ready", "")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var detectedOnTick int32
+		refreshCh := make(chan struct{}, 1)
+		refreshCh <- struct{}{}
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			Refresh:                     refreshCh,
+			Discover: func(context.Context, DiscoveryOptions) (DiscoveryResult, error) {
+				// Simulate credentials changing mid-discover while discover still returns ready.
+				if err := os.WriteFile(modeFile, []byte("auth-required"), 0o600); err != nil {
+					t.Error(err)
+				}
+				if err := os.WriteFile(tokenPath, []byte("mid-discover-token"), 0o600); err != nil {
+					t.Error(err)
+				}
+				return initial, nil
+			},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				if n > 3 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				detectedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		// RefreshAllowed runs once for the requested full discovery (n=1, tick=0),
+		// then tick=1 (n=2) immediately probes and detects authentication_required.
+		if observedStatus != "authentication_required" || detectedOnTick != 2 {
+			t.Fatalf("status=%q on RefreshAllowed call %d, want authentication_required on immediate next tick (call 2)", observedStatus, detectedOnTick)
+		}
+		if got := probeCount(traceFile); got != 1 {
+			t.Fatalf("total auth probes = %d, want 1", got)
+		}
+	})
+
+	t.Run("does_not_skip_when_fingerprint_is_empty", func(t *testing.T) {
+		_, _, _, _, initial, discovery := setup(t, "ready", "")
+		delete(discovery.Environment, "HOME")
+		delete(discovery.Environment, "USERPROFILE")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var observedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       100,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 3 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				observedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		// Without HOME/USERPROFILE, AntigravityAuthFingerprint is "" so probes
+		// run on ticks 1, 2, and 3 (never skipped), hitting transientRuntimeFailureThreshold
+		// on tick 3 and publishing status=error.
+		if observedStatus != "error" || observedOnTick != 3 {
+			t.Fatalf("status=%q on tick %d, want error on tick 3 (probes must not skip on empty fingerprint)", observedStatus, observedOnTick)
+		}
+	})
+
+	setupDiscovered := func(t *testing.T) (tokenPath, traceFile, modeFile, versionFile string, initial DiscoveryResult, discovery DiscoveryOptions) {
+		t.Helper()
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		appData := filepath.Join(home, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(appData, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tokenPath = filepath.Join(appData, "antigravity-oauth-token")
+		if err := os.WriteFile(tokenPath, []byte("initial-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		traceFile = filepath.Join(root, "trace.jsonl")
+		modeFile = filepath.Join(root, "mode.txt")
+		if err := os.WriteFile(modeFile, []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		versionFile = filepath.Join(root, "version.txt")
+		if err := os.WriteFile(versionFile, []byte("1.5.16"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		discovery = DiscoveryOptions{
+			ConfiguredPaths: map[string]string{"antigravity": executable},
+			Runtimes:        []string{"antigravity"},
+			TempBase:        filepath.Join(root, "operation-tmp"),
+			Timeout:         5 * time.Second,
+			Environment: map[string]string{
+				"HOME":                        home,
+				"USERPROFILE":                 home,
+				"PATH":                        filepath.Dir(executable),
+				"SHELL":                       filepath.Join(root, "no-shell"),
+				testAgyProtocolHelperEnv:      filepath.Join(root, "meta.json"),
+				testAgyProtocolTraceEnv:       traceFile,
+				testAgyProtocolModeFileEnv:    modeFile,
+				testAgyProtocolVersionFileEnv: versionFile,
+			},
+		}
+		var discoverErr error
+		initial, discoverErr = Discover(t.Context(), discovery)
+		if discoverErr != nil || len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 1 {
+			t.Fatalf("initial discovery = %+v err=%v", initial, discoverErr)
+		}
+		if err := os.Remove(traceFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return tokenPath, traceFile, modeFile, versionFile, initial, discovery
+	}
+
+	t.Run("preserves_transient_failure_count_across_skipped_ticks_until_threshold", func(t *testing.T) {
+		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
+		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var observedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 16 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				observedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedStatus != "error" || observedOnTick != 12 {
+			t.Fatalf("status=%q on tick %d, want error on tick 12 (3rd failed probe across skipped ticks)", observedStatus, observedOnTick)
+		}
+	})
+
+	t.Run("resets_transient_failure_count_when_fresh_probe_succeeds", func(t *testing.T) {
+		_, _, modeFile, _, initial, discovery := setupDiscovered(t)
+		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observedStatus string
+		var observedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				switch n {
+				case 12:
+					// Succeed on the 3rd probed tick after two failures (ticks 4 and 8).
+					if err := os.WriteFile(modeFile, []byte(""), 0o600); err != nil {
+						t.Error(err)
+					}
+				case 16:
+					// Resume failures; must need 3 fresh consecutive failures (ticks 16, 20, 24).
+					if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+						t.Error(err)
+					}
+				default:
+					if n > 26 {
+						cancel()
+						return false
+					}
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observedStatus = next.Diagnostics[0].Status
+				observedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedStatus != "error" || observedOnTick != 24 {
+			t.Fatalf("status=%q on tick %d, want error on tick 24 after tick 12 reset", observedStatus, observedOnTick)
+		}
+	})
+
+	t.Run("signals_credential_rotation_once_without_on_changed_when_ready_stays_identical", func(t *testing.T) {
+		tokenPath, traceFile, modeFile, _, initial, discovery := setupDiscovered(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var onChangedCalls atomic.Int32
+		var credChangeTicks []int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				n := ticks.Add(1)
+				switch n {
+				case 2:
+					// Rotate OAuth token while hitting a transient probe failure so
+					// tick 3 must retry the probe without re-firing credential change.
+					if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(tokenPath, []byte("rotated-token"), 0o600); err != nil {
+						t.Error(err)
+					}
+				case 3:
+					// Probe recovers with identical ready version and catalog.
+					if err := os.WriteFile(modeFile, []byte(""), 0o600); err != nil {
+						t.Error(err)
+					}
+				default:
+					if n > 6 {
+						cancel()
+						return false
+					}
+				}
+				return true
+			},
+			OnAntigravityCredentialsChanged: func() {
+				credChangeTicks = append(credChangeTicks, ticks.Load())
+			},
+			OnChanged: func(DiscoveryResult) error {
+				onChangedCalls.Add(1)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if got := onChangedCalls.Load(); got != 0 {
+			t.Fatalf("OnChanged calls = %d, want 0 when ready diagnostic stays identical", got)
+		}
+		if !reflect.DeepEqual(credChangeTicks, []int32{2}) {
+			t.Fatalf("OnAntigravityCredentialsChanged ticks = %v, want [2] (exactly once on rotation)", credChangeTicks)
+		}
+		if got := probeCount(traceFile); got < 2 {
+			t.Fatalf("probe count after rotation and retry = %d, want at least 2", got)
+		}
+	})
+
+	t.Run("bypasses_transient_retention_when_in_place_upgrade_changes_version", func(t *testing.T) {
+		_, _, modeFile, versionFile, initial, discovery := setupDiscovered(t)
+		if initial.Diagnostics[0].Version != "1.5.16" {
+			t.Fatalf("initial version = %q, want 1.5.16", initial.Diagnostics[0].Version)
+		}
+		if err := os.WriteFile(versionFile, []byte("1.5.17"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(modeFile, []byte("auth-error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var observed RuntimeDiagnostic
+		var observedOnTick int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 12 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				observed = next.Diagnostics[0]
+				observedOnTick = ticks.Load()
+				cancel()
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if observedOnTick != 4 || observed.Status != "error" || observed.Version != "1.5.17" {
+			t.Fatalf("published = %+v on tick %d, want error (1.5.17) immediately on tick 4", observed, observedOnTick)
+		}
+		if len(observed.Models) != 0 {
+			t.Fatalf("models = %+v, want empty (must not carry over 1.5.16 models across upgrade)", observed.Models)
+		}
+	})
+
+	t.Run("retains_ready_on_empty_version_error_at_same_path", func(t *testing.T) {
+		_, _, _, versionFile, initial, discovery := setupDiscovered(t)
+		if err := os.WriteFile(versionFile, []byte("error"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		var ticks atomic.Int32
+		var onChangedCalls atomic.Int32
+		err := MonitorRuntimeDiagnostics(ctx, RuntimeMonitorOptions{
+			Initial:                     initial,
+			Discovery:                   discovery,
+			RefreshInterval:             5 * time.Millisecond,
+			FullRefreshEveryTicks:       4,
+			SteadyAuthRefreshEveryTicks: map[string]int{"antigravity": 4},
+			RefreshAllowed: func() bool {
+				if ticks.Add(1) > 9 {
+					cancel()
+					return false
+				}
+				return true
+			},
+			OnChanged: func(next DiscoveryResult) error {
+				onChangedCalls.Add(1)
+				return nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("monitor exited with %v", err)
+		}
+		if got := onChangedCalls.Load(); got != 0 {
+			t.Fatalf("OnChanged calls = %d, want 0 during transient empty-version errors before threshold", got)
+		}
+	})
 }

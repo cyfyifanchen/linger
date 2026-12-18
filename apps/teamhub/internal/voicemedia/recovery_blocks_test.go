@@ -83,6 +83,69 @@ func TestRecoveryRepairRequiresAcknowledgedBlocksAndHasFiniteBudget(t *testing.T
 	}
 }
 
+func TestRecoveryPersistentConflictRereadsOnlyTheRightBlockWithoutOverlap(t *testing.T) {
+	// Continuous speech conflicts even at every shifted boundary.
+	reader := &replayRecoveryAudio{}
+	left := recoveryBlock{Start: 55000, End: 110000, Read: 53000, Segments: []voicetranscription.StreamingResult{
+		archiveTestSegment(t, "accepted", 55000, 110000, archiveTestWord{"accepted", 55000, 110000}),
+	}}
+	right := recoveryBlock{Start: 110000, End: 165000, Read: 108000, Segments: []voicetranscription.StreamingResult{
+		archiveTestSegment(t, "conflict", 108000, 165000, archiveTestWord{"conflict", 108000, 165000}),
+	}}
+	prefix := []voicetranscription.StreamingResult{{Text: "prefix", EndMS: 55000}}
+	if _, err := mergeRecoveryBlocks(prefix, []recoveryBlock{left, right}); !errors.Is(err, errRecoverySpliceConflict) {
+		t.Fatal("fixture must conflict", err)
+	}
+	calls := 0
+	asr := recoveryASRFunc(func(_ context.Context, pcm []byte) ([]voicetranscription.StreamingResult, error) {
+		calls++
+		duration := int64(len(pcm) / 32)
+		text := string(rune('A' + calls))
+		if reader.read == right.Start {
+			if duration != right.End-right.Start {
+				t.Fatal("fallback did not cover the whole right block")
+			}
+			text = "tail"
+		}
+		return []voicetranscription.StreamingResult{archiveTestSegment(t, text, 0, duration, archiveTestWord{text, 0, duration})}, nil
+	})
+	blocks, err := repairRecoveryBoundary(t.Context(), reader, asr, prefix, left, right, false)
+	if err != nil || calls != 4 || len(blocks) != 2 || !reflect.DeepEqual(blocks[0], left) || blocks[1].Read != left.End {
+		t.Fatalf("unexpected repair: calls=%d blocks=%+v err=%v", calls, blocks, err)
+	}
+	merged, err := mergeRecoveryBlocks(prefix, blocks)
+	if err != nil || len(merged) != 3 || merged[0].Text != "prefix" || merged[1].Text != "accepted" ||
+		merged[2].Text != "tail" || merged[2].StartMS != left.End || merged[2].EndMS != right.End {
+		t.Fatalf("lost or repeated speech: %+v %v", merged, err)
+	}
+}
+
+func TestRecoveryConflictingSpeechCannotBeReplacedBySilence(t *testing.T) {
+	left := recoveryBlock{End: 55000, Segments: []voicetranscription.StreamingResult{
+		archiveTestSegment(t, "left", 53000, 55000, archiveTestWord{"left", 53000, 55000}),
+	}}
+	right := recoveryBlock{Start: 55000, End: 110000, Read: 53000, Segments: []voicetranscription.StreamingResult{
+		archiveTestSegment(t, "right", 53000, 58000, archiveTestWord{"right", 53000, 58000}),
+	}}
+	for _, failure := range []error{nil, voicetranscription.ErrInvalidProviderResponse, voicetranscription.ErrProviderTimeout} {
+		reader := &replayRecoveryAudio{}
+		asr := recoveryASRFunc(func(context.Context, []byte) ([]voicetranscription.StreamingResult, error) {
+			if reader.read == right.Start {
+				return nil, failure
+			}
+			return nil, nil
+		})
+		blocks, err := repairRecoveryBoundary(t.Context(), reader, asr, nil, left, right, false)
+		want := errRecoverySpliceConflict
+		if errors.Is(failure, voicetranscription.ErrProviderTimeout) {
+			want = failure
+		}
+		if len(blocks) != 0 || reader.read != right.Start || !errors.Is(err, want) {
+			t.Fatalf("invalid repair: read=%d blocks=%+v err=%v want=%v", reader.read, blocks, err, want)
+		}
+	}
+}
+
 func TestRecoveryFailedCandidateDoesNotMutatePrefix(t *testing.T) {
 	prefix := []voicetranscription.StreamingResult{{Text: "prefix", StartMS: 0, EndMS: 1000}}
 	prefix = append(prefix, voicetranscription.StreamingResult{Text: "suffix", StartMS: 1000, EndMS: 2000})

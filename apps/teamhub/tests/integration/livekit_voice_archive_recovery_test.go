@@ -143,9 +143,7 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	if err != nil || checkpoint.TranscriptRecoveryProgressMs <= 0 || checkpoint.TranscriptRecoveryStatus.String != "pending" {
 		t.Fatalf("missing retry cursor: %+v err=%v", checkpoint, err)
 	}
-	if _, err = q.RetryVoiceTranscriptRecovery(t.Context(), store.RetryVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, AccountID: "account_alice"}); err != nil {
-		t.Fatal(err)
-	}
+	makeRecoveryDue(t, env, capture.ID)
 	// A run that stopped mid-recovery leaves the recovery running; the next
 	// run of the Capture's job takes it over and reads the source audio again
 	// from its beginning.
@@ -190,7 +188,7 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	}
 	requireVoiceJobQueued(t, env.pool, voicemedia.CaptureCompletionArgs{CaptureSessionID: capture.ID}, "finalizing the recording")
 	row, err := q.GetCaptureSessionForAccount(t.Context(), store.GetCaptureSessionForAccountParams{ID: capture.ID, AccountID: textForVoiceTest("account_alice")})
-	if err != nil || row.Status != "finalized" || !row.TranscriptRecoveredAt.Valid || !row.TranscriptIntegrityLost {
+	if err != nil || row.Status != "finalized" || row.TranscriptRecoveryFailures != 2 || !row.TranscriptRecoveredAt.Valid || !row.TranscriptIntegrityLost {
 		t.Fatalf("recovery did not preserve history and finalize: %+v err=%v", row, err)
 	}
 	if !row.TranscriptEndOffsetMs.Valid || row.TranscriptEndOffsetMs.Int64 != 96000 {
@@ -226,23 +224,7 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	if err != nil || len(retained) != 1 || retained[0].ID != "gap_text_0" {
 		t.Fatalf("archive recovery lost speech accepted during a media gap: count=%d err=%v", len(retained), err)
 	}
-	// Retire this Capture before the original one is retried below.
-	if _, err = env.pool.Exec(t.Context(), "UPDATE capture_sessions SET status='failed' WHERE id='capture_after_archive'"); err != nil {
-		t.Fatal(err)
-	}
-	// A retried recovery reads the source audio again from its beginning.
-	if _, err = env.pool.Exec(t.Context(), "UPDATE capture_sessions SET status='recovering',transcript_recovered_at=NULL,document_id=NULL,document_version_id=NULL WHERE id=$1", capture.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = env.pool.Exec(t.Context(), "UPDATE capture_sessions SET transcript_recovery_status='failed' WHERE id=$1", capture.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := q.RetryVoiceTranscriptRecovery(t.Context(), store.RetryVoiceTranscriptRecoveryParams{CaptureSessionID: capture.ID, AccountID: "account_alice"}); err != nil {
-		t.Fatalf("owner retry: %v", err)
-	}
-	if claimed, err := q.ClaimVoiceTranscriptRecovery(t.Context(), capture.ID); err != nil || claimed.TranscriptRecoveryProgressMs != 0 {
-		t.Fatalf("a new run did not start at the source audio's beginning: progress=%d err=%v", claimed.TranscriptRecoveryProgressMs, err)
-	}
+
 }
 
 type archiveRecoveryASR struct{ calls int }

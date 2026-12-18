@@ -8,7 +8,7 @@ import {
   localModelsQueryOptions,
   tenantLocalModelsQueryKey,
 } from "@/features/local-models/local-models-queries";
-import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
@@ -36,6 +36,7 @@ interface Props {
   client: TeamHubClient;
   currentActorId?: string;
   registration: TeamHubTenantAgent;
+  roomId?: string;
   tenantId: string;
   busy?: boolean;
 }
@@ -47,7 +48,13 @@ export function DirectAgentModelSwitch(props: Props) {
   return <RuntimeSettingsEntry {...props} />;
 }
 
-function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
+function RuntimeSettingsEntry({
+  client,
+  registration,
+  roomId,
+  tenantId,
+  busy,
+}: Props) {
   const t = useT();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -137,6 +144,13 @@ function RuntimeSettingsEntry({ client, registration, tenantId, busy }: Props) {
           queryKey: tenantLocalModelsQueryKey(tenantId),
         }),
       ]);
+      if (roomId) {
+        void teamHubDone(
+          client.api.POST("/v0/rooms/{roomId}/presence", {
+            params: { path: { roomId } },
+          }),
+        ).catch(() => {});
+      }
       setOpen(false);
     },
   });

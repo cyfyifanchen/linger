@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IPC, type DesktopChangelogFeed } from "../shared/api.js";
+import {
+  IPC,
+  type DesktopChangelogFeed,
+  type DesktopSettings,
+} from "../shared/api.js";
 import type { BundleUpdaterState } from "./bundle-updater.js";
 import type { ChangelogReader } from "./changelog.js";
 import type { DesktopConfig } from "./config.js";
@@ -126,6 +130,7 @@ const fixture = async (
   let alwaysOn = false;
   const power = {
     ...stubModule("PowerGuard"),
+    closedLid: undefined as DesktopSettings["closedLid"],
     alwaysOn: () => alwaysOn,
     active: () => alwaysOn,
     setAlwaysOn: vi.fn((on: boolean) => {
@@ -774,6 +779,26 @@ describe("DesktopIpcModule language", () => {
 });
 
 describe("DesktopIpcModule settings", () => {
+  it("publishes the native lid result without accepting it as a preference", async () => {
+    const f = await fixture();
+    f.power.closedLid = "starting";
+    expect(
+      await f.invoke(IPC.settingsSet, SERVER, { preventSleep: true }),
+    ).toMatchObject({
+      preventSleep: true,
+      closedLid: "starting",
+    });
+    f.power.closedLid = "failed";
+    f.bus.emit("power.changed");
+    const state = await f.invoke(IPC.settingsGet);
+    expect(state).toMatchObject({ preventSleep: true, closedLid: "failed" });
+    expect(f.send).toHaveBeenCalledWith(IPC.settingsEvent, state);
+    expect(() =>
+      f.invoke(IPC.settingsSet, SERVER, { closedLid: "active" }),
+    ).toThrow();
+    await f.host.stop("quit");
+  });
+
   it("reads, updates, and pushes preventSleep in sync with PowerGuard", async () => {
     const f = await fixture();
     expect(await f.invoke(IPC.settingsGet)).toEqual({
@@ -1274,6 +1299,29 @@ describe("DesktopIpcModule changelog", () => {
     await f.invoke(IPC.updateCheck);
     expect(f.bundleUpdater.check).toHaveBeenCalledOnce();
     expect(f.updater.check).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("emits update.channel_changed on IPC.updateSetChannel only when the channel changes", async () => {
+    const f = await fixture({}, { shellVersion: "0.2.5" });
+    const events: string[] = [];
+    f.bus.on("update.channel_changed", (ch) => events.push(ch));
+
+    // Setting the already-active default channel ("stable") does not emit.
+    await f.invoke(IPC.updateSetChannel, SERVER, "stable");
+    expect(events).toEqual([]);
+
+    // Switching stable -> beta persists config and emits once.
+    const betaInfo = await f.invoke(IPC.updateSetChannel, SERVER, "beta");
+    expect(betaInfo).toMatchObject({ channel: "beta" });
+    expect(f.host.ctx.config.get().updateChannel).toBe("beta");
+    expect(events).toEqual(["beta"]);
+
+    // Switching beta -> canary emits; repeating canary does not.
+    await f.invoke(IPC.updateSetChannel, SERVER, "canary");
+    await f.invoke(IPC.updateSetChannel, SERVER, "canary");
+    expect(events).toEqual(["beta", "canary"]);
+
     await f.host.stop("quit");
   });
 });

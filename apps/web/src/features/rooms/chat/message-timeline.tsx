@@ -33,8 +33,8 @@ import {
 } from "../members/agent-avatar-status-context";
 import {
   isRunInterruption,
-  runtimeFailureLineReason,
   runtimeFailureMessage,
+  runtimeFailureReason,
 } from "../runtime-status/runtime-failure-message";
 import type { RuntimeExecutionFailure } from "../runtime-status/runtime-presentation-events";
 import { Fragment, type ReactNode, useMemo, useRef, useState } from "react";
@@ -1000,7 +1000,7 @@ function resolveAgentRuntimeStatusSegment({
   // message once it has gone out (an output closes its Segment).
   const queue = statusLineQueue(marks, activities, t);
   const failureReason =
-    state === "Failed" ? runtimeFailureLineReason(t, failure) : undefined;
+    state === "Failed" ? runtimeFailureReason(t, failure) : undefined;
   const failedText = failureReason
     ? t(m.runFailedWith, { reason: failureReason })
     : t(m.runFailed);

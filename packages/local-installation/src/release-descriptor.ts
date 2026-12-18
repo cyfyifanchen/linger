@@ -6,6 +6,8 @@ import { atomicPrivate } from "./private-files.js";
 export type UpdateChannel = "stable" | "beta" | "canary";
 
 export type BundleModuleId = "web" | "backend";
+export type OptionalBundleModuleId = "localmodels" | "localmodels-python";
+export type AnyBundleModuleId = BundleModuleId | OptionalBundleModuleId;
 
 export const RELEASE_DESCRIPTOR_SCHEMA = 1;
 export const DENYLIST_SCHEMA = 1;
@@ -35,6 +37,7 @@ export interface ReleaseModuleEntry {
   readonly path: string;
   readonly inputHash?: string;
   readonly source?: ReleaseModuleSource;
+  readonly version?: string;
 }
 
 export interface LocalReleaseDescriptor {
@@ -45,7 +48,10 @@ export interface LocalReleaseDescriptor {
   readonly source: "shell-seed" | "incremental-update";
   readonly compat: ReleaseCompat;
   readonly infra: ReleaseInfraPaths;
-  readonly modules: Readonly<Record<BundleModuleId, ReleaseModuleEntry>>;
+  readonly modules: Readonly<Record<BundleModuleId, ReleaseModuleEntry>> & {
+    readonly localmodels?: ReleaseModuleEntry;
+    readonly "localmodels-python"?: ReleaseModuleEntry;
+  };
 }
 
 export interface ReleasePointer {
@@ -71,6 +77,10 @@ export interface DenylistState {
 
 const CHANNELS = new Set<UpdateChannel>(["stable", "beta", "canary"]);
 const MODULE_IDS: readonly BundleModuleId[] = ["web", "backend"];
+const OPTIONAL_MODULE_IDS: readonly OptionalBundleModuleId[] = [
+  "localmodels",
+  "localmodels-python",
+];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export function isSafeRelativePath(value: string): boolean {
@@ -133,8 +143,10 @@ export function parseLocalReleaseDescriptor(
     throw new Error("Invalid V2 LocalReleaseDescriptor");
   }
 
-  for (const mod of MODULE_IDS) {
-    const entry = raw.modules[mod];
+  const validateModuleEntry = (
+    mod: string,
+    entry: ReleaseModuleEntry | undefined,
+  ) => {
     if (
       !entry ||
       typeof entry.artifactId !== "string" ||
@@ -147,11 +159,22 @@ export function parseLocalReleaseDescriptor(
           entry.inputHash.length === 0)) ||
       (entry.source !== undefined &&
         entry.source !== "store" &&
-        entry.source !== "shell")
+        entry.source !== "shell") ||
+      (entry.version !== undefined &&
+        (typeof entry.version !== "string" || entry.version.length === 0))
     ) {
       throw new Error(
         `Invalid module entry '${mod}' in LocalReleaseDescriptor`,
       );
+    }
+  };
+
+  for (const mod of MODULE_IDS) {
+    validateModuleEntry(mod, raw.modules[mod]);
+  }
+  for (const mod of OPTIONAL_MODULE_IDS) {
+    if (raw.modules[mod] !== undefined) {
+      validateModuleEntry(mod, raw.modules[mod]);
     }
   }
 

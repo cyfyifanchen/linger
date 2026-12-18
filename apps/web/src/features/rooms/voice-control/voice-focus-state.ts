@@ -8,10 +8,10 @@ import {
 
 import { translate } from "@/i18n/language";
 
-import {
-  type VoiceCaptureState,
-  type VoiceConnectingPhase,
-  type VoiceControlContextValue,
+import type {
+  VoiceCaptureState,
+  VoiceConnectingPhase,
+  VoiceControlContextValue,
 } from "./voice-control-context";
 import {
   describeMicrophoneRefused,
@@ -96,17 +96,13 @@ export function useVoiceArming(input: {
     }
   }, [captureStatus, voice]);
 
-  // Any non-foreground Capture (completed, failed, or draining in the
-  // background via finalizing/recovering) remains durable server history and
-  // must not trap a new recording intent once Stop has succeeded.
   const armable =
     Boolean(voice) &&
     !voice?.retryStop &&
     (captureStatus === "idle" ||
       captureStatus === "completed" ||
       captureStatus === "failed" ||
-      captureStatus === "finalizing" ||
-      captureStatus === "recovering") &&
+      captureStatus === "finalizing") &&
     voice?.listenerStatus !== "standby" &&
     !voice?.composerMicrophoneActive;
   const autoArming = autoStart && armable && status === "pending";

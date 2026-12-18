@@ -183,53 +183,10 @@ func (s *Service) processMaterialization(ctx context.Context, captureID string) 
 	if job.EndOffsetMs <= job.StartOffsetMs {
 		return ErrCaptureConflict
 	}
-	var source store.CaptureMediaOutput
-	_, _, _, ready, err := s.resolveArchiveRecovery(ctx, captureID)
-	if err != nil {
-		return err
-	}
-	if ready {
-		source, err = s.saveSourceAudio(ctx, job)
-		if err != nil {
+	if job.Status == "finalizing" {
+		if err = s.prepareTranscript(ctx, job); err != nil {
 			return err
 		}
-	}
-	captureSession, err := s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{
-		ID: job.CaptureSessionID, AccountID: job.AccountID,
-	})
-	if err == nil && !captureSession.TranscriptEndOffsetMs.Valid {
-		// The transcript end freezes once the input track and the final media
-		// epoch have both ended; the Runtime's track_ended freezes it too.
-		if err = s.queries.FreezeReadyVoiceTranscripts(ctx); err == nil {
-			captureSession, err = s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{
-				ID: job.CaptureSessionID, AccountID: job.AccountID,
-			})
-		}
-	}
-	if err != nil {
-		return err
-	}
-	acceptedOffsetMS, err := s.queries.GetCaptureTranscriptAcceptedOffset(ctx, job.CaptureSessionID)
-	if err != nil {
-		return err
-	}
-	incomplete := !voiceTranscriptCoversCapture(
-		captureSession.TranscriptStartOffsetMs.Valid,
-		captureSession.TranscriptEndOffsetMs,
-		acceptedOffsetMS,
-	)
-	if source.ID != "" && !captureSession.TranscriptRecoveredAt.Valid &&
-		(captureSession.TranscriptIntegrityLost || (incomplete && time.Since(job.MaterializeRequestedAt.Time) >= 5*time.Second)) {
-		if err = s.queueTranscriptRecovery(ctx, job, source.DurationMs); err != nil {
-			return err
-		}
-		return errTranscriptRecoveryQueued
-	}
-	if captureSession.TranscriptIntegrityLost && !captureSession.TranscriptRecoveredAt.Valid {
-		return ErrTranscriptIntegrityLost
-	}
-	if incomplete {
-		return ErrTranscriptIncomplete
 	}
 	const purpose = "final"
 	materialized, err := s.Materialize(ctx, MaterializeRequest{
@@ -294,6 +251,64 @@ func (s *Service) processMaterialization(ctx context.Context, captureID string) 
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// A recovering Capture is claimed for materialization only after recovery
+// succeeds or exhausts its budget. Neither path needs the ASR provider again.
+func (s *Service) prepareTranscript(ctx context.Context, job store.GetVoiceMediaMaterializationContextRow) error {
+	_, _, _, ready, err := s.resolveArchiveRecovery(ctx, job.CaptureSessionID)
+	if err != nil {
+		return err
+	}
+	var source store.CaptureMediaOutput
+	if ready {
+		source, err = s.saveSourceAudio(ctx, job)
+		if err != nil {
+			return err
+		}
+	}
+	capture, err := s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{
+		ID: job.CaptureSessionID, AccountID: job.AccountID,
+	})
+	if err == nil && !capture.TranscriptEndOffsetMs.Valid {
+		// The transcript end freezes once the input track and the final media
+		// epoch have both ended; the Runtime's track_ended freezes it too.
+		if err = s.queries.FreezeReadyVoiceTranscripts(ctx); err == nil {
+			capture, err = s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{
+				ID: job.CaptureSessionID, AccountID: job.AccountID,
+			})
+		}
+	}
+	if err != nil {
+		return err
+	}
+	accepted, err := s.queries.GetCaptureTranscriptAcceptedOffset(ctx, capture.ID)
+	if err != nil {
+		return err
+	}
+	incomplete := !voiceTranscriptCoversCapture(capture.TranscriptStartOffsetMs.Valid, capture.TranscriptEndOffsetMs, accepted)
+	needsRecovery := capture.TranscriptIntegrityLost || (incomplete && time.Since(job.MaterializeRequestedAt.Time) >= 5*time.Second)
+	if needsRecovery && s.recoversTranscripts() {
+		// If the provider went offline during recording, let the recovery
+		// job recheck it and deliver live notes while it waits.
+		if !ready {
+			source, err = s.saveSourceAudio(ctx, job)
+			if err != nil {
+				return err
+			}
+		}
+		if err = s.queueTranscriptRecovery(ctx, job, source.DurationMs); err != nil {
+			return err
+		}
+		return errTranscriptRecoveryQueued
+	}
+	if capture.TranscriptIntegrityLost {
+		return ErrTranscriptIntegrityLost
+	}
+	if incomplete {
+		return ErrTranscriptIncomplete
+	}
+	return nil
 }
 
 // finalizeWithoutAudio finalizes a Capture whose recorder saved no audio from

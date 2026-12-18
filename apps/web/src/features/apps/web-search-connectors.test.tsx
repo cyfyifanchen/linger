@@ -1,11 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -267,68 +261,10 @@ describe("Web search connectors", () => {
     );
     const section = screen.getByRole("region", { name: "Web search" });
     expect(within(section).getByText("No connected apps yet.")).toBeVisible();
-    const localSearchToggle = within(section).getByRole("button", {
-      name: "Local search",
-    });
-    expect(localSearchToggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(section).queryByText("Local search")).toBeNull();
     expect(
-      within(section).queryByRole("group", { name: "Local browser engines" }),
+      within(section).queryByText("Authorized signed-in sites"),
     ).toBeNull();
-    fireEvent.click(localSearchToggle);
-    expect(localSearchToggle).toHaveAttribute("aria-expanded", "true");
-    expect(
-      within(section).getByRole("group", { name: "Local browser engines" }),
-    ).toBeVisible();
-    expect(
-      within(section).getByRole("group", {
-        name: "Parallel built-in free sources",
-      }),
-    ).toBeVisible();
-    expect(within(section).queryByRole("switch")).toBeNull();
-    expect(
-      within(section).getByText("Authorized signed-in sites"),
-    ).toBeVisible();
-  });
-
-  it("lists and revokes authorized signed-in websites", async () => {
-    const runtime = createTestTeamHubRuntime();
-    let grants = [
-      {
-        agent_actor_id: "agent_1",
-        agent_display_name: "Researcher",
-        created_at: "2026-12-07T00:00:00Z",
-        id: "web_site_auth_1",
-        scope: "always" as const,
-        site_domain: "github.com",
-      },
-    ];
-    const revoked: string[] = [];
-    runtime.server
-      .on("GET", "/v0/web-search/site-authorizations", () => ({
-        items: grants,
-      }))
-      .on(
-        "DELETE",
-        "/v0/web-search/site-authorizations/{grantId}",
-        ({ params }) => {
-          revoked.push(params.grantId!);
-          grants = grants.filter((item) => item.id !== params.grantId);
-          return { status: 204 };
-        },
-      );
-    renderPage(runtime);
-
-    const section = await screen.findByRole("region", { name: "Web search" });
-    await within(section).findByText("github.com");
-    expect(within(section).getByText("Researcher · Always")).toBeVisible();
-
-    fireEvent.click(
-      within(section).getByRole("button", {
-        name: "Revoke github.com for Researcher",
-      }),
-    );
-    await within(section).findByText("No signed-in sites authorized yet.");
-    expect(revoked).toEqual(["web_site_auth_1"]);
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {
@@ -346,7 +282,7 @@ describe("Web search connectors", () => {
     expect(within(dialog).queryByLabelText("Tavily API key")).toBeNull();
   });
 
-  it("activates Web search from ?category=web-search and configures Local search", async () => {
+  it("activates Web search from ?category=web-search without rendering local search or authorized sites cards", async () => {
     const runtime = createTestTeamHubRuntime();
     renderPage(runtime, "/apps?category=web-search");
 
@@ -355,228 +291,10 @@ describe("Web search connectors", () => {
       "aria-pressed",
       "true",
     );
-
-    // Local search starts collapsed; expand to reveal engine and free-source groups.
-    const localSearchHeader = within(section).getByRole("button", {
-      name: "Local search",
-    });
-    expect(localSearchHeader).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(localSearchHeader);
-
-    // Default 3 local engines (Google, Bing, Baidu) and 2 parallel free sources are active.
-    const enginesGroup = within(section).getByRole("group", {
-      name: "Local browser engines",
-    });
+    expect(within(section).queryByText("Local search")).toBeNull();
     expect(
-      within(enginesGroup).getByRole("button", { name: "Google" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      within(enginesGroup).getByRole("button", { name: "Bing" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      within(enginesGroup).getByRole("button", { name: "Baidu" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      within(enginesGroup).getByRole("button", { name: "Yahoo" }),
-    ).toHaveAttribute("aria-pressed", "false");
-    expect(
-      within(enginesGroup).queryByRole("button", { name: "360" }),
+      within(section).queryByText("Authorized signed-in sites"),
     ).toBeNull();
-
-    // Selecting more than 4 engines is allowed without locking unselected chips.
-    fireEvent.click(
-      within(enginesGroup).getByRole("button", { name: "Brave (Web)" }),
-    );
-    await waitFor(() =>
-      expect(
-        within(enginesGroup).getByRole("button", { name: "Brave (Web)" }),
-      ).toHaveAttribute("aria-pressed", "true"),
-    );
-    const yahooButton = within(enginesGroup).getByRole("button", {
-      name: "Yahoo",
-    });
-    expect(yahooButton).not.toBeDisabled();
-    fireEvent.click(yahooButton);
-    await waitFor(() =>
-      expect(yahooButton).toHaveAttribute("aria-pressed", "true"),
-    );
-
-    // Only the two local search control groups are rendered (no results-per-search
-    // selector, no provider-open card); Authorized signed-in sites stays accessible.
-    expect(
-      within(section).queryByRole("group", { name: "Results per search" }),
-    ).toBeNull();
-    expect(
-      within(section).getByText("Authorized signed-in sites"),
-    ).toBeVisible();
-
-    // Toggle You.com free source off.
-    const freeGroup = within(section).getByRole("group", {
-      name: "Parallel built-in free sources",
-    });
-    fireEvent.click(within(freeGroup).getByRole("button", { name: "You.com" }));
-    await waitFor(() =>
-      expect(
-        within(freeGroup).getByRole("button", { name: "You.com" }),
-      ).toHaveAttribute("aria-pressed", "false"),
-    );
-    expect(runtime.seed.webSearch.local_search).toMatchObject({
-      enabled: true,
-      free_sources: ["duckduckgo"],
-      limit: 10,
-      sources: ["google", "bing", "baidu", "brave_web", "yahoo"],
-    });
-  });
-
-  it("shows a Turn on recovery button when Local search is disabled via API", async () => {
-    const runtime = createTestTeamHubRuntime();
-    runtime.seed.webSearch = {
-      ...runtime.seed.webSearch,
-      local_search: {
-        available_engines: [
-          "google",
-          "bing",
-          "baidu",
-          "brave_web",
-          "sogou",
-          "yahoo",
-          "yandex",
-        ],
-        available_free_sources: ["duckduckgo", "you"],
-        enabled: false,
-        free_sources: ["duckduckgo", "you"],
-        limit: 10,
-        max_engines: 7,
-        sources: ["google", "bing", "baidu"],
-      },
-    };
-    renderPage(runtime, "/apps?category=web-search");
-
-    const section = await screen.findByRole("region", { name: "Web search" });
-    expect(
-      within(section).getByText(
-        "Local search fallback is currently turned off for your account.",
-      ),
-    ).toBeVisible();
-    fireEvent.click(within(section).getByRole("button", { name: "Turn on" }));
-    await waitFor(() =>
-      expect(runtime.seed.webSearch.local_search?.enabled).toBe(true),
-    );
-    expect(
-      within(section).queryByText(
-        "Local search fallback is currently turned off for your account.",
-      ),
-    ).toBeNull();
-  });
-
-  it("serializes rapid Local search chip clicks and falls back cleanly on unknown engine IDs", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const baseLocalSearch = {
-      available_engines: [
-        "google",
-        "bing",
-        "baidu",
-        "brave_web",
-        "sogou",
-        "yahoo",
-        "yandex",
-        "future_engine",
-      ] as NonNullable<
-        typeof runtime.seed.webSearch.local_search
-      >["available_engines"],
-      available_free_sources: ["duckduckgo", "you"] as ("duckduckgo" | "you")[],
-      enabled: true,
-      free_sources: ["duckduckgo", "you"] as ("duckduckgo" | "you")[],
-      limit: 10,
-      max_engines: 7,
-      sources: ["google", "bing", "baidu"] as (
-        | "google"
-        | "bing"
-        | "baidu"
-        | "brave_web"
-        | "sogou"
-        | "yahoo"
-        | "yandex"
-      )[],
-    };
-    runtime.seed.webSearch = {
-      ...runtime.seed.webSearch,
-      local_search: baseLocalSearch,
-    };
-    const seenBodies: unknown[] = [];
-    const resolvers: Array<() => void> = [];
-    runtime.server.on(
-      "PUT",
-      "/v0/web-search/local-search",
-      async ({ body }) => {
-        seenBodies.push(body);
-        await new Promise<void>((resolve) => {
-          resolvers.push(resolve);
-        });
-        const patch = body as {
-          enabled?: boolean;
-          sources?: string[];
-          free_sources?: string[];
-        };
-        runtime.seed.webSearch = {
-          ...runtime.seed.webSearch,
-          local_search: {
-            ...runtime.seed.webSearch.local_search!,
-            ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-            ...(patch.sources !== undefined
-              ? { sources: patch.sources as never }
-              : {}),
-            ...(patch.free_sources !== undefined
-              ? { free_sources: patch.free_sources as never }
-              : {}),
-          },
-        };
-        return runtime.seed.webSearch.local_search;
-      },
-    );
-    renderPage(runtime, "/apps?category=web-search");
-
-    const section = await screen.findByRole("region", { name: "Web search" });
-    fireEvent.click(
-      within(section).getByRole("button", { name: "Local search" }),
-    );
-    const enginesGroup = within(section).getByRole("group", {
-      name: "Local browser engines",
-    });
-    expect(
-      within(enginesGroup).getByRole("button", { name: "future_engine" }),
-    ).toBeVisible();
-
-    fireEvent.click(
-      within(enginesGroup).getByRole("button", { name: "Brave (Web)" }),
-    );
-    fireEvent.click(
-      within(enginesGroup).getByRole("button", { name: "Yahoo" }),
-    );
-    // Serialized mutation scope runs PUT #1 before starting PUT #2.
-    await waitFor(() => expect(resolvers).toHaveLength(1));
-    expect(seenBodies).toEqual([
-      {
-        enabled: true,
-        sources: ["google", "bing", "baidu", "brave_web"],
-      },
-    ]);
-    resolvers[0]!();
-    await waitFor(() => expect(resolvers).toHaveLength(2));
-    expect(seenBodies[1]).toEqual({
-      enabled: true,
-      sources: ["google", "bing", "baidu", "brave_web", "yahoo"],
-    });
-    resolvers[1]!();
-    await waitFor(() =>
-      expect(runtime.seed.webSearch.local_search?.sources).toEqual([
-        "google",
-        "bing",
-        "baidu",
-        "brave_web",
-        "yahoo",
-      ]),
-    );
   });
 });
 

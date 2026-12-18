@@ -20,6 +20,7 @@ import {
   resetVoicePipForTest,
 } from "../chat/voice-mode/voice-pip";
 import RecordingWindow, { pinchedPlacement } from "./recording-window";
+import { projectCapture } from "./voice-control-helpers";
 import { RecordingEntry } from "./recording-entry";
 import {
   openRecordingWindow,
@@ -239,6 +240,35 @@ function askInWindow(text: string) {
 }
 
 describe("Recording window", () => {
+  it.each(["pending", "running", "failed", "succeeded"] as const)(
+    "closes after saving audio and starts a new meeting during %s recovery",
+    async (recoveryStatus) => {
+      const { rerender } = renderWindow(voiceValue(), { showEntry: true });
+      const saved = voiceValue({
+        captureState: projectCapture({
+          ...capture,
+          status: "recovering",
+          transcript_recovery_status: recoveryStatus,
+        }),
+        listenerStatus: "disabled",
+      });
+      rerender(saved);
+      await waitFor(() =>
+        expect(screen.getByTestId("window-state")).toHaveTextContent("closed"),
+      );
+      expect(
+        screen.queryByRole("region", { name: "Recording window" }),
+      ).not.toBeInTheDocument();
+      expect(saved.stopCapture).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+      await waitFor(() => expect(saved.startNewCapture).toHaveBeenCalledOnce());
+      expect(
+        screen.queryByRole("textbox", { name: "Ask about this recording" }),
+      ).not.toBeInTheDocument();
+      expect(saved.stopCapture).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not retry a failed question from the previous recording", async () => {
     const { routes, rerender } = renderWindow(voiceValue());
     routes.askVoiceCaptureQuestion.mockRejectedValueOnce(new Error("offline"));

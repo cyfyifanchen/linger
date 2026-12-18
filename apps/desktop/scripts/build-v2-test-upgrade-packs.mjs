@@ -1103,17 +1103,30 @@ if (
 
   let expectedPublicKeyPem = null;
   if (privateKeyPem && !skipPubkeyCheck) {
-    const src = await readFile(
+    const desktopManifestSrc = await readFile(
       path.join(desktopDir, "src/main/update-manifest.ts"),
       "utf8",
     );
     expectedPublicKeyPem =
       /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
-        src,
+        desktopManifestSrc,
       )?.[0] ?? null;
     if (!expectedPublicKeyPem) {
+      const sharedManifestSrc = await readFile(
+        path.join(
+          repoRoot,
+          "packages/local-installation/src/desktop-app-manifest.ts",
+        ),
+        "utf8",
+      );
+      expectedPublicKeyPem =
+        /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+          sharedManifestSrc,
+        )?.[0] ?? null;
+    }
+    if (!expectedPublicKeyPem) {
       throw new Error(
-        "Could not locate UPDATE_PUBLIC_KEY in apps/desktop/src/main/update-manifest.ts",
+        "Could not locate Desktop update public key in desktop-app-manifest.ts or update-manifest.ts",
       );
     }
   }

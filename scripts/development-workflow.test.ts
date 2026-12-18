@@ -777,9 +777,10 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
       "apps/web/Dockerfile",
       "apps/node-services/Dockerfile",
       "apps/teamhub/Dockerfile",
+      "deploy/rustxng/Dockerfile",
     ];
     const officialImage =
-      /^(?:node|golang|alpine):[\w.-]+@sha256:[a-f0-9]{64}$/;
+      /^(?:node|golang|alpine|rust|debian):[\w.-]+@sha256:[a-f0-9]{64}$/;
 
     for (const path of dockerfiles) {
       const source = await readRepositoryFile(path);

@@ -273,6 +273,7 @@ check-container-node-services:
 
 check-container-other:
 	docker buildx build --check -f apps/teamhub/Dockerfile .
+	docker buildx build --check -f deploy/rustxng/Dockerfile deploy/rustxng
 	LOCAL_ENV_FILE=.env.example docker compose config --quiet
 	docker compose -f apps/teamhub/deployments/compose/docker-compose.yml config --quiet
 	TEAMHUB_TEST_CONTAINER_NAME=teamhub-test-config-postgres \

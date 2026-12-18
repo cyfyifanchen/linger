@@ -51,6 +51,8 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   waitingForDecision: "Waiting for you to answer its request",
   // Opens the Activity panel from an ended Run's status line.
   details: "Details",
+  // Reveals a failed Run's Runtime, version, code and raw error.
+  technicalDetails: "Technical details",
   followUpUnconfirmed: "Your follow-up may not have arrived",
   // An interrupted Run whose follow-ups may not have arrived.
   stoppedFollowUpUnconfirmed: "{reason} Your follow-up may not have arrived.",
@@ -231,7 +233,7 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   failureModelServiceError:
     "The model service had an error. Try again shortly.",
   failureTimeout: "It took too long. Try smaller steps.",
-  failureExecutionFailed: "Its AI app stopped with an error.",
+  failureExecutionFailed: "Something went wrong in its AI app. Try again.",
   failureExecutionOutcomeUnknown:
     "A step's result is unknown. Check it before retrying.",
   failureReplyUndelivered: "Its reply didn't reach this chat.",

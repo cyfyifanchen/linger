@@ -239,8 +239,8 @@ voiceCaptureTranscriptRetry:
   post:
     tags: [Capture]
     operationId: retryVoiceCaptureTranscript
-    summary: Retry persisted archive transcription without repeating voice commands.
-    description: Only the person who recorded the Capture may retry, from any of their login sessions.
+    summary: Wake a pending automatic transcription attempt for an older client.
+    description: Only the recorder may wake pending work. This cannot reset the attempt limit or restart settled work.
     responses:
       "202":
         description: Current Capture recovery projection.

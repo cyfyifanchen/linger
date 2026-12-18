@@ -80,6 +80,47 @@ export interface AssembledBundleManifest {
       >;
       readonly [key: string]: unknown;
     };
+    readonly localmodels?: {
+      readonly originAppVersion: string;
+      readonly inputHash: string;
+      readonly version: string;
+      readonly cliContract?: string;
+      readonly targets: Record<
+        string,
+        {
+          readonly artifactId: string;
+          readonly format: string;
+          readonly url: string;
+          readonly mirrors?: readonly string[];
+          readonly sha256: string;
+          readonly size: number;
+          readonly version: string;
+          readonly sourceCommit: string;
+          readonly manifestSha256: string;
+        }
+      >;
+      readonly [key: string]: unknown;
+    };
+    readonly "localmodels-python"?: {
+      readonly originAppVersion: string;
+      readonly inputHash: string;
+      readonly targets: Record<
+        string,
+        {
+          readonly artifactId: string;
+          readonly format: string;
+          readonly url: string;
+          readonly mirrors?: readonly string[];
+          readonly sha256: string;
+          readonly size: number;
+          readonly package: string;
+          readonly version: string;
+          readonly manifestSha256: string;
+          readonly python: string;
+        }
+      >;
+      readonly [key: string]: unknown;
+    };
     readonly [key: string]: unknown;
   };
   readonly [key: string]: unknown;
@@ -155,6 +196,14 @@ export interface ManifestReleaseSummary {
     readonly artifactId: string;
     readonly sha256: string;
     readonly size: number;
+  }[];
+  readonly externalBundles?: readonly {
+    readonly bundleId: string;
+    readonly status: "changed" | "inherited";
+    readonly originAppVersion: string;
+    readonly version?: string;
+    readonly targets: readonly string[];
+    readonly maxSize: number;
   }[];
 }
 

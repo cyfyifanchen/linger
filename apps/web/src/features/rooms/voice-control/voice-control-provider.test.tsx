@@ -698,58 +698,92 @@ describe("LiveKit voice input lifecycle", () => {
     view.unmount();
   });
 
-  it("resumes listening when the interrupted microphone comes back", async () => {
-    let deviceChanged = () => {};
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: {
-        addEventListener: vi.fn((_: string, listener: () => void) => {
-          deviceChanged = listener;
-        }),
-        enumerateDevices: vi.fn(async () => [
-          {
-            deviceId: "microphone",
-            groupId: "desk",
-            kind: "audioinput",
-            label: "Desk",
-            toJSON: () => ({}),
-          },
-        ]),
-        getUserMedia: vi.fn(),
-        removeEventListener: vi.fn(),
-      },
-    });
-    const runtime = createTestTeamHubRuntime();
-    acceptVoice(runtime);
+  it.each([undefined, "recovering", "finalized"] as const)(
+    "reconnects a returning microphone without adopting an older %s recording",
+    async (status) => {
+      let deviceChanged = () => {};
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          addEventListener: vi.fn((_: string, listener: () => void) => {
+            deviceChanged = listener;
+          }),
+          enumerateDevices: vi.fn(async () => [
+            {
+              deviceId: "microphone",
+              groupId: "desk",
+              kind: "audioinput",
+              label: "Desk",
+              toJSON: () => ({}),
+            },
+          ]),
+          getUserMedia: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+      const runtime = createTestTeamHubRuntime();
+      acceptVoice(runtime);
 
-    const view = render(
-      <TeamHubRuntimeProvider runtime={runtime}>
-        <MemoryRouter>
-          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
-            <ListenerState />
-          </LiveKitVoiceControlProvider>
-        </MemoryRouter>
-      </TeamHubRuntimeProvider>,
-    );
-    await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("listening"),
-    );
-    act(() => {
-      media.tracks.at(-1)!.dispatchEvent(new Event("ended"));
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "device_disconnected",
-      ),
-    );
-    const publications = media.publish.mock.calls.length;
-    act(() => deviceChanged());
-    await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("listening"),
-    );
-    expect(media.publish).toHaveBeenCalledTimes(publications + 1);
-    view.unmount();
-  });
+      const view = render(
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+              <ListenerState />
+            </LiveKitVoiceControlProvider>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>,
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      act(() => {
+        media.tracks.at(-1)!.dispatchEvent(new Event("ended"));
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "device_disconnected",
+        ),
+      );
+      if (status) {
+        runtime.server.on(
+          "GET",
+          "/v0/rooms/{roomId}/active-voice-capture",
+          () =>
+            ({
+              id: "older_capture",
+              room_id: "room-another-me",
+              voice_session_id: "older_session",
+              status,
+              requested_start_offset_ms: 0,
+              gap_count: 0,
+              gap_duration_ms: 0,
+              created_at: "2026-09-19T00:00:00Z",
+              updated_at: "2026-09-19T00:00:01Z",
+            }) satisfies TeamHubVoiceCapture,
+        );
+      }
+      const stops = media.stop.mock.calls.length;
+      const publications = media.publish.mock.calls.length;
+      act(() => deviceChanged());
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      expect(media.publish).toHaveBeenCalledTimes(publications + 1);
+      expect(screen.getByLabelText("capture")).toHaveTextContent("idle:");
+      expect(media.stop).toHaveBeenCalledTimes(stops);
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          "recording:",
+        ),
+      );
+      expect(screen.getByLabelText("capture")).not.toHaveTextContent(
+        "older_capture",
+      );
+      expect(media.publish).toHaveBeenCalledTimes(publications + 1);
+      view.unmount();
+    },
+  );
 
   it("retries a transient microphone abort and then listens", async () => {
     media.audioTrackFailuresRemaining = 1;
@@ -2028,13 +2062,13 @@ describe("LiveKit voice input lifecycle", () => {
     ).toHaveLength(sessionsAfterUnmount);
   });
 
-  it("stops polling a paused transcript recovery and resumes polling after Retry", async () => {
+  it("leaves archive recovery to the notes card without polling from the recorder", async () => {
     const runtime = createTestTeamHubRuntime();
     acceptVoice(runtime);
-    let currentCapture: TeamHubVoiceCapture = {
-      id: "capture_paused",
+    const currentCapture: TeamHubVoiceCapture = {
+      id: "capture_incomplete",
       room_id: "room-another-me",
-      voice_session_id: "voice_session_paused",
+      voice_session_id: "voice_session_incomplete",
       status: "recovering",
       transcript_recovery_status: "failed",
       requested_start_offset_ms: 0,
@@ -2048,33 +2082,12 @@ describe("LiveKit voice input lifecycle", () => {
       "/v0/rooms/{roomId}/active-voice-capture",
       () => currentCapture,
     );
-    const getCapture = vi.fn(() => {
-      if (currentCapture.transcript_recovery_status === "pending") {
-        currentCapture = {
-          ...currentCapture,
-          status: "finalized",
-          transcript_recovery_status: "succeeded",
-        };
-      }
-      return currentCapture;
-    });
+    const getCapture = vi.fn(() => currentCapture);
     runtime.server.on(
       "GET",
       "/v0/voice-captures/{captureSessionId}",
       getCapture,
     );
-    runtime.server.on(
-      "POST",
-      "/v0/voice-captures/{captureSessionId}/transcript-recovery/retry",
-      () => {
-        currentCapture = {
-          ...currentCapture,
-          transcript_recovery_status: "pending",
-        };
-        return currentCapture;
-      },
-    );
-
     const view = render(
       <TeamHubRuntimeProvider runtime={runtime}>
         <MemoryRouter>
@@ -2087,77 +2100,16 @@ describe("LiveKit voice input lifecycle", () => {
     );
     try {
       await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "Retry transcription" }),
-        ).toBeVisible(),
-      );
-      const readsWhilePaused = getCapture.mock.calls.length;
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
-      expect(getCapture).toHaveBeenCalledTimes(readsWhilePaused);
-
-      fireEvent.click(
-        screen.getByRole("button", { name: "Retry transcription" }),
-      );
-      await waitFor(() =>
-        expect(screen.getByLabelText("capture")).toHaveTextContent(
-          "completed:capture_paused",
-        ),
-      );
-      expect(getCapture.mock.calls.length).toBeGreaterThan(readsWhilePaused);
-    } finally {
-      view.unmount();
-    }
-  });
-
-  it("ignores applyCapture for a different capture while another capture is actively recording", async () => {
-    const runtime = createTestTeamHubRuntime();
-    acceptVoice(runtime);
-    let latestVoice: VoiceControlContextValue | undefined;
-    function CaptureReader() {
-      const voice = useVoiceControl();
-      useEffect(() => {
-        latestVoice = voice;
-      }, [voice]);
-      return null;
-    }
-
-    const view = render(
-      <TeamHubRuntimeProvider runtime={runtime}>
-        <MemoryRouter>
-          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
-            <ListenerState />
-            <CaptureReader />
-          </LiveKitVoiceControlProvider>
-        </MemoryRouter>
-      </TeamHubRuntimeProvider>,
-    );
-    try {
-      await waitFor(() =>
         expect(screen.getByRole("status")).toHaveTextContent("listening"),
       );
-      fireEvent.click(screen.getByRole("button", { name: "Start" }));
-      await waitFor(() =>
-        expect(screen.getByLabelText("capture").textContent).toMatch(
-          /^recording:/,
+      expect(screen.getByLabelText("capture")).toHaveTextContent("idle:");
+      expect(getCapture).not.toHaveBeenCalled();
+      expect(
+        runtime.server.requestsTo(
+          "POST",
+          "/v0/voice-captures/{captureSessionId}/transcript-recovery/retry",
         ),
-      );
-      const activeText = screen.getByLabelText("capture").textContent;
-      const staleCapture: TeamHubVoiceCapture = {
-        id: "capture_older_retry",
-        room_id: "room-another-me",
-        voice_session_id: "voice_session_older",
-        status: "recovering",
-        transcript_recovery_status: "pending",
-        requested_start_offset_ms: 0,
-        gap_count: 0,
-        gap_duration_ms: 0,
-        created_at: "2026-09-19T00:00:00Z",
-        updated_at: "2026-09-19T00:00:01Z",
-      };
-      await act(async () => {
-        latestVoice?.applyCapture?.(staleCapture);
-      });
-      expect(screen.getByLabelText("capture")).toHaveTextContent(activeText);
+      ).toHaveLength(0);
     } finally {
       view.unmount();
     }

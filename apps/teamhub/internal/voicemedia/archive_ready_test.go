@@ -9,8 +9,7 @@ import (
 )
 
 // A transient key-read failure must fail the materialize step so River
-// retries it; reading it as "no key" would skip saving the source audio and
-// lose archive recovery for good.
+// retries it without treating a database outage as a missing key.
 func TestArchiveTranscriberReadinessReturnsKeyReadFailures(t *testing.T) {
 	readFailure := errors.New("database unavailable")
 	for _, tc := range []struct {

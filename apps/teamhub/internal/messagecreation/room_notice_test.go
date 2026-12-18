@@ -90,7 +90,7 @@ func TestWebLocalSearchAndTipNoticesJSONAndText(t *testing.T) {
 	if string(encoded) != wantJSON {
 		t.Fatalf("json = %s, want %s", encoded, wantJSON)
 	}
-	if got := updated.Text(nova); got != "Nova updated local search (google, bing; 10 results). Review Web search in Connectors." {
+	if got := updated.Text(nova); got != "Nova updated local search (google, bing; 10 results)." {
 		t.Fatalf("text = %q", got)
 	}
 

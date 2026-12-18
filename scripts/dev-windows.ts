@@ -34,6 +34,7 @@ export interface DevelopmentPlan {
   nodeServices: DevelopmentStep;
   web: DevelopmentStep;
   livekit: DevelopmentStep;
+  rustxng: DevelopmentStep;
 }
 
 export function isWindowsPlatform(
@@ -127,6 +128,11 @@ export function windowsDevelopmentPlan(
     livekit: {
       command: node,
       args: wrap(node, "--import", "tsx", "scripts/dev-livekit.ts"),
+      cwd: root,
+    },
+    rustxng: {
+      command: node,
+      args: wrap(node, "--import", "tsx", "scripts/dev-rustxng.ts"),
       cwd: root,
     },
   };
@@ -329,6 +335,7 @@ export async function runWindowsDevelopment(
     // exit there must not stop the stack; only a failure does that, as
     // concurrently's --kill-others-on-fail does for `pnpm dev`.
     background(plan.livekit);
+    background(plan.rustxng);
 
     for (const signal of ["SIGINT", "SIGTERM"] as const)
       process.once(signal, () => finish(0));

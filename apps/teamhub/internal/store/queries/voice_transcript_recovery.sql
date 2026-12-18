@@ -44,7 +44,9 @@ SELECT coalesce((SELECT start_offset_ms FROM capture_transcript_coverage
 -- blocks live only in the run's memory, so every run starts at the source
 -- audio's beginning.
 UPDATE capture_sessions capture
-SET transcript_recovery_status='running',transcript_recovery_progress_ms=0
+SET transcript_recovery_status='running',transcript_recovery_progress_ms=0,
+    transcript_recovery_failures=transcript_recovery_failures+
+      CASE WHEN transcript_recovery_status='running' THEN 1 ELSE 0 END
 FROM active_room_members member, rooms room
 WHERE capture.id=sqlc.arg(capture_session_id)::text
   AND member.room_id=capture.room_id AND member.actor_id=capture.created_by_actor_id
@@ -56,7 +58,7 @@ RETURNING capture.*;
 
 -- name: VoiceTranscriptRecoveryDueIn :one
 -- Seconds until ClaimVoiceTranscriptRecovery can take the Capture's recovery;
--- Infinity when it cannot: a failed recovery waits for a manual retry.
+-- Infinity when it cannot. Exhausted recoveries proceed to document delivery.
 SELECT coalesce(extract(epoch FROM (
     SELECT capture.transcript_recovery_retry_at-clock_timestamp() FROM capture_sessions capture
     JOIN active_room_members member ON member.room_id=capture.room_id AND member.actor_id=capture.created_by_actor_id
@@ -73,21 +75,29 @@ WHERE id=sqlc.arg(capture_session_id)::text AND transcript_recovery_status='runn
   AND sqlc.arg(end_offset_ms)::bigint <= transcript_recovery_total_ms
 RETURNING id;
 
--- name: ReleaseVoiceTranscriptRecovery :exec
+-- name: RestartVoiceRecoveryFromBeginning :one
+-- A full replay inside this attempt is not a new worker taking over.
+UPDATE capture_sessions SET transcript_recovery_progress_ms=0
+WHERE id=$1 AND status='recovering' AND transcript_recovery_status='running'
+RETURNING id;
+
+-- name: ReleaseVoiceTranscriptRecovery :one
 UPDATE capture_sessions
 SET transcript_recovery_status=sqlc.arg(status)::text,
-    transcript_recovery_failures=transcript_recovery_failures+1,
+    transcript_recovery_failures=sqlc.arg(failures)::integer,
     transcript_recovery_failure_code=sqlc.arg(failure_code)::text,
-    transcript_recovery_retry_at=clock_timestamp()+sqlc.arg(retry_delay)::interval
-WHERE id=sqlc.arg(capture_session_id)::text AND transcript_recovery_status='running';
+    transcript_recovery_retry_at=CASE WHEN sqlc.arg(status)::text='pending'
+      THEN clock_timestamp()+sqlc.arg(retry_delay)::interval END
+WHERE id=sqlc.arg(capture_session_id)::text AND transcript_recovery_status='running'
+RETURNING id;
 
 -- name: RetryVoiceTranscriptRecovery :one
+-- Older clients can wake a scheduled attempt but cannot reset the budget.
 UPDATE capture_sessions capture
-SET transcript_recovery_status='pending',transcript_recovery_failures=0,
-    transcript_recovery_failure_code=NULL,transcript_recovery_retry_at=NULL,updated_at=clock_timestamp()
+SET transcript_recovery_retry_at=NULL,updated_at=clock_timestamp()
 FROM actors actor,active_room_members member,rooms room
 WHERE capture.id=sqlc.arg(capture_session_id)::text AND capture.status='recovering'
-  AND capture.transcript_recovery_status IN ('failed','pending')
+  AND capture.transcript_recovery_status='pending'
   AND actor.id=capture.created_by_actor_id AND actor.account_id=sqlc.arg(account_id)::text
   AND member.actor_id=actor.id AND member.room_id=capture.room_id
   AND room.id=capture.room_id AND room.deleted_at IS NULL
@@ -103,7 +113,7 @@ WITH authority AS MATERIALIZED (
 )
 UPDATE capture_sessions SET transcript_recovered_at=clock_timestamp(),
   transcript_end_offset_ms=sqlc.arg(end_offset_ms)::bigint,updated_at=clock_timestamp(),
-  transcript_recovery_status='succeeded',transcript_recovery_failures=0,transcript_recovery_failure_code=NULL
+  transcript_recovery_status='succeeded',transcript_recovery_failure_code=NULL,transcript_recovery_retry_at=NULL
 WHERE id=sqlc.arg(capture_session_id)::text AND status='recovering' AND transcript_recovered_at IS NULL
   AND transcript_recovery_status='running' AND transcript_recovery_progress_ms=transcript_recovery_total_ms
   AND EXISTS(SELECT 1 FROM authority)

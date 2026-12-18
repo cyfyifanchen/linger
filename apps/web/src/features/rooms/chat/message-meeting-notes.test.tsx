@@ -68,13 +68,20 @@ function meeting(summaryReady: boolean): TeamHubMemoryEntry {
 }
 
 function renderNotes(
-  state: { notes: QuickNotes; meetings: TeamHubMemoryEntry[] },
+  state: {
+    notes: QuickNotes;
+    meetings: TeamHubMemoryEntry[];
+    recovery?: TeamHubVoiceCapture["transcript_recovery_status"];
+  },
   onCapture = () => {},
 ) {
   const runtime = createTestTeamHubRuntime();
   runtime.server.on("GET", "/v0/voice-captures/{captureSessionId}", () => {
     onCapture();
-    return capture(state.notes);
+    return {
+      ...capture(state.notes),
+      transcript_recovery_status: state.recovery,
+    };
   });
   runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
     items: query.get("kind") === "meeting" ? state.meetings : [],
@@ -116,6 +123,59 @@ describe("MessageMeetingNotes", () => {
     expect(
       screen.getByRole("link", { name: "Library › Meetings" }),
     ).toHaveAttribute("href", "/t/tenant-northstar/library/meetings");
+  });
+
+  it.each(["pending", "running"] as const)(
+    "shows %s recovery only in the meeting notes footer",
+    async (recovery) => {
+      renderNotes({ notes: ready, meetings: [], recovery });
+      expect(
+        await screen.findByText(
+          "Restoring the transcript before generating meeting notes…",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Ship Friday")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/Full meeting notes in a few minutes/),
+      ).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+    },
+  );
+
+  it("refreshes the footer after recovery even when quick notes are ready and the Room event is missed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const state = {
+      notes: ready,
+      meetings: [] as TeamHubMemoryEntry[],
+      recovery: "running" as TeamHubVoiceCapture["transcript_recovery_status"],
+    };
+    const read = vi.fn();
+    renderNotes(state, read);
+    await screen.findByText(/Restoring the transcript/);
+    state.recovery = "succeeded";
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(
+      await screen.findByText(/Full meeting notes in a few minutes/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Restoring the transcript/)).toBeNull();
+    const settled = read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(read).toHaveBeenCalledTimes(settled);
+  });
+
+  it("links to the fallback notes without claiming full coverage", async () => {
+    renderNotes({
+      notes: ready,
+      meetings: [meeting(true)],
+      recovery: "failed",
+    });
+    expect(
+      await screen.findByText(/Some speech was missing/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open" })).toBeInTheDocument();
+    expect(
+      screen.queryByText("Full meeting notes are ready"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the notes once written and stops looking again", async () => {

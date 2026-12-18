@@ -388,6 +388,37 @@ posix(
   },
 );
 
+posix(
+  "reclaims an unrecorded service even after native/processes was removed",
+  async (context) => {
+    const { expect } = context;
+    const root = await fixture(context);
+    const lost = await startNativeProcess({
+      root,
+      name: "web",
+      executable: process.execPath,
+      args: [
+        "-e",
+        "require('node:fs').writeFileSync('web.pid',String(process.pid));setInterval(()=>{},1000)",
+      ],
+      cwd: root,
+      env: process.env,
+    });
+    const childPid = async () =>
+      Number(await readFile(path.join(root, "web.pid"), "utf8"));
+    await expect.poll(() => childPid().catch(() => 0)).not.toBe(0);
+    // An earlier reset or wipe removed native/processes while the supervisor survived.
+    await rm(path.join(root, "native/processes"), {
+      recursive: true,
+      force: true,
+    });
+    const ended = await reclaimNativeOrphans(root, { ports: [], paths: [] });
+    expect(ended).toContain(lost.pid);
+    await expect.poll(async () => exited(await childPid())).toBe(true);
+    expect(exited(lost.pid!)).toBe(true);
+  },
+);
+
 test("cleans launched owned processes when identity persistence fails", async (context) => {
   const { expect } = context;
   const root = await fixture(context);

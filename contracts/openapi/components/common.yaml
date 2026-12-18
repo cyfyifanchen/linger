@@ -168,8 +168,8 @@ components:
       additionalProperties: false
       required: [type, content, capture_id]
       description: >-
-        A finished recording's quick notes, which TeamHub writes from its transcript after posting
-        the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub
+        A recording's quick notes. TeamHub may post this segment before the recording and
+        transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub
         creates it.
       properties:
         type:
@@ -201,6 +201,11 @@ components:
           description: >-
             Stable unified Document ID. The referenced Document must have an active Context Binding
             or Room/message share source for this Room; the reference never grants access by itself.
+        capture_id:
+          $ref: "#/components/schemas/Id"
+          description: >-
+            TeamHub-only recording delivery marker on a Document card. Keep these files in
+            the conversation without opening the side panel, even if notes arrived earlier.
         presentation:
           type: string
           enum: [inline, card, canvas]

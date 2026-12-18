@@ -41,6 +41,7 @@ var teamhubEnvironment = []string{
 	"LIVEKIT_API_URL",
 	"LIVEKIT_API_KEY",
 	"LIVEKIT_API_SECRET",
+	"RUSTXNG_URL",
 }
 
 func TestLoadMigrationDefaults(t *testing.T) {
@@ -713,5 +714,36 @@ func TestLoadEditsOutlastEnvironmentHelpers(t *testing.T) {
 	}
 	if !cfg.Voice.LocalSpeechEnabled {
 		t.Fatalf("a later env helper clobbered the caller edit: %+v", cfg.Voice)
+	}
+}
+
+func TestLoadRustXNGURLValidation(t *testing.T) {
+	t.Run("accepts valid http origin and strips trailing slash", func(t *testing.T) {
+		clearTeamHubEnvironment(t)
+		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+		t.Setenv("RUSTXNG_URL", "http://127.0.0.1:29483/")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() unexpected error: %v", err)
+		}
+		if cfg.WebSearch.RustXNGURL != "http://127.0.0.1:29483" {
+			t.Fatalf("WebSearch.RustXNGURL = %q, want %q", cfg.WebSearch.RustXNGURL, "http://127.0.0.1:29483")
+		}
+	})
+
+	for _, bad := range []string{
+		"ftp://127.0.0.1:29483",
+		"http://127.0.0.1:29483/search",
+		"http://user:pass@127.0.0.1:29483",
+		"not-a-url",
+	} {
+		t.Run("rejects invalid origin "+bad, func(t *testing.T) {
+			clearTeamHubEnvironment(t)
+			t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+			t.Setenv("RUSTXNG_URL", bad)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load() with RUSTXNG_URL=%q succeeded, want error", bad)
+			}
+		})
 	}
 }

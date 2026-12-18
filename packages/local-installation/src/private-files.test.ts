@@ -58,3 +58,13 @@ it.each(["write", "sync"] as const)(
     expect(await readdir(root)).toEqual(["settings.json"]);
   },
 );
+
+it("preserves exact raw Buffer bytes atomically", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-private-bytes-"));
+  roots.push(root);
+  const file = path.join(root, "app-manifest.json");
+  const raw = Buffer.from('{"schema":3,"raw":"exact-bytes"}\r\n', "utf8");
+  await atomicPrivate(file, raw);
+  expect(await readFile(file)).toEqual(raw);
+  expect(await readdir(root)).toEqual(["app-manifest.json"]);
+});

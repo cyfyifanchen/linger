@@ -189,7 +189,7 @@ describe("RemoteCodexProvider provider prepare", () => {
     });
   });
 
-  it("prepares a Codex first run, sends nothing for a Claude Runtime, and sends again on a repeated call", async () => {
+  it("prepares Codex and Antigravity runs, skips Claude and Pi, and sends again on a repeated call", async () => {
     const codex = new RecordingDispatcher();
     const codexProvider = createProvider(codex);
     const firstRun = await codexProvider.createSession(sessionOptions());
@@ -199,7 +199,13 @@ describe("RemoteCodexProvider provider prepare", () => {
     expect(codex.prepares).toHaveLength(1);
 
     const claude = new RecordingDispatcher();
-    const claudeProvider = createProvider(claude, { type: "claude" });
+    const claudeLogger = { log: vi.fn(), child: () => claudeLogger };
+    const claudeProvider = createProvider(
+      claude,
+      { type: "claude" },
+      undefined,
+      claudeLogger,
+    );
     const claudeSession = await claudeProvider.resumeSession(
       {
         provider: "claude",
@@ -212,9 +218,15 @@ describe("RemoteCodexProvider provider prepare", () => {
       acceptedInputSinceMs: 0,
     });
     expect(claude.prepares).toHaveLength(0);
+    expect(claudeLogger.log).toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      { source: "accepted_input", reason: "runtime_unsupported" },
+    );
 
     const pi = new RecordingDispatcher();
-    const piProvider = createProvider(pi, { type: "pi" });
+    const piLogger = { log: vi.fn(), child: () => piLogger };
+    const piProvider = createProvider(pi, { type: "pi" }, undefined, piLogger);
     const piSession = await piProvider.resumeSession(
       {
         provider: "pi",
@@ -227,28 +239,48 @@ describe("RemoteCodexProvider provider prepare", () => {
       acceptedInputSinceMs: 0,
     });
     expect(pi.prepares).toHaveLength(0);
-
-    const antigravity = new RecordingDispatcher();
-    const antigravityLogger = { log: vi.fn(), child: () => antigravityLogger };
-    const antigravityProvider = createProvider(
-      antigravity,
-      { type: "antigravity" },
-      undefined,
-      antigravityLogger,
-    );
-    const antigravitySession = await antigravityProvider.resumeSession(
-      { threadId: "existing-session" },
-      sessionOptions(),
-    );
-    antigravityProvider.prepareForAcceptedInput(antigravitySession, {
-      acceptedInputSinceMs: 0,
-    });
-    expect(antigravity.prepares).toHaveLength(0);
-    expect(antigravityLogger.log).toHaveBeenCalledWith(
+    expect(piLogger.log).toHaveBeenCalledWith(
       "info",
       "runner.provider.prepare_skipped",
       { source: "accepted_input", reason: "runtime_unsupported" },
     );
+
+    for (const initial of [
+      { threadId: "" },
+      { threadId: "existing-session" },
+    ]) {
+      const antigravity = new RecordingDispatcher();
+      const antigravityLogger = {
+        log: vi.fn(),
+        child: () => antigravityLogger,
+      };
+      const antigravityProvider = createProvider(
+        antigravity,
+        { type: "antigravity" },
+        undefined,
+        antigravityLogger,
+      );
+      const antigravitySession =
+        initial.threadId === ""
+          ? await antigravityProvider.createSession(sessionOptions())
+          : await antigravityProvider.resumeSession(
+              { ...initial },
+              sessionOptions(),
+            );
+      antigravityProvider.prepareForAcceptedInput(antigravitySession, {
+        acceptedInputSinceMs: 0,
+      });
+      expect(antigravity.prepares).toHaveLength(1);
+      expect(antigravity.prepares[0]!.options.runtime).toEqual({
+        type: "antigravity",
+      });
+      expect(antigravity.prepares[0]!.options.session).toEqual(initial);
+      expect(antigravityLogger.log).not.toHaveBeenCalledWith(
+        "info",
+        "runner.provider.prepare_skipped",
+        expect.anything(),
+      );
+    }
 
     const repeated = new RecordingDispatcher();
     const repeatedProvider = createProvider(repeated);
@@ -601,12 +633,13 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
 
   it("sends nothing when the provider closed while waiting", async () => {
     const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
     const credential = deferred();
     const provider = createProvider(
       dispatcher,
       { type: "claude" },
       undefined,
-      undefined,
+      logger,
       { beforePresencePrepare: () => credential.promise },
     );
     const session = await claudeSession(provider);
@@ -617,6 +650,11 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
     await flush();
 
     expect(dispatcher.prepares).toHaveLength(0);
+    expect(logger.log).not.toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      expect.anything(),
+    );
   });
 
   it("sends nothing when a Run started while waiting", async () => {
@@ -642,6 +680,111 @@ describe("RemoteCodexProvider presence prepare after the CLI credential", () => 
       "info",
       "runner.provider.prepare_skipped",
       { source: "room_presence", reason: "run_active" },
+    );
+  });
+
+  it("Antigravity accepted-input prepare waits for the CLI credential", async () => {
+    const dispatcher = new RecordingDispatcher();
+    const credential = deferred();
+    const hook = vi.fn(() => credential.promise);
+    const provider = createProvider(
+      dispatcher,
+      { type: "antigravity" },
+      undefined,
+      undefined,
+      { beforePresencePrepare: hook },
+    );
+    const session = await provider.createSession(sessionOptions());
+
+    provider.prepareForAcceptedInput(session, { acceptedInputSinceMs: 0 });
+    expect(hook).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(dispatcher.prepares).toHaveLength(0);
+
+    credential.resolve();
+    await flush();
+    expect(dispatcher.prepares).toHaveLength(1);
+    expect(dispatcher.prepares[0]!.options.runtime).toEqual({
+      type: "antigravity",
+    });
+  });
+
+  it("Antigravity accepted-input prepare skips with run_active when a Run starts while waiting", async () => {
+    const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
+    const credential = deferred();
+    const provider = createProvider(
+      dispatcher,
+      { type: "antigravity" },
+      undefined,
+      logger,
+      { beforePresencePrepare: () => credential.promise },
+    );
+    const session = await provider.createSession(sessionOptions());
+
+    provider.prepareForAcceptedInput(session, { acceptedInputSinceMs: 0 });
+    await provider.startRun(session, { type: "text", text: "work" }, runSpec());
+    credential.resolve();
+    await flush();
+
+    expect(dispatcher.prepares).toHaveLength(0);
+    expect(logger.log).toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      { source: "accepted_input", reason: "run_active" },
+    );
+  });
+
+  it("Antigravity accepted-input prepare skips with cli_credential_unavailable without logging secret error text", async () => {
+    const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
+    const provider = createProvider(
+      dispatcher,
+      { type: "antigravity" },
+      undefined,
+      logger,
+      {
+        beforePresencePrepare: () => Promise.reject(new Error("token=secret")),
+      },
+    );
+    const session = await provider.createSession(sessionOptions());
+
+    expect(() =>
+      provider.prepareForAcceptedInput(session, { acceptedInputSinceMs: 0 }),
+    ).not.toThrow();
+    await flush();
+
+    expect(dispatcher.prepares).toHaveLength(0);
+    expect(logger.log).toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      { source: "accepted_input", reason: "cli_credential_unavailable" },
+    );
+    expect(JSON.stringify(logger.log.mock.calls)).not.toContain("secret");
+  });
+
+  it("Antigravity accepted-input prepare sends nothing when closed while waiting", async () => {
+    const dispatcher = new RecordingDispatcher();
+    const logger = { log: vi.fn(), child: () => logger };
+    const credential = deferred();
+    const provider = createProvider(
+      dispatcher,
+      { type: "antigravity" },
+      undefined,
+      logger,
+      { beforePresencePrepare: () => credential.promise },
+    );
+    const session = await provider.createSession(sessionOptions());
+
+    provider.prepareForAcceptedInput(session, { acceptedInputSinceMs: 0 });
+    await provider.close();
+    credential.resolve();
+    await flush();
+
+    expect(dispatcher.prepares).toHaveLength(0);
+    expect(logger.log).not.toHaveBeenCalledWith(
+      "info",
+      "runner.provider.prepare_skipped",
+      expect.anything(),
     );
   });
 });

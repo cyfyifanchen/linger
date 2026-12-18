@@ -5,8 +5,8 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
   runtimeFailureDiagnostic,
-  runtimeFailureLineReason,
   runtimeFailureMessage,
+  runtimeFailureReason,
 } from "./runtime-failure-message";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
 
@@ -100,16 +100,14 @@ describe("Runtime failure messages", () => {
     const byokMessage = runtimeFailureMessage(translate, byokFailure);
     expect(byokMessage).toBe(translate(m.failureByokAuthenticationFailed));
     expect(byokMessage).not.toBe(translate(m.failureAuthenticationRequired));
-    expect(runtimeFailureLineReason(translate, byokFailure)).toBe(byokMessage);
+    expect(runtimeFailureReason(translate, byokFailure)).toBe(byokMessage);
     expect(runtimeFailureDiagnostic(byokFailure)).toBe(
       "pi 1.5.2 \u00b7 byok_authentication_failed",
     );
 
     const oauthMessage = runtimeFailureMessage(translate, oauthFailure);
     expect(oauthMessage).toBe(translate(m.failureAuthenticationRequired));
-    expect(runtimeFailureLineReason(translate, oauthFailure)).toBe(
-      oauthMessage,
-    );
+    expect(runtimeFailureReason(translate, oauthFailure)).toBe(oauthMessage);
 
     await setLanguage("zh-CN");
     expect(runtimeFailureMessage(translate, byokFailure)).toBe(
@@ -153,36 +151,36 @@ describe("runtimeFailureDiagnostic", () => {
   });
 });
 
-describe("runtimeFailureLineReason", () => {
+describe("runtimeFailureReason", () => {
   const rejected =
     "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
 
   it.each(["execution_failed", "unclassified"] as const)(
-    "names the model service's own reason for %s",
+    "keeps the Runtime's raw error out of %s's reason",
     (code) => {
-      expect(
-        runtimeFailureLineReason(translate, {
-          code,
-          runtime_type: "pi",
-          detail: ` ${rejected} `,
-        }),
-      ).toBe(rejected);
+      const reason = runtimeFailureReason(translate, {
+        code,
+        runtime_type: "pi",
+        detail: rejected,
+      });
+      expect(reason).toBe(
+        translate(
+          code === "execution_failed"
+            ? m.failureExecutionFailed
+            : m.failureUnclassified,
+        ),
+      );
+      expect(reason).not.toContain("reasoningEffort");
     },
   );
 
-  it("keeps a specific cause's advice and the generic cause without detail", () => {
+  it("names a specific cause and nothing without a failure", () => {
     expect(
-      runtimeFailureLineReason(translate, {
+      runtimeFailureReason(translate, {
         code: "rate_limited",
         detail: "429 Too Many Requests",
       }),
     ).toBe(translate(m.failureRateLimited));
-    expect(
-      runtimeFailureLineReason(translate, {
-        code: "execution_failed",
-        detail: "  ",
-      }),
-    ).toBe(translate(m.failureExecutionFailed));
-    expect(runtimeFailureLineReason(translate)).toBeUndefined();
+    expect(runtimeFailureReason(translate)).toBeUndefined();
   });
 });

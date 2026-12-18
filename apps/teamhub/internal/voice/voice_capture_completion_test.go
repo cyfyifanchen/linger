@@ -94,7 +94,8 @@ func TestCaptureCompletionSegmentsPutQuickNotesAfterTheFiles(t *testing.T) {
 	audio := document.Version{DocumentID: "document_audio", Filename: "source.m4a"}
 	transcript := document.Version{DocumentID: "document_transcript", Filename: "transcript.md"}
 	plain, err := messagecreation.Normalize(captureCompletionSegments("capture_1", &audio, transcript, false))
-	if err != nil || plain.Segments[0].Content != captureCompletionMessage+"\n" || len(plain.Segments) != 4 {
+	if err != nil || plain.Segments[0].Content != captureCompletionMessage+"\n" || len(plain.Segments) != 4 ||
+		plain.Segments[1].CaptureID != "capture_1" || plain.Segments[3].CaptureID != "capture_1" {
 		t.Fatalf("without notes: %+v err=%v", plain, err)
 	}
 	content, err := messagecreation.Normalize(captureCompletionSegments("capture_1", &audio, transcript, true))

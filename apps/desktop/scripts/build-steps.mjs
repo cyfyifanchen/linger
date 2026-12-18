@@ -77,6 +77,7 @@ export function desktopEsbuildConfigs({
         ".html": "text",
         ".png": "binary",
         ".svg": "binary",
+        ".webp": "binary",
         ".woff2": "binary",
       },
     },
@@ -196,9 +197,16 @@ export async function buildInstallerBundle({
   const voiceTools = value.voiceTools ?? [];
   if (!Array.isArray(voiceTools))
     throw new Error(`${distribution}: voiceTools must be a list`);
+  const searchTools = value.searchTools ?? [];
+  if (!Array.isArray(searchTools))
+    throw new Error(`${distribution}: searchTools must be a list`);
 
   const missingNative = [];
-  for (const source of [...value.nativeSources, ...voiceTools]) {
+  for (const source of [
+    ...value.nativeSources,
+    ...voiceTools,
+    ...searchTools,
+  ]) {
     if (source.file === undefined) continue;
     if (
       typeof source.file !== "string" ||
@@ -249,6 +257,7 @@ export async function buildInstallerBundle({
     localmodelsTool: value.localmodelsTool,
     nativeSources: value.nativeSources,
     voiceTools,
+    ...(searchTools.length > 0 ? { searchTools } : {}),
   };
   await writeFile(
     path.join(targetDir, "distribution.json"),

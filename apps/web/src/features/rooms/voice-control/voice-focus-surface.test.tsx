@@ -13,52 +13,9 @@ import {
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import { VoiceMicrophoneError } from "./microphone-devices";
 import { VoiceAsrFailureError } from "./voice-asr-failure";
-import { RecordingEntry } from "./recording-entry";
-import { VoiceFocusSurface } from "./voice-focus-surface";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-
-describe("RecordingEntry", () => {
-  it("shows saving only while recovery is still running", () => {
-    const view = render(
-      <VoiceControlContext.Provider
-        value={voiceValue({
-          captureState: {
-            status: "recovering",
-            capture: { ...capture(), status: "recovering" },
-          },
-        })}
-      >
-        <RecordingEntry
-          anotherMeRoomId="room_another_me"
-          tenantId="tenant-northstar"
-        />
-      </VoiceControlContext.Provider>,
-    );
-    expect(
-      screen.getByRole("button", { name: "View save progress" }),
-    ).toBeEnabled();
-    view.rerender(
-      <VoiceControlContext.Provider
-        value={voiceValue({ captureState: pausedRecovery() })}
-      >
-        <RecordingEntry
-          anotherMeRoomId="room_another_me"
-          tenantId="tenant-northstar"
-        />
-      </VoiceControlContext.Provider>,
-    );
-    const meetings = screen.getByRole("button", { name: "Meetings" });
-    expect(meetings).toBeEnabled();
-    expect(meetings).toHaveAttribute(
-      "title",
-      "Transcript recovery failed. Open to retry.",
-    );
-    expect(meetings).toHaveTextContent("Meetings");
-    expect(document.querySelector(".animate-spin")).toBeNull();
-  });
-});
-
+import { VoiceFocusSurface } from "./voice-focus-surface";
 describe("VoiceFocusSurface", () => {
   it("keeps recording when the window closes; only Stop releases it", async () => {
     const leavePage = vi.fn(async () => undefined);
@@ -87,78 +44,6 @@ describe("VoiceFocusSurface", () => {
     view.unmount();
     await act(async () => undefined);
     expect(nextLeave).not.toHaveBeenCalled();
-  });
-
-  it("places failed transcript recovery after the latest speech and explains the paused state", () => {
-    render(
-      <TeamHubRuntimeProvider runtime={createTestTeamHubRuntime()}>
-        <VoiceControlContext.Provider
-          value={voiceValue({
-            listenerStatus: "disabled",
-            captureState: {
-              status: "recovering",
-              capture: {
-                ...capture(),
-                status: "recovering",
-                transcript_recovery_status: "failed",
-              },
-            },
-            transcriptItems: [
-              {
-                id: "speech",
-                text: "Last confirmed sentence",
-                createdAtMs: 1,
-              },
-            ],
-          })}
-        >
-          <VoiceFocusSurface onExit={vi.fn()} />
-        </VoiceControlContext.Provider>
-      </TeamHubRuntimeProvider>,
-    );
-    const transcript = screen.getByRole("log");
-    const recovery = screen.getByRole("status", {
-      name: "Recording transcript recovery",
-    });
-    expect(
-      transcript.compareDocumentPosition(recovery) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("heading", {
-        name: "Recording saved. Transcript recovery paused",
-      }),
-    ).toBeVisible();
-    expect(
-      screen.queryByText(
-        "You can disconnect the microphone. Transcript recovery continues in the background.",
-      ),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Start new recording" }),
-    ).toBeVisible();
-  });
-
-  it("starts a new recording when re-entering while transcript recovery waits for Retry", async () => {
-    const startCapture = vi.fn(async () => undefined);
-    const startNewCapture = vi.fn(async () => undefined);
-    render(
-      <TeamHubRuntimeProvider runtime={createTestTeamHubRuntime()}>
-        <VoiceControlContext.Provider
-          value={voiceValue({
-            captureState: pausedRecovery(),
-            listenerStatus: "disabled",
-            startCapture,
-            startNewCapture,
-          })}
-        >
-          <VoiceFocusSurface autoStart onExit={vi.fn()} />
-        </VoiceControlContext.Provider>
-      </TeamHubRuntimeProvider>,
-    );
-
-    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledOnce());
-    expect(startCapture).not.toHaveBeenCalled();
   });
 
   it("starts each transcript row with its speaker in a Town Nature color", () => {
@@ -897,37 +782,10 @@ describe("VoiceFocusSurface", () => {
     expect(stopCapture).not.toHaveBeenCalled();
   });
 
-  it("offers Start new recording during active recovery attempts and background finalizing, but not when Stop failed", async () => {
+  it("offers Start new recording during background finalizing, but not when Stop failed", async () => {
     const startNewCapture = vi.fn(async () => undefined);
     const runtime = createTestTeamHubRuntime();
     const { rerender } = render(
-      <TeamHubRuntimeProvider runtime={runtime}>
-        <VoiceControlContext.Provider
-          value={voiceValue({
-            captureState: {
-              capture: {
-                ...capture(),
-                status: "recovering",
-                transcript_recovery_status: "running",
-                transcript_recovery_attempt: 2,
-                transcript_recovery_max_attempts: 8,
-              },
-              status: "recovering",
-            },
-            listenerStatus: "disabled",
-            startNewCapture,
-          })}
-        >
-          <VoiceFocusSurface onExit={vi.fn()} />
-        </VoiceControlContext.Provider>
-      </TeamHubRuntimeProvider>,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Start new recording" }),
-    );
-    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledOnce());
-
-    rerender(
       <TeamHubRuntimeProvider runtime={runtime}>
         <VoiceControlContext.Provider
           value={voiceValue({
@@ -946,7 +804,7 @@ describe("VoiceFocusSurface", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Start new recording" }),
     );
-    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledOnce());
 
     rerender(
       <TeamHubRuntimeProvider runtime={runtime}>
@@ -1578,17 +1436,6 @@ function capture() {
     status: "recording" as const,
     updated_at: "2026-09-02T00:00:00Z",
     voice_session_id: "voice-session-1",
-  };
-}
-
-function pausedRecovery() {
-  return {
-    status: "recovering" as const,
-    capture: {
-      ...capture(),
-      status: "recovering" as const,
-      transcript_recovery_status: "failed" as const,
-    },
   };
 }
 

@@ -15,19 +15,10 @@ export const webSearchQueryKey = ["teamhub", "web-search"] as const;
  * The backend list with each provider's live quota, for Connectors. Every
  * read asks the providers, so it is kept briefly.
  */
-export function webSearchBackendsQueryOptions(
-  client: TeamHubClient,
-  tenantId?: string,
-) {
+export function webSearchBackendsQueryOptions(client: TeamHubClient) {
   return queryOptions({
-    queryKey: [...webSearchQueryKey, "backends", "quota", tenantId ?? ""],
-    queryFn: () =>
-      teamHubData(
-        client.api.GET(
-          "/v0/web-search/backends",
-          tenantId ? { params: { query: { tenant_id: tenantId } } } : undefined,
-        ),
-      ),
+    queryKey: [...webSearchQueryKey, "backends", "quota"],
+    queryFn: () => teamHubData(client.api.GET("/v0/web-search/backends")),
     retry: false,
     staleTime: 30_000,
   });

@@ -315,7 +315,6 @@ function NoticeLine({
       );
     }
     case "web_local_search_updated": {
-      const href = webSearchConnectorsPath(tenantId);
       return (
         <Pill icon={Globe02Icon}>
           {notice.enabled ? (
@@ -335,10 +334,6 @@ function NoticeLine({
               values={{ author: author.display_name }}
             />
           )}
-          <Separator />
-          <WebSearchLink href={href}>
-            {t(chatMessages.noticeWebSearchOpenLink)}
-          </WebSearchLink>
         </Pill>
       );
     }

@@ -208,6 +208,7 @@ const desktopConfig = z.object({
       launcherShortcut: z.string().min(1).optional().catch(undefined),
       stopShortcut: z.string().min(1).optional().catch(undefined),
       opensWithVoice: z.boolean().optional().catch(undefined),
+      spokenRepliesEnabled: z.boolean().optional().catch(undefined),
       sendSystemAudio: z.boolean().optional().catch(undefined),
       displayFrameRate: z
         .number()

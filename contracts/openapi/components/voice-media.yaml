@@ -530,9 +530,9 @@ components:
       additionalProperties: false
       required: [state]
       description: >-
-        Quick notes written from the transcript seconds after the completion Message, which
-        promised them. title and sections are present once state is ready; failed means the
-        Message keeps only the recording and transcript.
+        Quick notes use available live speech during archive recovery and may arrive before
+        the recording and transcript. Title and sections appear when ready. Failure does not
+        block delivery of the files or generation of final meeting notes.
       properties:
         state:
           type: string
@@ -602,7 +602,7 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Attempts a recovery makes before it fails and waits for the account's retry.
+          description: Maximum automatic attempts before delivering the available transcript with a gap notice.
         audio_document_version_id:
           $ref: "./common.yaml#/components/schemas/Id"
         transcript_document_version_id:

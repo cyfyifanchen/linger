@@ -221,7 +221,7 @@ describe("RoomNoticeRow", () => {
     ).toHaveAttribute("href", "/t/tenant-1/apps?category=web-search");
   });
 
-  it("renders local search updated notice linking to Web search", () => {
+  it("renders local search updated notice without a Web search link", () => {
     const updatedRow = renderNotice(
       notice(nova, {
         enabled: true,
@@ -234,9 +234,7 @@ describe("RoomNoticeRow", () => {
     expect(updatedRow).toHaveTextContent(
       "Nova updated local search (google, bing, baidu · 15 results)",
     );
-    expect(
-      screen.getByRole("link", { name: "Open Web search" }),
-    ).toHaveAttribute("href", "/t/tenant-1/apps?category=web-search");
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("shows the plain line for a notice it does not know", () => {

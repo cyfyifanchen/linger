@@ -134,8 +134,8 @@ func (TranscriptRecoveryArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: QueueVoiceRecovery, UniqueOpts: jobs.UniqueUnfinished}
 }
 
-// CaptureCompletionArgs writes a finalized Capture's transcript Document and
-// completion message. TeamHub's app layer works it.
+// CaptureCompletionArgs starts quick notes during recovery and delivers the
+// recording and transcript after finalization.
 type CaptureCompletionArgs struct {
 	CaptureSessionID string `json:"capture_session_id"`
 }
@@ -184,7 +184,7 @@ func (s *Service) WakeMaterialization(ctx context.Context, captureID string) err
 	return s.wake(ctx, CaptureMaterializeArgs{CaptureSessionID: captureID})
 }
 
-// RetryTranscriptRecovery makes a failed archive transcript recovery due again.
+// RetryTranscriptRecovery lets older clients wake a pending automatic attempt.
 // It reports pgx.ErrNoRows when the account cannot retry the Capture's recovery.
 func (s *Service) RetryTranscriptRecovery(ctx context.Context, accountID, captureID string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -305,7 +305,7 @@ func addStepWorker[T voiceJobArgs](workers *river.Workers, queues map[string]riv
 // AddWorkers registers the voice jobs this service can work: reconciliation
 // and stop need the LiveKit provider, materialization the Document service and
 // materializer, recovery the archive transcriber, cleanup a staging store.
-// complete works a finalized Capture's completion; nil leaves it unregistered.
+// complete starts live notes and delivers finalized files when registered.
 // Each queue a registered job runs on is added to queues.
 func (s *Service) AddWorkers(workers *river.Workers, queues map[string]river.QueueConfig, logger *slog.Logger, complete func(context.Context, string) (time.Duration, error)) {
 	if s.provider != nil {

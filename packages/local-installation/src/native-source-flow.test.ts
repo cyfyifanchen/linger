@@ -47,7 +47,9 @@ import {
 } from "./apple-developer-tools.js";
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 import {
+  hasNativeSearchToolsForHost,
   prepareNativeDependencies,
+  prepareNativeSearchTools,
   prepareNativeVoiceTools,
   resolveNativeVoiceToolsPlan,
 } from "./native-dependencies.js";
@@ -56,6 +58,7 @@ import {
   readLiveKitSettings,
   startNativeLiveKit,
 } from "./native-livekit.js";
+import { readRustXNGSettings, startNativeRustXNG } from "./native-rustxng.js";
 import { PortAllocationError } from "./ports.js";
 import { updateUserKeys } from "./user-environment.js";
 import {
@@ -98,7 +101,9 @@ vi.mock("./apple-developer-tools.js", () => ({
   installAppleDeveloperTools: vi.fn(),
 }));
 vi.mock("./native-dependencies.js", () => ({
+  hasNativeSearchToolsForHost: vi.fn(() => false),
   prepareNativeDependencies: vi.fn(),
+  prepareNativeSearchTools: vi.fn(async () => undefined),
   prepareNativeVoiceTools: vi.fn(),
   resolveNativeVoiceToolsPlan: vi.fn(),
 }));
@@ -109,6 +114,14 @@ vi.mock("./native-livekit.js", async (original) => {
     prepareLiveKitSettings: vi.fn(actual.prepareLiveKitSettings),
     readLiveKitSettings: vi.fn(),
     startNativeLiveKit: vi.fn(),
+  };
+});
+vi.mock("./native-rustxng.js", async (original) => {
+  const actual = await original<typeof import("./native-rustxng.js")>();
+  return {
+    ...actual,
+    readRustXNGSettings: vi.fn(actual.readRustXNGSettings),
+    startNativeRustXNG: vi.fn(),
   };
 });
 // Setting the model source runs the localmodels tool, which these tests never
@@ -1724,7 +1737,14 @@ test("stops native business services even if owned gateway shutdown reports a fa
   ).rejects.toThrow("Gateway unavailable");
   expect(
     vi.mocked(stopNativeProcess).mock.calls.map((call) => call[1]),
-  ).toEqual(["web", "node-services", "teamhub", "livekit", "postgres"]);
+  ).toEqual([
+    "web",
+    "node-services",
+    "teamhub",
+    "livekit",
+    "rustxng",
+    "postgres",
+  ]);
 });
 
 test("a full disk ends startup at once instead of at the deadline", async () => {
@@ -5373,11 +5393,12 @@ test("logs per-step stop timings and a summary even on partial stop failure", as
     expect.stringMatching(/^Stopped native node-services in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native teamhub in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native livekit in [\d.]+s\.$/),
+    expect.stringMatching(/^Stopped native rustxng in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native postgres in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native orphans in [\d.]+s\.$/),
     expect.stringMatching(/^Stopped native model gateway in [\d.]+s\.$/),
     expect.stringMatching(
-      /^Native stop timings \(s\): computer [\d.]+, web [\d.]+, node-services [\d.]+, teamhub [\d.]+, livekit [\d.]+, postgres [\d.]+, orphans [\d.]+, gateway [\d.]+\.$/,
+      /^Native stop timings \(s\): computer [\d.]+, web [\d.]+, node-services [\d.]+, teamhub [\d.]+, livekit [\d.]+, rustxng [\d.]+, postgres [\d.]+, orphans [\d.]+, gateway [\d.]+\.$/,
     ),
   ]);
 
@@ -7207,4 +7228,49 @@ test("non-overlapped path transitions stage back to services before migrations e
   expect(waitLogIndex).toBeGreaterThanOrEqual(0);
   expect(events[waitLogIndex]?.stage).toBe("runtime");
   expect(migrateStageIndex).toBeGreaterThan(waitLogIndex);
+});
+
+test("continues Native startup with RUSTXNG_URL cleared when optional RustXNG fails to start", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  vi.mocked(hasNativeSearchToolsForHost).mockReturnValueOnce(true);
+  const searchBin = path.join(f.home, "search", "bin");
+  vi.mocked(prepareNativeSearchTools).mockResolvedValueOnce({
+    bin: searchBin,
+    rustxng: path.join(searchBin, "rustxng"),
+    settingsPath: path.join(f.home, "search", "settings.toml"),
+  });
+  vi.mocked(readRustXNGSettings).mockResolvedValueOnce({ httpPort: 29483 });
+  vi.mocked(startNativeRustXNG).mockRejectedValueOnce(
+    new Error("rustxng blocked by endpoint security"),
+  );
+
+  const events: string[] = [];
+  const outcome = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-rustxng-fallback",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: (event) => events.push(event.message),
+  });
+
+  expect(outcome.code).toBe(0);
+  expect(events.join("")).toContain(
+    "The search sidecar could not start; continuing without RustXNG: rustxng blocked by endpoint security",
+  );
+  expect(stopNativeProcess).toHaveBeenCalledWith(
+    expect.stringContaining("native-rustxng-fallback"),
+    "rustxng",
+  );
+  const teamhubCall = vi
+    .mocked(startNativeProcess)
+    .mock.calls.map(([options]) => options)
+    .find((options) => options.name === "teamhub");
+  expect(teamhubCall?.env?.RUSTXNG_URL).toBe("");
 });

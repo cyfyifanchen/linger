@@ -93,7 +93,9 @@ func (q *Queries) AttachVoiceSourceAudio(ctx context.Context, arg AttachVoiceSou
 
 const claimVoiceTranscriptRecovery = `-- name: ClaimVoiceTranscriptRecovery :one
 UPDATE capture_sessions capture
-SET transcript_recovery_status='running',transcript_recovery_progress_ms=0
+SET transcript_recovery_status='running',transcript_recovery_progress_ms=0,
+    transcript_recovery_failures=transcript_recovery_failures+
+      CASE WHEN transcript_recovery_status='running' THEN 1 ELSE 0 END
 FROM active_room_members member, rooms room
 WHERE capture.id=$1::text
   AND member.room_id=capture.room_id AND member.actor_id=capture.created_by_actor_id
@@ -354,7 +356,7 @@ WITH authority AS MATERIALIZED (
 )
 UPDATE capture_sessions SET transcript_recovered_at=clock_timestamp(),
   transcript_end_offset_ms=$1::bigint,updated_at=clock_timestamp(),
-  transcript_recovery_status='succeeded',transcript_recovery_failures=0,transcript_recovery_failure_code=NULL
+  transcript_recovery_status='succeeded',transcript_recovery_failure_code=NULL,transcript_recovery_retry_at=NULL
 WHERE id=$2::text AND status='recovering' AND transcript_recovered_at IS NULL
   AND transcript_recovery_status='running' AND transcript_recovery_progress_ms=transcript_recovery_total_ms
   AND EXISTS(SELECT 1 FROM authority)
@@ -501,39 +503,57 @@ func (q *Queries) RecordVoiceTranscriptUncertainty(ctx context.Context, arg Reco
 	return err
 }
 
-const releaseVoiceTranscriptRecovery = `-- name: ReleaseVoiceTranscriptRecovery :exec
+const releaseVoiceTranscriptRecovery = `-- name: ReleaseVoiceTranscriptRecovery :one
 UPDATE capture_sessions
 SET transcript_recovery_status=$1::text,
-    transcript_recovery_failures=transcript_recovery_failures+1,
-    transcript_recovery_failure_code=$2::text,
-    transcript_recovery_retry_at=clock_timestamp()+$3::interval
-WHERE id=$4::text AND transcript_recovery_status='running'
+    transcript_recovery_failures=$2::integer,
+    transcript_recovery_failure_code=$3::text,
+    transcript_recovery_retry_at=CASE WHEN $1::text='pending'
+      THEN clock_timestamp()+$4::interval END
+WHERE id=$5::text AND transcript_recovery_status='running'
+RETURNING id
 `
 
 type ReleaseVoiceTranscriptRecoveryParams struct {
 	Status           string          `json:"status"`
+	Failures         int32           `json:"failures"`
 	FailureCode      string          `json:"failure_code"`
 	RetryDelay       pgtype.Interval `json:"retry_delay"`
 	CaptureSessionID string          `json:"capture_session_id"`
 }
 
-func (q *Queries) ReleaseVoiceTranscriptRecovery(ctx context.Context, arg ReleaseVoiceTranscriptRecoveryParams) error {
-	_, err := q.db.Exec(ctx, releaseVoiceTranscriptRecovery,
+func (q *Queries) ReleaseVoiceTranscriptRecovery(ctx context.Context, arg ReleaseVoiceTranscriptRecoveryParams) (string, error) {
+	row := q.db.QueryRow(ctx, releaseVoiceTranscriptRecovery,
 		arg.Status,
+		arg.Failures,
 		arg.FailureCode,
 		arg.RetryDelay,
 		arg.CaptureSessionID,
 	)
-	return err
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const restartVoiceRecoveryFromBeginning = `-- name: RestartVoiceRecoveryFromBeginning :one
+UPDATE capture_sessions SET transcript_recovery_progress_ms=0
+WHERE id=$1 AND status='recovering' AND transcript_recovery_status='running'
+RETURNING id
+`
+
+// A full replay inside this attempt is not a new worker taking over.
+func (q *Queries) RestartVoiceRecoveryFromBeginning(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, restartVoiceRecoveryFromBeginning, id)
+	err := row.Scan(&id)
+	return id, err
 }
 
 const retryVoiceTranscriptRecovery = `-- name: RetryVoiceTranscriptRecovery :one
 UPDATE capture_sessions capture
-SET transcript_recovery_status='pending',transcript_recovery_failures=0,
-    transcript_recovery_failure_code=NULL,transcript_recovery_retry_at=NULL,updated_at=clock_timestamp()
+SET transcript_recovery_retry_at=NULL,updated_at=clock_timestamp()
 FROM actors actor,active_room_members member,rooms room
 WHERE capture.id=$1::text AND capture.status='recovering'
-  AND capture.transcript_recovery_status IN ('failed','pending')
+  AND capture.transcript_recovery_status='pending'
   AND actor.id=capture.created_by_actor_id AND actor.account_id=$2::text
   AND member.actor_id=actor.id AND member.room_id=capture.room_id
   AND room.id=capture.room_id AND room.deleted_at IS NULL
@@ -545,6 +565,7 @@ type RetryVoiceTranscriptRecoveryParams struct {
 	AccountID        string `json:"account_id"`
 }
 
+// Older clients can wake a scheduled attempt but cannot reset the budget.
 func (q *Queries) RetryVoiceTranscriptRecovery(ctx context.Context, arg RetryVoiceTranscriptRecoveryParams) (string, error) {
 	row := q.db.QueryRow(ctx, retryVoiceTranscriptRecovery, arg.CaptureSessionID, arg.AccountID)
 	var id string
@@ -607,7 +628,7 @@ SELECT coalesce(extract(epoch FROM (
 `
 
 // Seconds until ClaimVoiceTranscriptRecovery can take the Capture's recovery;
-// Infinity when it cannot: a failed recovery waits for a manual retry.
+// Infinity when it cannot. Exhausted recoveries proceed to document delivery.
 func (q *Queries) VoiceTranscriptRecoveryDueIn(ctx context.Context, id string) (float64, error) {
 	row := q.db.QueryRow(ctx, voiceTranscriptRecoveryDueIn, id)
 	var wait_seconds float64

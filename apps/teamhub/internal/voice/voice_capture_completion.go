@@ -29,10 +29,8 @@ const (
 
 var errLiveKitCaptureCompletionAuthorityIncomplete = errors.New("LiveKit Capture completion authority is incomplete")
 
-// CompleteCaptureStep writes a finalized Capture's transcript Document and
-// completion message. A Capture whose transcript is incomplete waits; a
-// missing Document or authority fails it; other failures retry with backoff
-// until the attempt budget runs out.
+// CompleteCaptureStep offers early quick notes while recovery runs. Only a
+// finalized Capture delivers its transcript Document and recording.
 func (s *Service) CompleteCaptureStep(ctx context.Context, captureID string) (time.Duration, error) {
 	row, err := s.queries.GetPendingLiveKitCaptureCompletion(ctx, captureID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -40,6 +38,12 @@ func (s *Service) CompleteCaptureStep(ctx context.Context, captureID string) (ti
 	}
 	if err != nil {
 		return liveKitCaptureCompletionWait, err
+	}
+	if row.Status == "recovering" {
+		if err := s.startRecoveryQuickNotes(ctx, row); err != nil {
+			return liveKitCaptureCompletionWait, err
+		}
+		return voicemedia.JobDone, nil
 	}
 	cause := s.completeLiveKitCapture(ctx, row)
 	if cause == nil {

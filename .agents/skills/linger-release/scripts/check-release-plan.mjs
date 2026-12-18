@@ -28,6 +28,7 @@ import {
   classifyChangedFiles,
   defaultGitExec,
   hasNativeDepsLockChanged,
+  inspectDistributionDiffs,
   isTestOrDoc,
   matchesBundleSpec,
   readNodeMajorAtRef,
@@ -41,6 +42,7 @@ export {
   SHELL_REQUIRED_EXCEPTIONS,
   SHELL_REQUIRED_PREFIXES,
   classifyChangedFiles,
+  inspectDistributionDiffs,
   isTestOrDoc,
   matchesBundleSpec,
   resolveUnifiedMinShellFromGit,
@@ -530,9 +532,17 @@ export function evaluateReleasePlan({
     changedFiles,
     gitExec,
   );
+  const distributionDiffs = inspectDistributionDiffs(
+    repoRoot,
+    sinceTag,
+    ref,
+    changedFiles,
+    gitExec,
+  );
 
   const classified = classifyChangedFiles(changedFiles, {
     nativeDepsLockChanged,
+    distributionDiffs,
   });
 
   const bundlePlan =
@@ -547,7 +557,9 @@ export function evaluateReleasePlan({
   const hasAppBundleChanges =
     classified.appBundles.web.length > 0 ||
     classified.appBundles.backend.length > 0 ||
-    classified.appBundles["node-native-deps"].length > 0;
+    classified.appBundles["node-native-deps"].length > 0 ||
+    classified.appBundles.localmodels.length > 0 ||
+    classified.appBundles["localmodels-python"].length > 0;
 
   let mode = "none";
   if (classified.shellRequired.length > 0) {
@@ -754,9 +766,12 @@ export function evaluateReleasePlan({
       web: classified.appBundles.web.length,
       backend: classified.appBundles.backend.length,
       "node-native-deps": classified.appBundles["node-native-deps"].length,
+      localmodels: classified.appBundles.localmodels.length,
+      "localmodels-python": classified.appBundles["localmodels-python"].length,
     },
     exactBundlePlan: {
       toBuild: bundlePlan.toBuild,
+      external: bundlePlan.external ?? [],
       reused: bundlePlan.reused,
     },
     migrations: classified.migrations,
@@ -795,8 +810,8 @@ export function formatReleasePlan(result) {
       : []),
     `Latest Desktop Tag:  ${result.latestDesktopTag ?? "(unknown)"}`,
     `Channel (${result.channel}):    ${channelSummary} [${result.channelSource ?? "releases/latest"}]`,
-    `Changed Files:       ${result.changedFileCount} total (shell=${result.shellRequiredFiles.length}, web=${result.changedByBundlePath.web}, backend=${result.changedByBundlePath.backend}, nativeDeps=${result.changedByBundlePath["node-native-deps"]})`,
-    `2+1 Plan toBuild:    ${result.exactBundlePlan.toBuild.join(", ") || "none"} (reused: ${result.exactBundlePlan.reused.join(", ") || "none"})`,
+    `Changed Files:       ${result.changedFileCount} total (shell=${result.shellRequiredFiles.length}, web=${result.changedByBundlePath.web}, backend=${result.changedByBundlePath.backend}, nativeDeps=${result.changedByBundlePath["node-native-deps"]}, localmodels=${result.changedByBundlePath.localmodels ?? 0}, localmodelsPython=${result.changedByBundlePath["localmodels-python"] ?? 0})`,
+    `Bundle Plan toBuild: ${result.exactBundlePlan.toBuild.join(", ") || "none"} (external: ${result.exactBundlePlan.external?.join(", ") || "none"}, reused: ${result.exactBundlePlan.reused.join(", ") || "none"})`,
   ];
 
   if (result.shellRequiredFiles.length > 0) {

@@ -838,14 +838,24 @@ export class RemoteRuntimeProvider implements AgentProvider {
 
   /**
    * Advisory and never throws: after a real input was accepted, ask the Daemon
-   * to resume this Codex thread in parallel with the Run claim and run.start.
-   * Without an accepted input, or without a thread, nothing is sent.
+   * to prepare this Codex or Antigravity Runtime in parallel with the Run claim
+   * and run.start. When a pre-prepare hook is configured for Antigravity, wait
+   * for it so the prestarted process sees the same CLI environment as run.start.
    */
   prepareForAcceptedInput(
     session: RuntimeSession,
     options: { readonly acceptedInputSinceMs: number },
   ): void {
-    this.#prepare(session, "accepted_input", options.acceptedInputSinceMs);
+    const beforePrepare =
+      this.#runtime.type === "antigravity"
+        ? this.#beforePresencePrepare
+        : undefined;
+    this.#prepareWithHook(
+      session,
+      "accepted_input",
+      beforePrepare,
+      options.acceptedInputSinceMs,
+    );
   }
 
   /**
@@ -859,23 +869,36 @@ export class RemoteRuntimeProvider implements AgentProvider {
    * started meanwhile owns the process, so nothing is sent then.
    */
   prepareForPresence(session: RuntimeSession): void {
-    const beforePrepare = this.#beforePresencePrepare;
+    this.#prepareWithHook(
+      session,
+      "room_presence",
+      this.#beforePresencePrepare,
+    );
+  }
+
+  #prepareWithHook(
+    session: RuntimeSession,
+    source: "accepted_input" | "room_presence",
+    beforePrepare: ((signal: AbortSignal) => Promise<void>) | undefined,
+    acceptedInputSinceMs?: number,
+  ): void {
     if (!beforePrepare) {
-      this.#prepare(session, "room_presence");
+      this.#prepare(session, source, acceptedInputSinceMs);
       return;
     }
     const skip = (reason: string) =>
       this.#logger?.log("info", "runner.provider.prepare_skipped", {
-        source: "room_presence",
+        source,
         reason,
       });
     beforePrepare(this.#closed.signal).then(
       () => {
+        if (this.#closed.signal.aborted) return;
         if (this.#activeOperations.size > 0) {
           skip("run_active");
           return;
         }
-        this.#prepare(session, "room_presence");
+        this.#prepare(session, source, acceptedInputSinceMs);
       },
       // The error is not logged: it may carry credential data.
       () => {
@@ -891,9 +914,11 @@ export class RemoteRuntimeProvider implements AgentProvider {
   ): void {
     let prepared: SentProviderPrepare | string;
     try {
-      // Claude, Pi, and Antigravity are prepared only for Room presence, where no input is waiting.
+      // Claude and Pi are prepared only for Room presence, where no input is waiting.
       prepared =
-        source === "accepted_input" && this.#runtime.type !== "codex"
+        source === "accepted_input" &&
+        this.#runtime.type !== "codex" &&
+        this.#runtime.type !== "antigravity"
           ? "runtime_unsupported"
           : this.#sendProviderPrepare(session);
     } catch (error) {

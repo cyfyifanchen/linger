@@ -35,7 +35,11 @@ import {
   resolveUnifiedMinShellFromGit,
   resolveUnifiedMinShellVersion,
 } from "./release-classification.mjs";
-import { PLATFORM_TARGETS } from "../../apps/desktop/scripts/compute-bundle-inputs.mjs";
+import {
+  LOCALMODELS_BUNDLE_IDS,
+  PLATFORM_TARGETS,
+  validateExternalBundleEntry,
+} from "../../apps/desktop/scripts/compute-bundle-inputs.mjs";
 
 export { resolveUnifiedMinShellFromGit, resolveUnifiedMinShellVersion };
 
@@ -78,8 +82,24 @@ export function extractPublicKeyPem(
   updateManifestTsPath = DEFAULT_UPDATE_MANIFEST_TS,
 ) {
   const src = readFileSync(updateManifestTsPath, "utf8");
-  const match =
-    /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(src);
+  let match = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+    src,
+  );
+  if (!match) {
+    const sharedPath = path.join(
+      REPO_ROOT,
+      "packages/local-installation/src/desktop-app-manifest.ts",
+    );
+    if (
+      path.resolve(updateManifestTsPath) ===
+        path.resolve(DEFAULT_UPDATE_MANIFEST_TS) &&
+      existsSync(sharedPath)
+    ) {
+      match = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+        readFileSync(sharedPath, "utf8"),
+      );
+    }
+  }
   if (!match) {
     throw new Error(
       `Built-in UPDATE_PUBLIC_KEY not found in ${updateManifestTsPath}`,
@@ -189,6 +209,15 @@ export function verifyAndStageUnifiedBundleAssets({
   if (manifest.schema !== 3) {
     throw new Error(`Expected schema 3 manifest, got ${manifest.schema}`);
   }
+  for (const extBundleId of LOCALMODELS_BUNDLE_IDS) {
+    const extEntry = manifest.bundles?.[extBundleId];
+    if (extEntry === undefined) continue;
+    validateExternalBundleEntry(
+      extBundleId,
+      extEntry,
+      `app-manifest.json#bundles.${extBundleId}`,
+    );
+  }
 
   const hasSig = existsSync(sigPath);
   if (requireSignature && !hasSig) {
@@ -256,6 +285,25 @@ export function formatUnifiedReleaseSummary({
     ? `## Linger Prerelease 2+1 App Bundle Release - \`${tag}\``
     : `## Linger Unified Desktop + 2+1 Release - \`${tag}\``;
 
+  const externalRows = LOCALMODELS_BUNDLE_IDS.map((bundleId) => {
+    const entry = manifest.bundles?.[bundleId];
+    if (!entry) return null;
+    const targetEntries = Object.values(entry.targets ?? {});
+    const maxSize = targetEntries.reduce(
+      (max, art) =>
+        typeof art?.size === "number" && art.size > max ? art.size : max,
+      0,
+    );
+    const version =
+      entry.version ??
+      targetEntries.map((art) => art?.version).find(Boolean) ??
+      "-";
+    const status = summary.changedBundles.includes(bundleId)
+      ? "updated (external pin)"
+      : "inherited";
+    return `| \`${bundleId}\` | \`${version}\` | \`${entry.originAppVersion ?? "-"}\` | ${targetEntries.length} | ${fmtSize(maxSize)} | ${status} |`;
+  }).filter(Boolean);
+
   const lines = [
     heading,
     "",
@@ -268,10 +316,10 @@ export function formatUnifiedReleaseSummary({
         ]
       : []),
     `- **Rollback Safe**: \`${manifest.compat.rollbackSafe}\` | **DB Epoch**: \`${manifest.compat.dbSchemaEpoch}\` | **Rollout**: \`${manifest.rollout.percent}%\`${manifest.rollout.urgent ? " (**urgent**)" : ""}`,
-    `- **Changed 2+1 Bundles**: ${summary.changedBundles.length ? summary.changedBundles.map((b) => `\`${b}\``).join(", ") : "_none (all inherited)_"}`,
-    `- **Inherited 2+1 Bundles**: ${summary.inheritedBundles.length ? summary.inheritedBundles.map((b) => `\`${b}\``).join(", ") : "_none_"}`,
+    `- **Changed Bundles**: ${summary.changedBundles.length ? summary.changedBundles.map((b) => `\`${b}\``).join(", ") : "_none (all inherited)_"}`,
+    `- **Inherited Bundles**: ${summary.inheritedBundles.length ? summary.inheritedBundles.map((b) => `\`${b}\``).join(", ") : "_none_"}`,
     "",
-    "### Uploaded 2+1 Bundle Archives",
+    "### Uploaded Bundle Archives",
     "| Bundle | Target | File | Size |",
     "|---|---|---|---|",
     ...(summary.filesToUpload.length
@@ -280,8 +328,17 @@ export function formatUnifiedReleaseSummary({
             `| \`${f.bundleId}\` | \`${f.target ?? "noarch"}\` | \`${f.fileName}\` | ${fmtSize(f.size)} |`,
         )
       : [
-          "| _none_ | - | _all 2+1 bundles inherited from previous release_ | 0 MB |",
+          "| _none_ | - | _no local bundle archives uploaded for this release_ | 0 MB |",
         ]),
+    ...(externalRows.length > 0
+      ? [
+          "",
+          "### External Pinned Bundles (localmodels)",
+          "| Bundle | Version | Origin | Targets | Max Size | Status |",
+          "|---|---|---|---|---|---|",
+          ...externalRows,
+        ]
+      : []),
     "",
   ];
   return `${lines.join("\n")}\n`;

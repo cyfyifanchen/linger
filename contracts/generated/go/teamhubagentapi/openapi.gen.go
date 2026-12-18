@@ -1547,6 +1547,39 @@ func (e WebSearchRecency) Valid() bool {
 	}
 }
 
+// Defines values for WebSearchResponseBackend.
+const (
+	WebSearchResponseBackendBrave      WebSearchResponseBackend = "brave"
+	WebSearchResponseBackendDuckduckgo WebSearchResponseBackend = "duckduckgo"
+	WebSearchResponseBackendExa        WebSearchResponseBackend = "exa"
+	WebSearchResponseBackendFirecrawl  WebSearchResponseBackend = "firecrawl"
+	WebSearchResponseBackendRustxng    WebSearchResponseBackend = "rustxng"
+	WebSearchResponseBackendTavily     WebSearchResponseBackend = "tavily"
+	WebSearchResponseBackendYou        WebSearchResponseBackend = "you"
+)
+
+// Valid indicates whether the value is a known member of the WebSearchResponseBackend enum.
+func (e WebSearchResponseBackend) Valid() bool {
+	switch e {
+	case WebSearchResponseBackendBrave:
+		return true
+	case WebSearchResponseBackendDuckduckgo:
+		return true
+	case WebSearchResponseBackendExa:
+		return true
+	case WebSearchResponseBackendFirecrawl:
+		return true
+	case WebSearchResponseBackendRustxng:
+		return true
+	case WebSearchResponseBackendTavily:
+		return true
+	case WebSearchResponseBackendYou:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for WebSearchSearchBackend.
 const (
 	WebSearchSearchBackendBrave      WebSearchSearchBackend = "brave"
@@ -3289,6 +3322,9 @@ type DocumentCommentTextSegment struct {
 
 // DocumentSegment defines model for DocumentSegment.
 type DocumentSegment struct {
+	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	CaptureId *Id `json:"capture_id,omitempty"`
+
 	// Content User-visible Document label included in raw_message.
 	Content string `json:"content"`
 
@@ -3361,7 +3397,7 @@ type Id = string
 // ManifestVersion Immutable strict Semantic Version for a Skill Manifest.
 type ManifestVersion = string
 
-// MeetingNotesSegment A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it.
+// MeetingNotesSegment A recording's quick notes. TeamHub may post this segment before the recording and transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub creates it.
 type MeetingNotesSegment struct {
 	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	CaptureId Id `json:"capture_id"`
@@ -3813,10 +3849,16 @@ type WebSearchRequest struct {
 
 // WebSearchResponse defines model for WebSearchResponse.
 type WebSearchResponse struct {
-	// Backend A backend that runs searches. you and duckduckgo are deprecated and removed; naming them fails with 400 invalid_input.
-	Backend *WebSearchSearchBackend `json:"backend,omitempty"`
-	Results []WebSearchResult       `json:"results"`
+	// Backend A backend reported on a search response, including managed sidecar metasearch (rustxng) alongside key-backed providers.
+	Backend *WebSearchResponseBackend `json:"backend,omitempty"`
+
+	// EnginesUsed Upstream engines that contributed results for metasearch backends.
+	EnginesUsed *[]string         `json:"engines_used,omitempty"`
+	Results     []WebSearchResult `json:"results"`
 }
+
+// WebSearchResponseBackend A backend reported on a search response, including managed sidecar metasearch (rustxng) alongside key-backed providers.
+type WebSearchResponseBackend string
 
 // WebSearchResult defines model for WebSearchResult.
 type WebSearchResult struct {

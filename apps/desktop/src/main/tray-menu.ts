@@ -1,5 +1,9 @@
 import type { Translate } from "../i18n/language.js";
-import type { SkydiveLauncherState, UpdateScope } from "../shared/api.js";
+import type {
+  DesktopSettings,
+  SkydiveLauncherState,
+  UpdateScope,
+} from "../shared/api.js";
 import type { ComputerUseApp } from "./computer-daemon.js";
 import type { StatusSummary } from "./status.js";
 import { trayMessages as m } from "./tray.messages.js";
@@ -45,6 +49,7 @@ export type TrayMenuItem =
 export interface TrayMenuState {
   readonly status: StatusSummary;
   readonly preventSleep: boolean;
+  readonly closedLid?: DesktopSettings["closedLid"];
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
   readonly computerUseApps?: readonly ComputerUseApp[];
@@ -81,7 +86,17 @@ export const trayMenu = (
   {
     kind: "action",
     action: "toggle-prevent-sleep",
-    label: t(m.preventSleep),
+    label: t(
+      state.closedLid === "failed"
+        ? state.preventSleep
+          ? m.closedLidFailed
+          : m.powerRestoreFailed
+        : state.closedLid === "starting"
+          ? m.closedLidStarting
+          : state.closedLid
+            ? m.closedLid
+            : m.preventSleep,
+    ),
     checked: state.preventSleep,
   },
   { kind: "separator" },

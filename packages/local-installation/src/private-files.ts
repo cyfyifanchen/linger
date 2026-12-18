@@ -25,7 +25,7 @@ export async function privateDirectory(directory: string): Promise<void> {
 }
 export async function atomicPrivate(
   file: string,
-  contents: string,
+  contents: string | Uint8Array,
 ): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   const handle = await open(temporary, "wx", 0o600);

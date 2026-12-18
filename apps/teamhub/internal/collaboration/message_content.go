@@ -65,6 +65,12 @@ func NormalizeMessageCreateRequest(request httpapi.MessageCreateRequest) (Messag
 			if discriminator == "meeting_notes" {
 				return MessageContent{}, errors.New("meeting_notes segments are written by TeamHub")
 			}
+			if discriminator == "document" {
+				document, err := segment.AsDocumentSegment()
+				if err != nil || document.CaptureId != nil {
+					return MessageContent{}, errors.New("recording delivery metadata is supplied by TeamHub")
+				}
+			}
 			if discriminator == "file" {
 				file, fileErr := segment.AsFileSegment()
 				if fileErr != nil || file.Filename != nil || file.MediaType != nil {
@@ -221,6 +227,19 @@ func forwardedMessageContent(rawMessage string, encoded []byte) (MessageContent,
 		if err != nil {
 			return MessageContent{}, err
 		}
+		if discriminator == "document" {
+			document, err := segment.AsDocumentSegment()
+			if err != nil {
+				return MessageContent{}, err
+			}
+			// A forward is an ordinary file share and carries no source recording ID.
+			if document.CaptureId != nil {
+				document.CaptureId = nil
+				if err := segment.FromDocumentSegment(document); err != nil {
+					return MessageContent{}, err
+				}
+			}
+		}
 		if discriminator == "text" || discriminator == "file" || discriminator == "document" {
 			segments = append(segments, segment)
 			continue
@@ -327,6 +346,9 @@ func validateMessageSegment(segment httpapi.MessageSegment) (string, error) {
 		var value httpapi.DocumentSegment
 		if err := decodeStrictJSON(bytes.NewReader(encoded), &value, "segment must contain one JSON object"); err != nil || value.Type != "document" || value.Content == "" || !withinMessageLength(value.Content) || !messageSegmentIDPattern.MatchString(value.DocumentId) || value.Presentation != nil && !value.Presentation.Valid() {
 			return "", errors.New("document segment is invalid")
+		}
+		if value.CaptureId != nil && (value.Presentation == nil || *value.Presentation != httpapi.DocumentSegmentPresentationCard || !messageSegmentIDPattern.MatchString(*value.CaptureId)) {
+			return "", errors.New("recording delivery marker is invalid")
 		}
 		return value.Content, nil
 	case "skill":

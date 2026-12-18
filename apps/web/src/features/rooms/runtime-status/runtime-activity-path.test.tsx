@@ -141,6 +141,83 @@ describe("Runtime activity path", () => {
       expect.objectContaining({ kind: "outcome", tone: "failed" }),
     ]);
   });
+  it("names the cause and keeps the diagnostic and raw error collapsed under Technical details", () => {
+    const detail =
+      "Request timed out.: Connect Timeout Error (attempted address: 10.0.0.8:3425, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)";
+    const { container } = render(
+      <RuntimeActivityPath
+        records={[
+          record("1", {
+            type: "status.changed",
+            status: "stopped",
+            outcome: "failed",
+            failure: {
+              code: "execution_failed",
+              runtime_type: "pi",
+              runtime_version: "1.5.2",
+              detail,
+            },
+          }),
+        ]}
+        lifecycle="ended"
+        embedded
+      />,
+    );
+    expect(
+      screen.getByText("Something went wrong in its AI app. Try again."),
+    ).toBeVisible();
+    const toggle = screen.getByRole("button", { name: "Technical details" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = container.querySelector(
+      `#${CSS.escape(toggle.getAttribute("aria-controls")!)}`,
+    )!;
+    expect(panel).toHaveAttribute("data-open", "false");
+    expect(panel.querySelector("[inert]")).toContainElement(
+      container.querySelector("[data-runtime-failure-detail]"),
+    );
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toHaveAttribute("data-open", "true");
+    expect(panel.querySelector("[inert]")).toBeNull();
+    expect(
+      container.querySelector("[data-runtime-failure-diagnostic]"),
+    ).toHaveTextContent("pi 1.5.2 \u00b7 execution_failed");
+    expect(
+      container.querySelector("[data-runtime-failure-detail]"),
+    ).toHaveTextContent(detail);
+  });
+  it.each([
+    ["a canceled Run", { outcome: "canceled" as const }],
+    [
+      "an interrupted Run",
+      {
+        outcome: "failed" as const,
+        failure: {
+          code: "interrupted" as const,
+          runtime_type: "claude" as const,
+          detail: "stopped by restart",
+        },
+      },
+    ],
+  ])("offers no Technical details for %s", (_, outcome) => {
+    render(
+      <RuntimeActivityPath
+        records={[
+          record("1", {
+            type: "status.changed",
+            status: "stopped",
+            ...outcome,
+          }),
+        ]}
+        lifecycle="ended"
+        embedded
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Technical details" }),
+    ).toBeNull();
+  });
   it("renders redacted failure detail in Activity when present and omits the detail block when absent", () => {
     const detail =
       "FAILED_PRECONDITION (code 400): User location is not supported for the API use.";
@@ -163,7 +240,7 @@ describe("Runtime activity path", () => {
         embedded
       />,
     );
-    expect(screen.getByText(detail)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Technical details" }));
     expect(
       container.querySelector("[data-runtime-failure-detail]"),
     ).toHaveTextContent(detail);

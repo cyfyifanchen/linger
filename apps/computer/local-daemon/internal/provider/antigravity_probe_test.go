@@ -465,3 +465,18 @@ func TestDiscoverRuntimeModelsAntigravityPrepareFailureIsCategorical(t *testing.
 		}
 	}
 }
+
+func TestBoundedAntigravityAuthTimeout(t *testing.T) {
+	if got := authProbeCap; got != 15*time.Second {
+		t.Fatalf("authProbeCap = %v, want 15s", got)
+	}
+	if got := boundedAntigravityAuthTimeout(0); got != 30*time.Second {
+		t.Fatalf("boundedAntigravityAuthTimeout(0) = %v, want 30s", got)
+	}
+	if got := boundedAntigravityAuthTimeout(5 * time.Second); got != 5*time.Second {
+		t.Fatalf("boundedAntigravityAuthTimeout(5s) = %v, want 5s", got)
+	}
+	if got := boundedAntigravityAuthTimeout(60 * time.Second); got != 30*time.Second {
+		t.Fatalf("boundedAntigravityAuthTimeout(60s) = %v, want 30s", got)
+	}
+}

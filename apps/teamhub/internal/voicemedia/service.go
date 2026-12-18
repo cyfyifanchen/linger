@@ -988,6 +988,11 @@ func captureModel(record store.CaptureSession, epoch store.VoiceMediaEpoch) Capt
 	}
 	if record.Status == "finalized" && !record.TranscriptDocumentVersionID.Valid {
 		model.Status = "finalizing"
+		// The recording window already released the microphone for recovery.
+		// Delivering the transcript must not disable New Meeting again.
+		if record.TranscriptRecoveryStatus.Valid {
+			model.Status = "recovering"
+		}
 	}
 	model.AudioDocumentVersionID = record.DocumentVersionID.String
 	model.SourceAudioDocumentVersionID = record.SourceAudioDocumentVersionID.String

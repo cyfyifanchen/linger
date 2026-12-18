@@ -458,6 +458,27 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Notes, and the Meeting Wiki picks it up as any finalized recording. The
   Meetings browser still lists only recordings with audio. Without speech,
   integrity or coverage within the transcript wait, the Capture fails.
+- Archive transcript recovery keeps verified live speech outside each planned
+  interval. If a word crosses the start of an interval and cannot be clipped,
+  retry its first block without leading context before a full replay. For
+  conflicting archive blocks, try alternate cuts with word alignment first,
+  then keep the accepted left block and transcribe only the right block's
+  exact audio once. An empty or invalid replacement cannot certify the splice.
+  Each Capture gets at most three attempts including the first, with 5 s
+  and 15 s delays. A worker restart spends the interrupted attempt. Boundary
+  repairs share the current attempt. Older clients can wake pending work
+  but cannot reset the budget.
+- Starting recovery also queues completion for Direct Room Quick Notes.
+  When live speech exists, post one card using the original in-window live
+  rows even if recovery supersedes them before the notes job runs. Only
+  finalization delivers the files and exposes the meeting to Memory.
+  Success uses the repaired transcript. Exhaustion delivers available speech
+  with a partial-transcript notice and any known unresolved intervals. Keep
+  recovery failed and preserve actual coverage. Never enqueue a second
+  notes card at file delivery. Mark separately delivered Document cards with
+  `capture_id` so Web leaves them in chat. Only TeamHub supplies this ID and
+  forwards omit it. Settling Quick Notes advances the Capture update time
+  so Memory can discover a late title during incremental sync.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
   over LiveKit; `off`, a missing `LINGER_SECRET_SEED`, or missing ffmpeg keep
   voice off (the last two log `voice.media_unavailable`) without stopping
@@ -547,16 +568,25 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   TeamHub calls only the providers' fixed API hosts; the CLI reads `direct`
   pages itself. Without a named backend, search picks the chosen default when
   usable else the first usable key (`tavily` → `brave` → `firecrawl` → `exa`).
-  Default searches never return `409 search_key_requested`: no usable key makes
-  no external call, includes `details.local_search`, and either returns
-  `503 local_search_disabled` (when local search is disabled) or posts at most
-  one non-waking `setup_tip` card per Human every 24 hours (suppressed when the
-  caller passes `client_fallback_receipt: true` and instead posts a throttled
-  lightweight `web_search_tip` Room notice via `POST /api/agent/v1/web/search-notices`)
-  and returns `503 dependency_unavailable` with `details.next: ["browser_search"]`;
-  provider failures (quota exhaustion, rate limits, unsupported filters, or
-  unavailability) keep their provider status/code and details, omitting
-  `details.next` when local search is disabled.
+  Default searches never return `409 search_key_requested`: when no usable
+  provider key succeeds and the sponsor Human's `local_search.enabled` is true,
+  TeamHub first tries the managed RustXNG metasearch sidecar when `RUSTXNG_URL`
+  is configured (L1 SWR cache 3m/15m + detached `singleflight`, circuit breaker
+  opening for 30s after 3 consecutive failures with a single half-open probe,
+  Unicode script language routing, URL canonicalization + `plainText`/`webURL`
+  sanitization + weighted RRF + per-host diversity cap bypassed on `--site`,
+  honoring `local_search.limit` when `--limit` is omitted, and a quality gate).
+  When `RUSTXNG_URL` is unset or RustXNG misses the quality gate/fails, no
+  usable key makes no provider call, includes `details.local_search`, and either
+  returns `503 local_search_disabled` (when local search is disabled) or posts
+  at most one non-waking `setup_tip` card per Human every 24 hours (suppressed
+  when the caller passes `client_fallback_receipt: true`, which instead posts a
+  throttled lightweight `web_search_tip` Room notice via
+  `POST /api/agent/v1/web/search-notices`) and returns `503 dependency_unavailable`
+  with `details.next: ["browser_search"]`; provider failures (quota exhaustion,
+  rate limits, unsupported filters, or unavailability) keep their provider
+  status/code and details, omitting `details.next` and skipping RustXNG when
+  `local_search.enabled` is false.
   Non-waking tip cards never overwrite pending blocking cards and never wake
   any Agent when dismissed, expired, or settled by a key save. Named
   `--backend` and `web connect` keep blocking `search_key` cards (`409
@@ -604,13 +634,19 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
 - Decoupled localmodels kit updates: `local_computer_kit_update_snapshots`
   keeps each Computer's latest `LocalModelsKitUpdateStatus` (deleted in the
   same transaction when the Computer is removed). Recording a status update
-  (`POST /v0/agent-runtime/local-computers/local-models-kit`) publishes a
-  `local-models` invalidation with the Computer ID so existing clients refresh
-  without new SSE hint kinds. `GET .../local-models/kit-update` returns
-  `supported: false` until the Computer reports a status; `POST .../local-models/kit-update/actions`
-  (`check`, `apply`, `rollback`, `dismiss`) enforces owner-only access and
-  online freshness (`internal/app/handlers_local_models_kit.go`), forwarding
-  through `roomagent.LocalModelsKitManagement`.
+  (`POST /v0/agent-runtime/local-computers/local-models-kit`) validates
+  `release_notes_url` (public HTTPS host without query, fragment, credentials,
+  internal/metadata hosts, or non-public/non-canonical IP literals via
+  `urlpreview.IsPublicAddress`) and `auto_update_last_error` bounds, and
+  publishes a `local-models` invalidation with the Computer ID so existing
+  clients refresh without new SSE hint kinds. `GET .../local-models/kit-update`
+  returns `supported: false` until the Computer reports a status, scrubs
+  invalid `release_notes_url` values, and strips diagnostic fields
+  (`error_message`, `auto_update_last_error`) for non-owner viewers;
+  `POST .../local-models/kit-update/actions` (`check`, `apply`, `rollback`,
+  `dismiss`, `set_auto_update`) enforces owner-only access and online freshness
+  (`internal/app/handlers_local_models_kit.go`), forwarding through
+  `roomagent.LocalModelsKitManagement`.
 - Per-model in-place inference engine upgrades (`action: "upgrade_engine"` on
   `POST .../local-models/{modelId}/actions` in
   `internal/app/handlers_local_models.go`): for a loaded model, checks

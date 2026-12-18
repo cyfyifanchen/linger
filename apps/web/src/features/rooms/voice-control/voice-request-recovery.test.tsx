@@ -651,7 +651,7 @@ describe("continuous voice pending HTTP diagnosis", () => {
     state.incomplete = true;
     await advance(1_000);
     const warning =
-      "Some transcript segments are unconfirmed. Recording continues; recovery will be attempted after stopping.";
+      "Some transcript segments are unconfirmed. Recording continues.";
     expect(screen.getByText(warning)).toBeVisible();
     await advance(2_000);
     expect(state.feedReads).toBeGreaterThan(reads + 1);
@@ -691,7 +691,7 @@ describe("continuous voice pending HTTP diagnosis", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(
       screen.queryByText(
-        "Some transcript segments are unconfirmed. Recording continues; recovery will be attempted after stopping.",
+        "Some transcript segments are unconfirmed. Recording continues.",
       ),
     ).not.toBeInTheDocument();
     await advance(1_000);
@@ -790,16 +790,12 @@ describe("continuous voice pending HTTP diagnosis", () => {
       clickStop();
       await advance();
       expect(screen.getByLabelText("capture-state")).toHaveTextContent(
-        "recovering",
+        "completed",
       );
-      expect(
-        screen.getByRole("button", { name: "Start new recording" }),
-      ).toBeEnabled();
-      fireEvent.click(screen.getByRole("button", { name: "Enable voice" }));
-      await advance();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Start new recording" }),
+      expect(screen.getByLabelText("listener-state")).toHaveTextContent(
+        "disabled",
       );
+      fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
       await advance(failure === "retryable" ? 5_500 : 0);
       if (failure === "retryable") {
         expect(state.keys).toHaveLength(2);
@@ -816,12 +812,12 @@ describe("continuous voice pending HTTP diagnosis", () => {
           "New Start rejected",
         );
         expect(
-          screen.getByRole("button", { name: "Start new recording" }),
+          screen.getByRole("button", { name: "Start recording" }),
         ).toBeEnabled();
         await advance(10_000);
         expect(state.keys).toHaveLength(1);
         expect(state.created).toBe(0);
-        expect(screen.getByLabelText("capture-id")).toHaveTextContent(
+        expect(screen.getByLabelText("capture-id")).not.toHaveTextContent(
           state.old!.id,
         );
       }

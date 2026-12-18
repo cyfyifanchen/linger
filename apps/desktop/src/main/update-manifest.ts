@@ -1,5 +1,18 @@
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 
+import {
+  CLI_CONTRACT_MAJOR_MINOR_PATTERN,
+  DESKTOP_APP_VERSION_PATTERN,
+  DESKTOP_UPDATE_PUBLIC_KEY_PEM,
+  DesktopAppManifestError,
+  HEX40_PATTERN,
+  HEX64_PATTERN,
+  RUNTIME_PACKAGE_PATTERN,
+  TOOL_VERSION_PATTERN,
+  isValidHttpsExternalUrl,
+  verifyDesktopAppManifestSignatureAndParseJson,
+} from "@linger/local-installation/desktop-app-manifest";
+import { isSafeRelativePath } from "@linger/local-installation/release-descriptor";
 import { z } from "zod";
 
 // The update feed has the layout of GitHub Releases: the newest stable
@@ -16,29 +29,22 @@ export const APP_MANIFEST_FILE = "app-manifest.json";
 export const APP_SIGNATURE_FILE = "app-manifest.json.sig";
 export const CHANGELOG_FILE = "changelog.json";
 
-// Preview release key. The private half never leaves the release machine.
-export const UPDATE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4=
------END PUBLIC KEY-----`;
+// Preview release key. Single source of truth lives in
+// `@linger/local-installation/desktop-app-manifest`; the private half never
+// leaves the release machine.
+export const UPDATE_PUBLIC_KEY = DESKTOP_UPDATE_PUBLIC_KEY_PEM;
 
-const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/;
-const SHA256 = /^[0-9a-f]{64}$/;
+const VERSION = DESKTOP_APP_VERSION_PATTERN;
+const CLI_CONTRACT = CLI_CONTRACT_MAJOR_MINOR_PATTERN;
+const SHA256 = HEX64_PATTERN;
+const HEX40 = HEX40_PATTERN;
+const TOOL_VERSION = TOOL_VERSION_PATTERN;
+const RUNTIME_PACKAGE = RUNTIME_PACKAGE_PATTERN;
 const SAFE_ARTIFACT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const HTTPS_URL = z
-  .string()
-  .url()
-  .refine(
-    (value) => {
-      try {
-        return new URL(value).protocol === "https:";
-      } catch {
-        return false;
-      }
-    },
-    {
-      message: "URL must use https",
-    },
-  );
+
+const HTTPS_URL = z.string().url().refine(isValidHttpsExternalUrl, {
+  message: "URL must use https without embedded credentials",
+});
 // Safe feed-relative bundle path (e.g. `bundles/web/web-abc123.tar.zst`) so a
 // single Ed25519-signed manifest stays verifiable across any HTTPS CDN, mirror,
 // or local/LAN test feed host without re-signing.
@@ -89,6 +95,18 @@ export type PlatformTarget = (typeof PLATFORM_TARGETS)[number];
 export const BUNDLE_IDS = ["web", "backend", "node-native-deps"] as const;
 export type BundleId = (typeof BUNDLE_IDS)[number];
 
+export const LOCALMODELS_BUNDLE_IDS = [
+  "localmodels",
+  "localmodels-python",
+] as const;
+export type LocalmodelsBundleId = (typeof LOCALMODELS_BUNDLE_IDS)[number];
+
+export const ALL_BUNDLE_IDS = [
+  ...BUNDLE_IDS,
+  ...LOCALMODELS_BUNDLE_IDS,
+] as const;
+export type AllBundleId = (typeof ALL_BUNDLE_IDS)[number];
+
 const deltaPatchRef = z.object({
   fromSha256: z.string().regex(SHA256),
   fromArtifactId: z.string().regex(SAFE_ARTIFACT_ID),
@@ -129,6 +147,52 @@ const platformBundleEntry = z.object({
   targets: z.record(z.string(), artifactRef),
 });
 export type PlatformBundleEntry = z.infer<typeof platformBundleEntry>;
+
+const localmodelsArtifactRef = artifactRef.extend({
+  url: HTTPS_URL,
+  mirrors: z.array(HTTPS_URL).optional(),
+  version: z.string().regex(TOOL_VERSION),
+  sourceCommit: z.string().regex(HEX40),
+  manifestSha256: z.string().regex(SHA256),
+  cliContract: z.string().regex(CLI_CONTRACT).optional(),
+  runtimeVersions: z.record(z.string().min(1), z.string().min(1)).optional(),
+  runtimeBaselines: z.record(z.string().min(1), z.string().min(1)).optional(),
+});
+export type LocalmodelsArtifactRef = z.infer<typeof localmodelsArtifactRef>;
+
+const localmodelsPythonArtifactRef = artifactRef.extend({
+  url: HTTPS_URL,
+  mirrors: z.array(HTTPS_URL).optional(),
+  package: z.string().regex(RUNTIME_PACKAGE),
+  version: z.string().regex(TOOL_VERSION),
+  manifestSha256: z.string().regex(SHA256),
+  python: z.string().min(1).refine(isSafeRelativePath, {
+    message: "Python executable path must be a safe relative path",
+  }),
+});
+export type LocalmodelsPythonArtifactRef = z.infer<
+  typeof localmodelsPythonArtifactRef
+>;
+
+const localmodelsBundleEntry = z.object({
+  arch: z.literal("per-target"),
+  originAppVersion: z.string().regex(VERSION),
+  inputHash: z.string().regex(SHA256),
+  version: z.string().regex(TOOL_VERSION),
+  cliContract: z.string().regex(CLI_CONTRACT).optional(),
+  targets: z.record(z.string(), localmodelsArtifactRef),
+});
+export type LocalmodelsBundleEntry = z.infer<typeof localmodelsBundleEntry>;
+
+const localmodelsPythonBundleEntry = z.object({
+  arch: z.literal("per-target"),
+  originAppVersion: z.string().regex(VERSION),
+  inputHash: z.string().regex(SHA256),
+  targets: z.record(z.string(), localmodelsPythonArtifactRef),
+});
+export type LocalmodelsPythonBundleEntry = z.infer<
+  typeof localmodelsPythonBundleEntry
+>;
 
 const compatIndexEntry = z.object({
   maxShellVersion: z.string().regex(VERSION),
@@ -177,6 +241,8 @@ const appManifestV3 = z.object({
     web: noarchBundleEntry,
     backend: platformBundleEntry,
     "node-native-deps": platformBundleEntry,
+    localmodels: localmodelsBundleEntry.optional(),
+    "localmodels-python": localmodelsPythonBundleEntry.optional(),
   }),
 });
 export type AppManifestV3 = z.infer<typeof appManifestV3>;
@@ -318,17 +384,20 @@ function verifySignatureAndParseJson(
   signature: string,
   publicKey: string,
 ): unknown {
-  const valid = verify(
-    null,
-    bytes,
-    createPublicKey(publicKey),
-    Buffer.from(signature.trim(), "base64"),
-  );
-  if (!valid) throw new ManifestError("Update signature does not match");
   try {
-    return JSON.parse(bytes.toString("utf8")) as unknown;
-  } catch {
-    throw new ManifestError("Update manifest is not JSON");
+    return verifyDesktopAppManifestSignatureAndParseJson(
+      bytes,
+      signature,
+      publicKey,
+    );
+  } catch (error) {
+    if (error instanceof DesktopAppManifestError) {
+      if (error.code === "invalid_json") {
+        throw new ManifestError("Update manifest is not JSON");
+      }
+      throw new ManifestError("Update signature does not match");
+    }
+    throw error;
   }
 }
 
@@ -499,4 +568,18 @@ export function shellArchivePackageFor(
   arch: string,
 ): ShellPackageV3 | undefined {
   return shell.packages[`${platform}-${arch}-archive`];
+}
+
+export function localmodelsTargetFor(
+  manifest: AppManifestV3,
+  target: string,
+): LocalmodelsArtifactRef | undefined {
+  return manifest.bundles.localmodels?.targets[target];
+}
+
+export function localmodelsPythonTargetFor(
+  manifest: AppManifestV3,
+  target: string,
+): LocalmodelsPythonArtifactRef | undefined {
+  return manifest.bundles["localmodels-python"]?.targets[target];
 }

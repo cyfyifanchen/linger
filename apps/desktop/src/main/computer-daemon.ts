@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   createWriteStream,
   mkdirSync,
@@ -10,6 +10,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { finished } from "node:stream";
 
+import {
+  ENV_LOCALMODELS_UPDATE_CHANNEL,
+  resolveConfiguredKitChannel,
+  type KitChannel,
+} from "@linger/local-installation/localmodels-active";
 import {
   localModelsConfig,
   localmodelsToolFromEnvironment,
@@ -94,6 +99,12 @@ export interface ComputerDaemonOptions {
   // into standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY when the environment has
   // no explicit HTTPS_PROXY.
   readonly resolveProxy?: (url: string) => Promise<string>;
+  // Reconciles persisted localmodels runtimeEnvironment against distribution.json
+  // and active.json before writing computer/config.json on daemon launch/restart.
+  readonly reconcileLocalmodelsRuntime?: (
+    ctx: ModuleContext,
+    env: Readonly<Record<string, string>>,
+  ) => Promise<void>;
 }
 
 // One desktop application currently controlled by an active Computer Use task.
@@ -102,6 +113,24 @@ export interface ComputerUseApp {
   readonly appName: string;
   readonly pid: number;
   readonly windowIds: readonly number[];
+}
+
+export interface ApplyUnifiedLocalmodelsRequest {
+  readonly appManifestRaw: string;
+  readonly appManifestSignature: string;
+  readonly target: string;
+  readonly kitArchivePath: string;
+  readonly pythonArchivePath?: string;
+}
+
+export interface ApplyUnifiedLocalmodelsResult {
+  readonly ok: boolean;
+  readonly version?: string;
+  readonly previousVersion?: string;
+  readonly noOp?: boolean;
+  readonly rolledBack?: boolean;
+  readonly errorCode?: string;
+  readonly error?: string;
 }
 
 function parseComputerUseApps(raw: unknown): ComputerUseApp[] {
@@ -304,11 +333,19 @@ export class ComputerDaemonModule implements Module {
   #cancelIdleRestart?: () => void;
   #restarting: Promise<void> = Promise.resolve();
   #env: Readonly<Record<string, string>> | undefined;
+  #launchedKitChannel: KitChannel | undefined;
   #failure: string | undefined;
   // Consecutive launches that never reported a status.
   #startFailures = 0;
   // Invalidates in-flight async launches when a restart or stop overtakes them.
   #launchGeneration = 0;
+  readonly #pendingLocalmodelsApplies = new Map<
+    string,
+    {
+      readonly resolve: (result: ApplyUnifiedLocalmodelsResult) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: ComputerDaemonOptions) {
@@ -357,6 +394,104 @@ export class ComputerDaemonModule implements Module {
     const child = this.#child;
     if (!child) return;
     this.#send(child, { type: "computer_use.stop_all" });
+  }
+
+  // Waits boundedly for the daemon to reach "ready" (e.g. immediately after
+  // `reloadBinary` restarts the Go daemon during a combined backend +
+  // localmodels update).
+  waitUntilReady(timeoutMs = 15_000): Promise<boolean> {
+    if (this.#state === "ready" && this.#child && !this.#stopping) {
+      return Promise.resolve(true);
+    }
+    if (this.#stopping || !this.#ctx) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ready: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        off();
+        resolve(ready);
+      };
+      const off = this.#ctx!.bus.on("runtime.state", (next) => {
+        if (next === "ready" && this.#child && !this.#stopping) {
+          done(true);
+        } else if (this.#stopping) {
+          done(false);
+        }
+      });
+      const timer = setTimeout(() => {
+        done(
+          this.#state === "ready" && Boolean(this.#child) && !this.#stopping,
+        );
+      }, timeoutMs);
+      timer.unref?.();
+    });
+  }
+
+  // Sends a verified Schema 3 app-manifest.json and staged local archive paths
+  // to the Go daemon so KitUpdater can drain active inference + CLI jobs,
+  // smoke-test, atomically hot-swap localmodels, and trigger Phase 2 engine
+  // pre-warming without restarting services.
+  applyUnifiedLocalmodels(
+    request: ApplyUnifiedLocalmodelsRequest,
+    timeoutMs = 20 * 60_000,
+  ): Promise<ApplyUnifiedLocalmodelsResult> {
+    const child = this.#child;
+    if (!child || this.#stopping) {
+      return Promise.resolve({
+        ok: false,
+        errorCode: "daemon_unavailable",
+        error: "Local computer daemon is not running",
+      });
+    }
+    const id = randomUUID();
+    return new Promise<ApplyUnifiedLocalmodelsResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.#pendingLocalmodelsApplies.delete(id)) return;
+        resolve({
+          ok: false,
+          errorCode: "rpc_timeout",
+          error: `Timed out waiting ${timeoutMs}ms for localmodels.apply_unified`,
+        });
+      }, timeoutMs);
+      timer.unref?.();
+      this.#pendingLocalmodelsApplies.set(id, { resolve, timer });
+      try {
+        this.#send(child, {
+          type: "localmodels.apply_unified",
+          id,
+          app_manifest_raw: request.appManifestRaw,
+          app_manifest_signature: request.appManifestSignature,
+          target: request.target,
+          kit_archive_path: request.kitArchivePath,
+          ...(request.pythonArchivePath
+            ? { python_archive_path: request.pythonArchivePath }
+            : {}),
+        });
+      } catch (error) {
+        const pending = this.#pendingLocalmodelsApplies.get(id);
+        if (pending) {
+          this.#pendingLocalmodelsApplies.delete(id);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            ok: false,
+            errorCode: "rpc_send_failed",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    });
+  }
+
+  #failPendingLocalmodelsApplies(errorCode: string, error: string): void {
+    for (const [id, pending] of this.#pendingLocalmodelsApplies) {
+      this.#pendingLocalmodelsApplies.delete(id);
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, errorCode, error });
+    }
   }
 
   // online, connecting, auth_failed, upgrade_required, or disconnected
@@ -409,10 +544,25 @@ export class ComputerDaemonModule implements Module {
     const envWithDev = this.#options.devLocalmodels
       ? applyDevLocalmodelsEnvironment(baseEnv, this.#options.devLocalmodels)
       : baseEnv;
-    return {
+    const merged: Record<string, string> = {
       ...envWithDev,
       ...(this.#extraEnv ?? {}),
     };
+    merged[ENV_LOCALMODELS_UPDATE_CHANNEL] = resolveConfiguredKitChannel(
+      config.updateChannel,
+      merged,
+    );
+    return merged;
+  }
+
+  #onUpdateChannelChanged(): void {
+    if (!this.#env || !this.#ctx) return;
+    const nextChannel = resolveConfiguredKitChannel(
+      this.#ctx.config.get().updateChannel,
+      { ...this.#env, ...(this.#extraEnv ?? {}) },
+    );
+    if (this.#launchedKitChannel === nextChannel) return;
+    this.#requestRestart(true);
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -420,11 +570,14 @@ export class ComputerDaemonModule implements Module {
     this.#unsubscribe.push(
       // A different (or no) computer identity applies at once.
       ctx.bus.on("computer.changed", () => this.#requestRestart(false)),
-      // New folders or a new name wait for running tasks instead of
-      // cancelling them.
+      // New folders, a new name, or a release-channel change wait for running
+      // tasks instead of cancelling them.
       ctx.bus.on("grants.changed", () => this.#requestRestart(true)),
       ctx.bus.on("computer.renamed", () => this.#requestRestart(true)),
       ctx.bus.on("computer.runtime", () => this.#requestRestart(true)),
+      ctx.bus.on("update.channel_changed", () =>
+        this.#onUpdateChannelChanged(),
+      ),
     );
     const env = this.#options.env ?? {};
     const protect = this.#protect();
@@ -463,6 +616,10 @@ export class ComputerDaemonModule implements Module {
 
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#failPendingLocalmodelsApplies(
+      "daemon_stopping",
+      "Local computer daemon is stopping",
+    );
     for (const off of this.#unsubscribe.splice(0)) off();
     clearTimeout(this.#retry);
     await this.#terminate();
@@ -567,7 +724,7 @@ export class ComputerDaemonModule implements Module {
     let startingDriver: HostDriver | undefined;
     let closeProxy: (() => void) | undefined;
     try {
-      const config = ctx.config.get();
+      let config = ctx.config.get();
       if (!config.computerId || !config.tenantId) {
         this.#setConnection("disconnected");
         this.#setState("stopped");
@@ -581,7 +738,34 @@ export class ComputerDaemonModule implements Module {
         this.#setState("stopped");
         return;
       }
+      if (this.#options.reconcileLocalmodelsRuntime) {
+        const rawEnv = { ...this.#env, ...(this.#extraEnv ?? {}) };
+        try {
+          await this.#options.reconcileLocalmodelsRuntime(ctx, rawEnv);
+        } catch (error) {
+          ctx.log.warn("computer_daemon.localmodels_reconcile_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (
+          this.#stopping ||
+          this.#child ||
+          this.#driver ||
+          generation !== this.#launchGeneration
+        )
+          return;
+        config = ctx.config.get();
+        if (!config.computerId || !config.tenantId) {
+          this.#setConnection("disconnected");
+          this.#setState("stopped");
+          return;
+        }
+      }
       let env = this.#launchEnvironment(this.#env, config);
+      this.#launchedKitChannel = resolveConfiguredKitChannel(
+        config.updateChannel,
+        env,
+      );
       if (this.#options.resolveProxy) {
         const startedAt = Date.now();
         const directUrls = [
@@ -683,6 +867,13 @@ export class ComputerDaemonModule implements Module {
         id?: unknown;
         op?: unknown;
         permission?: unknown;
+        ok?: unknown;
+        version?: unknown;
+        previous_version?: unknown;
+        no_op?: unknown;
+        rolled_back?: unknown;
+        error_code?: unknown;
+        error?: unknown;
         gateway_state?: unknown;
         active_operations?: unknown;
         active_model_invokes?: unknown;
@@ -691,6 +882,33 @@ export class ComputerDaemonModule implements Module {
       try {
         status = JSON.parse(line) as typeof status;
       } catch {
+        return;
+      }
+      if (status.type === "localmodels.apply_unified_result") {
+        if (typeof status.id === "string") {
+          const pending = this.#pendingLocalmodelsApplies.get(status.id);
+          if (pending) {
+            this.#pendingLocalmodelsApplies.delete(status.id);
+            clearTimeout(pending.timer);
+            pending.resolve({
+              ok: status.ok === true,
+              ...(typeof status.version === "string"
+                ? { version: status.version }
+                : {}),
+              ...(typeof status.previous_version === "string"
+                ? { previousVersion: status.previous_version }
+                : {}),
+              ...(status.no_op === true ? { noOp: true } : {}),
+              ...(status.rolled_back === true ? { rolledBack: true } : {}),
+              ...(typeof status.error_code === "string"
+                ? { errorCode: status.error_code }
+                : {}),
+              ...(typeof status.error === "string"
+                ? { error: status.error }
+                : {}),
+            });
+          }
+        }
         return;
       }
       if (status.type === "permission.request") {
@@ -717,6 +935,10 @@ export class ComputerDaemonModule implements Module {
     child.onExit((code, reason) => {
       if (this.#child !== child) return;
       this.#child = undefined;
+      this.#failPendingLocalmodelsApplies(
+        "daemon_exited",
+        reason ?? `Local computer daemon exited (${String(code)})`,
+      );
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
@@ -796,6 +1018,10 @@ export class ComputerDaemonModule implements Module {
 
   async #terminate(): Promise<void> {
     this.#launchGeneration += 1;
+    this.#failPendingLocalmodelsApplies(
+      "daemon_restarting",
+      "Local computer daemon was terminated",
+    );
     const closingDriver = this.#closeDriver();
     const child = this.#child;
     if (!child) return closingDriver;

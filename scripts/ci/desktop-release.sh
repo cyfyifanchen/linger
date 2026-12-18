@@ -159,7 +159,7 @@ cmd_fetch_native() {
   fi
   pins="$(node -e '
     const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    for (const s of [...d.nativeSources, ...(d.voiceTools ?? [])])
+    for (const s of [...d.nativeSources, ...(d.voiceTools ?? []), ...(d.searchTools ?? [])])
       if (s.file) console.log(require("path").basename(s.file), s.sha256, s.bytes);
   ' "$desktop/distribution/$target.json")"
   mkdir -p "$dir"
@@ -595,9 +595,21 @@ async function sha256Stream(filePath) {
   );
   const key = crypto.createPrivateKey(fs.readFileSync(keyFile));
   const signature = crypto.sign(null, manifest, key);
-  const builtIn = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+  let builtIn = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
     fs.readFileSync(source, "utf8"),
   );
+  if (!builtIn) {
+    const sharedSource = path.resolve(
+      path.dirname(source),
+      "../../../..",
+      "packages/local-installation/src/desktop-app-manifest.ts",
+    );
+    if (fs.existsSync(sharedSource)) {
+      builtIn = /-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/.exec(
+        fs.readFileSync(sharedSource, "utf8"),
+      );
+    }
+  }
   if (!builtIn || !crypto.verify(null, manifest, crypto.createPublicKey(builtIn[0]), signature)) {
     console.error("desktop-release: DESKTOP_UPDATE_KEY is not the key of UPDATE_PUBLIC_KEY in update-manifest.ts; installed apps would refuse this manifest");
     process.exit(1);

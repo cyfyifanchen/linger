@@ -83,7 +83,7 @@ jobs:
           node -e '
             const fs = require("fs");
             const files = (f) => { const d = JSON.parse(fs.readFileSync(f, "utf8"));
-              return [...d.nativeSources, ...(d.voiceTools ?? [])].flatMap((s) => s.file ? [s.file] : []); };
+              return [...d.nativeSources, ...(d.voiceTools ?? []), ...(d.searchTools ?? [])].flatMap((s) => s.file ? [s.file] : []); };
             const before = new Set(files(process.argv[1]));
             for (const file of files(process.argv[2])) if (!before.has(file)) console.log(require("path").basename(file));
           ' "$RUNNER_TEMP/before.json" apps/desktop/distribution/darwin-arm64.json >"$RUNNER_TEMP/new-archives"

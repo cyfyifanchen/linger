@@ -196,3 +196,72 @@ func TestReleaseAggregatesAcrossProvidersWithUnconfirmedStop(t *testing.T) {
 		t.Fatal("the unconfirmed Claude entry was not held")
 	}
 }
+
+func TestTouchAndStopOtherParkedResidentsForContextRuntime(t *testing.T) {
+	const ctxKey = "ctx-runtime-scoped"
+	t.Cleanup(func() { _, _ = StopParkedResidentsForContext(ctxKey) })
+
+	fake := newCodexFake(t, nil, nil)
+	if out, _ := codexDrain(t, fake.scopedRuntime(nil, ctxKey, ""), "go", fake.spec()); out.Status != statusCompleted {
+		t.Fatalf("codex turn = %+v", out)
+	}
+	codexProc := codexParkedProcess(t, fake)
+
+	agy := newAgyResidentHarness(t, "turn", nil)
+	agy.profile.ContextKey = ctxKey
+	agyRun, err := agy.runtime().Start(t.Context(), "go", RunSpec{Dir: agy.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out := drainAgy(t, agyRun); out.Status != statusCompleted || out.ExitConfirmed {
+		t.Fatalf("antigravity turn = %+v", out)
+	}
+	agyProc, _, ok := residentEntryOf(antigravityResidents, ctxKey)
+	if !ok {
+		t.Fatal("antigravity process did not park")
+	}
+
+	if !TouchParkedResidentForContextRuntime("codex", ctxKey) {
+		t.Fatal("expected codex parked resident to match")
+	}
+	if !TouchParkedResidentForContextRuntime("antigravity", ctxKey) {
+		t.Fatal("expected antigravity parked resident to match")
+	}
+	if TouchParkedResidentForContextRuntime("claude", ctxKey) {
+		t.Fatal("claude should not match codex/antigravity parked residents")
+	}
+	if TouchParkedResidentForContextRuntime("unknown", ctxKey) {
+		t.Fatal("unknown runtime should return false")
+	}
+	if TouchParkedResidentForContextRuntime("antigravity", "") {
+		t.Fatal("empty context key should return false")
+	}
+
+	count, err := StopOtherParkedResidentsForContext("antigravity", ctxKey)
+	if count != 1 || err != nil {
+		t.Fatalf("StopOtherParkedResidentsForContext = %d, %v; want 1, nil", count, err)
+	}
+	awaitTrue(t, "codex exit", 5*time.Second, codexProc.isReaped)
+	if _, _, ok := residentEntryOf(codexResidents, fake.home); ok {
+		t.Fatal("codex entry stayed after stopping other runtimes")
+	}
+	if TouchParkedResidentForContextRuntime("codex", ctxKey) {
+		t.Fatal("codex should no longer report parked")
+	}
+	if gotProc, retiring, ok := residentEntryOf(antigravityResidents, ctxKey); !ok || retiring || gotProc != agyProc || !agyProc.alive() {
+		t.Fatal("antigravity resident should remain parked and alive")
+	}
+
+	// Stopping other runtimes must not advance the Context release fence, so a
+	// subsequent Antigravity turn can still park cleanly.
+	agyRun2, err := agy.runtime().Start(t.Context(), "again", RunSpec{Dir: agy.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out := drainAgy(t, agyRun2); out.Status != statusCompleted || out.ExitConfirmed {
+		t.Fatalf("second antigravity turn = %+v", out)
+	}
+	if _, retiring, ok := residentEntryOf(antigravityResidents, ctxKey); !ok || retiring {
+		t.Fatal("antigravity process refused to park after StopOtherParkedResidentsForContext")
+	}
+}

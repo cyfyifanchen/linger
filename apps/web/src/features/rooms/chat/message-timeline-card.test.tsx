@@ -3234,7 +3234,7 @@ describe("Room Message timeline cards", () => {
     {
       code: "execution_failed",
       detail: reasoningEffortRejection,
-      reason: reasoningEffortRejection,
+      reason: "Something went wrong in its AI app. Try again.",
     },
     {
       code: "cleanup_unconfirmed",
@@ -3274,6 +3274,8 @@ describe("Room Message timeline cards", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       `Codex: Couldn't finish. ${failure.reason}`,
     );
+    // The Runtime's raw error stays in the Activity panel's technical details.
+    expect(screen.getByRole("alert")).not.toHaveTextContent(failure.detail);
   });
 
   it("shows a failed Run whose Agent awaits a decision card in the dock instead of the timeline", () => {

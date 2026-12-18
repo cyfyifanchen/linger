@@ -363,6 +363,36 @@ describe("selectAutoOpenMessageFile", () => {
     expect(selectAutoOpenMessageFile(meetingCompletion)).toBeNull();
   });
 
+  it("leaves background recording files in chat after early notes", () => {
+    const delivery = makeMessage({
+      segments: [
+        {
+          type: "document",
+          content: "Audio",
+          document_id: "doc-audio",
+          presentation: "card",
+          capture_id: "capture-1",
+        },
+        {
+          type: "document",
+          content: "Transcript",
+          document_id: "doc-transcript",
+          presentation: "card",
+          capture_id: "capture-1",
+        },
+      ],
+      attachments: [
+        makeAttachment({
+          document_id: "doc-audio",
+          document_version_id: "ver-audio",
+          filename: "recording.m4a",
+          media_type: "audio/mp4",
+        }),
+      ],
+    });
+    expect(selectAutoOpenMessageFile(delivery)).toBeNull();
+  });
+
   it("ignores inline or omitted-presentation document references", () => {
     for (const presentation of ["inline", undefined] as const) {
       const message = makeMessage({

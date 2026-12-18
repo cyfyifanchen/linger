@@ -6,26 +6,12 @@ import { useT } from "@/i18n/use-translation";
 import { recordingMessages as m } from "./recording.messages";
 
 /** Layout/scroll anchoring must not be mistaken for a request to read history. */
-export function VoiceTranscriptViewport({
-  children,
-  revealLatestKey,
-}: {
-  children: ReactNode;
-  revealLatestKey?: string;
-}) {
+export function VoiceTranscriptViewport({ children }: { children: ReactNode }) {
   const t = useT();
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const [following, setFollowing] = useState(true);
-
-  useLayoutEffect(() => {
-    if (!revealLatestKey) return;
-    followingRef.current = true;
-    setFollowing(true);
-    const viewport = viewportRef.current;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [revealLatestKey]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;

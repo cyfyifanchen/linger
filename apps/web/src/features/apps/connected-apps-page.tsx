@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { DesktopBarTitle } from "@/app/desktop-frame";
 import { type MouseEvent, type ReactNode, useState } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Button } from "@/components/ui/button";
@@ -55,13 +55,12 @@ function stopCardClick(event: MouseEvent) {
 export function ConnectedAppsPage() {
   const { client } = useTeamHubRuntime();
   const t = useT();
-  const { tenantId } = useParams<{ tenantId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedApp = searchParams.get("app");
   const requestedCategory = searchParams.get("category");
   const apps = useQuery(externalAppsQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
-  const webSearch = useQuery(webSearchBackendsQueryOptions(client, tenantId));
+  const webSearch = useQuery(webSearchBackendsQueryOptions(client));
   const filter = requestedCategory ?? "all";
   const [connectedOnly, setConnectedOnly] = useState(false);
 
@@ -281,7 +280,6 @@ export function ConnectedAppsPage() {
                 className={showApps ? "mt-7" : undefined}
                 heading={!searchFilter}
                 list={webSearch}
-                tenantId={tenantId}
               />
             ) : null}
           </>

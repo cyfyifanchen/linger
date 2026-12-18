@@ -3,6 +3,12 @@ export interface ShellSeedManifestBundleEntry {
   readonly inputHash: string;
 }
 
+export interface ShellSeedManifestOptionalBundleEntry extends ShellSeedManifestBundleEntry {
+  readonly version?: string;
+  readonly sha256?: string;
+  readonly targetSha256?: Readonly<Record<string, string>>;
+}
+
 export interface ShellSeedManifest {
   readonly schema: 1;
   readonly mode: "shell-baseline";
@@ -25,6 +31,8 @@ export interface ShellSeedManifest {
     readonly web: ShellSeedManifestBundleEntry;
     readonly backend: ShellSeedManifestBundleEntry;
     readonly "node-native-deps": ShellSeedManifestBundleEntry;
+    readonly localmodels?: ShellSeedManifestOptionalBundleEntry;
+    readonly "localmodels-python"?: ShellSeedManifestOptionalBundleEntry;
   };
 }
 
@@ -34,6 +42,7 @@ export interface BuildShellSeedManifestOptions {
   readonly channel?: "stable" | "beta" | "canary";
   readonly ref?: string;
   readonly useFs?: boolean;
+  readonly target?: string | null;
   readonly lockfileText?: string | null;
   readonly dbSchemaEpoch?: number;
 }

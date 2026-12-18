@@ -30,7 +30,6 @@ import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { focusMainWindowFromVoicePip } from "../chat/voice-mode/voice-pip";
 import { LazyVoiceKeyDialog } from "./lazy-voice-key-dialog";
 import {
-  isTranscriptRecoveryPaused,
   useOptionalVoiceControl,
   VoiceCapabilitiesContext,
   type VoiceCaptureState,
@@ -38,7 +37,6 @@ import {
 } from "./voice-control-context";
 import { VoiceLocalSpeechCtaButton } from "./voice-local-speech-cta";
 import { canOfferSwitchToLocalSpeech } from "./voice-speech-switch";
-import { VoiceRecoveryPanel } from "./voice-recovery-panel";
 import { VoiceRecordingTime } from "./voice-recording-time";
 import { VoiceTranscriptViewport } from "./voice-transcript-viewport";
 import styles from "./voice-focus.module.css";
@@ -99,11 +97,6 @@ export function VoiceFocusSurface({
   const livekit = useOptionalVoiceControl();
   const voice = livekit;
   const { actionError, actionPending, run } = useSurfaceAction();
-  const captureStatus = livekit?.captureState.status ?? "idle";
-  const capture =
-    livekit && "capture" in livekit.captureState
-      ? livekit.captureState.capture
-      : undefined;
   const {
     arm,
     autoArming,
@@ -112,7 +105,15 @@ export function VoiceFocusSurface({
     reconnect,
     status: armStatus,
     supersede: supersedeArming,
-  } = useVoiceArming({ autoStart, captureStatus, voice });
+  } = useVoiceArming({
+    autoStart,
+    captureStatus: voice?.captureState.status ?? "idle",
+    voice,
+  });
+  const arming = autoArming || armStatus === "arming";
+  const state = voice?.captureState;
+  const captureStatus = state?.status ?? "idle";
+  const capture = state && "capture" in state ? state.capture : undefined;
   const microphonePermission = useMicrophonePermission();
   const [localDialogTenantId, setLocalDialogTenantId] = useState<string>();
   // Pausing mutes the microphone and stops the clock; the recording itself
@@ -152,7 +153,6 @@ export function VoiceFocusSurface({
   const idle = captureStatus === "idle" || captureStatus === "completed";
   const captureFailed = captureStatus === "failed";
   const standby = voice.listenerStatus === "standby";
-  const recoveryFailed = isTranscriptRecoveryPaused(voice.captureState);
   const stopFailed = Boolean(voice.retryStop);
   const failedState =
     livekit?.captureState.status === "failed"
@@ -176,23 +176,17 @@ export function VoiceFocusSurface({
   // transcript is all that is being kept.
   const audioNotSaved =
     captureStatus === "starting" && Boolean(capture?.last_failure_code);
-  // Starting connects on demand, so an unbound or blocked microphone still
-  // needs the affordance; a bound-but-idle listener and an imminent
-  // auto-start do not offer it twice.
   const connected =
     voice.listenerStatus === "listening" ||
     voice.listenerStatus === "transcribing";
-  const backgroundDraining =
-    (finalizing && !stopFailed) || captureStatus === "recovering";
   const canStart =
     !captureActive &&
     !stopFailed &&
     !standby &&
-    armStatus !== "arming" &&
-    !autoArming &&
+    !arming &&
     (idle ||
       captureFailed ||
-      backgroundDraining ||
+      finalizing ||
       connected ||
       armStatus === "blocked" ||
       !voice.boundDevice);
@@ -200,25 +194,21 @@ export function VoiceFocusSurface({
   const partial = idle || captureError ? undefined : voice.partialTranscript;
   const titleMessage = stopFailed
     ? m.titleStopFailed
-    : recoveryFailed
-      ? m.titleRecoveryPaused
-      : inputInterrupted
-        ? m.titleInputInterrupted
-        : standby
-          ? m.titleOtherTab
-          : idle
-            ? armTitle(armStatus)
-            : focusTitle(captureStatus);
+    : inputInterrupted
+      ? m.titleInputInterrupted
+      : standby
+        ? m.titleOtherTab
+        : idle
+          ? armTitle(armStatus)
+          : focusTitle(captureStatus);
   const title = t(titleMessage);
   const subtitleMessage = stopFailed
     ? undefined
-    : recoveryFailed
-      ? m.subtitleRecoveryPaused
-      : inputInterrupted
-        ? m.subtitleInputInterrupted
-        : idle
-          ? armSubtitle(armStatus, microphonePermission, voice.connectingPhase)
-          : focusSubtitle(captureStatus);
+    : inputInterrupted
+      ? m.subtitleInputInterrupted
+      : idle
+        ? armSubtitle(armStatus, microphonePermission, voice.connectingPhase)
+        : focusSubtitle(captureStatus);
   const subtitle = subtitleMessage && t(subtitleMessage);
   const statusMessage =
     !captureError &&
@@ -247,7 +237,7 @@ export function VoiceFocusSurface({
     actionError ??
     armError ??
     captureError ??
-    (autoArming || armStatus === "arming" ? undefined : voice.listenerError);
+    (arming ? undefined : voice.listenerError);
   const recordingContinues =
     captureActive && !inputInterrupted && !audioNotSaved;
   const asrFailureNotice =
@@ -585,14 +575,7 @@ export function VoiceFocusSurface({
         className="flex min-h-0 flex-1 flex-col"
         hidden={bodyView !== "transcript"}
       >
-        <VoiceTranscriptViewport
-          revealLatestKey={
-            captureStatus === "recovering" && capture
-              ? `${capture.id}:${recoveryFailed ? "failed" : "recovering"}`
-              : undefined
-          }
-          key={capture?.id ?? "idle"}
-        >
+        <VoiceTranscriptViewport key={capture?.id ?? "idle"}>
           <div className="flex w-full flex-col items-center gap-4 px-5 py-3">
             <div
               aria-label={t(m.transcript)}
@@ -629,7 +612,7 @@ export function VoiceFocusSurface({
                   <Button onClick={() => void arm()} tone="primary">
                     <Icon icon={Mic01Icon} size={16} />
                     {t(
-                      captureFailed || backgroundDraining
+                      captureFailed || finalizing
                         ? m.startNewRecording
                         : m.startRecording,
                     )}
@@ -637,9 +620,6 @@ export function VoiceFocusSurface({
                 </div>
               ) : null}
             </div>
-            {captureStatus === "recovering" && capture ? (
-              <VoiceRecoveryPanel capture={capture} />
-            ) : null}
           </div>
         </VoiceTranscriptViewport>
       </div>
@@ -1036,7 +1016,6 @@ function showTitleWhenTruncated(element: HTMLElement, text: string) {
 
 function focusTitle(captureStatus: VoiceCaptureState["status"]) {
   if (captureStatus === "failed") return m.titleSaveFailed;
-  if (captureStatus === "recovering") return m.titleRecovering;
   if (captureStatus === "finalizing") return m.titleSaving;
   return m.titleListening;
 }
@@ -1045,7 +1024,6 @@ function focusSubtitle(
   captureStatus: VoiceCaptureState["status"],
 ): Message<string> | undefined {
   if (captureStatus === "failed") return m.subtitleSaveFailed;
-  if (captureStatus === "recovering") return m.subtitleRecovering;
   if (captureStatus === "finalizing") return m.subtitleSaving;
   return undefined;
 }

@@ -143,6 +143,48 @@ describe("V2 local-installation release descriptors & decoupled bundles", () => 
       }),
     ).toThrow("Invalid module entry");
 
+    // Validates optional localmodels / localmodels-python module entries while keeping them optional.
+    const withLocalmodels = parseLocalReleaseDescriptor({
+      ...descriptor,
+      modules: {
+        ...descriptor.modules,
+        localmodels: {
+          artifactId: "shell-baseline",
+          originAppVersion: "0.2.15",
+          sha256: "c".repeat(64),
+          path: "shell/localmodels",
+          inputHash: "d".repeat(64),
+          source: "shell",
+          version: "0.2.0",
+        },
+        "localmodels-python": {
+          artifactId: "localmodels-python-darwin-arm64-111111111111",
+          originAppVersion: "0.2.15",
+          sha256: "e".repeat(64),
+          path: "store/localmodels-python/localmodels-python-darwin-arm64-111111111111",
+          inputHash: "f".repeat(64),
+          source: "store",
+          version: "3.12.16-r20261026.h82f48b18154f",
+        },
+      },
+    });
+    expect(withLocalmodels.modules.localmodels?.version).toBe("0.2.0");
+    expect(withLocalmodels.modules["localmodels-python"]?.source).toBe("store");
+    expect(() =>
+      parseLocalReleaseDescriptor({
+        ...descriptor,
+        modules: {
+          ...descriptor.modules,
+          localmodels: {
+            artifactId: "shell-baseline",
+            originAppVersion: "0.2.15",
+            sha256: "not-hex",
+            path: "shell/localmodels",
+          },
+        },
+      }),
+    ).toThrow("Invalid module entry 'localmodels'");
+
     const ptrFile = path.join(home, "state/current.json");
     await writeJsonAtomic(ptrFile, {
       appVersion: "0.2.15",

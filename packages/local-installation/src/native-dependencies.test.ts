@@ -21,6 +21,7 @@ import {
   readPublishedNativeSources,
   readNativeToolVersions,
   prepareNativeDependencies,
+  prepareNativeSearchTools,
   prepareNativeVoiceTools,
   readPublishedVoiceTools,
   resolveNativeVoiceToolsPlan,
@@ -1071,6 +1072,47 @@ describe("native voice tools", () => {
         JSON.stringify([{ ...pinned, livekitVersion: "1.13.7" }]),
       );
       await expect(prepareNativeVoiceTools({ home, signal })).rejects.toThrow(
+        /required version/,
+      );
+    },
+  );
+  it.skipIf(process.platform === "win32")(
+    "extracts bundled search tools and verifies rustxng --version",
+    async () => {
+      const root = await temp();
+      const input = path.join(root, "input");
+      await mkdir(path.join(input, "bin"), { recursive: true });
+      await writeFile(
+        path.join(input, "bin/rustxng"),
+        "#!/bin/sh\necho 'rustxng 0.40.1'\n",
+        { mode: 0o755 },
+      );
+      await writeFile(path.join(input, "settings.toml"), "[server]\n");
+      const archive = path.join(root, "search-tools.tar.gz");
+      await pack({ cwd: input, file: archive, gzip: true }, [
+        "bin",
+        "settings.toml",
+      ]);
+      const bytes = await readFile(archive);
+      const pinned = {
+        target: `${process.platform}-${process.arch}`,
+        file: archive,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        bytes: bytes.length,
+        rustxngVersion: "0.40.1",
+      };
+      const home = path.join(root, "home");
+      const signal = new AbortController().signal;
+      vi.stubEnv("LINGER_NATIVE_SEARCH_TOOLS_JSON", JSON.stringify([pinned]));
+      const tools = await prepareNativeSearchTools({ home, signal });
+      expect(tools?.rustxng).toBe(path.join(tools!.bin, "rustxng"));
+      expect(existsSync(tools!.settingsPath)).toBe(true);
+      // A binary reporting another version is rejected during preparation.
+      vi.stubEnv(
+        "LINGER_NATIVE_SEARCH_TOOLS_JSON",
+        JSON.stringify([{ ...pinned, rustxngVersion: "0.40.2" }]),
+      );
+      await expect(prepareNativeSearchTools({ home, signal })).rejects.toThrow(
         /required version/,
       );
     },

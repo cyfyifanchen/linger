@@ -101,18 +101,43 @@ RETURNING end_offset_ms;
 -- Its completion Message promised quick notes; the job writes them.
 UPDATE capture_sessions
 SET quick_notes_state='pending', quick_notes=NULL
-WHERE id=$1;
+WHERE id=$1 AND quick_notes_state IS NULL;
+
+-- name: StartRecoveringCaptureQuickNotes :one
+-- An early card and the normal document delivery must never both promise notes.
+UPDATE capture_sessions capture SET quick_notes_state='pending'
+WHERE capture.id=$1 AND capture.status='recovering' AND capture.quick_notes_state IS NULL
+  AND EXISTS (SELECT 1 FROM voice_transcript_segments segment
+    WHERE segment.capture_session_id=capture.id AND segment.lane='live'
+      AND segment.start_offset_ms >= capture.requested_transcript_start_offset_ms
+      AND segment.start_offset_ms < coalesce(capture.transcript_end_offset_ms,
+        capture.transcript_start_offset_ms+(SELECT max(span.end_offset_ms)
+          FROM capture_media_ranges span WHERE span.capture_session_id=capture.id)))
+RETURNING capture.id;
+
+-- name: ListCaptureQuickNotesSpeech :many
+-- A worker may run after archive recovery. Original live speech remains
+-- available for the early card even if replaced in the final transcript.
+SELECT segment.* FROM voice_transcript_segments segment
+JOIN capture_sessions capture ON capture.id=segment.capture_session_id
+WHERE capture.id=$1 AND segment.lane='live'
+  AND segment.start_offset_ms >= capture.requested_transcript_start_offset_ms
+  AND segment.start_offset_ms < coalesce(capture.transcript_end_offset_ms,
+    capture.transcript_start_offset_ms+(SELECT max(span.end_offset_ms)
+      FROM capture_media_ranges span WHERE span.capture_session_id=capture.id))
+ORDER BY segment.start_offset_ms,segment.end_offset_ms,segment.id;
 
 -- name: GetPendingCaptureQuickNotes :one
 SELECT session.*
 FROM capture_sessions session
 WHERE session.id=$1 AND session.quick_notes_state='pending';
 
--- name: SettleCaptureQuickNotes :execrows
+-- name: SettleCaptureQuickNotes :one
 -- Writes the notes (ready) or gives up (failed) once, while they are pending.
 UPDATE capture_sessions
-SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes), updated_at=now()
-WHERE id=sqlc.arg(id) AND quick_notes_state='pending';
+SET quick_notes_state=sqlc.arg(state), quick_notes=sqlc.narg(notes), updated_at=clock_timestamp()
+WHERE id=sqlc.arg(id) AND quick_notes_state='pending'
+RETURNING status;
 
 -- name: LabelCaptureMeetingNotesMessage :exec
 -- Carries the generated title on the completion Message's meeting_notes

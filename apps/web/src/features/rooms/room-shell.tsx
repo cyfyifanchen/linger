@@ -240,7 +240,7 @@ function RecordingWindowHost({ tenantId }: { tenantId: string }) {
   const livekit = useOptionalVoiceControl();
   const { open } = useRecordingWindow();
   const status = livekit?.captureState?.status;
-  const running = Boolean(status && !notRunningStatuses.has(status));
+  const running = status === "recording" || status === "starting";
   if (!open && !running) return null;
   return (
     <Suspense fallback={null}>
@@ -248,18 +248,6 @@ function RecordingWindowHost({ tenantId }: { tenantId: string }) {
     </Suspense>
   );
 }
-
-const notRunningStatuses = new Set<string>([
-  "idle",
-  "completed",
-  "failed",
-  "finalizing",
-  "recovering",
-  "permission_blocked",
-  "processing",
-  "processing_failed",
-  "stop_pending",
-]);
 
 /** The Profile names the space after the Account's Actor; the rail matches it. */
 function spaceOwnerNameFor(identity: TeamHubCurrentIdentity, tenantId: string) {

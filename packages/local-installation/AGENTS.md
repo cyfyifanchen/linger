@@ -119,7 +119,15 @@ node-services voice workers tunnel Soniox, xAI and OpenAI through it. Native rec
 the proxy (and any non-default `noProxy`) in their settings, so a changed or
 removed proxy or bypass list restarts them on the next start; without a proxy
 their settings are unchanged. The installer's own commands, LiveKit, the local
-models and the web server never get it.
+models and the web server never get it. Whenever the distribution includes
+search tools (`searchTools` / `LINGER_NATIVE_SEARCH_TOOLS_JSON` for this host
+target), Native reserves a loopback port in `rustxng.env` (tracked in
+cross-instance port reservation and `reclaimEarlierProcesses`), prepares the
+verified RustXNG binary and `settings.toml`, starts `rustxng` with forwarded
+proxy settings (`childProcessProxyEnv` + inherited `HTTP_PROXY`/`HTTPS_PROXY`/
+`NO_PROXY`), and passes `RUSTXNG_URL` to TeamHub; when search tools are absent
+or fail to prepare, Native explicitly clears `RUSTXNG_URL` so TeamHub never
+dials an unstarted loopback port.
 
 Adopting a legacy environment keeps nonempty values already set in `user.env`.
 Adoption and saved key updates recognize plain, exported and whitespace-formatted
@@ -452,7 +460,23 @@ best fitting library model (`pickBestFittingSetupModel`) to `state: "ready"`
 same ranking in `buildPlanFromLibrary`); pre-`fits_now` kits that omit `fits_now`
 are not promoted over a `stack` hold unless already `loaded`. When zero models
 fit on capable hardware, it preserves `state: "blocked-now"` with the target
-model name and memory counts. `checkSetupModel` prices one picked model by
+model name and memory counts. For unfitting hardware-capable rows,
+`setupModelsFromDocuments` derives the live OS available RAM unlock threshold
+(`ramUnlockBytes`) from `minimum_unlock_bytes` when present, else (only when
+`load_need_bytes > load_free_bytes`)
+`host.ram_available_bytes + (load_need_bytes - load_free_bytes)` for non-GPU
+rows, or `load_need_bytes` on discrete GPU rows only when
+`load_free_bytes === host.ram_available_bytes` (never using VRAM
+`minimum_memory_bytes` as host RAM), falling back to `reason.need_bytes` or
+`minimum_memory_bytes` on older kits. When blocked solely on host RAM (no
+`gpu-memory-required` reason), `resolveSetupLocalModels` filters candidates to
+`needed > availableRam` before selecting the smallest capable model so a legacy
+floor below `availableRam` cannot abort the rewrite, includes discrete GPU rows
+carrying a verified `ramUnlockBytes`, compares candidates on the same basis via
+`comparablePlanRequired` (`max(stackRamRequired, matchedPlanUnlock)`), and
+refreshes a matching `stack.plan` model's RAM threshold upward when its library
+row carries a higher verified `ramUnlockBytes` while preserving `plan`'s
+download and disk budgets. `checkSetupModel` prices one picked model by
 calling `linger-computer-daemon localmodels setup-check`, which validates the id
 with Go `ValidModelID` and prefers `localmodels library status --json`
 (matching `prepareLocalModels`), falling back to offline `stack plan` when
@@ -751,12 +775,22 @@ clock, while legacy BYOK migration keeps its 90 s wall clock.
 `prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
 profile and logs separate `runtime` and `profile` elapsed seconds when done.
 `localmodels-active.ts` verifies signed `localmodels` Schema v2 manifests
-against the pinned Ed25519 `keyId` registry and resolves
-`<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
+against the pinned Ed25519 `keyId` registry and (via shared
+`desktop-app-manifest.ts`, which owns the single TypeScript pinned Desktop
+Ed25519 key and Schema 3 `app-manifest.json` signature/localmodels target
+verifier reused by `apps/desktop/src/main/update-manifest.ts`) signed Desktop
+Schema 3 `app-manifest.json` records persisted as `manifestKind: "app-v3"`,
+resolving `<home>/tools/localmodels/active.json` (`linger.localmodels-active/v1`)
 fail-closed against the Shell's bundled `LocalmodelsToolSource` (activating
-verified kits newer than bundled, retiring overtaken or incompatible records
-when `retireStale` is enabled, and enforcing channel gating and
-`LINGER_APP_VERSION` compatibility). `ensureLocalmodelsTool`,
+verified kits newer than bundled, retiring overtaken, channel-disallowed, or
+incompatible records when `retireStale` is enabled, and enforcing channel
+policy for `kit-v2` records and `LINGER_APP_VERSION` / `minShellVersion`
+compatibility). Default channel policy is
+fail-closed `["stable"]` regardless of bundled version (including `.devN` or
+empty baselines); `next` manifests are accepted only under an explicit `next`
+policy (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` /
+Desktop `beta`/`canary` > configured `updateChannel`) or an explicit
+`requestedChannel: "next"` persisted in `active.json`. `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
 reconcile through `resolveEffectiveToolSource`. Passing
 `installIfMissing: false` to `localmodelsComputerTool` returns an

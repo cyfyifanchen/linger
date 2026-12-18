@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,9 @@ const (
 	// roomPresenceRecentWindow covers one 20s Web heartbeat plus slack and
 	// matches the Agent's 30s unused preparation window.
 	roomPresenceRecentWindow = 30 * time.Second
+	// maxAccountUpdatedRoomPrepares bounds synchronous per-Room presence
+	// preparation fan-out on an Agent Runtime PATCH.
+	maxAccountUpdatedRoomPrepares = 16
 )
 
 // roomPresenceThrottle bounds repeated presence hints per Account and Room in
@@ -39,6 +43,51 @@ func (t *roomPresenceThrottle) recentlyPresent(roomID string, now time.Time) boo
 		}
 	}
 	return false
+}
+
+// presentRoomIDsForAccount returns up to maxAccountUpdatedRoomPrepares Room IDs
+// where accountID sent an admitted presence hint within roomPresenceRecentWindow,
+// ordered from most recent to oldest (tie-broken by Room ID ascending).
+func (t *roomPresenceThrottle) presentRoomIDsForAccount(accountID string, now time.Time) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if accountID == "" || len(t.seen) == 0 {
+		return nil
+	}
+	prefix := accountID + "\x00"
+	type candidate struct {
+		roomID string
+		last   time.Time
+	}
+	var candidates []candidate
+	for key, last := range t.seen {
+		if now.Sub(last) >= roomPresenceRecentWindow {
+			continue
+		}
+		if roomID, ok := strings.CutPrefix(key, prefix); ok && roomID != "" {
+			candidates = append(candidates, candidate{roomID: roomID, last: last})
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if a.last.After(b.last) {
+			return -1
+		}
+		if a.last.Before(b.last) {
+			return 1
+		}
+		return strings.Compare(a.roomID, b.roomID)
+	})
+	if len(candidates) > maxAccountUpdatedRoomPrepares {
+		candidates = candidates[:maxAccountUpdatedRoomPrepares]
+	}
+	roomIDs := make([]string, len(candidates))
+	for i, c := range candidates {
+		roomIDs[i] = c.roomID
+	}
+	return roomIDs
 }
 
 // presentFor reports whether this Account sent an admitted hint for the Room
@@ -107,4 +156,21 @@ func (a *App) notifyRoomPresence(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// prepareUpdatedRoomAgents prepares Agents whose Runtime changed in any Room
+// where accountID has an active presence window instead of waiting for the next
+// heartbeat.
+func (a *App) prepareUpdatedRoomAgents(c *gin.Context, accountID string, agentActorIDs []string) {
+	if len(agentActorIDs) == 0 {
+		return
+	}
+	for _, roomID := range a.roomPresence.presentRoomIDsForAccount(accountID, time.Now()) {
+		sent, err := a.collaboration.PrepareRoomPresenceContexts(c.Request.Context(), roomID, agentActorIDs)
+		if err != nil {
+			a.logger.Warn("Agent update presence prepare failed", "room_id", roomID, "error", err)
+		} else if sent > 0 {
+			a.logger.Info("Agent update sent presence prepares", "room_id", roomID, "count", sent)
+		}
+	}
 }

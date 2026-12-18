@@ -1326,41 +1326,6 @@ function installSeedRoutes(server: TeamHubTestServer, seed: TeamHubTestSeed) {
       seed.webSearch = { ...seed.webSearch, allow_provider_open: next };
       return { allow_provider_open: next };
     })
-    .on("PUT", "/v0/web-search/local-search", ({ body }) => {
-      const current = seed.webSearch.local_search ?? {
-        available_engines: [
-          "google",
-          "bing",
-          "baidu",
-          "brave_web",
-          "sogou",
-          "yahoo",
-          "yandex",
-        ],
-        available_free_sources: ["duckduckgo", "you"],
-        enabled: true,
-        free_sources: ["duckduckgo", "you"],
-        limit: 10,
-        max_engines: 7,
-        sources: ["google", "bing", "baidu"],
-      };
-      const patch = (body ?? {}) as Partial<typeof current>;
-      const updated = {
-        ...current,
-        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.sources !== undefined ? { sources: patch.sources } : {}),
-        ...(patch.free_sources !== undefined
-          ? { free_sources: patch.free_sources }
-          : {}),
-        ...(patch.limit !== undefined ? { limit: patch.limit } : {}),
-      };
-      seed.webSearch = { ...seed.webSearch, local_search: updated };
-      return updated;
-    })
-    .on("GET", "/v0/web-search/site-authorizations", () => ({ items: [] }))
-    .on("DELETE", "/v0/web-search/site-authorizations/{grantId}", () => ({
-      status: 204,
-    }))
     .on(
       "GET",
       "/v0/external-connections/{externalConnectionId}",

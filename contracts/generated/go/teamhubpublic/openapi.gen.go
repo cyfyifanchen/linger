@@ -3190,10 +3190,11 @@ func (e LocalModelsKitOrigin) Valid() bool {
 
 // Defines values for LocalModelsKitUpdateActionKind.
 const (
-	LocalModelsKitUpdateActionApply    LocalModelsKitUpdateActionKind = "apply"
-	LocalModelsKitUpdateActionCheck    LocalModelsKitUpdateActionKind = "check"
-	LocalModelsKitUpdateActionDismiss  LocalModelsKitUpdateActionKind = "dismiss"
-	LocalModelsKitUpdateActionRollback LocalModelsKitUpdateActionKind = "rollback"
+	LocalModelsKitUpdateActionApply         LocalModelsKitUpdateActionKind = "apply"
+	LocalModelsKitUpdateActionCheck         LocalModelsKitUpdateActionKind = "check"
+	LocalModelsKitUpdateActionDismiss       LocalModelsKitUpdateActionKind = "dismiss"
+	LocalModelsKitUpdateActionRollback      LocalModelsKitUpdateActionKind = "rollback"
+	LocalModelsKitUpdateActionSetAutoUpdate LocalModelsKitUpdateActionKind = "set_auto_update"
 )
 
 // Valid indicates whether the value is a known member of the LocalModelsKitUpdateActionKind enum.
@@ -3206,6 +3207,8 @@ func (e LocalModelsKitUpdateActionKind) Valid() bool {
 	case LocalModelsKitUpdateActionDismiss:
 		return true
 	case LocalModelsKitUpdateActionRollback:
+		return true
+	case LocalModelsKitUpdateActionSetAutoUpdate:
 		return true
 	default:
 		return false
@@ -8370,6 +8373,9 @@ type DocumentSearchMatchBodyIndexStatus string
 
 // DocumentSegment defines model for DocumentSegment.
 type DocumentSegment struct {
+	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	CaptureId *Id `json:"capture_id,omitempty"`
+
 	// Content User-visible Document label included in raw_message.
 	Content string `json:"content"`
 
@@ -9621,10 +9627,11 @@ type LocalModelsKitOrigin string
 // LocalModelsKitUpdateActionKind Action the owner can trigger on a Computer's localmodels kit updater.
 type LocalModelsKitUpdateActionKind string
 
-// LocalModelsKitUpdateActionRequest An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply.
+// LocalModelsKitUpdateActionRequest An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply; auto_update_enabled applies only to set_auto_update.
 type LocalModelsKitUpdateActionRequest struct {
 	// Action Action the owner can trigger on a Computer's localmodels kit updater.
-	Action LocalModelsKitUpdateActionKind `json:"action"`
+	Action            LocalModelsKitUpdateActionKind `json:"action"`
+	AutoUpdateEnabled *bool                          `json:"auto_update_enabled,omitempty"`
 
 	// Channel Release channel selected for a localmodels kit check or update.
 	Channel    *LocalModelsKitChannel `json:"channel,omitempty"`
@@ -9650,7 +9657,25 @@ type LocalModelsKitUpdateState string
 
 // LocalModelsKitUpdateStatus Status snapshot of the Computer's localmodels kit updater.
 type LocalModelsKitUpdateStatus struct {
-	AutoCheckEnabled bool               `json:"auto_check_enabled"`
+	AutoCheckEnabled bool `json:"auto_check_enabled"`
+
+	// AutoUpdateEnabled Whether silent automatic installation of signed stable thin-kit localmodels updates is currently enabled on this Computer. Sent only when service_features declares local_models_kit_auto_update.
+	AutoUpdateEnabled *bool `json:"auto_update_enabled,omitempty"`
+
+	// AutoUpdateEnvForced True when LINGER_LOCALMODELS_KIT_AUTO_UPDATE explicitly overrides the persisted automatic update preference on this Computer.
+	AutoUpdateEnvForced *bool `json:"auto_update_env_forced,omitempty"`
+
+	// AutoUpdateLastError Concise diagnostic summary of the last silent auto-update failure, scrubbed for the owner and omitted for other tenant members.
+	AutoUpdateLastError *string `json:"auto_update_last_error,omitempty"`
+
+	// AutoUpdateSkipReason Structured reason why silent automatic apply was skipped for an available update (for example disabled, env_disabled, non_stable_channel, non_thin_kit, retry_backoff, failure_suppressed).
+	AutoUpdateSkipReason *string `json:"auto_update_skip_reason,omitempty"`
+
+	// AutoUpdated True when the active kit version was installed by a silent automatic update and the notice has not been dismissed.
+	AutoUpdated *bool `json:"auto_updated,omitempty"`
+
+	// AutoUpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	AutoUpdatedAt    *Timestamp         `json:"auto_updated_at,omitempty"`
 	AvailableEngines *map[string]string `json:"available_engines,omitempty"`
 	AvailableVersion *string            `json:"available_version,omitempty"`
 	Channel          *string            `json:"channel,omitempty"`
@@ -9671,12 +9696,21 @@ type LocalModelsKitUpdateStatus struct {
 	IncompatibleReason *string               `json:"incompatible_reason,omitempty"`
 
 	// LastAppliedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	LastAppliedAt    *Timestamp           `json:"last_applied_at,omitempty"`
-	MinLingerVersion *string              `json:"min_linger_version,omitempty"`
-	ReleaseNotes     *map[string][]string `json:"release_notes,omitempty"`
-	RolledBackFrom   *string              `json:"rolled_back_from,omitempty"`
-	RolledBackTo     *string              `json:"rolled_back_to,omitempty"`
-	SpeedBps         *int64               `json:"speed_bps,omitempty"`
+	LastAppliedAt    *Timestamp `json:"last_applied_at,omitempty"`
+	MinLingerVersion *string    `json:"min_linger_version,omitempty"`
+
+	// PreviousVersion Previously active or bundled localmodels kit version that rollback restores when rollback_available is true.
+	PreviousVersion *string              `json:"previous_version,omitempty"`
+	ReleaseNotes    *map[string][]string `json:"release_notes,omitempty"`
+
+	// ReleaseNotesUrl Optional HTTPS release notes URL signed inside the kit manifest.
+	ReleaseNotesUrl *string `json:"release_notes_url,omitempty"`
+
+	// RollbackAvailable True when a verified previous localmodels kit is available on disk for immediate zero-restart rollback.
+	RollbackAvailable *bool   `json:"rollback_available,omitempty"`
+	RolledBackFrom    *string `json:"rolled_back_from,omitempty"`
+	RolledBackTo      *string `json:"rolled_back_to,omitempty"`
+	SpeedBps          *int64  `json:"speed_bps,omitempty"`
 
 	// State Lifecycle state of the Computer's decoupled localmodels kit updater.
 	State LocalModelsKitUpdateState `json:"state"`
@@ -10257,7 +10291,7 @@ type MeetingFiles struct {
 	TranscriptVersionId  string  `json:"transcript_version_id"`
 }
 
-// MeetingNotesSegment A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it.
+// MeetingNotesSegment A recording's quick notes. TeamHub may post this segment before the recording and transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub creates it.
 type MeetingNotesSegment struct {
 	// CaptureId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	CaptureId Id `json:"capture_id"`
@@ -12640,7 +12674,7 @@ type VoiceCapture struct {
 	Id              Id      `json:"id"`
 	LastFailureCode *string `json:"last_failure_code,omitempty"`
 
-	// QuickNotes Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript.
+	// QuickNotes Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes.
 	QuickNotes *VoiceCaptureQuickNotes `json:"quick_notes,omitempty"`
 
 	// RequestedStartOffsetMs Original Capture start request on the VoiceSession audio timeline. Stable across media startup alignment; scopes transient ASR previews, not archived audio trimming.
@@ -12659,7 +12693,7 @@ type VoiceCapture struct {
 	// TranscriptRecoveryAttempt The recovery attempt that is running or due next; once recovery failed, the attempts already made. Present with transcript_recovery_status.
 	TranscriptRecoveryAttempt *int64 `json:"transcript_recovery_attempt,omitempty"`
 
-	// TranscriptRecoveryMaxAttempts Attempts a recovery makes before it fails and waits for the account's retry.
+	// TranscriptRecoveryMaxAttempts Maximum automatic attempts before delivering the available transcript with a gap notice.
 	TranscriptRecoveryMaxAttempts *int64                                `json:"transcript_recovery_max_attempts,omitempty"`
 	TranscriptRecoveryProgressMs  *int64                                `json:"transcript_recovery_progress_ms,omitempty"`
 	TranscriptRecoveryStatus      *VoiceCaptureTranscriptRecoveryStatus `json:"transcript_recovery_status,omitempty"`
@@ -12720,7 +12754,7 @@ type VoiceCaptureQuestionSource struct {
 	Text          string `json:"text"`
 }
 
-// VoiceCaptureQuickNotes Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript.
+// VoiceCaptureQuickNotes Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes.
 type VoiceCaptureQuickNotes struct {
 	Sections *[]struct {
 		Bullets []string `json:"bullets"`

@@ -136,18 +136,6 @@ export type TeamHubWebSearchSearchBackend =
   components["schemas"]["WebSearchSearchBackend"];
 export type TeamHubWebSearchBackendList =
   components["schemas"]["WebSearchBackendList"];
-export type TeamHubWebLocalSearchEngine =
-  components["schemas"]["WebLocalSearchEngine"];
-export type TeamHubWebFreeSearchSource =
-  components["schemas"]["WebFreeSearchSource"];
-export type TeamHubWebLocalSearchConfig =
-  components["schemas"]["WebLocalSearchConfig"];
-export type TeamHubUpdateWebLocalSearchConfigRequest =
-  components["schemas"]["UpdateWebLocalSearchConfigRequest"];
-export type TeamHubWebSiteAuthorization =
-  components["schemas"]["WebSiteAuthorization"];
-export type TeamHubWebSiteAuthorizationList =
-  components["schemas"]["WebSiteAuthorizationList"];
 export type TeamHubExternalAppKey = components["schemas"]["ExternalAppKey"];
 export type TeamHubExternalAppList = components["schemas"]["ExternalAppList"];
 export type TeamHubExternalProviderKeyStatus =

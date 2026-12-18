@@ -1034,8 +1034,16 @@ function OutcomeRow({
   item: Extract<RuntimeActivityPathItem, { kind: "outcome" }>;
 }) {
   const t = useT();
-  const detail = item.failure?.detail?.trim();
-  const diagnostic = runtimeFailureDiagnostic(item.failure);
+  const technicalId = useId();
+  // The Runtime's raw error is for whoever diagnoses it; the message above
+  // already says what happened in words. An interrupted Run did not fail, so
+  // it has nothing to diagnose.
+  const [technicalOpen, setTechnicalOpen] = useState(false);
+  const failed = item.tone === "failed";
+  const detail = failed ? item.failure?.detail?.trim() : undefined;
+  const diagnostic = failed
+    ? runtimeFailureDiagnostic(item.failure)
+    : undefined;
   const baseMessage =
     item.tone === "failed" || item.failure
       ? runtimeFailureMessage(t, item.failure)
@@ -1069,21 +1077,50 @@ function OutcomeRow({
             ) : null}
             {message}
           </p>
-          {diagnostic ? (
-            <p
-              className="mt-1 font-mono text-[11.5px] leading-4 text-app-activity-muted select-text"
-              data-runtime-failure-diagnostic=""
-            >
-              {diagnostic}
-            </p>
-          ) : null}
-          {detail ? (
-            <p
-              className="mt-2 border-t border-app-activity-hairline-inner pt-2 font-mono text-[12px] leading-[1.6] break-words text-app-body"
-              data-runtime-failure-detail=""
-            >
-              {detail}
-            </p>
+          {diagnostic || detail ? (
+            <div className="mt-1.5">
+              <button
+                aria-controls={technicalId}
+                aria-expanded={technicalOpen}
+                className="group -ml-0.5 inline-flex cursor-pointer items-center gap-1 rounded-[6px] py-0.5 pr-1 pl-0.5 text-[12px] leading-4 text-app-activity-muted transition-[background-color,color] duration-150 hover:bg-app-activity-hover hover:text-app-activity-muted-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus"
+                onClick={() => setTechnicalOpen((current) => !current)}
+                type="button"
+              >
+                {t(m.technicalDetails)}
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "inline-flex size-[13px] shrink-0 items-center justify-center text-app-activity-chevron transition-[transform,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-app-activity-muted-hover motion-reduce:transition-none",
+                    technicalOpen && "rotate-180",
+                  )}
+                >
+                  <Icon icon={ArrowDown01Icon} size={12} />
+                </span>
+              </button>
+              <ActivityAccordion id={technicalId} open={technicalOpen}>
+                {diagnostic ? (
+                  <p
+                    className="mt-1 font-mono text-[11.5px] leading-4 text-app-activity-muted select-text"
+                    data-runtime-failure-diagnostic=""
+                  >
+                    {diagnostic}
+                  </p>
+                ) : null}
+                {detail ? (
+                  <p
+                    className={cn(
+                      diagnostic
+                        ? "mt-2 border-t border-app-activity-hairline-inner pt-2"
+                        : "mt-1",
+                      "font-mono text-[12px] leading-[1.6] break-words text-app-body",
+                    )}
+                    data-runtime-failure-detail=""
+                  >
+                    {detail}
+                  </p>
+                ) : null}
+              </ActivityAccordion>
+            </div>
           ) : null}
         </div>
       </ActivityPureCard>

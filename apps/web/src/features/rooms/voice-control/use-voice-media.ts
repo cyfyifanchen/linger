@@ -119,6 +119,13 @@ export function useVoiceMedia(
         if (capture) {
           if (refs.startPromiseRef.current && !isForegroundCapture(capture))
             return;
+          // A reconnect can discover a saved recording still awaiting delivery.
+          // Only the current capture may end a foreground recording.
+          if (
+            !isActiveCapture(capture) &&
+            capture.id !== refs.captureRef.current?.id
+          )
+            return;
           setCapture(capture);
           return;
         }

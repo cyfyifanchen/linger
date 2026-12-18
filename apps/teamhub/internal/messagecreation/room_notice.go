@@ -167,13 +167,13 @@ func (n Notice) Text(author store.Actor) string {
 		return "Searched via local and free sources. Configure Web search in Connectors."
 	case "web_local_search_updated":
 		if n.Enabled != nil && !*n.Enabled {
-			return fmt.Sprintf("%s disabled local search. Review Web search in Connectors.", author.DisplayName)
+			return fmt.Sprintf("%s disabled local search.", author.DisplayName)
 		}
 		var sources []string
 		if n.Sources != nil {
 			sources = *n.Sources
 		}
-		return fmt.Sprintf("%s updated local search (%s; %d results). Review Web search in Connectors.", author.DisplayName, strings.Join(sources, ", "), n.Limit)
+		return fmt.Sprintf("%s updated local search (%s; %d results).", author.DisplayName, strings.Join(sources, ", "), n.Limit)
 	}
 	before := n.Agent.DisplayName
 	fields := make([]string, 0, 3)

@@ -49,25 +49,19 @@ export const recordingMessages = defineMessages("recording", {
   },
 
   // What the recording is doing, as the window's title.
-  titleRecoveryPaused: "Recording saved. Transcript recovery paused",
   titleStopFailed: "Recording not stopped",
   titleInputInterrupted: "Recording input was interrupted",
   titleOtherTab: "Recording is continuing in another tab",
   titleListening: "I’m listening to the meeting...",
   titleSaveFailed: "Recording save failed",
-  titleRecovering: "Recording saved; recovering transcript",
   titleSaving: "Saving recording...",
   titleStarting: "Starting recording…",
   titleNotStarted: "Recording did not start",
   titleReady: "Ready to start recording",
 
   // The line under the title.
-  subtitleRecoveryPaused:
-    "Retry transcription or download the original recording.",
   subtitleInputInterrupted: "Recorded content can still be saved.",
   subtitleSaveFailed: "Received transcript segments remain available here.",
-  subtitleRecovering:
-    "The microphone can be disconnected; recovery will continue in the background.",
   subtitleSaving: "Finishing the transcript and audio file.",
   subtitleAllowMicrophone: "Allow microphone access in the browser to begin.",
   subtitleConnecting: "Connecting the microphone…",
@@ -93,28 +87,14 @@ export const recordingMessages = defineMessages("recording", {
     "No microphone audio detected. Check your microphone connection, mute switch, or permission settings.",
   openMicrophoneSettings: "Microphone Settings",
   restartLinger: "Restart Linger",
-  statusUnconfirmedAfterStop:
-    "Some transcript segments are unconfirmed. Recovery will be attempted after stopping.",
+  statusUnconfirmedAfterStop: "Some transcript segments are unconfirmed.",
   statusUnconfirmed:
-    "Some transcript segments are unconfirmed. Recording continues; recovery will be attempted after stopping.",
+    "Some transcript segments are unconfirmed. Recording continues.",
   statusGeneratingFiles: "Generating recording and transcript files",
 
-  // A recording whose transcript is being recovered.
-  recovery: "Recording transcript recovery",
-  recordingSaved: "Recording saved",
-  recoveryPausedBody:
-    "Transcript recovery is paused. Please retry. You can start a new recording.",
-  recoveringBody:
-    "Recovering transcript {progress}%. It will appear in this Room when complete. You can start a new recording.",
-  recoveringAttempt: "Attempt {attempt} of {max}",
   stopFailed:
     "Stop didn't reach the server after 3 tries, so the recording isn't saved yet. Retry to stop and save it.",
   retryStop: "Retry",
-  downloadOriginal: "Download original recording",
-  retryTranscription: "Retry transcription",
-  downloadUnavailable: "Original recording download is temporarily unavailable",
-  retryNotConfirmed:
-    "The retry request was not confirmed. Check progress or try again later.",
 
   // Ask: questions about the recording and requests for Another Me.
   askLabel: "Ask about this recording",

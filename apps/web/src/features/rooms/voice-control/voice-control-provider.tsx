@@ -1,7 +1,6 @@
 /* oxlint-disable react-doctor/only-export-components -- Provider and lifecycle hook share one boundary. */
 import {
   type ReactNode,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,7 +9,6 @@ import {
 import { useNavigate } from "react-router";
 
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
 
 import {
   VoiceControlContext,
@@ -80,7 +78,6 @@ function useVoiceControlProviderValue(
     microphoneSilent,
     partialTranscript,
     selectedDeviceId,
-    setCapture,
     stopFailure,
     targetAgentName,
     targetRoomId,
@@ -279,20 +276,10 @@ function useVoiceControlProviderValue(
     );
   }, [captureState.status, currentCapture, transcriptItems]);
 
-  const applyCapture = useCallback(
-    (next: TeamHubVoiceCapture) => {
-      const current = state.refs.captureRef.current;
-      if (isForegroundCapture(current) && current?.id !== next.id) return;
-      setCapture(next);
-    },
-    [setCapture, state.refs],
-  );
-
   return useMemo(
     () => ({
       acquireComposerMicrophone,
       adoptMicrophone,
-      applyCapture,
       asrFailure,
       asrLoading,
       boundDevice,
@@ -331,7 +318,6 @@ function useVoiceControlProviderValue(
     [
       acquireComposerMicrophone,
       adoptMicrophone,
-      applyCapture,
       asrFailure,
       asrLoading,
       boundDevice,

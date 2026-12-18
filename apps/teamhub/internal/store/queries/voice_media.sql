@@ -573,7 +573,7 @@ SELECT * FROM failed_capture;
 UPDATE capture_sessions
 SET materialize_attempts=materialize_attempts+1
 WHERE id=$1 AND materialize_requested_at IS NOT NULL
-  AND (status='finalizing' OR (status='recovering' AND transcript_recovered_at IS NOT NULL))
+  AND (status='finalizing' OR (status='recovering' AND (transcript_recovered_at IS NOT NULL OR transcript_recovery_status='failed')))
   AND (materialize_retry_at IS NULL OR materialize_retry_at<=clock_timestamp())
 RETURNING materialize_attempts,materialize_requested_at;
 
@@ -583,7 +583,7 @@ RETURNING materialize_attempts,materialize_requested_at;
 SELECT coalesce(extract(epoch FROM (
     SELECT materialize_retry_at-clock_timestamp() FROM capture_sessions
     WHERE id=$1 AND materialize_requested_at IS NOT NULL AND materialize_retry_at IS NOT NULL
-      AND (status='finalizing' OR (status='recovering' AND transcript_recovered_at IS NOT NULL))
+      AND (status='finalizing' OR (status='recovering' AND (transcript_recovered_at IS NOT NULL OR transcript_recovery_status='failed')))
   )),'Infinity')::float8 AS wait_seconds;
 
 -- name: ReleaseVoiceMediaMaterialization :exec
@@ -605,7 +605,7 @@ RETURNING id,tenant_id,room_id,created_by_actor_id;
 
 -- name: GetVoiceMediaMaterializationContext :one
 SELECT capture.id AS capture_session_id,capture.tenant_id,capture.room_id,capture.created_by_actor_id,
-       capture.materialize_requested_at,actor.account_id,
+       capture.materialize_requested_at,capture.status,actor.account_id,
        range.start_offset_ms,range.end_offset_ms
 FROM capture_sessions capture
 JOIN actors actor ON actor.id=capture.created_by_actor_id AND actor.tenant_id=capture.tenant_id
@@ -618,10 +618,16 @@ JOIN LATERAL (
 WHERE capture.id=$1 AND capture.materialize_requested_at IS NOT NULL;
 
 -- name: FinalizeLiveKitCapture :one
-UPDATE capture_sessions
-SET status='finalized',document_id=$2,document_version_id=$3,updated_at=clock_timestamp()
-WHERE id=$1 AND status IN ('finalizing','recovering')
-  AND (NOT transcript_integrity_lost OR transcript_recovered_at IS NOT NULL)
+-- Bound a partial transcript by the recorded window without certifying coverage.
+UPDATE capture_sessions capture
+SET status='finalized',document_id=$2,document_version_id=$3,updated_at=clock_timestamp(),
+    transcript_end_offset_ms=CASE WHEN transcript_recovery_status='failed' THEN
+      coalesce(transcript_end_offset_ms,transcript_start_offset_ms+
+        (SELECT max(span.end_offset_ms) FROM capture_media_ranges span WHERE span.capture_session_id=capture.id))
+      ELSE transcript_end_offset_ms END
+WHERE capture.id=$1 AND status IN ('finalizing','recovering')
+  AND (NOT transcript_integrity_lost OR transcript_recovered_at IS NOT NULL
+       OR (status='recovering' AND transcript_recovery_status='failed' AND source_audio_document_version_id IS NOT NULL))
 RETURNING *;
 
 -- name: AttachCaptureMediaOutputDocument :one
@@ -760,11 +766,10 @@ SELECT * FROM capture_media_outputs
 WHERE capture_session_id=$1 AND purpose='final';
 
 -- name: GetPendingLiveKitCaptureCompletion :one
--- Reads a finalized Capture whose completion is still owed, with the account
--- that completes it.
+-- A recovery can publish its live quick notes before the documents are ready.
 SELECT capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id,
        actor.account_id,capture.document_id,capture.document_version_id,
-       capture.voice_completion_attempts
+       capture.voice_completion_attempts,capture.status
 FROM capture_sessions capture
 JOIN actors actor
   ON actor.id=capture.created_by_actor_id AND actor.tenant_id=capture.tenant_id AND actor.kind='human'
@@ -772,7 +777,8 @@ JOIN actors actor
 JOIN active_room_members member ON member.room_id=capture.room_id AND member.actor_id=actor.id
 JOIN rooms room ON room.id=capture.room_id AND room.deleted_at IS NULL
 WHERE capture.id=$1
-  AND capture.status='finalized'
+  AND (capture.status='finalized' OR
+       (capture.status='recovering' AND capture.quick_notes_state IS NULL AND room.direct_agent_actor_id IS NOT NULL))
   AND capture.transcript_document_id IS NULL
   AND capture.transcript_document_version_id IS NULL
   AND capture.voice_completion_failed_at IS NULL;
@@ -902,7 +908,8 @@ SELECT 'transcript_recovery'::text,id FROM capture_sessions
 WHERE status='recovering' AND transcript_recovered_at IS NULL AND transcript_recovery_status IN ('pending','running')
 UNION ALL
 SELECT 'completion'::text,id FROM capture_sessions
-WHERE status='finalized' AND document_version_id IS NOT NULL
+WHERE ((status='finalized' AND document_version_id IS NOT NULL)
+       OR (status='recovering' AND quick_notes_state IS NULL))
   AND transcript_document_version_id IS NULL AND voice_completion_failed_at IS NULL
 UNION ALL
 SELECT 'staging_cleanup'::text,id FROM capture_sessions

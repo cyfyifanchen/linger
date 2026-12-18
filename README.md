@@ -277,6 +277,29 @@ LiveKit's port mappings and matching RTC startup arguments in
 `.local/compose.ports.yml` and enables the override through `.env`. This requires
 Docker Compose 2.24.4 or later. Rerunning the installer reuses those ports.
 
+### Mobile app (Beta)
+
+Linger Mobile connects directly to the Linger running on your computer (requires **Linger Desktop `0.2.4` or later**). Your chats, memory, files, and approvals stay on your own machine.
+
+| Platform    | Download                                                                                                                        | Notes                                                                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **iOS**     | [Join TestFlight Beta](https://testflight.apple.com/join/vgz851MA)                                                              | Install via Apple TestFlight                                                                                                                                                                                       |
+| **Android** | [Linger-android-latest.apk](https://github.com/simplexai-labs/linger/releases/download/mobile-latest/Linger-android-latest.apk) | Verify with [SHA256SUMS.txt](https://github.com/simplexai-labs/linger/releases/download/mobile-latest/SHA256SUMS.txt) ([all mobile releases](https://github.com/simplexai-labs/linger/releases/tag/mobile-latest)) |
+
+#### Pair your phone
+
+1. On your computer, open Linger and go to **Settings › Phones › Pair a phone**.
+2. Open the Linger app on your phone and scan the QR code.
+3. Confirm the 6-digit code matches on both screens, then click **Approve** on your computer.
+4. Allow notifications on your phone so agent replies and approval requests can reach you while locked.
+
+#### What you can do from your phone
+
+- **Chat & approvals:** Message Another Me or any Room, and approve or deny agent actions directly from your Lock Screen (iOS Live Activities).
+- **Live voice & meetings:** Talk hands-free in Live voice calls or record meetings that sync straight into your Library and Wiki.
+- **Library & files:** Browse Meetings, Documents, and Wiki pages, preview PDF/Office files, and share or download attachments.
+- **Works away from Wi-Fi:** Connects directly on local Wi-Fi and automatically falls back to the end-to-end encrypted Relay or Tailscale (**Settings › Phones**).
+
 ## Learn more
 
 The full documentation lives at **[docs.heylinger.com](https://docs.heylinger.com/)**.

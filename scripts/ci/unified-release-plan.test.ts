@@ -581,6 +581,50 @@ describe("unified-release-plan: HTTP probe parsing, asset staging & summary", ()
     });
     expect(preMd).toContain("Prerelease 2+1 App Bundle Release");
     expect(preMd).not.toContain("Embedded Shell Packages");
+    expect(preMd).not.toContain("External Pinned Bundles");
+
+    // External pinned localmodels bundles render cleanly in summary with zero local upload files.
+    const withLocalmodelsMd = formatUnifiedReleaseSummary({
+      manifest: {
+        ...staged.manifest,
+        bundles: {
+          ...staged.manifest.bundles,
+          localmodels: {
+            arch: "per-target",
+            originAppVersion: "0.2.5",
+            inputHash: "4".repeat(64),
+            version: "0.2.0",
+            targets: {
+              "darwin-arm64": {
+                artifactId: "localmodels-darwin-arm64-111111111111",
+                format: "tar.gz",
+                url: "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz",
+                sha256: "1".repeat(64),
+                size: 2_189_594,
+                version: "0.2.0",
+                sourceCommit: "a".repeat(40),
+                manifestSha256: "2".repeat(64),
+              },
+            },
+          },
+        },
+      },
+      summary: {
+        ...staged.summary,
+        changedBundles: ["localmodels"],
+        inheritedBundles: ["web", "backend", "node-native-deps"],
+        filesToUpload: [],
+      },
+      tag: "desktop-v0.2.5",
+      repo: "simplexai-labs/linger",
+      minShellReason: "inherited",
+      publish: "true",
+    });
+    expect(withLocalmodelsMd).toContain(
+      "### External Pinned Bundles (localmodels)",
+    );
+    expect(withLocalmodelsMd).toContain("updated (external pin)");
+    expect(withLocalmodelsMd).toContain("0.2.0");
 
     // Tampering with bundle bytes must fail closed.
     writeFileSync(built.web.filePath, Buffer.from("corrupted"));
@@ -592,6 +636,241 @@ describe("unified-release-plan: HTTP probe parsing, asset staging & summary", ()
         requireSignature: true,
       }),
     ).toThrow(/SHA-256 mismatch/);
+
+    // Invalid external localmodels artifact URLs (insecure http, relative bundles/, bare https://)
+    // and malformed mirrors / sourceCommit / cliContract must fail closed during stage-assets.
+    for (const [label, mutate, expectedErr] of [
+      [
+        "insecure-http",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.url = "http://insecure.example.com/darwin-arm64.tgz";
+        },
+        /\.url/,
+      ],
+      [
+        "relative-bundles-url",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.url = "bundles/localmodels/darwin-arm64.tgz";
+        },
+        /\.url/,
+      ],
+      [
+        "bare-https-url",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.url = "https://";
+        },
+        /\.url/,
+      ],
+      [
+        "bad-mirror",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.mirrors = ["http://mirror.example.com/darwin-arm64.tgz"];
+        },
+        /\.mirrors/,
+      ],
+      [
+        "creds-in-url",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.url =
+            "https://user:pass@releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz";
+        },
+        /\.url/,
+      ],
+      [
+        "creds-in-mirror",
+        (ext: Record<string, unknown>) => {
+          (ext.targets as Record<string, Record<string, unknown>>)[
+            "darwin-arm64"
+          ]!.mirrors = ["https://token@mirror.example.com/darwin-arm64.tgz"];
+        },
+        /\.mirrors/,
+      ],
+      [
+        "bad-cliContract",
+        (ext: Record<string, unknown>) => {
+          ext.cliContract = "4.0.0";
+        },
+        /\.cliContract/,
+      ],
+      [
+        "bad-originAppVersion",
+        (ext: Record<string, unknown>) => {
+          ext.originAppVersion = "not-semver";
+        },
+        /\.originAppVersion/,
+      ],
+      [
+        "array-targets",
+        (ext: Record<string, unknown>) => {
+          ext.targets = [];
+        },
+        /\.targets/,
+      ],
+    ] as const) {
+      const badExtDir = makeTempDir(`bad-ext-${label}-`);
+      const badReleaseDir = makeTempDir(`bad-ext-rel-${label}-`);
+      const badManifest = structuredClone(staged.manifest);
+      badManifest.bundles.localmodels = {
+        arch: "per-target",
+        originAppVersion: "0.2.5",
+        inputHash: "4".repeat(64),
+        version: "0.2.0",
+        cliContract: "4.0",
+        targets: {
+          "darwin-arm64": {
+            artifactId: "localmodels-darwin-arm64-111111111111",
+            format: "tar.gz",
+            url: "https://releases.heylinger.com/cli/localmodels/0.2.0/darwin-arm64.tgz",
+            sha256: "1".repeat(64),
+            size: 123,
+            version: "0.2.0",
+            sourceCommit: "a".repeat(40),
+            manifestSha256: "2".repeat(64),
+            cliContract: "4.0",
+          },
+        },
+      };
+      mutate(badManifest.bundles.localmodels);
+      await writeSignedManifestV3(badExtDir, badManifest, {
+        privateKeyPem: privPem,
+        expectedPublicKeyPem: pubPem,
+      });
+      writeFileSync(
+        path.join(badExtDir, "manifest-summary.json"),
+        JSON.stringify({
+          appVersion: "0.2.5",
+          channel: "stable",
+          releaseId: badManifest.releaseId,
+          changedBundles: ["localmodels"],
+          inheritedBundles: ["web", "backend", "node-native-deps"],
+          filesToUpload: [],
+        }),
+      );
+      expect(() =>
+        verifyAndStageUnifiedBundleAssets({
+          manifestDir: badExtDir,
+          releaseDir: badReleaseDir,
+          updateManifestTsPath: updateManifestTs,
+          requireSignature: true,
+        }),
+      ).toThrow(expectedErr);
+    }
+
+    // Explicitly reject `null` external bundle entries (client Zod `.optional()`
+    // accepts `undefined` but rejects `null`).
+    const nullExtDir = makeTempDir("bad-ext-null-");
+    const nullReleaseDir = makeTempDir("bad-ext-rel-null-");
+    const nullManifest = structuredClone(staged.manifest);
+    nullManifest.bundles.localmodels = null;
+    await writeSignedManifestV3(nullExtDir, nullManifest, {
+      privateKeyPem: privPem,
+      expectedPublicKeyPem: pubPem,
+    });
+    writeFileSync(
+      path.join(nullExtDir, "manifest-summary.json"),
+      JSON.stringify({
+        appVersion: "0.2.5",
+        channel: "stable",
+        releaseId: nullManifest.releaseId,
+        changedBundles: [],
+        inheritedBundles: ["web", "backend", "node-native-deps"],
+        filesToUpload: [],
+      }),
+    );
+    expect(() =>
+      verifyAndStageUnifiedBundleAssets({
+        manifestDir: nullExtDir,
+        releaseDir: nullReleaseDir,
+        updateManifestTsPath: updateManifestTs,
+        requireSignature: true,
+      }),
+    ).toThrow(/Invalid app-manifest\.json#bundles\.localmodels/);
+  });
+
+  it("inherits minShellVersion on localmodelsTool-only distribution/*.json diffs and bumps on nativeSources edits", () => {
+    const repo = makeTempDir("unified-dist-minshell-");
+    const run = (args: string[]) =>
+      execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+    run(["init", "-q"]);
+    run(["config", "user.email", "test@example.com"]);
+    run(["config", "user.name", "Test"]);
+    const distDir = path.join(repo, "apps/desktop/distribution");
+    mkdirSync(distDir, { recursive: true });
+    const distFile = path.join(distDir, "darwin-arm64.json");
+    const baseDist = {
+      nativeSources: { postgresql: { version: "17.0.0" } },
+      localmodelsTool: {
+        version: "0.2.4",
+        url: "https://releases.heylinger.com/cli/localmodels/0.2.4/darwin-arm64.tgz",
+        sha256: "a".repeat(64),
+        pythonRuntime: {
+          version: "3.12.16",
+          sha256: "b".repeat(64),
+        },
+      },
+    };
+    writeFileSync(distFile, JSON.stringify(baseDist, null, 2));
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "base"]);
+    run(["tag", "desktop-v0.2.6"]);
+
+    // 1. localmodelsTool-only bump inherits minShellVersion.
+    writeFileSync(
+      distFile,
+      JSON.stringify(
+        {
+          ...baseDist,
+          localmodelsTool: {
+            ...baseDist.localmodelsTool,
+            version: "0.2.5",
+            sha256: "c".repeat(64),
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "bump localmodelsTool"]);
+
+    const inherited = resolveUnifiedMinShellFromGit({
+      repoRoot: repo,
+      releaseVersion: "0.2.7",
+      prevManifest: { compat: { minShellVersion: "0.2.6" } },
+    });
+    expect(inherited.minShellVersion).toBe("0.2.6");
+
+    // 2. Editing nativeSources bumps minShellVersion to the new version.
+    writeFileSync(
+      distFile,
+      JSON.stringify(
+        {
+          ...baseDist,
+          nativeSources: { postgresql: { version: "17.1.0" } },
+        },
+        null,
+        2,
+      ),
+    );
+    run(["add", "."]);
+    run(["commit", "-q", "-m", "bump postgres"]);
+
+    const bumped = resolveUnifiedMinShellFromGit({
+      repoRoot: repo,
+      releaseVersion: "0.2.8",
+      prevManifest: { compat: { minShellVersion: "0.2.6" } },
+    });
+    expect(bumped.minShellVersion).toBe("0.2.8");
   });
 });
 

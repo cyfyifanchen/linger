@@ -5,7 +5,7 @@ import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { waitForVoiceDelay as delay } from "@/features/teamhub/voice-request-scope";
 
 import { isVoiceAbortError } from "./microphone-devices";
-import { describeError } from "./voice-control-helpers";
+import { describeError, isActiveCapture } from "./voice-control-helpers";
 import { voicePollRetryDelay } from "./voice-poll-retry";
 import type { VoiceControlState } from "./use-voice-control-state";
 
@@ -76,13 +76,7 @@ export function useVoiceCapturePolling(
           if (resyncTarget && refs.captureResyncRef.current === resyncTarget)
             refs.captureResyncRef.current = undefined;
           consecutiveFailures = 0;
-          if (
-            capture.status === "finalized" ||
-            capture.status === "failed" ||
-            (capture.status === "recovering" &&
-              capture.transcript_recovery_status === "failed")
-          )
-            return;
+          if (!isActiveCapture(capture)) return;
         } catch {
           if (
             signal.aborted ||
@@ -101,11 +95,7 @@ export function useVoiceCapturePolling(
   );
 
   const finalizingCaptureId =
-    captureState.status === "finalizing" ||
-    (captureState.status === "recovering" &&
-      captureState.capture.transcript_recovery_status !== "failed")
-      ? captureState.capture.id
-      : undefined;
+    captureState.status === "finalizing" ? captureState.capture.id : undefined;
   const activeCaptureId =
     captureState.status === "starting" || captureState.status === "recording"
       ? captureState.capture.id

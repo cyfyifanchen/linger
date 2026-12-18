@@ -24,45 +24,6 @@ function observeResizes() {
 }
 
 describe("VoiceTranscriptViewport", () => {
-  it("reveals recovery once even while reading history, then preserves subsequent user scrolling", () => {
-    const observers = observeResizes();
-    const view = render(
-      <VoiceTranscriptViewport>First sentence</VoiceTranscriptViewport>,
-    );
-    const viewport = screen.getByLabelText("Transcript scroll area");
-    Object.defineProperties(viewport, {
-      scrollHeight: { configurable: true, value: 1000 },
-      clientHeight: { configurable: true, value: 200 },
-    });
-    fireEvent.wheel(viewport, { deltaY: -100 });
-    viewport.scrollTop = 100;
-    view.rerender(
-      <VoiceTranscriptViewport revealLatestKey="capture:recovering">
-        Recording saved
-      </VoiceTranscriptViewport>,
-    );
-    expect(viewport.scrollTop).toBe(1000);
-    expect(
-      screen.queryByRole("button", { name: "Follow latest transcript" }),
-    ).toBeNull();
-    fireEvent.wheel(viewport, { deltaY: -100 });
-    viewport.scrollTop = 100;
-    view.rerender(
-      <VoiceTranscriptViewport revealLatestKey="capture:recovering">
-        Backfill progress updated
-      </VoiceTranscriptViewport>,
-    );
-    observers[0]!.resize();
-    expect(viewport.scrollTop).toBe(100);
-    view.rerender(
-      <VoiceTranscriptViewport revealLatestKey="capture:failed">
-        Backfill failed
-      </VoiceTranscriptViewport>,
-    );
-    expect(viewport.scrollTop).toBe(1000);
-    expect(observers).toHaveLength(1);
-  });
-
   it("keeps history at the top when native scrolling precedes the passive wheel callback", () => {
     const observers = observeResizes();
     const view = render(

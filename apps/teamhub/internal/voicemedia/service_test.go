@@ -34,9 +34,10 @@ func TestCaptureProjectionReportsTranscriptRecoveryAttempt(t *testing.T) {
 	}{
 		{"pending", 0, 1},
 		{"running", 1, 2},
-		{"pending", 7, 8},
+		{"pending", 2, 3},
+		{"succeeded", 2, 3},
 		{"failed", 1, 1},
-		{"failed", 8, 8},
+		{"failed", 8, 3},
 	} {
 		record := store.CaptureSession{
 			Status:                     "recovering",

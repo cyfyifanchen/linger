@@ -20,11 +20,35 @@ import {
   type DenylistEntry,
   type DenylistState,
   type LocalReleaseDescriptor,
+  type OptionalBundleModuleId,
+  type ReleaseModuleEntry,
   type ReleasePointer,
 } from "@linger/local-installation/release-descriptor";
 
+import {
+  clearLocalmodelsFailure as clearLocalmodelsFailureFile,
+  hasExtractedLocalmodelsPython as hasExtractedLocalmodelsPythonOnDisk,
+  hasVerifiedLocalmodelsArchive as hasVerifiedLocalmodelsArchiveDir,
+  isLocalmodelsBlocked as isLocalmodelsBlockedFile,
+  LOCALMODELS_ARCHIVE_FILE,
+  LOCALMODELS_DENYLIST_FILE,
+  readLocalmodelsDenylist as readLocalmodelsDenylistFile,
+  readSignedManifestSnapshot as readSignedManifestSnapshotFile,
+  recordLocalmodelsFailure as recordLocalmodelsFailureFile,
+  stageLocalmodelsArchive as stageLocalmodelsArchiveDir,
+  writeSignedManifestSnapshot as writeSignedManifestSnapshotFile,
+  type LocalmodelsDenylistEntry,
+  type LocalmodelsDenylistState,
+  type SignedManifestSnapshot,
+} from "./bundle-store-localmodels.js";
 import type { Module, ModuleContext } from "./modules.js";
 import { compareVersions } from "./update-manifest.js";
+
+export type {
+  LocalmodelsDenylistEntry,
+  LocalmodelsDenylistState,
+  SignedManifestSnapshot,
+};
 
 export interface BundleStoreOptions {
   readonly home: string | (() => string);
@@ -70,6 +94,14 @@ export interface ArchiveSeedManifest {
   >;
 }
 
+export interface ShellBaselineOptionalBundleEntry {
+  readonly artifactId: string;
+  readonly inputHash: string;
+  readonly version?: string;
+  readonly sha256?: string;
+  readonly targetSha256?: Readonly<Record<string, string>>;
+}
+
 export interface ShellBaselineSeedManifest {
   readonly schema: 1;
   readonly mode: "shell-baseline";
@@ -90,7 +122,10 @@ export interface ShellBaselineSeedManifest {
         readonly inputHash: string;
       }
     >
-  >;
+  > & {
+    readonly localmodels?: ShellBaselineOptionalBundleEntry;
+    readonly "localmodels-python"?: ShellBaselineOptionalBundleEntry;
+  };
 }
 
 export type SeedManifest = ArchiveSeedManifest | ShellBaselineSeedManifest;
@@ -277,12 +312,63 @@ export class BundleStoreModule implements Module {
     return path.join(this.stateDir, "denylist.json");
   }
 
-  moduleDir(moduleId: BundleModuleId, artifactId: string): string {
+  #localmodelsDenylistPath(): string {
+    return path.join(this.stateDir, LOCALMODELS_DENYLIST_FILE);
+  }
+
+  moduleDir(
+    moduleId: BundleModuleId | OptionalBundleModuleId,
+    artifactId: string,
+  ): string {
     return path.join(this.storeDir, moduleId, artifactId);
   }
 
-  moduleRelativePath(moduleId: BundleModuleId, artifactId: string): string {
+  moduleRelativePath(
+    moduleId: BundleModuleId | OptionalBundleModuleId,
+    artifactId: string,
+  ): string {
     return `store/${moduleId}/${artifactId}`;
+  }
+
+  localmodelsArchivePath(
+    moduleId: OptionalBundleModuleId,
+    artifactId: string,
+  ): string {
+    return path.join(
+      this.moduleDir(moduleId, artifactId),
+      LOCALMODELS_ARCHIVE_FILE,
+    );
+  }
+
+  hasExtractedLocalmodelsPython(sha256: string): boolean {
+    return hasExtractedLocalmodelsPythonOnDisk(this.home, sha256);
+  }
+
+  hasVerifiedLocalmodelsArchive(
+    moduleId: OptionalBundleModuleId,
+    artifactId: string,
+    expectedSha256: string,
+  ): Promise<boolean> {
+    return hasVerifiedLocalmodelsArchiveDir(
+      this.moduleDir(moduleId, artifactId),
+      artifactId,
+      expectedSha256,
+    );
+  }
+
+  stageLocalmodelsArchive(
+    moduleId: OptionalBundleModuleId,
+    artifactId: string,
+    archivePath: string,
+    expectedSha256: string,
+  ): Promise<string> {
+    return stageLocalmodelsArchiveDir(
+      this.moduleDir(moduleId, artifactId),
+      moduleId,
+      artifactId,
+      archivePath,
+      expectedSha256,
+    );
   }
 
   nodeDepsDir(shortId: string): string {
@@ -413,11 +499,15 @@ export class BundleStoreModule implements Module {
       await readFile(manifestPath, "utf8"),
     ) as SeedManifest;
     const moduleIds: readonly BundleModuleId[] = ["web", "backend"];
+    const optionalModuleIds: readonly OptionalBundleModuleId[] = [
+      "localmodels",
+      "localmodels-python",
+    ];
 
-    const modules = {} as Record<
-      BundleModuleId,
-      LocalReleaseDescriptor["modules"][BundleModuleId]
-    >;
+    const modules = {} as Record<BundleModuleId, ReleaseModuleEntry> & {
+      localmodels?: ReleaseModuleEntry;
+      "localmodels-python"?: ReleaseModuleEntry;
+    };
     let infra: LocalReleaseDescriptor["infra"];
 
     if (seed.mode === "shell-baseline") {
@@ -439,6 +529,27 @@ export class BundleStoreModule implements Module {
           path: `shell/${mod}`,
           inputHash: entry.inputHash,
           source: "shell",
+        };
+      }
+      const target = this.#options.target;
+      for (const mod of optionalModuleIds) {
+        const entry = seed.bundles[mod];
+        if (!entry) continue;
+        const resolvedSha =
+          entry.sha256 ??
+          (target ? entry.targetSha256?.[target] : undefined) ??
+          createHash("sha256")
+            .update(`shell-baseline:${mod}:${entry.inputHash}`)
+            .digest("hex");
+        const resolvedVersion = entry.version;
+        modules[mod] = {
+          artifactId: entry.artifactId,
+          originAppVersion: seed.appVersion,
+          sha256: resolvedSha,
+          path: `shell/${mod}`,
+          inputHash: entry.inputHash,
+          source: "shell",
+          ...(resolvedVersion ? { version: resolvedVersion } : {}),
         };
       }
     } else {
@@ -502,6 +613,25 @@ export class BundleStoreModule implements Module {
     const absFile = resolveSafeHomePath(this.home, relFile);
     await writeJsonAtomic(absFile, validated);
     return relFile;
+  }
+
+  writeSignedManifestSnapshot(
+    appVersion: string,
+    rawBytes: Buffer,
+    signature: string,
+  ): Promise<void> {
+    return writeSignedManifestSnapshotFile(
+      this.home,
+      appVersion,
+      rawBytes,
+      signature,
+    );
+  }
+
+  readSignedManifestSnapshot(
+    appVersion: string,
+  ): Promise<SignedManifestSnapshot | undefined> {
+    return readSignedManifestSnapshotFile(this.home, appVersion);
   }
 
   async readRelease(
@@ -660,6 +790,44 @@ export class BundleStoreModule implements Module {
     } satisfies DenylistState);
   }
 
+  readLocalmodelsDenylist(): Promise<LocalmodelsDenylistState> {
+    return readLocalmodelsDenylistFile(this.#localmodelsDenylistPath());
+  }
+
+  isLocalmodelsBlocked(
+    version: string,
+    sha256: string,
+    nowMs = Date.now(),
+  ): Promise<boolean> {
+    return isLocalmodelsBlockedFile(
+      this.#localmodelsDenylistPath(),
+      version,
+      sha256,
+      nowMs,
+    );
+  }
+
+  recordLocalmodelsFailure(options: {
+    readonly version: string;
+    readonly sha256: string;
+    readonly reason: string;
+    readonly permanent?: boolean;
+    readonly nowMs?: number;
+  }): Promise<LocalmodelsDenylistEntry> {
+    return recordLocalmodelsFailureFile(
+      this.#localmodelsDenylistPath(),
+      options,
+    );
+  }
+
+  clearLocalmodelsFailure(version: string, sha256: string): Promise<void> {
+    return clearLocalmodelsFailureFile(
+      this.#localmodelsDenylistPath(),
+      version,
+      sha256,
+    );
+  }
+
   /**
    * Reference-counted garbage collection: protects `current`, `previous`, and
    * `pending` release descriptors plus their referenced store/infra directories.
@@ -687,7 +855,7 @@ export class BundleStoreModule implements Module {
       if (!desc) continue;
       pinnedNodeDeps.add(path.basename(desc.infra.nodeDeps));
       for (const [modId, mod] of Object.entries(desc.modules)) {
-        if (mod.source === "shell") continue;
+        if (!mod || mod.source === "shell") continue;
         pinnedModules.add(`${modId}/${mod.artifactId}`);
       }
     }

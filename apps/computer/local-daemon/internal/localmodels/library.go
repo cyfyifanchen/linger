@@ -278,6 +278,13 @@ type Library struct {
 	launchCancel    context.CancelFunc
 	activePreLaunch int
 	preLaunchZero   chan struct{}
+	// Background engine prefetch state (guarded by mu): sequential --stage-only
+	// engine pre-warming triggered after a kit swap yields immediately to user
+	// library actions, kit swaps, StopAll, or Close.
+	prefetchCancel        context.CancelFunc
+	prefetchActive        bool
+	prefetchUserPreempt   int
+	stagedPrefetchTargets map[string]string
 }
 
 type cachedHealthEndpoint struct {
@@ -425,6 +432,62 @@ func (l *Library) ActiveJobCount() int {
 	return count
 }
 
+// ActiveInferenceLeaseCount reports the total number of active local model
+// inference leases across all models. Used by unified 3+1 kit swaps to wait
+// for active inference requests to drain without interrupting running turns.
+func (l *Library) ActiveInferenceLeaseCount() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	total := 0
+	for _, act := range l.activity {
+		if act != nil && act.activeLeases > 0 {
+			total += act.activeLeases
+		}
+	}
+	return total
+}
+
+func (l *Library) cancelBackgroundPrefetchLocked() {
+	if l.prefetchCancel != nil {
+		l.prefetchCancel()
+		l.prefetchCancel = nil
+	}
+}
+
+// CancelBackgroundEnginePrefetch cancels any in-flight background --stage-only
+// engine prefetch pass. Safe to call when l is nil or idle.
+func (l *Library) CancelBackgroundEnginePrefetch() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.cancelBackgroundPrefetchLocked()
+	l.mu.Unlock()
+}
+
+func (l *Library) beginUserPrefetchPreemption() func() {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	l.prefetchUserPreempt++
+	l.cancelBackgroundPrefetchLocked()
+	l.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			if l.prefetchUserPreempt > 0 {
+				l.prefetchUserPreempt--
+			}
+			l.mu.Unlock()
+		})
+	}
+}
+
 func (l *Library) isStoppingOrClosed() bool {
 	stopping, _ := l.stopState()
 	return stopping
@@ -459,6 +522,7 @@ func (l *Library) Close() {
 	}
 	l.cancelAllPrefixWarmupsLocked()
 	l.cancelStartupRestoreLocked()
+	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
 	if l.launchCancel != nil {
 		l.launchCancel()
@@ -553,6 +617,7 @@ func (l *Library) reserveLaunch(gen uint64) *wire.LocalModelActionRefusal {
 func (l *Library) beginStopAll() func() {
 	l.mu.Lock()
 	l.cancelStartupRestoreLocked()
+	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
 	l.stoppingCount++
 	l.stopGen++
@@ -2093,6 +2158,7 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		}
 		return nil, true
 	case ActionDownload:
+		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
 		known := l.current != nil
 		l.mu.Unlock()
@@ -2102,15 +2168,19 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
+		defer l.beginUserPrefetchPreemption()()
 		return l.startLoad(ctx, action, deadline, false)
 	case ActionUpgradeEngine:
+		defer l.beginUserPrefetchPreemption()()
 		return l.startEngineUpgrade(ctx, action, deadline)
 	case ActionCancel:
+		defer l.beginUserPrefetchPreemption()()
 		if l.cancelDeferredEngineUpgrade(action.Model) {
 			return nil, true
 		}
 		return l.runAction(ctx, action, deadline)
 	case ActionUnload, ActionRemove:
+		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
 		delete(l.pendingEngineUpgrades, action.Model)
 		delete(l.engineUpgradeNotices, action.Model)
@@ -3263,6 +3333,9 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
+	if !known || cached != nil {
+		l.cancelBackgroundPrefetchLocked()
+	}
 	l.mu.Unlock()
 	if known && cached == nil {
 		return nil
@@ -3690,6 +3763,9 @@ func (l *Library) AcquireUse(piModel string) func() {
 		}
 	}
 	var preemptCancels []context.CancelFunc
+	if len(ids) > 0 {
+		l.cancelBackgroundPrefetchLocked()
+	}
 	for _, id := range ids {
 		act := l.activity[id]
 		if act == nil {

@@ -57,7 +57,7 @@ export function useVoiceSessionLifecycle(
     refs.voiceSessionGenerationRef.current += 1;
     // An existing save keeps the same Capture ID and its poll must survive
     // the microphone cleanup for the next mode.
-    if (capture?.status !== "finalizing" && capture?.status !== "recovering")
+    if (capture?.status !== "finalizing")
       refs.capturePollGenerationRef.current += 1;
     refs.voiceSessionRef.current = undefined;
     const mediaCleanup = cleanupMedia();

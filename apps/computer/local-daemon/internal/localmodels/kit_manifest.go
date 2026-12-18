@@ -25,10 +25,19 @@ import (
 const (
 	// KitManifestSchemaVersion is the supported signed localmodels manifest schema.
 	KitManifestSchemaVersion = 2
+	// AppManifestSchemaVersion is the unified Desktop Schema 3 app-manifest.json schema.
+	AppManifestSchemaVersion = 3
+	// ActiveKitManifestKindKitV2 identifies legacy Schema 2 localmodels manifests in active.json.
+	ActiveKitManifestKindKitV2 = "kit-v2"
+	// ActiveKitManifestKindAppV3 identifies unified Schema 3 Desktop app-manifest.json records in active.json.
+	ActiveKitManifestKindAppV3 = "app-v3"
 	// DefaultKitPublicKeyID is the pinned production Ed25519 signing key identifier.
 	DefaultKitPublicKeyID = "localmodels-ed25519-2026-01"
 	// DefaultKitPublicKeySPKIBase64 is the pinned production Ed25519 SPKI DER public key.
 	DefaultKitPublicKeySPKIBase64 = "MCowBQYDK2VwAyEAF3D5zQZrI3Z+v4QTiYWS6pEne+x1EGjudhSLQjExpq0="
+	// DefaultDesktopUpdatePublicKeySPKIBase64 is the pinned Desktop Schema 3 Ed25519 SPKI DER public key
+	// matching UPDATE_PUBLIC_KEY in apps/desktop/src/main/update-manifest.ts.
+	DefaultDesktopUpdatePublicKeySPKIBase64 = "MCowBQYDK2VwAyEA985QJ8UAvzK0ZLPW6YPaIkiCS2A+qPbEaZvi0aAccR4="
 	// MaxKitManifestBytes bounds raw manifest.json payloads before verification.
 	MaxKitManifestBytes = 256 * 1024
 	// SupportedKitCLIContractMajor is the minimum CLI contract major version accepted.
@@ -50,6 +59,13 @@ const (
 	KitChannelNext = "next"
 	// KitChannelStable is the stable release channel.
 	KitChannelStable = "stable"
+
+	// EnvLocalModelsUpdateChannel overrides the localmodels kit update channel
+	// directly ("stable" or "next"; Desktop beta/canary values also map to "next").
+	EnvLocalModelsUpdateChannel = "LINGER_LOCALMODELS_UPDATE_CHANNEL"
+	// EnvDesktopUpdateChannel names the Desktop update channel ("stable", "beta",
+	// or "canary") used as a fallback when EnvLocalModelsUpdateChannel is unset.
+	EnvDesktopUpdateChannel = "LINGER_UPDATE_CHANNEL"
 )
 
 // KitManifestErrorCode identifies why manifest verification or compatibility failed.
@@ -192,6 +208,7 @@ type KitManifestV2 struct {
 	Rollout          KitManifestRollout           `json:"rollout"`
 	Engines          map[string]KitManifestEngine `json:"engines,omitempty"`
 	ReleaseNotes     map[string][]string          `json:"releaseNotes,omitempty"`
+	ReleaseNotesURL  string                       `json:"releaseNotesUrl,omitempty"`
 	RuntimeVersions  map[string]string            `json:"runtimeVersions"`
 	RuntimeBaselines map[string]string            `json:"runtimeBaselines"`
 	Kits             map[string]KitManifestTarget `json:"kits"`
@@ -203,6 +220,10 @@ type VerifyKitManifestOptions struct {
 	// When nil, the built-in production key registry is used. When non-nil and
 	// empty, verification fails closed.
 	PublicKeys map[string]ed25519.PublicKey
+	// DesktopPublicKey overrides the pinned Desktop Schema 3 Ed25519 public key
+	// used to verify unified app-manifest.json records (manifestKind="app-v3").
+	// When nil, ProductionDesktopUpdatePublicKey() is used.
+	DesktopPublicKey ed25519.PublicKey
 	// Target selects the platform target key in Kits (defaults to CurrentKitTarget()).
 	Target string
 	// LingerVersion is the effective Linger app version checked against
@@ -289,7 +310,8 @@ var (
 	ipv6GlobalUnicast    = netip.MustParsePrefix("2000::/3")
 	ipv6SiteLocalPrefix  = netip.MustParsePrefix("fec0::/10")
 
-	productionKitPublicKeys = mustBuildProductionKitPublicKeys()
+	productionKitPublicKeys          = mustBuildProductionKitPublicKeys()
+	productionDesktopUpdatePublicKey = mustBuildProductionDesktopUpdatePublicKey()
 )
 
 func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
@@ -300,6 +322,22 @@ func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
 	return map[string]ed25519.PublicKey{
 		DefaultKitPublicKeyID: pub,
 	}
+}
+
+func mustBuildProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	pub, err := ParseEd25519SPKIBase64(DefaultDesktopUpdatePublicKeySPKIBase64)
+	if err != nil {
+		panic("invalid built-in Desktop update Ed25519 public key: " + err.Error())
+	}
+	return pub
+}
+
+// ProductionDesktopUpdatePublicKey returns a defensive copy of the pinned
+// Desktop Schema 3 update signing public key.
+func ProductionDesktopUpdatePublicKey() ed25519.PublicKey {
+	out := make(ed25519.PublicKey, len(productionDesktopUpdatePublicKey))
+	copy(out, productionDesktopUpdatePublicKey)
+	return out
 }
 
 // ParseEd25519SPKIBase64 decodes a base64-encoded SPKI DER Ed25519 public key
@@ -478,6 +516,14 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 	for engName, eng := range m.Engines {
 		if strings.TrimSpace(engName) == "" || strings.TrimSpace(eng.Version) == "" || strings.TrimSpace(eng.Tag) == "" {
 			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest engine %q is incomplete", engName)}
+		}
+	}
+	if m.ReleaseNotesURL != "" {
+		if len(m.ReleaseNotesURL) > 512 {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: "manifest releaseNotesUrl exceeds maximum length"}
+		}
+		if err := validatePublicHTTPSURL(m.ReleaseNotesURL); err != nil {
+			return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("manifest releaseNotesUrl: %v", err)}
 		}
 	}
 	if len(m.Kits) == 0 {
@@ -1102,20 +1148,73 @@ func pep440PrereleaseTagRank(tag string) (int, bool) {
 	}
 }
 
-// AllowedChannelsForBaseline returns the manifest channels allowed for a given
-// baseline kit version: prerelease or empty baselines track both "next" and
-// "stable"; stable baselines track only "stable".
-func AllowedChannelsForBaseline(baselineVersion string) []string {
-	if strings.TrimSpace(baselineVersion) == "" || IsPrereleaseVersion(baselineVersion) {
+// NormalizeKitChannel maps a kit or Desktop update channel string ("stable",
+// "next", "beta", "canary") to its canonical localmodels kit channel. Unknown
+// or empty inputs return ("", false) so callers fail closed to "stable".
+func NormalizeKitChannel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case KitChannelStable:
+		return KitChannelStable, true
+	case KitChannelNext, "beta", "canary":
+		return KitChannelNext, true
+	default:
+		return "", false
+	}
+}
+
+// ResolveConfiguredKitChannel resolves the effective localmodels kit update
+// channel policy ("stable" or "next") in precedence order:
+// LINGER_LOCALMODELS_UPDATE_CHANNEL > LINGER_UPDATE_CHANNEL > configuredChannel
+// > "stable". Any non-empty unrecognized value fails closed to "stable" rather
+// than falling through to a lower-precedence source.
+func ResolveConfiguredKitChannel(configuredChannel string, environment map[string]string) string {
+	if raw, ok := lookupEnvCaseInsensitive(environment, EnvLocalModelsUpdateChannel); ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if ch, valid := NormalizeKitChannel(trimmed); valid {
+				return ch
+			}
+			return KitChannelStable
+		}
+	}
+	if raw, ok := lookupEnvCaseInsensitive(environment, EnvDesktopUpdateChannel); ok {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if ch, valid := NormalizeKitChannel(trimmed); valid {
+				return ch
+			}
+			return KitChannelStable
+		}
+	}
+	if ch, ok := NormalizeKitChannel(configuredChannel); ok {
+		return ch
+	}
+	return KitChannelStable
+}
+
+// AllowedChannelsForPolicy returns the manifest channels checked for a
+// configured channel policy. Explicit "next" opt-in checks "next" and also
+// allows promoted "stable" releases to win; default and unrecognized policies
+// fail closed to ["stable"].
+func AllowedChannelsForPolicy(configuredChannel string) []string {
+	if ch, ok := NormalizeKitChannel(configuredChannel); ok && ch == KitChannelNext {
 		return []string{KitChannelNext, KitChannelStable}
 	}
 	return []string{KitChannelStable}
 }
 
-// IsChannelAllowedForBaseline reports whether a candidate manifest on channel
-// with candidateVersion may supersede baselineVersion under adaptive channel
-// gating.
-func IsChannelAllowedForBaseline(channel, candidateVersion, baselineVersion string) bool {
+// AllowedChannelsForBaseline returns the default manifest channels allowed when
+// no explicit channel opt-in is configured: strictly ["stable"], regardless of
+// whether baselineVersion is a prerelease (.devN/rcN), formal semver, or empty.
+func AllowedChannelsForBaseline(_ string) []string {
+	return []string{KitChannelStable}
+}
+
+// IsChannelAllowedForPolicy reports whether a candidate manifest on channel
+// with candidateVersion is eligible under configuredChannel for baselineVersion.
+// Default ("stable") policy strictly rejects "next" manifests (and rejects
+// prerelease versions unless baselineVersion is itself a prerelease); explicit
+// "next" policy allows both "next" and promoted "stable" manifests regardless
+// of baselineVersion.
+func IsChannelAllowedForPolicy(channel, candidateVersion, baselineVersion, configuredChannel string) bool {
 	if channel != KitChannelNext && channel != KitChannelStable {
 		return false
 	}
@@ -1123,16 +1222,32 @@ func IsChannelAllowedForBaseline(channel, candidateVersion, baselineVersion stri
 		return false
 	}
 	trimmedBase := strings.TrimSpace(baselineVersion)
-	if trimmedBase == "" {
+	if trimmedBase != "" {
+		if _, ok := ToNpmSemver(trimmedBase); !ok {
+			return false
+		}
+	}
+	policy := KitChannelStable
+	if ch, ok := NormalizeKitChannel(configuredChannel); ok {
+		policy = ch
+	}
+	if policy == KitChannelNext {
 		return true
 	}
-	if _, ok := ToNpmSemver(trimmedBase); !ok {
+	if channel != KitChannelStable {
 		return false
 	}
-	if !IsPrereleaseVersion(trimmedBase) {
-		return channel == KitChannelStable && !IsPrereleaseVersion(candidateVersion)
+	if trimmedBase == "" || !IsPrereleaseVersion(trimmedBase) {
+		return !IsPrereleaseVersion(candidateVersion)
 	}
 	return true
+}
+
+// IsChannelAllowedForBaseline reports whether a candidate manifest on channel
+// with candidateVersion is eligible under the default fail-closed "stable"
+// policy for baselineVersion.
+func IsChannelAllowedForBaseline(channel, candidateVersion, baselineVersion string) bool {
+	return IsChannelAllowedForPolicy(channel, candidateVersion, baselineVersion, KitChannelStable)
 }
 
 // RolloutBucket computes the deterministic 0..99 rollout bucket as:

@@ -156,8 +156,8 @@ func (s *Service) planCaptureRecovery(ctx context.Context, capture store.Capture
 	return plan, nil
 }
 
-// Clip only at real word boundaries. A crossing/untimed utterance requires
-// the full archive fallback; fabricating word timings would silently lose text.
+// Clip only at real word boundaries. A crossing or untimed utterance needs
+// another read of the audio. Fabricating word timings would silently lose text.
 func clipLocalizedRecovery(segments []voicetranscription.StreamingResult, start int64) ([]voicetranscription.StreamingResult, error) {
 	var out []voicetranscription.StreamingResult
 	for _, segment := range segments {

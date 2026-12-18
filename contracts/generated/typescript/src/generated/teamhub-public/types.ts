@@ -2314,8 +2314,8 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Retry persisted archive transcription without repeating voice commands.
-     * @description Only the person who recorded the Capture may retry, from any of their login sessions.
+     * Wake a pending automatic transcription attempt for an older client.
+     * @description Only the recorder may wake pending work. This cannot reset the attempt limit or restart settled work.
      */
     post: operations["retryVoiceCaptureTranscript"];
     delete?: never;
@@ -5603,6 +5603,24 @@ export interface components {
       rolled_back_to?: string;
       last_applied_at?: components["schemas"]["Timestamp"];
       auto_check_enabled: boolean;
+      /** @description Whether silent automatic installation of signed stable thin-kit localmodels updates is currently enabled on this Computer. Sent only when service_features declares local_models_kit_auto_update. */
+      auto_update_enabled?: boolean;
+      /** @description True when LINGER_LOCALMODELS_KIT_AUTO_UPDATE explicitly overrides the persisted automatic update preference on this Computer. */
+      auto_update_env_forced?: boolean;
+      /** @description True when the active kit version was installed by a silent automatic update and the notice has not been dismissed. */
+      auto_updated?: boolean;
+      /** @description When the current kit version was silently auto-updated. */
+      auto_updated_at?: components["schemas"]["Timestamp"];
+      /** @description Previously active or bundled localmodels kit version that rollback restores when rollback_available is true. */
+      previous_version?: string;
+      /** @description True when a verified previous localmodels kit is available on disk for immediate zero-restart rollback. */
+      rollback_available?: boolean;
+      /** @description Optional HTTPS release notes URL signed inside the kit manifest. */
+      release_notes_url?: string;
+      /** @description Structured reason why silent automatic apply was skipped for an available update (for example disabled, env_disabled, non_stable_channel, non_thin_kit, retry_backoff, failure_suppressed). */
+      auto_update_skip_reason?: string;
+      /** @description Concise diagnostic summary of the last silent auto-update failure, scrubbed for the owner and omitted for other tenant members. */
+      auto_update_last_error?: string;
     };
     /** @description One Computer's localmodels kit update status as last reported. Tenant members who can see the Computer may read; only its owner may act. */
     LocalModelsKitUpdateView: {
@@ -5619,17 +5637,23 @@ export interface components {
      * @description Action the owner can trigger on a Computer's localmodels kit updater.
      * @enum {string}
      */
-    LocalModelsKitUpdateActionKind: "check" | "apply" | "rollback" | "dismiss";
+    LocalModelsKitUpdateActionKind:
+      | "check"
+      | "apply"
+      | "rollback"
+      | "dismiss"
+      | "set_auto_update";
     /**
      * @description Release channel selected for a localmodels kit check or update.
      * @enum {string}
      */
     LocalModelsKitChannel: "stable" | "next";
-    /** @description An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply. */
+    /** @description An owner action on the Computer's localmodels kit updater. force_retry and channel apply only to check and apply; auto_update_enabled applies only to set_auto_update. */
     LocalModelsKitUpdateActionRequest: {
       action: components["schemas"]["LocalModelsKitUpdateActionKind"];
       force_retry?: boolean;
       channel?: components["schemas"]["LocalModelsKitChannel"];
+      auto_update_enabled?: boolean;
     };
     /** @description The Computer's immediate answer to a localmodels kit update action. check, apply, and rollback stream progress via subsequent status snapshots; dismiss settles immediately. */
     LocalModelsKitUpdateActionResponse: {
@@ -7134,6 +7158,8 @@ export interface components {
       content: string;
       /** @description Stable unified Document ID. The referenced Document must have an active Context Binding or Room/message share source for this Room; the reference never grants access by itself. */
       document_id: components["schemas"]["Id"];
+      /** @description TeamHub-only recording delivery marker on a Document card. Keep these files in the conversation without opening the side panel, even if notes arrived earlier. */
+      capture_id?: components["schemas"]["Id"];
       /**
        * @description Optional presentation intent. inline preserves an in-text @Document reference; card presents a delivered Document with the shared Human/Agent Document card; canvas presents the card and asks clients viewing the Room live to open the Document in the side panel. Omitted values remain inline for historical compatibility.
        * @enum {string}
@@ -7180,7 +7206,7 @@ export interface components {
       entry_document_version_id?: components["schemas"]["Id"];
       preview_items?: components["schemas"]["ArtifactTreePreviewItem"][];
     } & (unknown | unknown);
-    /** @description A finished recording's quick notes, which TeamHub writes from its transcript after posting the recording and transcript. Clients read them from the Capture's quick_notes. Only TeamHub creates it. */
+    /** @description A recording's quick notes. TeamHub may post this segment before the recording and transcript when recovering speech. Clients read the Capture's quick_notes. Only TeamHub creates it. */
     MeetingNotesSegment: {
       /**
        * @description discriminator enum property added by openapi-typescript
@@ -8892,7 +8918,7 @@ export interface components {
       /** @enum {string} */
       status: "accepted";
     };
-    /** @description Quick notes written from the transcript seconds after the completion Message, which promised them. title and sections are present once state is ready; failed means the Message keeps only the recording and transcript. */
+    /** @description Quick notes use available live speech during archive recovery and may arrive before the recording and transcript. Title and sections appear when ready. Failure does not block delivery of the files or generation of final meeting notes. */
     VoiceCaptureQuickNotes: {
       /** @enum {string} */
       state: "pending" | "ready" | "failed";
@@ -8930,7 +8956,7 @@ export interface components {
       transcript_recovery_attempt?: number;
       /**
        * Format: int64
-       * @description Attempts a recovery makes before it fails and waits for the account's retry.
+       * @description Maximum automatic attempts before delivering the available transcript with a gap notice.
        */
       transcript_recovery_max_attempts?: number;
       audio_document_version_id?: components["schemas"]["Id"];
