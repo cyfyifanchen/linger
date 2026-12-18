@@ -1,0 +1,863 @@
+package mobilegateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func startSessionOnRoute(t *testing.T, g *Gateway, route string, hello helloPayload) (*testPhone, *pipeWire) {
+	t.Helper()
+	gatewayEnd, phoneEnd := newPipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.serve(ctx, gatewayEnd, route)
+	return dialPhone(t, phoneEnd, g.PublicKey(), phoneKey(t), hello), phoneEnd
+}
+
+type gatedWire struct {
+	inner      *pipeWire
+	mu         sync.Mutex
+	gateWrite  bool
+	gateAfter  int
+	writeCount int
+	writeHit   chan struct{}
+	allowOne   chan struct{}
+}
+
+func newGatedPipe() (*gatedWire, *pipeWire) {
+	gw, phone := newPipe()
+	return &gatedWire{
+		inner:    gw,
+		writeHit: make(chan struct{}, 64),
+		allowOne: make(chan struct{}, 64),
+	}, phone
+}
+
+func (g *gatedWire) setGated(on bool) {
+	g.mu.Lock()
+	g.gateWrite = on
+	g.gateAfter = 0
+	g.mu.Unlock()
+}
+
+// armGateAfter automatically engages the write gate after n more writes complete.
+func (g *gatedWire) armGateAfter(n int) {
+	g.mu.Lock()
+	g.writeCount = 0
+	g.gateAfter = n
+	g.gateWrite = false
+	g.mu.Unlock()
+}
+
+func (g *gatedWire) Read(ctx context.Context) ([]byte, error) {
+	return g.inner.Read(ctx)
+}
+
+func (g *gatedWire) Write(ctx context.Context, m []byte) error {
+	g.mu.Lock()
+	if g.gateAfter > 0 {
+		g.writeCount++
+		if g.writeCount > g.gateAfter {
+			g.gateWrite = true
+			g.gateAfter = 0
+		}
+	}
+	gated := g.gateWrite
+	g.mu.Unlock()
+	if gated {
+		select {
+		case g.writeHit <- struct{}{}:
+		default:
+		}
+		select {
+		case <-g.allowOne:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+	return g.inner.Write(ctx, m)
+}
+
+func (g *gatedWire) Close(code int, reason string) {
+	g.inner.Close(code, reason)
+}
+
+func TestDownlinkWindowNegotiationAndClamping(t *testing.T) {
+	const payloadSize = 512 * 1024
+	wantBody := bytes.Repeat([]byte("A"), payloadSize)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wantBody)
+	})
+
+	t.Run("legacy phone omits downlink window and downloads without sending window frames", func(t *testing.T) {
+		g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+		phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "i"}, phoneKey(t))
+		if phone.hello.DownlinkWindow != 0 {
+			t.Fatalf("legacy welcome downlink_window = %d, want 0", phone.hello.DownlinkWindow)
+		}
+		head, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+		phone.write(frameRequest, 1, head)
+		phone.write(frameEnd, 1, nil)
+		resp, body := phone.response(1)
+		if resp.Status != http.StatusOK || len(body) != payloadSize {
+			t.Fatalf("legacy download status=%d len=%d, want 200/%d", resp.Status, len(body), payloadSize)
+		}
+	})
+
+	t.Run("requested window clamps to supported bounds", func(t *testing.T) {
+		g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"low": true, "high": true, "ok": true}})
+		low, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "low", DownlinkWindow: 1024}, phoneKey(t))
+		if low.hello.DownlinkWindow != minDownlinkWindow {
+			t.Fatalf("low downlink_window = %d, want %d", low.hello.DownlinkWindow, minDownlinkWindow)
+		}
+		high, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "high", DownlinkWindow: 100 * 1024 * 1024}, phoneKey(t))
+		if high.hello.DownlinkWindow != maxDownlinkWindow {
+			t.Fatalf("high downlink_window = %d, want %d", high.hello.DownlinkWindow, maxDownlinkWindow)
+		}
+		ok, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "ok", DownlinkWindow: 256 * 1024}, phoneKey(t))
+		if ok.hello.DownlinkWindow != 256*1024 {
+			t.Fatalf("ok downlink_window = %d, want %d", ok.hello.DownlinkWindow, 256*1024)
+		}
+	})
+
+	t.Run("pending phone preserves negotiated downlink window across approval", func(t *testing.T) {
+		g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"p": true}, pending: true})
+		phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "p", DownlinkWindow: 128 * 1024}, phoneKey(t))
+		if phone.hello.Type != "pending" || phone.hello.DownlinkWindow != 128*1024 {
+			t.Fatalf("pending welcome = %+v", phone.hello)
+		}
+		g.Approve("phone_1", []byte("digest"))
+		if f := phone.next(); f.kind != frameControl || !strings.Contains(string(f.payload), "approved") {
+			t.Fatalf("expected approved frame, got %v %s", f.kind, f.payload)
+		}
+		head, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+		phone.write(frameRequest, 1, head)
+		phone.write(frameEnd, 1, nil)
+		// Drain initial 128 KiB window; no further data should arrive until granted.
+		received := 0
+		for received < 128*1024 {
+			f := phone.next()
+			if f.stream == 1 && f.kind == frameData {
+				received += len(f.payload)
+			}
+		}
+		if received != 128*1024 {
+			t.Fatalf("initial window received %d bytes, want %d", received, 128*1024)
+		}
+		select {
+		case extra := <-phone.frames:
+			t.Fatalf("unexpected frame beyond downlink window: kind=%v stream=%d len=%d", extra.kind, extra.stream, len(extra.payload))
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("refused handshake omits downlink window", func(t *testing.T) {
+		g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{}})
+		refused, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "bad", DownlinkWindow: 256 * 1024}, phoneKey(t))
+		if refused.hello.Type != "error" || refused.hello.DownlinkWindow != 0 {
+			t.Fatalf("refused welcome = %+v", refused.hello)
+		}
+	})
+}
+
+func TestDownlinkWindowFlowControlBoundsInFlightAndPreservesHeartbeat(t *testing.T) {
+	const (
+		winSize   = 128 * 1024
+		totalSize = 512 * 1024
+	)
+	wantBody := make([]byte, totalSize)
+	for i := range wantBody {
+		wantBody[i] = byte(i%251 + 1)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/document-versions/v1/content":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(wantBody)
+		case "/v0/me":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "i", DownlinkWindow: winSize}, phoneKey(t))
+
+	// Open a large download on stream 1.
+	dlHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+	phone.write(frameRequest, 1, dlHead)
+	phone.write(frameEnd, 1, nil)
+
+	var got bytes.Buffer
+	gotHead := false
+	for got.Len() < winSize {
+		f := phone.next()
+		if f.stream != 1 {
+			t.Fatalf("unexpected stream %d", f.stream)
+		}
+		switch f.kind {
+		case frameResponse:
+			gotHead = true
+		case frameData:
+			got.Write(f.payload)
+		default:
+			t.Fatalf("unexpected frame %v during initial window", f.kind)
+		}
+	}
+	if !gotHead || got.Len() != winSize {
+		t.Fatalf("gotHead=%v received=%d, want true/%d", gotHead, got.Len(), winSize)
+	}
+	// Stream 1 must now be paused waiting for credit.
+	select {
+	case extra := <-phone.frames:
+		t.Fatalf("stream exceeded negotiated window: kind=%v len=%d", extra.kind, len(extra.payload))
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// While stream 1 is paused on flow control, ping/pong and interactive RPCs work immediately.
+	pingPayload, _ := json.Marshal(controlMessage{Type: "ping"})
+	phone.write(frameControl, controlStream, pingPayload)
+	if f := phone.next(); f.stream != controlStream || f.kind != frameControl || !strings.Contains(string(f.payload), "pong") {
+		t.Fatalf("expected pong while download paused, got %+v %s", f, f.payload)
+	}
+
+	rpcHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/me"})
+	phone.write(frameRequest, 3, rpcHead)
+	phone.write(frameEnd, 3, nil)
+	rpcResp, rpcBody := phone.response(3)
+	if rpcResp.Status != http.StatusOK || rpcBody != `{"ok":true}` {
+		t.Fatalf("interactive RPC while download paused: %+v %q", rpcResp, rpcBody)
+	}
+
+	// Grant credit incrementally until stream 1 finishes.
+	finished := false
+	for !finished {
+		phone.write(frameWindow, 1, windowPayload(64*1024))
+		target := min(got.Len()+64*1024, totalSize)
+		for got.Len() < target || (got.Len() == totalSize && !finished) {
+			f := phone.next()
+			if f.stream != 1 {
+				t.Fatalf("unexpected stream %d", f.stream)
+			}
+			switch f.kind {
+			case frameData:
+				got.Write(f.payload)
+			case frameEnd:
+				finished = true
+			default:
+				t.Fatalf("unexpected frame %v", f.kind)
+			}
+		}
+	}
+	if !bytes.Equal(got.Bytes(), wantBody) {
+		t.Fatalf("downloaded payload mismatch: len=%d", got.Len())
+	}
+
+	// A late frameWindow for the finished stream must be ignored without closing the session.
+	phone.write(frameWindow, 1, windowPayload(32*1024))
+	phone.write(frameControl, controlStream, pingPayload)
+	if f := phone.next(); f.stream != controlStream || f.kind != frameControl || !strings.Contains(string(f.payload), "pong") {
+		t.Fatalf("expected pong after late window frame, got %+v", f)
+	}
+}
+
+func TestDownlinkWindowResetWakesBlockedHandler(t *testing.T) {
+	handlerDone := make(chan error, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, err := w.Write(bytes.Repeat([]byte("Z"), 512*1024))
+		handlerDone <- err
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "i", DownlinkWindow: 64 * 1024}, phoneKey(t))
+
+	head, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+	phone.write(frameRequest, 1, head)
+	phone.write(frameEnd, 1, nil)
+
+	received := 0
+	for received < 64*1024 {
+		f := phone.next()
+		if f.kind == frameData {
+			received += len(f.payload)
+		}
+	}
+	reset, _ := json.Marshal(resetPayload{Code: "CANCELLED"})
+	phone.write(frameReset, 1, reset)
+
+	select {
+	case err := <-handlerDone:
+		if err == nil {
+			t.Fatal("expected blocked handler Write to fail after stream reset")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler remained blocked in reserveSendWindow after stream reset")
+	}
+
+	// Session must remain healthy after resetting the stalled stream.
+	pingPayload, _ := json.Marshal(controlMessage{Type: "ping"})
+	phone.write(frameControl, controlStream, pingPayload)
+	if f := phone.next(); f.stream != controlStream || !strings.Contains(string(f.payload), "pong") {
+		t.Fatalf("expected pong after stream reset, got %+v", f)
+	}
+}
+
+func TestInvalidDownlinkWindowFramesCloseSession(t *testing.T) {
+	t.Run("window frame on unnegotiated session closes session", func(t *testing.T) {
+		g := newTestGateway(t, http.NotFoundHandler(), &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+		phone, phoneEnd := startSession(t, g, helloPayload{Type: "pair", Invite: "i"}, phoneKey(t))
+		phone.write(frameWindow, 1, windowPayload(32*1024))
+		select {
+		case <-phoneEnd.closed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("session stayed open after unexpected frameWindow")
+		}
+	})
+
+	t.Run("zero-increment window frame closes negotiated session", func(t *testing.T) {
+		g := newTestGateway(t, http.NotFoundHandler(), &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+		phone, phoneEnd := startSession(t, g, helloPayload{Type: "pair", Invite: "i", DownlinkWindow: 64 * 1024}, phoneKey(t))
+		phone.write(frameWindow, 1, windowPayload(0))
+		select {
+		case <-phoneEnd.closed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("session stayed open after zero-increment frameWindow")
+		}
+	})
+}
+
+func TestPriorityPreemptionControlAndInteractiveBeatBulkDownload(t *testing.T) {
+	sseSend := make(chan struct{})
+	bulkSize := 1024 * 1024 // 1 MiB -> demotes to bulk after 128 KiB
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/document-versions/v1/content":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(bytes.Repeat([]byte("B"), bulkSize))
+		case "/v0/me":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"interactive":true}`))
+		case "/v0/events":
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("event: ready\n\n"))
+			<-sseSend
+			_, _ = w.Write([]byte("event: live\n\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	gwWire, phoneEnd := newGatedPipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.serve(ctx, gwWire, "lan")
+	phone := dialPhone(t, phoneEnd, g.PublicKey(), phoneKey(t), helloPayload{Type: "pair", Invite: "i"})
+
+	// Open SSE stream 3 first and read its initial ready event.
+	sseHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/events"})
+	phone.write(frameRequest, 3, sseHead)
+	phone.write(frameEnd, 3, nil)
+	if f := phone.next(); f.stream != 3 || f.kind != frameResponse {
+		t.Fatalf("expected SSE head, got %+v", f)
+	}
+	if f := phone.next(); f.stream != 3 || f.kind != frameData {
+		t.Fatalf("expected SSE ready event, got %+v", f)
+	}
+
+	// Arm the wire gate deterministically right after the first 5 frames of
+	// stream 1 (response head + 4 data frames = 240 KiB, past bulkStreamThreshold).
+	gwWire.armGateAfter(5)
+
+	// Start bulk download on stream 1 (1 MiB = ~18 frames total).
+	dlHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+	phone.write(frameRequest, 1, dlHead)
+	phone.write(frameEnd, 1, nil)
+
+	select {
+	case <-gwWire.writeHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for bulk frame to hit write gate")
+	}
+
+	// Enqueue control (ping), interactive RPC (stream 5), and SSE event (stream 3)
+	// while stream 1 still has hundreds of KiB left to send.
+	pingPayload, _ := json.Marshal(controlMessage{Type: "ping"})
+	phone.write(frameControl, controlStream, pingPayload)
+	rpcHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/me"})
+	phone.write(frameRequest, 5, rpcHead)
+	phone.write(frameEnd, 5, nil)
+	close(sseSend)
+
+	// Give the server goroutines a brief moment to enqueue all three responses
+	// before releasing the gate.
+	time.Sleep(40 * time.Millisecond)
+
+	// Allow the already-in-flight frame plus remaining frames: pong, SSE, and
+	// interactive RPC must all arrive well before stream 1 finishes.
+	gwWire.setGated(false)
+	gwWire.allowOne <- struct{}{}
+
+	sawPong := false
+	sawSSE := false
+	sawRPC := false
+	sawBulkEnd := false
+	for !(sawPong && sawSSE && sawRPC) {
+		f := phone.next()
+		switch {
+		case f.stream == controlStream && f.kind == frameControl && strings.Contains(string(f.payload), "pong"):
+			sawPong = true
+		case f.stream == 3 && f.kind == frameData && strings.Contains(string(f.payload), "live"):
+			sawSSE = true
+		case f.stream == 5 && f.kind == frameEnd:
+			sawRPC = true
+		case f.stream == 1 && f.kind == frameEnd:
+			sawBulkEnd = true
+		}
+	}
+	if sawBulkEnd {
+		t.Fatal("control/interactive/SSE waited behind the entire bulk download instead of preempting it")
+	}
+}
+
+func TestStreamResetPurgesQueuedBulkFramesImmediately(t *testing.T) {
+	handlerDone := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v0/me" {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		defer close(handlerDone)
+		chunk := bytes.Repeat([]byte("D"), 32*1024)
+		for range 128 { // 4 MiB
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	gwWire, phoneEnd := newGatedPipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.serve(ctx, gwWire, "lan")
+	phone := dialPhone(t, phoneEnd, g.PublicKey(), phoneKey(t), helloPayload{Type: "pair", Invite: "i"})
+
+	// Arm the wire gate deterministically after 6 frames (response head + 5 data
+	// frames of 32 KiB = 160 KiB, firmly in streamBulk).
+	gwWire.armGateAfter(6)
+
+	dlHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+	phone.write(frameRequest, 1, dlHead)
+	phone.write(frameEnd, 1, nil)
+
+	select {
+	case <-gwWire.writeHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for gated bulk write")
+	}
+
+	// Drain the exact 6 pre-gate frames that were already written to the wire.
+	for range 6 {
+		f := phone.next()
+		if f.stream != 1 {
+			t.Fatalf("expected pre-gate stream 1 frame, got stream %d", f.stream)
+		}
+	}
+
+	// Reset stream 1 while wire is stalled; queued bulk frames must be purged.
+	reset, _ := json.Marshal(resetPayload{Code: "CANCELLED"})
+	phone.write(frameReset, 1, reset)
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("download handler did not exit after stream reset")
+	}
+
+	// Send a follow-up interactive request, then release the wire.
+	rpcHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/me"})
+	phone.write(frameRequest, 3, rpcHead)
+	phone.write(frameEnd, 3, nil)
+	time.Sleep(30 * time.Millisecond)
+
+	gwWire.setGated(false)
+	gwWire.allowOne <- struct{}{}
+
+	staleFrames := 0
+	for {
+		f := phone.next()
+		if f.stream == 1 {
+			staleFrames++
+			continue
+		}
+		if f.stream == 3 && f.kind == frameEnd {
+			break
+		}
+	}
+	// Only the single frame already popped into writeLoop before reset may
+	// leave the wire — never the remaining ~120 frames of the 4 MiB download.
+	if staleFrames > 1 {
+		t.Fatalf("received %d stale frames from reset stream after gate release, want <= 1", staleFrames)
+	}
+}
+
+func TestRelayBulkChunkingLimitsFrameSizeAndPreservesPayload(t *testing.T) {
+	const totalSize = 256 * 1024
+	wantBody := make([]byte, totalSize)
+	for i := range wantBody {
+		wantBody[i] = byte(i % 239)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(wantBody)
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	phone, _ := startSessionOnRoute(t, g, "relay", helloPayload{Type: "pair", Invite: "i"})
+
+	head, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/document-versions/v1/content"})
+	phone.write(frameRequest, 1, head)
+	phone.write(frameEnd, 1, nil)
+
+	var got bytes.Buffer
+	sawBulkChunk := false
+	for {
+		f := phone.next()
+		if f.stream != 1 {
+			continue
+		}
+		switch f.kind {
+		case frameResponse:
+		case frameData:
+			if got.Len() >= bulkStreamThreshold {
+				sawBulkChunk = true
+				if len(f.payload) > relayBulkDataChunk {
+					t.Fatalf("relay bulk frame payload = %d bytes, want <= %d", len(f.payload), relayBulkDataChunk)
+				}
+			}
+			got.Write(f.payload)
+		case frameEnd:
+			if !sawBulkChunk {
+				t.Fatal("expected at least one bulk frame past bulkStreamThreshold")
+			}
+			if !bytes.Equal(got.Bytes(), wantBody) {
+				t.Fatalf("relay download payload mismatch: got %d bytes, want %d", got.Len(), len(wantBody))
+			}
+			return
+		case frameReset:
+			t.Fatalf("unexpected stream reset: %s", f.payload)
+		}
+	}
+}
+
+func TestBulkPacerAIMDAndCongestionBackoff(t *testing.T) {
+	t.Run("legacy relay paces smoothly, halves on slow writes, and recovers on fast writes", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		p := newBulkPacer(true, func() time.Time { return now })
+		if got := p.delay(now); got != 0 {
+			t.Fatalf("initial delay = %v, want 0", got)
+		}
+
+		// Fast 16 KiB write at 1 MiB/s -> ~15.625ms pacing delay.
+		p.recordBulkWrite(now, relayBulkDataChunk, 2*time.Millisecond)
+		wantPace := pacingDuration(relayBulkDataChunk, legacyRelayMaxBulkRate)
+		if got := p.delay(now); got != wantPace {
+			t.Fatalf("fast relay delay = %v, want %v", got, wantPace)
+		}
+
+		// Slow write (200ms >= slowWriteThreshold) halves rate and backs off by 200ms.
+		now = now.Add(wantPace)
+		p.recordBulkWrite(now, relayBulkDataChunk, 200*time.Millisecond)
+		if p.rateBytesPerSec != legacyRelayMaxBulkRate/2 {
+			t.Fatalf("rate after slow write = %d, want %d", p.rateBytesPerSec, legacyRelayMaxBulkRate/2)
+		}
+		if got := p.delay(now); got != 200*time.Millisecond {
+			t.Fatalf("backoff delay = %v, want 200ms", got)
+		}
+
+		// Repeated congestion floors at legacyRelayMinBulkRate and caps backoff at maxBulkBackoff.
+		for range 10 {
+			now = now.Add(3 * time.Second)
+			p.recordBulkWrite(now, relayBulkDataChunk, 5*time.Second)
+		}
+		if p.rateBytesPerSec != legacyRelayMinBulkRate {
+			t.Fatalf("floored rate = %d, want %d", p.rateBytesPerSec, legacyRelayMinBulkRate)
+		}
+		if got := p.delay(now); got != maxBulkBackoff {
+			t.Fatalf("capped backoff = %v, want %v", got, maxBulkBackoff)
+		}
+
+		// Fast writes recover additively once per second.
+		now = now.Add(maxBulkBackoff + bulkRateIncreaseInterval)
+		p.recordBulkWrite(now, relayBulkDataChunk, 2*time.Millisecond)
+		if p.rateBytesPerSec != legacyRelayMinBulkRate+legacyRelayRateStep {
+			t.Fatalf("recovered rate = %d, want %d", p.rateBytesPerSec, legacyRelayMinBulkRate+legacyRelayRateStep)
+		}
+	})
+
+	t.Run("LAN or windowed session has zero fast-path delay but still backs off on congestion", func(t *testing.T) {
+		now := time.Unix(2000, 0)
+		p := newBulkPacer(false, func() time.Time { return now })
+		p.recordBulkWrite(now, dataChunk, 5*time.Millisecond)
+		if got := p.delay(now); got != 0 {
+			t.Fatalf("LAN fast write delay = %v, want 0", got)
+		}
+		p.recordBulkWrite(now, dataChunk, 120*time.Millisecond)
+		if got := p.delay(now); got != 120*time.Millisecond {
+			t.Fatalf("LAN congested delay = %v, want 120ms", got)
+		}
+		now = now.Add(120 * time.Millisecond)
+		p.recordBulkWrite(now, dataChunk, 3*time.Millisecond)
+		if got := p.delay(now); got != 0 {
+			t.Fatalf("LAN recovered delay = %v, want 0", got)
+		}
+		// Non-bulk slow write also pauses subsequent bulk frames.
+		p.recordCongestion(now, 90*time.Millisecond)
+		if got := p.delay(now); got != 90*time.Millisecond {
+			t.Fatalf("non-bulk congestion delay = %v, want 90ms", got)
+		}
+	})
+}
+
+func TestOutboundQueueCleanupLeavesNoStreamEntries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := newOutboundQueue(ctx)
+	p := newBulkPacer(false, time.Now)
+
+	for i := uint32(1); i <= 20; i += 2 {
+		if err := q.enqueueStream(ctx, i, []byte("head"), 0, streamInteractive); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.enqueueStream(ctx, i, []byte("end"), 0, streamInteractive); err != nil {
+			t.Fatal(err)
+		}
+		q.finishStream(i)
+	}
+	for {
+		_, _, ok := q.next(time.Now(), p)
+		if !ok {
+			break
+		}
+	}
+	q.mu.Lock()
+	remaining := len(q.streams)
+	q.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("outboundQueue retained %d finished stream entries, want 0", remaining)
+	}
+}
+
+func TestWSWireSurvivesWebSocketPingUnderBackpressureAndCancelsWrite(t *testing.T) {
+	serverReady := make(chan *websocket.Conn, 1)
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverReady <- conn
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	payload := bytes.Repeat([]byte{0x5a}, 60*1024)
+
+	// Part A:
+	// (1) start a Write that blocks in the kernel for >1.2s while serverConn
+	//     sends a WebSocket Ping;
+	// (2) resume serverConn reading -> verify Pong arrives and a follow-up Write
+	//     succeeds (proving gorilla's 1s writeWait did NOT fatally poison the wire).
+	clientConn2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial loopback ws: %v", err)
+	}
+	serverConn2 := <-serverReady
+	defer serverConn2.Close()
+
+	pongCh2 := make(chan string, 2)
+	serverConn2.SetPongHandler(func(data string) error {
+		pongCh2 <- data
+		return nil
+	})
+
+	w2 := newWSWire(clientConn2)
+	defer w2.Close(closeNormal, "")
+
+	readCtx2, readCancel2 := context.WithCancel(context.Background())
+	defer readCancel2()
+	go func() {
+		for {
+			if _, err := w2.Read(readCtx2); err != nil {
+				return
+			}
+		}
+	}()
+
+	// Pump frames until a write takes >120ms (blocking in kernel TCP sndbuf).
+	pumpStop := make(chan struct{})
+	pumpDone := make(chan error, 1)
+	stalled := make(chan struct{})
+	var stallOnce sync.Once
+	go func() {
+		for {
+			select {
+			case <-pumpStop:
+				pumpDone <- nil
+				return
+			default:
+			}
+			t0 := time.Now()
+			timer := time.AfterFunc(120*time.Millisecond, func() {
+				stallOnce.Do(func() { close(stalled) })
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := w2.Write(ctx, payload)
+			timer.Stop()
+			cancel()
+			if err != nil {
+				pumpDone <- fmt.Errorf("write after %v: %w", time.Since(t0), err)
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-stalled:
+	case err := <-pumpDone:
+		t.Fatalf("pump ended before TCP backpressure stalled: %v", err)
+	case <-time.After(5 * time.Second):
+		close(pumpStop)
+		t.Skip("loopback socket did not stall within 5s")
+	}
+
+	// Send a WebSocket Ping from the server while the client's TCP send buffer
+	// is full, and hold back reading for 1.25s (> gorilla's default 1s writeWait).
+	if err := serverConn2.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(2*time.Second)); err != nil {
+		t.Fatalf("server send ping: %v", err)
+	}
+	time.Sleep(1250 * time.Millisecond)
+
+	// Now stop pumping new frames and drain serverConn2 so the blocked Write
+	// and Pong complete.
+	close(pumpStop)
+	serverReadDone := make(chan struct{})
+	go func() {
+		defer close(serverReadDone)
+		for {
+			_ = serverConn2.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, _, err := serverConn2.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case err := <-pumpDone:
+		if err != nil {
+			t.Fatalf("wsWire failed during >1s backpressure + WebSocket ping (possible 1s PingHandler poisoning): %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked wsWire.Write did not complete after peer resumed reading")
+	}
+
+	// Verify Pong arrived and wire is still healthy for a new binary Write.
+	select {
+	case got := <-pongCh2:
+		if got != "keepalive" {
+			t.Fatalf("pong payload = %q, want keepalive", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not receive WebSocket Pong after backpressure cleared")
+	}
+	if err := w2.Write(context.Background(), []byte("still-alive")); err != nil {
+		t.Fatalf("follow-up wsWire.Write failed after ping under backpressure: %v", err)
+	}
+
+	// Part B: Verify wsWire.Write honors ctx cancellation promptly when blocked.
+	clientConn3, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial second loopback ws: %v", err)
+	}
+	serverConn3 := <-serverReady
+	defer serverConn3.Close()
+
+	w3 := newWSWire(clientConn3)
+	defer w3.Close(closeNormal, "")
+
+	writeCtx3, writeCancel3 := context.WithTimeout(context.Background(), 30*time.Second)
+	defer writeCancel3()
+	cancelDone := make(chan error, 1)
+	go func() {
+		for {
+			if err := w3.Write(writeCtx3, payload); err != nil {
+				cancelDone <- err
+				return
+			}
+		}
+	}()
+	// Let TCP sndbuf fill, then cancel writeCtx3 and assert fast return.
+	time.Sleep(250 * time.Millisecond)
+	cancelledAt := time.Now()
+	writeCancel3()
+	select {
+	case err := <-cancelDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled wsWire.Write error = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(cancelledAt); elapsed > time.Second {
+			t.Fatalf("cancelled wsWire.Write took %v, want < 1s", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("wsWire.Write hung after context cancellation")
+	}
+}
+
+func TestConcurrentBulkDownloadsRoundRobinFairly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := newOutboundQueue(ctx)
+	p := newBulkPacer(false, time.Now)
+
+	for _, id := range []uint32{1, 3} {
+		for seq := range 2 {
+			payload := []byte(fmt.Sprintf("%d-%d", id, seq))
+			if err := q.enqueueStream(ctx, id, payload, len(payload), streamBulk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q.finishStream(id)
+	}
+
+	var order []string
+	for {
+		f, _, ok := q.next(time.Now(), p)
+		if !ok {
+			break
+		}
+		order = append(order, string(f.plaintext))
+	}
+	want := []string{"1-0", "3-0", "1-1", "3-1"}
+	if strings.Join(order, ",") != strings.Join(want, ",") {
+		t.Fatalf("bulk round-robin order = %v, want %v", order, want)
+	}
+}
+
+func TestBinaryWindowPayloadEncoding(t *testing.T) {
+	got := windowPayload(0x01020304)
+	if len(got) != 4 || binary.BigEndian.Uint32(got) != 0x01020304 {
+		t.Fatalf("windowPayload = %x", got)
+	}
+}
