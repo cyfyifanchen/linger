@@ -155,8 +155,11 @@ Gateway and runs Agents. The daemon exits with the app.
   setup, which shows the location only when the default one has a problem
   or too little free space). The selected folder's disk must have enough
   room for the services (`LOCATION_FREE_BYTES`) plus the local model when it
-  is the source (the model picked in setup, priced by its check, else the
-  kit's pick): `freeDiskBytes` performs a read-only `statfs`
+  is the source (priced from the checked `modelCheck.diskBytes`, else the
+  matching default inspect plan's `diskBytes`, falling back to catalog
+  `downloadBytes` when older kits omit `diskBytes`, honoring `0` for
+  pre-linked/cached models in both `setup.html` and `local-server.ts`):
+  `freeDiskBytes` performs a read-only `statfs`
   pre-check (refreshed when opening Setup, picking or resetting a folder,
   rechecking, or refocusing Setup) so the setup page warns by plan, and
   `checkLocation` enforces write access and free space on all platforms

@@ -7908,6 +7908,39 @@
           undefined
         );
       };
+      const nonNegativeBytes = (value) =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0
+          ? value
+          : undefined;
+      // The disk space needed for the selected local model: the priced model
+      // check, else the default plan's diskBytes when it matches the selected
+      // model, else any option-level disk estimate, falling back to full
+      // downloadBytes when older kits omit diskBytes. Zero is a valid count.
+      const modelDiskBytes = (models, option, modelCheck) => {
+        if (!option) return 0;
+        const checkedDisk =
+          option.library &&
+          modelCheck?.library === option.library &&
+          modelCheck.state === "checked"
+            ? nonNegativeBytes(modelCheck.diskBytes)
+            : undefined;
+        if (checkedDisk !== undefined) return checkedDisk;
+        const plannedDisk =
+          option.library && models.model?.library === option.library
+            ? nonNegativeBytes(models.model.diskBytes)
+            : undefined;
+        if (plannedDisk !== undefined) return plannedDisk;
+        const fallbackDownload =
+          option.library && models.model?.library === option.library
+            ? nonNegativeBytes(models.model.downloadBytes)
+            : undefined;
+        return (
+          nonNegativeBytes(option.diskBytes) ??
+          nonNegativeBytes(option.downloadBytes) ??
+          fallbackDownload ??
+          0
+        );
+      };
       // Why the picked model cannot be installed, in the page's words.
       const modelCheckText = (priced) =>
         priced.code === "MEMORY_INSUFFICIENT"
@@ -8836,15 +8869,10 @@
         // A folder Linger cannot use, or a disk without room for the
         // services and the local model, is said inside the row.
         const location = local.location;
-        const modelCheck = local.modelCheck;
         const modelDisk =
-          source !== "local" || !option
+          source !== "local"
             ? 0
-            : (modelCheck?.library === option.library &&
-                modelCheck?.diskBytes) ||
-              option.diskBytes ||
-              option.downloadBytes ||
-              0;
+            : modelDiskBytes(models, option, local.modelCheck);
         const neededBytes = (location.minFreeBytes ?? 0) + modelDisk;
         const spaceLow =
           !location.error &&

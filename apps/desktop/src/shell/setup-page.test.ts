@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Language } from "../i18n/language.js";
 import zhCN from "../i18n/locales/zh-CN.json" with { type: "json" };
 import { localizePage } from "../i18n/page.js";
+import { resolveSetupModelDiskBytes } from "../main/local-server.js";
 import {
   NVIDIA_DRIVER_DOWNLOAD_URL,
   NVIDIA_DRIVER_GUIDE_URL,
@@ -4086,6 +4087,331 @@ describe("setup page install location and free space", () => {
     open("local");
     calm();
     expect(button("local-install").disabled).toBe(false);
+  });
+
+  it("honors default plan diskBytes and zero modelCheck diskBytes for pre-linked models while blocking uncached models", async () => {
+    const MiB = 1024 ** 2;
+    const defaultId = "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL";
+    const altPrelinkedId = "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S";
+    const altUncachedId = "qwen4-35b-a3b-q4:UD-Q4_K_XL";
+    const altLegacyId = "qwen4-35b-a3b-legacy:Q4_K_M";
+    const fullSize = Math.round(36.24 * GB);
+    const tightDisk = {
+      path: "~/.linger",
+      custom: false,
+      freeBytes: 26 * GB,
+      minFreeBytes: 6 * GB,
+    };
+    const makeModels = (
+      defaultDiskBytes: number | null,
+      withList = true,
+    ): SetupLocalModelsCheck => ({
+      state: "checked",
+      eligible: true,
+      memoryBytes: 64 * GB,
+      totalMemoryBytes: 64 * GB,
+      availableMemoryBytes: 48 * GB,
+      diskFreeBytes: 26 * GB,
+      recommendation: "local-models",
+      model: {
+        name: "Qwen4 35B-A3B",
+        ...(withList ? { library: defaultId } : {}),
+        downloadBytes: fullSize,
+        diskBytes: defaultDiskBytes,
+        memoryBytes: 24 * GB,
+      },
+      ...(withList
+        ? {
+            models: [
+              {
+                library: defaultId,
+                name: "Qwen4 35B-A3B",
+                quant: "UD-Q4_K_XL",
+                downloadBytes: fullSize,
+                memoryBytes: 24 * GB,
+                fits: true,
+                recommended: true,
+              },
+              {
+                library: altPrelinkedId,
+                name: "Qwen4 35B-A3B",
+                quant: "GSQ-RCO-IQ3_S",
+                downloadBytes: Math.round(36.2 * GB),
+                memoryBytes: 20 * GB,
+                fits: true,
+              },
+              {
+                library: altUncachedId,
+                name: "Qwen4 35B-A3B",
+                quant: "UD-Q4_K_XL",
+                downloadBytes: fullSize,
+                memoryBytes: 24 * GB,
+                fits: true,
+              },
+              {
+                library: altLegacyId,
+                name: "Qwen4 35B-A3B",
+                quant: "Q4_K_M",
+                downloadBytes: fullSize,
+                memoryBytes: 24 * GB,
+                fits: true,
+              },
+            ],
+          }
+        : {}),
+    });
+
+    // 1. Default pre-linked model with small positive models.model.diskBytes (80 MiB).
+    const initialModels = makeModels(80 * MiB);
+    const { push } = await openPage(
+      withLocation(initialModels, tightDisk),
+      "welcome",
+    );
+    open("local");
+    calm();
+    expect(button("settings-continue").disabled).toBe(false);
+    expect(button("local-install").disabled).toBe(false);
+
+    // 2. Default pre-linked model with models.model.diskBytes === 0.
+    push(withLocation(makeModels(0), tightDisk));
+    calm();
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // 3. Switch to alternate pre-linked model priced at modelCheck.diskBytes === 0.
+    const rowFor = (library: string) =>
+      document.querySelector<HTMLButtonElement>(
+        `#model-list .mrow[data-library="${library}"]`,
+      )!;
+    $("model-change").click();
+    rowFor(altPrelinkedId).click();
+    await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+    const withAltZero = welcome(initialModels, {
+      location: tightDisk,
+      modelCheck: {
+        library: altPrelinkedId,
+        state: "checked",
+        fits: true,
+        downloadBytes: Math.round(36.2 * GB),
+        diskBytes: 0,
+        diskFreeBytes: 26 * GB,
+      },
+    });
+    push(withAltZero);
+    calm();
+    expect(button("settings-continue").disabled).toBe(false);
+    expect(button("local-install").disabled).toBe(false);
+
+    // 4. Switch from alternate back to default recommended model:
+    //    modelCheck still belongs to altPrelinkedId, so models.model.diskBytes (80 MiB) applies.
+    $("model-change").click();
+    rowFor(defaultId).click();
+    await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+    calm();
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // 5. Switch to uncached large model (modelCheck.diskBytes = 36.24 GiB) -> must warn and block.
+    $("model-change").click();
+    rowFor(altUncachedId).click();
+    await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+    push(
+      welcome(initialModels, {
+        location: tightDisk,
+        modelCheck: {
+          library: altUncachedId,
+          state: "checked",
+          fits: true,
+          downloadBytes: fullSize,
+          diskBytes: fullSize,
+          diskFreeBytes: 26 * GB,
+        },
+      }),
+    );
+    expect($("location-row").dataset.warn).toBe("true");
+    expect($("location-sub").textContent).toBe(
+      "Needs 43 GB free; this disk has 26 GB.",
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+    expect(button("local-install").disabled).toBe(true);
+
+    // 6. Legacy modelCheck omitting diskBytes falls back to catalog downloadBytes.
+    $("model-change").click();
+    rowFor(altLegacyId).click();
+    await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+    push(
+      welcome(initialModels, {
+        location: tightDisk,
+        modelCheck: {
+          library: altLegacyId,
+          state: "checked",
+          fits: true,
+        },
+      }),
+    );
+    expect($("location-row").dataset.warn).toBe("true");
+    expect($("location-sub").textContent).toBe(
+      "Needs 43 GB free; this disk has 26 GB.",
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 7. Legacy default plan omitting diskBytes (null) falls back to downloadBytes.
+    await openPage(withLocation(makeModels(null), tightDisk), "welcome");
+    open("local");
+    expect($("location-row").dataset.warn).toBe("true");
+    expect($("location-sub").textContent).toBe(
+      "Needs 43 GB free; this disk has 26 GB.",
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 8. Fallback mode (no models list) honors diskBytes === 0 and falls back on null.
+    await openPage(withLocation(makeModels(0, false), tightDisk), "welcome");
+    open("local");
+    calm();
+    expect(button("settings-continue").disabled).toBe(false);
+
+    await openPage(withLocation(makeModels(null, false), tightDisk), "welcome");
+    open("local");
+    expect($("location-row").dataset.warn).toBe("true");
+    expect($("location-sub").textContent).toBe(
+      "Needs 43 GB free; this disk has 26 GB.",
+    );
+    expect(button("settings-continue").disabled).toBe(true);
+
+    // 9. Parity check: renderer (setup.html) and main process (resolveSetupModelDiskBytes)
+    //    agree on exact disk requirements across every scenario.
+    const parityCases: ReadonlyArray<{
+      name: string;
+      localModels: SetupLocalModelsCheck;
+      modelCheck?: SetupState["localServer"]["modelCheck"];
+      pick?: string;
+      expectedDiskBytes: number;
+    }> = [
+      {
+        name: "default 80 MiB",
+        localModels: makeModels(80 * MiB),
+        expectedDiskBytes: 80 * MiB,
+      },
+      {
+        name: "default 0 bytes",
+        localModels: makeModels(0),
+        expectedDiskBytes: 0,
+      },
+      {
+        name: "default legacy null",
+        localModels: makeModels(null),
+        expectedDiskBytes: fullSize,
+      },
+      {
+        name: "alt checked 0 bytes",
+        localModels: makeModels(80 * MiB),
+        pick: altPrelinkedId,
+        modelCheck: {
+          library: altPrelinkedId,
+          state: "checked",
+          fits: true,
+          diskBytes: 0,
+        },
+        expectedDiskBytes: 0,
+      },
+      {
+        name: "alt checked 80 MiB",
+        localModels: makeModels(80 * MiB),
+        pick: altPrelinkedId,
+        modelCheck: {
+          library: altPrelinkedId,
+          state: "checked",
+          fits: true,
+          diskBytes: 80 * MiB,
+        },
+        expectedDiskBytes: 80 * MiB,
+      },
+      {
+        name: "alt uncached 36.24 GiB",
+        localModels: makeModels(80 * MiB),
+        pick: altUncachedId,
+        modelCheck: {
+          library: altUncachedId,
+          state: "checked",
+          fits: true,
+          diskBytes: fullSize,
+        },
+        expectedDiskBytes: fullSize,
+      },
+      {
+        name: "alt legacy omitted diskBytes",
+        localModels: makeModels(80 * MiB),
+        pick: altLegacyId,
+        modelCheck: {
+          library: altLegacyId,
+          state: "checked",
+          fits: true,
+        },
+        expectedDiskBytes: fullSize,
+      },
+      {
+        name: "fallback without models list 0 bytes",
+        localModels: makeModels(0, false),
+        expectedDiskBytes: 0,
+      },
+      {
+        name: "fallback without models list null",
+        localModels: makeModels(null, false),
+        expectedDiskBytes: fullSize,
+      },
+    ];
+    for (const tc of parityCases) {
+      const mainDisk = resolveSetupModelDiskBytes(
+        { runtime: "local", ...(tc.pick ? { localModel: tc.pick } : {}) },
+        tc.localModels,
+        tc.modelCheck,
+      );
+      expect(mainDisk, tc.name).toBe(tc.expectedDiskBytes);
+      // Set freeBytes to 6 GiB + expectedDiskBytes: fits exactly; subtract 1 byte: warns.
+      const exactFree = 6 * GB + tc.expectedDiskBytes;
+      const { push: pushParity } = await openPage(
+        welcome(tc.localModels, {
+          location: {
+            path: "~/.linger",
+            custom: false,
+            freeBytes: exactFree,
+            minFreeBytes: 6 * GB,
+          },
+          ...(tc.modelCheck ? { modelCheck: tc.modelCheck } : {}),
+        }),
+        "welcome",
+      );
+      open("local");
+      if (tc.pick) {
+        $("model-change").click();
+        rowFor(tc.pick).click();
+        await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+        pushParity(
+          welcome(tc.localModels, {
+            location: {
+              path: "~/.linger",
+              custom: false,
+              freeBytes: exactFree,
+              minFreeBytes: 6 * GB,
+            },
+            ...(tc.modelCheck ? { modelCheck: tc.modelCheck } : {}),
+          }),
+        );
+      }
+      expect($("location-row").dataset.warn, `${tc.name} exact`).toBe("false");
+      pushParity(
+        welcome(tc.localModels, {
+          location: {
+            path: "~/.linger",
+            custom: false,
+            freeBytes: exactFree - 1,
+            minFreeBytes: 6 * GB,
+          },
+          ...(tc.modelCheck ? { modelCheck: tc.modelCheck } : {}),
+        }),
+      );
+      expect($("location-row").dataset.warn, `${tc.name} short by 1B`).toBe(
+        "true",
+      );
+    }
   });
 });
 

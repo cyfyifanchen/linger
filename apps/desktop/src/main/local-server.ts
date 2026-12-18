@@ -1774,18 +1774,11 @@ export class LocalServerModule implements Module {
     return this.begin(plan);
   }
 
-  // The disk a model picked in setup takes: its check's estimate, else
-  // its download size from the list.
-  #modelDiskBytes(plan: LocalServerPlan): number | undefined {
-    const library = plan.runtime === "local" ? plan.localModel : undefined;
-    if (!library) return undefined;
-    const priced = this.#modelCheck;
-    if (priced?.library === library && priced.state === "checked")
-      if (priced.diskBytes) return priced.diskBytes;
-    return this.#check.state === "checked"
-      ? this.#check.models?.find((option) => option.library === library)
-          ?.downloadBytes
-      : undefined;
+  // The disk space needed for the local model an install plan will deploy:
+  // its checked estimate, else the default plan's diskBytes when matching,
+  // else its catalog downloadBytes (honoring zero for pre-linked models).
+  #modelDiskBytes(plan: LocalServerPlan): number {
+    return resolveSetupModelDiskBytes(plan, this.#check, this.#modelCheck);
   }
 
   // Setup's subscription runtimes: their install and sign-in.
@@ -2497,7 +2490,9 @@ export class LocalServerModule implements Module {
     const gpu = selectedGpu?.name;
     const estimate = report.localModels.estimate;
     const bytes = (value: unknown) =>
-      typeof value === "number" && value >= 0 ? value : null;
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? value
+        : null;
     const gpuTotalMemoryBytes = bytes(selectedGpu?.totalMemoryBytes);
     const gpuFreeMemoryBytes = bytes(selectedGpu?.freeMemoryBytes);
     const listed = Array.isArray(report.localModels.reasons)
@@ -2903,17 +2898,9 @@ export class LocalServerModule implements Module {
       signal.throwIfAborted();
       // Count space reclaimed by source cleanup and reserve room for the
       // planned local model on the disk that holds the install location.
-      const model =
-        this.#check.state === "checked" &&
-        (plan.runtime === "local" ||
-          (plan.runtime === "recommended" &&
-            this.#check.recommendation === "local-models"))
-          ? this.#check.model
-          : undefined;
       const spaceError = await checkLocationSpace(
         home,
-        this.#freeBytes() +
-          (this.#modelDiskBytes(plan) ?? model?.diskBytes ?? 0),
+        this.#freeBytes() + this.#modelDiskBytes(plan),
       );
       if (spaceError) throw new Error(`${home}: ${spaceError}`);
       const node = await this.#timed("node", () => this.#ensureNode(signal));
@@ -8375,6 +8362,58 @@ const runsPlan = (job: Job, plan: LocalServerPlan): boolean =>
       (plan.runtime !== "local" ||
         !plan.localModel ||
         job.localModel === plan.localModel));
+
+function nonNegativeBytes(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+// The disk space needed for the local model an install plan will deploy: its
+// checked estimate, else the default inspect plan's diskBytes when it matches,
+// falling back to downloadBytes when older kits omit diskBytes. Zero is a valid
+// count for pre-linked or already-cached models.
+export function resolveSetupModelDiskBytes(
+  plan: Pick<LocalServerPlan, "runtime" | "localModel">,
+  check: LocalModelsCheck,
+  modelCheck?: SetupModelCheck,
+): number {
+  if (check.state !== "checked") return 0;
+  const usesLocalModel =
+    plan.runtime === "local" ||
+    (plan.runtime === "recommended" && check.recommendation === "local-models");
+  if (!usesLocalModel) return 0;
+
+  const library =
+    plan.runtime === "local" && plan.localModel
+      ? plan.localModel
+      : check.model?.library;
+  const option = library
+    ? check.models?.find((entry) => entry.library === library)
+    : undefined;
+  const matchesPlannedModel =
+    check.model !== undefined && (!library || check.model.library === library);
+
+  if (
+    library &&
+    modelCheck?.library === library &&
+    modelCheck.state === "checked"
+  ) {
+    const checkedDisk = nonNegativeBytes(modelCheck.diskBytes);
+    if (checkedDisk !== undefined) return checkedDisk;
+  }
+  if (matchesPlannedModel) {
+    const plannedDisk = nonNegativeBytes(check.model.diskBytes);
+    if (plannedDisk !== undefined) return plannedDisk;
+  }
+  return (
+    nonNegativeBytes(option?.downloadBytes) ??
+    (matchesPlannedModel
+      ? nonNegativeBytes(check.model.downloadBytes)
+      : undefined) ??
+    0
+  );
+}
 
 // The picker's models from the installer's report, each checked; one that
 // is malformed is left out rather than failing the check.

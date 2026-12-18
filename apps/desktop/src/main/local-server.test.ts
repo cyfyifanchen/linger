@@ -64,7 +64,9 @@ import {
   parseSetCookie,
   pollDelayMs,
   LocalServerUnverifiedError,
+  resolveSetupModelDiskBytes,
   setupModelOptions,
+  type LocalModelsCheck,
   PasswordChangeError,
   proveLocalServer,
   runChild,
@@ -276,9 +278,12 @@ if (args.includes("--prefetch-bifrost")) {
     : fs.existsSync(modelFile)
       ? fs.readFileSync(modelFile, "utf8").trim()
       : "qwen3-8b";
-  const estimate = eligible
-    ? { model: modelName, downloadBytes: 6 * 1024 ** 3, diskBytes: 1024 ** 2, memoryBytes: 12 * 1024 ** 3 }
-    : { model: "", downloadBytes: null, diskBytes: null, memoryBytes: null };
+  const estimateFile = path.join(target, "inspect-estimate");
+  const estimate = fs.existsSync(estimateFile)
+    ? JSON.parse(fs.readFileSync(estimateFile, "utf8"))
+    : eligible
+      ? { model: modelName, downloadBytes: 6 * 1024 ** 3, diskBytes: 1024 ** 2, memoryBytes: 12 * 1024 ** 3 }
+      : { model: "", downloadBytes: null, diskBytes: null, memoryBytes: null };
   if (fs.existsSync(path.join(home, "tool-download"))) {
     // The first check downloads the localmodels tool, counted before the report.
     process.stdout.write(JSON.stringify({ event: "download", completed: 5, total: 10 }) + "\n");
@@ -13673,6 +13678,358 @@ describe("LocalServerModule setup sources", () => {
     ).rejects.toThrow(/Needs \d+ GB free/);
     expect(f.api.created).toEqual([]);
     await f.host.stop("quit");
+  });
+
+  it("honors zero modelCheck diskBytes and default plan diskBytes when installing pre-linked models", async () => {
+    const defaultId = "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL";
+    const altPrelinkedId = "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S";
+    const altLegacyId = "qwen4-35b-a3b-legacy:Q4_K_M";
+    const hugeDownload = 9e15;
+    const prelinkedModels = [
+      {
+        library: defaultId,
+        name: "Qwen4 35B-A3B",
+        quant: "UD-Q4_K_XL",
+        downloadBytes: hugeDownload,
+        memoryBytes: 24 * 1024 ** 3,
+        fits: true,
+        recommended: true,
+      },
+      {
+        library: altPrelinkedId,
+        name: "Qwen4 35B-A3B",
+        quant: "GSQ-RCO-IQ3_S",
+        downloadBytes: hugeDownload,
+        memoryBytes: 20 * 1024 ** 3,
+        fits: true,
+      },
+      {
+        library: altLegacyId,
+        name: "Qwen4 35B-A3B",
+        quant: "Q4_K_M",
+        downloadBytes: hugeDownload,
+        memoryBytes: 24 * 1024 ** 3,
+        fits: true,
+      },
+    ];
+    const withPrelinked =
+      (defaultDiskBytes: number | null) => (home: string) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), defaultId);
+        writeFileSync(
+          path.join(home, "library-models"),
+          JSON.stringify(prelinkedModels),
+        );
+        writeFileSync(
+          path.join(home, "inspect-estimate"),
+          JSON.stringify({
+            model: "Qwen4 35B-A3B",
+            downloadBytes: hugeDownload,
+            diskBytes: defaultDiskBytes,
+            memoryBytes: 24 * 1024 ** 3,
+          }),
+        );
+      };
+
+    // 1. Alternate pre-linked model priced with diskBytes === 0 must not fall back to huge downloadBytes.
+    {
+      const commands = setupCommands({
+        "--check-local-model": [
+          {
+            library: altPrelinkedId,
+            fits: true,
+            downloadBytes: hugeDownload,
+            diskBytes: 0,
+            diskFreeBytes: 26 * 1024 ** 3,
+          },
+        ],
+      });
+      const api = installerApi([], {
+        state: "succeeded",
+        setupChoice: "local-models",
+        origin: "http://localhost:3000",
+      });
+      api.runtime.setupChoice = "local-models";
+      const f = fixture(
+        (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+        {},
+        withPrelinked(1024 ** 2),
+        api,
+      );
+      await f.host.start();
+      f.module.inspect();
+      await waitForInstaller(() =>
+        expect(f.module.status().localModels).toMatchObject({
+          state: "checked",
+        }),
+      );
+      await f.module.checkModel(altPrelinkedId);
+      expect(f.module.status().modelCheck).toMatchObject({
+        library: altPrelinkedId,
+        state: "checked",
+        fits: true,
+        diskBytes: 0,
+      });
+      await f.module.beginSetup({
+        runtime: "local",
+        localModel: altPrelinkedId,
+      });
+      expect(f.api.created).toEqual([
+        expect.objectContaining({
+          setupChoice: "local-models",
+          localModel: altPrelinkedId,
+        }),
+      ]);
+      await f.host.stop("quit");
+    }
+
+    // 2. Switching from alternate back to default model (plan.localModel === defaultId while
+    //    modelCheck still references altPrelinkedId) must honor this.#check.model.diskBytes (both >0 and 0).
+    for (const defaultDiskBytes of [1024 ** 2, 0]) {
+      const commands = setupCommands({
+        "--check-local-model": [
+          {
+            library: altPrelinkedId,
+            fits: true,
+            downloadBytes: hugeDownload,
+            diskBytes: 0,
+          },
+        ],
+      });
+      const api = installerApi([], {
+        state: "succeeded",
+        setupChoice: "local-models",
+        origin: "http://localhost:3000",
+      });
+      api.runtime.setupChoice = "local-models";
+      const f = fixture(
+        (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+        {},
+        withPrelinked(defaultDiskBytes),
+        api,
+      );
+      await f.host.start();
+      f.module.inspect();
+      await waitForInstaller(() =>
+        expect(f.module.status().localModels).toMatchObject({
+          state: "checked",
+        }),
+      );
+      await f.module.checkModel(altPrelinkedId);
+      await f.module.beginSetup({
+        runtime: "local",
+        localModel: defaultId,
+      });
+      expect(f.api.created).toEqual([
+        expect.objectContaining({
+          setupChoice: "local-models",
+          localModel: defaultId,
+        }),
+      ]);
+      await f.host.stop("quit");
+    }
+
+    // 3. Legacy payload omitting modelCheck.diskBytes or default model diskBytes (null)
+    //    must still fall back to downloadBytes and block when disk is too small.
+    {
+      const commands = setupCommands({
+        "--check-local-model": [
+          {
+            library: altLegacyId,
+            fits: true,
+          },
+        ],
+      });
+      const api = installerApi([], {
+        state: "succeeded",
+        setupChoice: "local-models",
+        origin: "http://localhost:3000",
+      });
+      const f = fixture(
+        (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+        {},
+        withPrelinked(null),
+        api,
+      );
+      await f.host.start();
+      f.module.inspect();
+      await waitForInstaller(() =>
+        expect(f.module.status().localModels).toMatchObject({
+          state: "checked",
+        }),
+      );
+      await f.module.checkModel(altLegacyId);
+      await expect(
+        f.module.beginSetup({
+          runtime: "local",
+          localModel: altLegacyId,
+        }),
+      ).rejects.toThrow(/Needs \d+ GB free/);
+      await expect(f.module.beginSetup({ runtime: "local" })).rejects.toThrow(
+        /Needs \d+ GB free/,
+      );
+      expect(f.api.created).toEqual([]);
+      await f.host.stop("quit");
+    }
+  });
+
+  it("resolveSetupModelDiskBytes handles the full 2x2 compatibility and edge-case matrix", () => {
+    const GiB = 1024 ** 3;
+    const MiB = 1024 ** 2;
+    const defaultId = "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL";
+    const altId = "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S";
+    const fullSize = Math.round(36.24 * GiB);
+    const altSize = Math.round(36.2 * GiB);
+    const baseCheck = (
+      diskBytes: number | null,
+      withLibrary = true,
+    ): LocalModelsCheck => ({
+      state: "checked",
+      eligible: true,
+      memoryBytes: 64 * GiB,
+      diskFreeBytes: 26 * GiB,
+      recommendation: "local-models",
+      model: {
+        name: "Qwen4 35B-A3B",
+        ...(withLibrary ? { library: defaultId } : {}),
+        downloadBytes: fullSize,
+        diskBytes,
+        memoryBytes: 24 * GiB,
+      },
+      ...(withLibrary
+        ? {
+            models: [
+              {
+                library: defaultId,
+                name: "Qwen4 35B-A3B",
+                quant: "UD-Q4_K_XL",
+                downloadBytes: fullSize,
+                memoryBytes: 24 * GiB,
+                fits: true,
+                recommended: true,
+              },
+              {
+                library: altId,
+                name: "Qwen4 35B-A3B",
+                quant: "GSQ-RCO-IQ3_S",
+                downloadBytes: altSize,
+                memoryBytes: 20 * GiB,
+                fits: true,
+              },
+            ],
+          }
+        : {}),
+    });
+
+    // Default model: small positive, zero, and legacy null/invalid diskBytes.
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(80 * MiB)),
+    ).toBe(80 * MiB);
+    expect(resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(0))).toBe(
+      0,
+    );
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(null)),
+    ).toBe(fullSize);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(-1)),
+    ).toBe(fullSize);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(Number.NaN)),
+    ).toBe(fullSize);
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local" },
+        baseCheck(Number.POSITIVE_INFINITY),
+      ),
+    ).toBe(fullSize);
+
+    // Explicit localModel matching default plan (e.g. switched away and back to default).
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: defaultId },
+        baseCheck(80 * MiB),
+        { library: altId, state: "checked", fits: true, diskBytes: 0 },
+      ),
+    ).toBe(80 * MiB);
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: defaultId },
+        baseCheck(0),
+        { library: altId, state: "checked", fits: true, diskBytes: altSize },
+      ),
+    ).toBe(0);
+    // Checked modelCheck for default overrides initial inspect plan diskBytes (including 0).
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: defaultId },
+        baseCheck(80 * MiB),
+        { library: defaultId, state: "checked", fits: true, diskBytes: 0 },
+      ),
+    ).toBe(0);
+    // In-flight checking modelCheck is ignored in favor of default plan diskBytes.
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: defaultId },
+        baseCheck(80 * MiB),
+        { library: defaultId, state: "checking" },
+      ),
+    ).toBe(80 * MiB);
+
+    // Alternate model: zero, positive, omitted, and invalid modelCheck.diskBytes.
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: altId },
+        baseCheck(80 * MiB),
+        { library: altId, state: "checked", fits: true, diskBytes: 0 },
+      ),
+    ).toBe(0);
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: altId },
+        baseCheck(80 * MiB),
+        { library: altId, state: "checked", fits: true, diskBytes: 50 * MiB },
+      ),
+    ).toBe(50 * MiB);
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: altId },
+        baseCheck(80 * MiB),
+        { library: altId, state: "checked", fits: true },
+      ),
+    ).toBe(altSize);
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "local", localModel: altId },
+        baseCheck(80 * MiB),
+        { library: altId, state: "checked", fits: true, diskBytes: -10 },
+      ),
+    ).toBe(altSize);
+
+    // Legacy inspect without library id / models list.
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(0, false)),
+    ).toBe(0);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, baseCheck(null, false)),
+    ).toBe(fullSize);
+
+    // Recommended runtime and non-local runtimes.
+    expect(
+      resolveSetupModelDiskBytes(
+        { runtime: "recommended" },
+        baseCheck(80 * MiB),
+      ),
+    ).toBe(80 * MiB);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "pi" }, baseCheck(fullSize)),
+    ).toBe(0);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "codex" }, baseCheck(fullSize)),
+    ).toBe(0);
+    expect(
+      resolveSetupModelDiskBytes({ runtime: "local" }, { state: "unchecked" }),
+    ).toBe(0);
   });
 
   it("reports a pick the kit refuses, and keeps an unlisted model out of the install", async () => {
