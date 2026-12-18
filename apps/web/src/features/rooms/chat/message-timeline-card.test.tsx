@@ -587,7 +587,50 @@ describe("Room Message timeline cards", () => {
       screen.getAllByRole("button", { name: "Open Renamed" }),
     ).toHaveLength(2);
   });
-  it("shows a delivery card as its title bubble and its files as ordinary file items, without its text", () => {
+  it.each([
+    [
+      "Schedule",
+      "schedule.xlsx",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "spreadsheet",
+      true,
+    ],
+    ["Legacy", "report", "application/vnd.ms-excel", "spreadsheet", true],
+    ["Budget.xlsx", "budget.csv", "text/csv", "spreadsheet", false],
+    ["board.xlsx", "board.pdf", "application/pdf", "pdf", false],
+  ])(
+    "keeps the source icon after a rename to %s",
+    (title, filename, mediaType, kind, excel) => {
+      const message = ordinaryAgentMessage();
+      message.segments = [
+        {
+          type: "document",
+          document_id: "doc",
+          content: filename,
+          presentation: "card",
+        },
+      ];
+      const { container } = renderTimeline(message, {
+        documentMetadata: {
+          doc: {
+            title,
+            format: "binary",
+            representation_format: "binary",
+            version: { filename, media_type: mediaType },
+          },
+        },
+      });
+      const icon = container.querySelector(
+        "[data-message-file-item] [data-kind]",
+      );
+      expect(icon).toHaveAttribute("data-kind", kind);
+      expect(
+        Boolean(icon?.querySelector('img[src="/card-logos/excel.svg"]')),
+      ).toBe(excel);
+    },
+  );
+
+  it("groups the delivery title, summary and a single copy of the file", () => {
     const message = ordinaryAgentMessage();
     const onOpenMessageFile = vi.fn();
     message.card_title = "Last week competitor findings";
@@ -637,13 +680,19 @@ describe("Room Message timeline cards", () => {
       name: "Last week competitor findings",
     });
     expect(
-      within(card).queryByText("Company A cut enterprise pricing 15%."),
-    ).toBeNull();
+      within(card).getByRole("heading", { name: message.card_title }),
+    ).toBeVisible();
+    expect(
+      within(card).getByText("Company A cut enterprise pricing 15%."),
+    ).toBeVisible();
     // The file is the same item every Message file uses, once.
     const file = within(card).getByRole("button", {
       name: "Preview competitor-comparison.xlsx",
     });
-    expect(file.closest("[data-message-file-item]")).toHaveClass("rounded-xl");
+    expect(file.closest("[data-message-file-item]")).toHaveClass(
+      "card-surface",
+      "card-file",
+    );
     expect(within(card).getByText("Excel · 2 KB")).toBeVisible();
     expect(container.querySelectorAll("[data-message-file-item]")).toHaveLength(
       1,
@@ -653,7 +702,18 @@ describe("Room Message timeline cards", () => {
       expect.objectContaining({ document_id: "doc-table" }),
     );
     expect(container.querySelector(".room-message-bubble")).toBeNull();
-    expect(within(card).queryByRole("link", { name: "Open" })).toBeNull();
+    expect(
+      within(card).queryByRole("link", { name: "View profile" }),
+    ).toBeNull();
+  });
+  it("shows the title only once when it is also the delivery text", () => {
+    const message = ordinaryAgentMessage();
+    message.card_title = "Report delivered";
+    message.raw_message = message.card_title;
+    message.segments = [{ type: "text", content: message.raw_message }];
+    renderTimeline(message);
+    const card = screen.getByRole("region", { name: message.card_title });
+    expect(within(card).getAllByText(message.card_title)).toHaveLength(1);
   });
   it("does not enhance a Profile-like card without confirming its owner", () => {
     const message = ordinaryAgentMessage();
@@ -666,8 +726,10 @@ describe("Room Message timeline cards", () => {
     expect(
       within(card).queryByRole("img", { name: "Jenny Bin avatar" }),
     ).toBeNull();
-    expect(within(card).queryByRole("link", { name: "Open" })).toBeNull();
-    expect(within(card).queryByText(/Growth Design Lead/)).toBeNull();
+    expect(
+      within(card).queryByRole("link", { name: "View profile" }),
+    ).toBeNull();
+    expect(within(card).getByText(/Growth Design Lead/)).toBeVisible();
   });
   it("links only a card TeamHub marks as the Profile delivery to Wiki Profile", async () => {
     const runtime = createDocumentTestRuntime();
@@ -697,11 +759,13 @@ describe("Room Message timeline cards", () => {
     );
     const card = screen.getByRole("region", { name: "Jenny Bin" });
     expect(
-      await within(card).findByRole("link", { name: "Open" }),
+      await within(card).findByRole("link", { name: "View profile" }),
     ).toHaveAttribute("href", "/t/tenant-1/library/wiki");
     const digest = screen.getByRole("region", { name: "Weekly digest" });
-    expect(within(digest).queryByRole("link", { name: "Open" })).toBeNull();
-    expect(within(digest).queryByText("See the wiki profile page")).toBeNull();
+    expect(
+      within(digest).queryByRole("link", { name: "View profile" }),
+    ).toBeNull();
+    expect(within(digest).getByText("See the wiki profile page")).toBeVisible();
   });
   it("opens the Actor from an Agent reference whose label has no at prefix", () => {
     const message = ordinaryAgentMessage();
@@ -4702,6 +4766,29 @@ describe("Room Message timeline cards", () => {
     expect(screen.getByRole("button", { name: "Copy message" })).toBeVisible();
     expect(onReply).toHaveBeenCalledWith(message);
     expect(screen.queryByRole("button", { name: "Helpful" })).toBeNull();
+  });
+
+  it.each(["future_decision", "connector_write"])(
+    "keeps the original message read-only for an unknown or mismatched %s view",
+    (kind) => {
+      const message = roomCreationCardMessage();
+      message.card = { ...message.card!, kind } as TeamHubMessage["card"];
+      renderTimeline(message);
+      expect(screen.getByText(message.raw_message)).toBeVisible();
+      expect(
+        screen.queryByRole("group", { name: "Approval actions" }),
+      ).toBeNull();
+    },
+  );
+
+  it("never offers approval when two different decision views are present", () => {
+    const message = roomCreationCardMessage();
+    message.card = { ...message.card!, connection_auth: { app_key: "notion" } };
+    renderTimeline(message);
+    expect(screen.getByText(message.raw_message)).toBeVisible();
+    expect(
+      screen.queryByRole("group", { name: "Approval actions" }),
+    ).toBeNull();
   });
 
   it("keeps fallback text for a future card without treating it as a Thread", () => {

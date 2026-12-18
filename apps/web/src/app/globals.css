@@ -1,5 +1,12 @@
 @import "tailwindcss";
 @import "./visual-theme.css";
+@import "./card.css";
+
+/* Keep these utilities variable-backed so a card can set its own type scale. */
+@theme {
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+}
 
 @theme inline {
   --color-app-canvas: var(--app-canvas);
@@ -105,11 +112,9 @@
   --text-2xs--line-height: 1.5em;
   --text-2xs--letter-spacing: 0.03em;
   --text-2xs--font-weight: 400;
-  --text-xs: 0.75rem;
   --text-xs--line-height: 1.5em;
   --text-xs--letter-spacing: 0.02em;
   --text-xs--font-weight: 400;
-  --text-sm: 0.875rem;
   --text-sm--line-height: 1.5em;
   --text-sm--letter-spacing: 0.02em;
   --text-sm--font-weight: 400;
@@ -178,8 +183,8 @@
   --app-modal-radius: 16px;
   --app-typed-card-radius: 12px;
 
-  /* Chat component tokens: the one place to tune how the chat looks.
-     Message rows, bubbles, cards and quotes read only these. */
+  /* Chat rows, bubbles and quotes. Room cards own their scale in card.css. */
+  --chat-message-width: 500px;
   --chat-avatar-size: 36px;
   --chat-avatar-gap: 4px;
   --chat-own-avatar-gap: 8px;
@@ -194,33 +199,13 @@
   --chat-bubble-bg: hsl(var(--town-muted) / 0.7);
   --chat-own-bubble-bg: var(--app-ink);
   --chat-own-bubble-text: var(--app-surface);
-  /* Every chat card (decisions, files, message cards) shares one width. */
-  --chat-card-width: 500px;
-  /* A file in a Message is a compact card, narrower than the other cards. */
-  --chat-file-width: 360px;
-  --chat-card-radius: 12px;
-  /* Every card sits 16px in from its border, like a file card. */
-  --chat-card-padding: 16px;
-  /* Card type: primary text matches chat body copy; secondary is one step down. */
-  --chat-card-text-size: 15px;
-  --chat-card-text-leading: 22px;
-  --chat-card-meta-size: 13px;
-  --chat-card-meta-leading: 18px;
-  --chat-card-border: var(--app-border);
-  --chat-card-bg: var(--app-surface);
   /* An Agent reply's bubble: a lighter tint than the person's own. */
   --chat-agent-bubble-bg: hsl(var(--town-muted) / 0.7);
-  /* A soft lift so a decision card reads above the chat. */
-  --chat-card-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 14px rgb(0 0 0 / 6%);
-  --chat-row-min-height: 32px;
-  --chat-row-radius: 8px;
-  --chat-row-padding: 6px 8px;
   --chat-quote-bg: hsl(var(--town-muted) / 0.4);
   --chat-quote-padding: 6px 12px;
   --chat-quote-font-size: 13px;
   --chat-quote-line-height: 18px;
-  /* Chat motion: a new Message's pop, a card collapsing or growing, a
-     question's next step, a button press. */
+  /* Chat motion for new messages, resizing and button presses. */
   --chat-pop-duration: 0.45s;
   --chat-pop-fade-duration: 0.18s;
   /* Critically-damped, zero-overshoot rise for the person's own sends. */
@@ -259,7 +244,6 @@
     1
   );
   --chat-resize-duration: 0.28s;
-  --chat-step-duration: 0.15s;
   --chat-press-scale: 0.97;
   --app-work-column-radius: 12px;
   --app-work-card-radius: 8px;
@@ -421,9 +405,9 @@ a[href][aria-disabled="true"],
 
 @layer components {
   .ui-field-control {
-    min-height: 2.25rem;
+    min-height: var(--app-field-min-height, 2.25rem);
     border: 1px solid var(--app-field-border);
-    border-radius: 6px;
+    border-radius: var(--app-field-radius, 6px);
     background: var(--app-field-surface);
     padding: 0.375rem 0.75rem;
     outline: none;
@@ -458,7 +442,7 @@ a[href][aria-disabled="true"],
      quiet field inside a Settings card, which reads the same as a select. */
   button.ui-field-control[role="combobox"]:not([aria-invalid="true"]),
   .ui-field-control.ui-field-quiet:not([aria-invalid="true"]) {
-    border-color: transparent;
+    border-color: var(--app-field-quiet-border, transparent);
   }
 
   button.ui-field-control[role="combobox"]:hover:not(:disabled),
@@ -489,10 +473,6 @@ a[href][aria-disabled="true"],
   overflow: hidden;
   background: hsl(var(--town-background));
   font-family: var(--app-room-font);
-  font-size: var(--chat-card-text-size);
-  font-weight: 400;
-  line-height: var(--chat-card-text-leading);
-  letter-spacing: 0.02em;
 }
 
 .auth-page ::selection {
@@ -550,7 +530,7 @@ a[href][aria-disabled="true"],
   text-wrap: balance;
 }
 
-/* Login copy shares the Room's body and metadata type; titles keep their scale. */
+.auth-page,
 .auth-subtitle,
 .auth-art-lede,
 .auth-art-day-name,
@@ -560,17 +540,17 @@ a[href][aria-disabled="true"],
 .auth-panel .ui-button-large,
 .auth-panel [role="alert"],
 .auth-panel [role="status"] {
-  font-size: var(--chat-card-text-size);
+  font-size: 15px;
   font-weight: 400;
-  line-height: var(--chat-card-text-leading);
+  line-height: 22px;
   letter-spacing: 0.02em;
 }
 
 .auth-footer,
 .auth-art-moment-time {
-  font-size: var(--chat-card-meta-size);
+  font-size: 13px;
   font-weight: 400;
-  line-height: var(--chat-card-meta-leading);
+  line-height: 18px;
   letter-spacing: 0.02em;
 }
 
@@ -2380,17 +2360,15 @@ a[href][aria-disabled="true"],
   max-width: min(100%, var(--room-readable-width));
 }
 
-/* Body copy wraps at the chat card width, so long text lines up with the
-   cards around it; code, tables, figures and cards opt out below. Inside a
-   bubble the text leaves room for the bubble's own padding. */
+/* The message width includes the bubble's horizontal padding. */
 .message-row-body > :not(pre):not(table):not(figure):not(.agent-status-card) {
-  max-width: var(--chat-card-width);
+  max-width: var(--chat-message-width);
 }
 
 .room-message-bubble
   .message-row-body
   > :not(pre):not(table):not(figure):not(.agent-status-card) {
-  max-width: calc(var(--chat-card-width) - 2 * var(--chat-bubble-padding-x));
+  max-width: calc(var(--chat-message-width) - 2 * var(--chat-bubble-padding-x));
 }
 
 /* On narrow screens a card takes the whole lane beside the avatar, and the
@@ -2658,17 +2636,6 @@ a[href][aria-disabled="true"],
       var(--chat-own-send-ease) both,
     room-message-fade var(--chat-own-send-fade-duration) var(--ease-town-out)
       both;
-}
-
-/* A question card's next step fades in while the card eases to its height. */
-@keyframes card-step-in {
-  from {
-    opacity: 0;
-  }
-}
-
-.card-step-in {
-  animation: card-step-in var(--chat-step-duration) var(--ease-town) both;
 }
 
 /* Global search. The leading glass turns into a spinner while a search is in
@@ -3057,13 +3024,12 @@ a[href][aria-disabled="true"],
   }
 }
 
-/* The composer reads as a chat card: same border, surface and shadow. */
 .message-composer-box {
   border: 1px solid var(--app-border);
   border-radius: var(--composer-radius);
   background: var(--color-card);
   padding: 8px;
-  box-shadow: var(--chat-card-shadow);
+  box-shadow: var(--town-shadow-sm);
   transition: border-color var(--app-micro-duration) var(--app-emphasized-curve);
 }
 
@@ -4263,10 +4229,6 @@ input:focus-visible + .select-pill {
   box-shadow: none;
 }
 
-.typed-card-tone {
-  color: hsl(var(--town-muted-foreground));
-}
-
 /* Town badge: muted fill; status shows only as the 6px dot. */
 .town-badge,
 .work-item-status {
@@ -4321,28 +4283,6 @@ input:focus-visible + .select-pill {
   display: none;
 }
 
-/* Minimal chat cards: the card's text reads as one more Agent bubble, and the
-   interaction sits in one small box under it. */
-.card-prompt {
-  width: fit-content;
-  max-width: min(100%, var(--chat-card-width));
-  border-radius: var(--chat-bubble-radius);
-  background: var(--chat-agent-bubble-bg);
-  padding: var(--chat-bubble-padding-y) var(--chat-bubble-padding-x);
-  color: var(--app-ink);
-}
-
-.card-box {
-  width: var(--chat-card-width);
-  max-width: 100%;
-  overflow: hidden;
-  border: 1px solid var(--chat-card-border);
-  border-radius: var(--chat-card-radius);
-  background: var(--chat-card-bg);
-  padding: var(--chat-card-padding);
-  box-shadow: var(--chat-card-shadow);
-}
-
 /* A quoted Message above a reply: a faded, smaller bubble. */
 .reply-context-bubble {
   width: fit-content;
@@ -4353,134 +4293,6 @@ input:focus-visible + .select-pill {
   color: var(--app-muted);
   font-size: var(--chat-quote-font-size);
   line-height: var(--chat-quote-line-height);
-}
-
-.question-choice {
-  display: flex;
-  width: 100%;
-  min-height: var(--chat-row-min-height);
-  align-items: center;
-  gap: 10px;
-  border-radius: var(--chat-row-radius);
-  padding: var(--chat-row-padding);
-  color: var(--app-ink);
-  font-size: var(--chat-card-text-size);
-  line-height: var(--chat-card-text-leading);
-  text-align: left;
-  overflow-wrap: anywhere;
-  /* Town Thread row: hover muted/70 over 300ms. */
-  transition: background-color 300ms var(--ease-town);
-}
-
-button.question-choice {
-  cursor: pointer;
-  transition:
-    background-color 300ms var(--ease-town),
-    transform 100ms var(--ease-town);
-}
-
-button.question-choice:active:not(:disabled) {
-  transform: scale(0.99);
-}
-
-button.question-choice:hover,
-.question-choice-writing {
-  background: hsl(var(--town-muted) / 0.7);
-}
-
-button.question-choice:focus-visible {
-  outline: 2px solid var(--app-ring);
-  outline-offset: -2px;
-}
-
-/* A chosen option keeps no fill (the fill is only for hover), so chosen rows
-   next to each other stay apart; a check at the row's end marks it. */
-.question-choice-selected {
-  font-weight: 470;
-}
-
-.question-choice-check {
-  margin-left: auto;
-  flex-shrink: 0;
-  color: var(--app-ink);
-  animation: question-choice-check-in 150ms var(--ease-town-out) both;
-}
-
-@keyframes question-choice-check-in {
-  from {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-}
-
-.question-choice-other {
-  color: var(--app-muted);
-}
-
-.question-choice-readonly {
-  color: var(--app-muted);
-}
-
-/* A settled card keeps the chosen answers in ink on their tint; the rest
-   fade back. */
-.question-choice-readonly.question-choice-selected {
-  color: var(--app-ink);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .question-choice-check {
-    animation: none;
-  }
-
-  .question-choice {
-    transition: none;
-  }
-}
-
-.typed-card-link {
-  display: inline-flex;
-  height: 2rem;
-  align-items: center;
-  gap: 0.375rem;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: transparent;
-  padding: 0 0.75rem;
-  color: var(--app-ink);
-  font-size: 0.75rem;
-  font-weight: 470;
-  letter-spacing: 0.02em;
-  transition:
-    border-color var(--app-micro-duration) ease,
-    background-color var(--app-micro-duration) ease;
-}
-
-.typed-card-link:hover {
-  border-color: hsl(var(--town-foreground) / 0.15);
-  background: hsl(var(--town-accent));
-}
-
-.typed-card-link:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--app-ring);
-}
-
-.typed-card-link-primary {
-  border-color: transparent;
-  background: var(--app-action);
-  color: var(--app-action-foreground);
-  box-shadow: var(--town-shadow-button);
-}
-
-.typed-card-link-primary:hover {
-  border-color: transparent;
-  background: var(--app-action-hover);
-}
-
-.typed-card-feedback {
-  border: 1px solid var(--app-card-feedback-border);
-  border-radius: 8px;
-  background: var(--app-card-feedback-surface);
 }
 
 .agent-run-summary {
@@ -5054,7 +4866,6 @@ button.question-choice:focus-visible {
   .room-timeline[data-initial-scroll-ready="true"] .message-row,
   .room-timeline[data-initial-scroll-ready="true"] [data-entering="true"],
   .message-text-sweep,
-  .card-step-in,
   .app-floating-enter,
   .runtime-activity-panel,
   .route-loading-surface,
@@ -6462,29 +6273,9 @@ button.question-choice:focus-visible {
   }
 }
 
-/* Every chat card (decisions, message cards, file items) uses the same two
-   text sizes: primary text and titles at body size, secondary lines one
-   step down. Buttons keep their own sizes. */
-:is(.card-box, [data-message-card], [data-message-file-item])
-  .text-sm:not(button) {
-  font-size: var(--chat-card-text-size);
-  line-height: var(--chat-card-text-leading);
-}
-
-:is(.card-box, [data-message-card], [data-message-file-item])
-  .text-xs:not(button) {
-  font-size: var(--chat-card-meta-size);
-  line-height: var(--chat-card-meta-leading);
-}
-
 /* An Agent reply sits in its own, lighter bubble. */
 .room-message-card[data-author-kind="agent"] .room-message-bubble {
   --room-bubble-background: var(--chat-agent-bubble-bg);
-}
-
-.card-box .ui-button-icon {
-  width: 2.25rem;
-  height: 2.25rem;
 }
 
 .voice-window-title {
@@ -6697,22 +6488,13 @@ button.question-choice:focus-visible {
 /* =====================================================================
  * Published folder (artifact_tree) sculpted fan pocket & horizontal deck
  * ===================================================================== */
-:root[data-theme="dark"]
-  :is(
-    .folder-fan-sheet,
-    .folder-fan-pocket,
-    .folder-deck,
-    .folder-deck-card,
-    .folder-deck-step-btn,
-    .folder-deck-btn-soft
-  ) {
+:root[data-theme="dark"] :is(.folder-fan-sheet, .folder-deck-card) {
   background: hsl(var(--town-popover));
   box-shadow: var(--town-shadow-sm);
 }
 
 :root[data-theme="dark"]
   :is(
-    .folder-fan-ear,
     .folder-deck-card-skeleton,
     .folder-deck-card:hover,
     .folder-deck-card.is-selected
@@ -6732,15 +6514,9 @@ button.question-choice:focus-visible {
   --folder-ease: cubic-bezier(0.2, 0, 0, 1);
   --folder-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --folder-fan-ease: cubic-bezier(0.2, 0.9, 0.28, 1);
-  --folder-ochre: #9f752b;
-  --folder-ochre-border: rgba(159, 117, 43, 0.22);
   position: relative;
   display: block;
-  width: 392px;
-  max-width: 100%;
-  padding: 56px 0 0;
-  border: 0;
-  background: transparent;
+  padding: 90px 18px 16px;
   text-align: left;
   cursor: pointer;
   outline: none;
@@ -6751,18 +6527,16 @@ button.question-choice:focus-visible {
   transform: scale(0.988);
 }
 
-.folder-fan-trigger:focus-visible .folder-fan-pocket {
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    0 0 0 2px var(--app-focus),
-    0 6px 18px -4px rgba(26, 25, 23, 0.09);
+.folder-fan-trigger:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
 }
 
 .folder-fan-stage {
   position: absolute;
-  top: 8px;
-  left: 20px;
-  right: 20px;
+  top: 26px;
+  left: 12%;
+  right: 12%;
   height: 84px;
   pointer-events: none;
 }
@@ -6919,56 +6693,31 @@ button.question-choice:focus-visible {
   z-index: 5;
 }
 
-.folder-fan-ear {
-  position: absolute;
-  top: -8px;
-  left: 16px;
-  width: 74px;
-  height: 12px;
-  border-radius: 7px 9px 0 0;
-  background: linear-gradient(180deg, #f3f2ec 0%, #eae9e1 100%);
-  border: 0.5px solid rgba(26, 25, 23, 0.085);
-  border-bottom: none;
-  z-index: 4;
-}
-
-.folder-fan-pocket {
-  position: relative;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 13px 14px 13px 13px;
-  border-radius: 15px;
-  background: linear-gradient(180deg, #ffffff 0%, #fafaf7 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 0 0 0.5px rgba(26, 25, 23, 0.095),
-    var(--chat-card-shadow);
-  transition: box-shadow 200ms var(--folder-ease);
-}
-
-.folder-fan-trigger:hover .folder-fan-pocket,
-.folder-fan-trigger[data-hovered="true"] .folder-fan-pocket {
-  box-shadow:
-    inset 0 1px 0 #ffffff,
-    0 0 0 0.5px rgba(26, 25, 23, 0.14),
-    0 6px 18px -4px rgba(26, 25, 23, 0.09),
-    0 18px 34px -10px rgba(26, 25, 23, 0.09);
+.folder-fan-emblem,
+.folder-deck-emblem-sm {
+  --folder-fill: linear-gradient(170deg, #9fdbff, #4597e8);
 }
 
 .folder-fan-emblem {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  flex-shrink: 0;
-  background: linear-gradient(180deg, #fbf5e7 0%, #f5ebd4 100%);
-  border: 0.5px solid var(--folder-ochre-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-  color: var(--folder-ochre);
-  display: inline-flex;
+  display: flex;
+  width: 69%;
+  height: 80px;
   align-items: center;
   justify-content: center;
+  margin: 0 auto 18px;
+  border-radius: 14px 14px 20px 20px;
+  transform: perspective(500px) rotateX(-7deg);
+  background: var(--folder-fill);
+  color: white;
+  box-shadow:
+    inset 0 2px 4px rgb(255 255 255 / 60%),
+    0 6px 12px rgb(39 115 190 / 16%);
+}
+
+.folder-fan-pocket {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .folder-fan-info {
@@ -6979,10 +6728,10 @@ button.question-choice:focus-visible {
 }
 
 .folder-fan-name {
-  font-size: 14px;
-  font-weight: 580;
-  color: hsl(var(--town-foreground));
-  letter-spacing: -0.015em;
+  font-size: 19px;
+  font-weight: 605;
+  color: var(--app-ink);
+  letter-spacing: -0.032em;
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
@@ -6990,8 +6739,8 @@ button.question-choice:focus-visible {
 }
 
 .folder-fan-meta {
-  font-size: 12px;
-  color: hsl(var(--town-muted-foreground));
+  font-size: 13px;
+  color: var(--app-muted);
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -7000,13 +6749,9 @@ button.question-choice:focus-visible {
 }
 
 .folder-fan-expand-cue {
-  height: 27px;
-  padding: 0 10px 0 11px;
-  border-radius: 999px;
-  background: hsl(var(--town-muted));
-  color: hsl(var(--town-muted-foreground));
-  font-size: 12px;
-  font-weight: 470;
+  padding-inline: 11px;
+  font-size: 13px;
+  font-weight: 520;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -7016,28 +6761,12 @@ button.question-choice:focus-visible {
     color 150ms var(--folder-ease);
 }
 
-.folder-fan-trigger:hover .folder-fan-expand-cue,
-.folder-fan-trigger:focus-visible .folder-fan-expand-cue,
-.folder-fan-trigger[data-hovered="true"] .folder-fan-expand-cue {
-  background: hsl(var(--town-foreground));
-  color: var(--app-action-foreground);
-}
-
 /* Expanded horizontal scrollable folder deck */
 .folder-deck {
   --folder-ease: cubic-bezier(0.2, 0, 0, 1);
   --folder-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --folder-ochre: #9f752b;
-  --folder-ochre-border: rgba(159, 117, 43, 0.22);
-  width: 536px;
-  max-width: 100%;
-  border-radius: 16px;
-  background: linear-gradient(180deg, #ffffff 0%, #fcfcfa 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 0 0 0.5px rgba(26, 25, 23, 0.095),
-    var(--chat-card-shadow);
-  padding: 13px 15px 12px;
+  /* Three 152px previews and two 8px gaps fit at full width. */
+  padding: var(--folder-deck-inset, 13px 13px 12px);
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -7057,6 +6786,7 @@ button.question-choice:focus-visible {
 
 .folder-deck-hdr {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -7064,16 +6794,10 @@ button.question-choice:focus-visible {
 
 .folder-deck-hdr-left {
   display: flex;
+  flex: 1 1 10rem;
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-
-.folder-deck-hdr-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }
 
 .folder-deck-emblem-sm {
@@ -7081,9 +6805,8 @@ button.question-choice:focus-visible {
   height: 30px;
   border-radius: 8px;
   flex-shrink: 0;
-  background: linear-gradient(180deg, #fbf5e7 0%, #f5ebd4 100%);
-  border: 0.5px solid var(--folder-ochre-border);
-  color: var(--folder-ochre);
+  background: var(--folder-fill);
+  color: white;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7107,75 +6830,27 @@ button.question-choice:focus-visible {
   margin-top: 1px;
 }
 
-.folder-deck-pill-btn {
-  height: 26px;
-  padding: 0 9px 0 10px;
-  border-radius: 999px;
-  border: 0;
-  background: hsl(var(--town-muted));
-  color: hsl(var(--town-muted-foreground));
-  font-size: 11.5px;
-  font-weight: 470;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--folder-ease),
-    color 140ms var(--folder-ease);
-}
-
-.folder-deck-pill-btn:hover {
-  background: rgba(26, 25, 23, 0.085);
-  color: hsl(var(--town-foreground));
-}
-
 .folder-deck-rail-wrap {
   position: relative;
-  margin: 0 -2px;
+  margin: 0 var(--folder-rail-margin, -2px);
 }
 
-.folder-deck-rail-wrap::before,
-.folder-deck-rail-wrap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 28px;
-  pointer-events: none;
-  z-index: 4;
-  transition: opacity 180ms var(--folder-ease);
+.folder-deck-rail-wrap.can-left {
+  --rail-start: 28px;
 }
 
-.folder-deck-rail-wrap::before {
-  left: 0;
-  background: linear-gradient(
-    90deg,
-    light-dark(#fdfdfa, hsl(var(--town-popover))) 12%,
-    transparent
-  );
-  opacity: 0;
-}
-
-.folder-deck-rail-wrap.can-left::before {
-  opacity: 1;
-}
-
-.folder-deck-rail-wrap::after {
-  right: 0;
-  background: linear-gradient(
-    270deg,
-    light-dark(#fdfdfa, hsl(var(--town-popover))) 15%,
-    transparent
-  );
-  opacity: 0;
-}
-
-.folder-deck-rail-wrap.can-right::after {
-  opacity: 1;
+.folder-deck-rail-wrap.can-right {
+  --rail-end: 28px;
 }
 
 .folder-deck-rail-viewport {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--rail-start, 0px),
+    black calc(100% - var(--rail-end, 0px)),
+    transparent
+  );
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -7346,7 +7021,7 @@ button.question-choice:focus-visible {
   justify-content: space-between;
   gap: 8px 10px;
   padding-top: 10px;
-  border-top: 1px solid rgba(26, 25, 23, 0.065);
+  border-top: 1px solid var(--app-border);
 }
 
 .folder-deck-nav {
@@ -7362,40 +7037,6 @@ button.question-choice:focus-visible {
   gap: 4px;
 }
 
-.folder-deck-step-btn {
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 7px;
-  background: #ffffff;
-  color: hsl(var(--town-muted-foreground));
-  box-shadow:
-    inset 0 0.5px 0 #ffffff,
-    0 0 0 0.5px rgba(26, 25, 23, 0.1);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition:
-    background-color 120ms var(--folder-ease),
-    color 120ms var(--folder-ease),
-    transform 110ms var(--folder-spring);
-}
-
-.folder-deck-step-btn:hover:not(:disabled) {
-  background: hsl(var(--town-muted));
-  color: hsl(var(--town-foreground));
-}
-
-.folder-deck-step-btn:active:not(:disabled) {
-  transform: scale(0.94);
-}
-
-.folder-deck-step-btn:disabled {
-  opacity: 0.34;
-  cursor: default;
-}
-
 .folder-deck-range {
   font-size: 11px;
   color: var(--app-muted);
@@ -7407,81 +7048,12 @@ button.question-choice:focus-visible {
 
 .folder-deck-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 7px;
   margin-left: auto;
-  flex-shrink: 0;
-}
-
-.folder-deck-btn-soft {
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 8px;
-  background: #ffffff;
-  color: hsl(var(--town-foreground));
-  font-size: 12px;
-  font-weight: 470;
-  box-shadow:
-    inset 0 0.5px 0 #ffffff,
-    0 0 0 0.5px rgba(26, 25, 23, 0.11),
-    0 1px 2px rgba(26, 25, 23, 0.035);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color 120ms var(--folder-ease),
-    transform 110ms var(--folder-spring);
-}
-
-.folder-deck-btn-soft:hover:not(:disabled) {
-  background: hsl(var(--town-muted));
-}
-
-.folder-deck-btn-soft:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.folder-deck-btn-soft:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.folder-deck-btn-ink {
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #2b2b28 0%, #171715 100%);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 580;
-  box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.2),
-    0 1px 3px rgba(22, 22, 20, 0.16);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    transform 110ms var(--folder-spring),
-    filter 130ms var(--folder-ease);
-}
-
-.folder-deck-btn-ink:hover:not(:disabled) {
-  filter: brightness(1.1);
-}
-
-.folder-deck-btn-ink:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.folder-deck-btn-ink:disabled {
-  opacity: 0.6;
-  cursor: default;
+  max-width: 100%;
 }
 
 .folder-deck-toast {
@@ -7652,9 +7224,7 @@ button.question-choice:focus-visible {
 }
 
 @media (max-width: 520px) {
-  .folder-fan-trigger {
-    width: 100%;
-  }
+  .folder-fan-trigger,
   .folder-deck {
     width: 100%;
   }
@@ -7666,10 +7236,7 @@ button.question-choice:focus-visible {
   .folder-fan-sheet,
   .folder-deck,
   .folder-deck-card,
-  .folder-deck-card-arrow,
-  .folder-deck-step-btn,
-  .folder-deck-btn-soft,
-  .folder-deck-btn-ink {
+  .folder-deck-card-arrow {
     animation: none !important;
     transition-property:
       background-color, color, box-shadow, opacity !important;

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { fieldControlClassName } from "@/components/ui/field";
@@ -28,19 +28,20 @@ export interface WebSearchKeyTarget {
  */
 export function WebSearchKeyForm({
   backend,
-  compact = false,
   decisionId,
   onSaved,
+  renderActions,
+  renderProvider,
   submitLabel,
-  tone = "primary",
+  submitClassName,
 }: {
   backend: WebSearchKeyTarget;
-  /** A row in a list: no visible label, and the hint is only the key link. */
-  compact?: boolean;
   decisionId?: string;
   onSaved?: () => void;
+  renderProvider?: (saving: boolean) => ReactNode;
+  renderActions?: (submit: ReactNode, saving: boolean) => ReactNode;
   submitLabel?: string;
-  tone?: "primary" | "secondary";
+  submitClassName?: string;
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
@@ -74,24 +75,36 @@ export function WebSearchKeyForm({
     [hasHint && hintId, error && errorId].filter(Boolean).join(" ") ||
     undefined;
 
+  const submit = (
+    <Button
+      disabled={!apiKey.trim()}
+      loading={mutation.isPending}
+      size="large"
+      className={submitClassName}
+      tone="primary"
+      type="submit"
+    >
+      {mutation.isPending ? t(m.checkingKey) : (submitLabel ?? t(m.saveKey))}
+    </Button>
+  );
+
   return (
     <form
       className="flex min-w-0 flex-col gap-1.5"
       onSubmit={(event) => {
         event.preventDefault();
-        if (apiKey.trim()) mutation.mutate(apiKey.trim());
+        if (apiKey.trim() && !mutation.isPending)
+          mutation.mutate(apiKey.trim());
       }}
     >
-      {compact ? null : (
-        <label className="text-xs font-medium text-app-body" htmlFor={inputId}>
-          {label}
-        </label>
-      )}
+      {renderProvider?.(mutation.isPending)}
+      <label className="text-xs font-medium text-app-body" htmlFor={inputId}>
+        {label}
+      </label>
       <div className="flex min-w-0 gap-2">
         <input
           aria-describedby={describedBy}
           aria-invalid={error ? true : undefined}
-          aria-label={compact ? label : undefined}
           autoComplete="off"
           className={cn(fieldControlClassName, "min-w-0 flex-1")}
           disabled={mutation.isPending}
@@ -101,17 +114,7 @@ export function WebSearchKeyForm({
           type="password"
           value={apiKey}
         />
-        <Button
-          disabled={!apiKey.trim()}
-          loading={mutation.isPending}
-          size="large"
-          tone={tone}
-          type="submit"
-        >
-          {mutation.isPending
-            ? t(m.checkingKey)
-            : (submitLabel ?? t(m.saveKey))}
-        </Button>
+        {renderActions ? null : submit}
       </div>
       {error ? (
         <p
@@ -142,6 +145,7 @@ export function WebSearchKeyForm({
           />
         </p>
       ) : null}
+      {renderActions?.(submit, mutation.isPending)}
     </form>
   );
 }

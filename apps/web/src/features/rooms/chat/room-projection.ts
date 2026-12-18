@@ -471,9 +471,15 @@ async function hydrateChangedRoomMessage(
     .flatMap((page) => page.items)
     .find((message) => message.id === messageId);
 
-  if (!loaded || (loaded.card?.version ?? 0) >= eventVersion) {
+  const detail = queryClient.getQueryData<TeamHubMessage>(
+    roomMessageQueryKey(tenantId, roomId, messageId),
+  );
+  if (
+    ![loaded, detail].some(
+      (message) => message && (message.card?.version ?? 0) < eventVersion,
+    )
+  )
     return;
-  }
 
   const authoritative = await getMessage(messages, roomId, messageId);
   replaceLoadedRoomMessage(queryClient, tenantId, roomId, authoritative);
@@ -485,28 +491,30 @@ export function replaceLoadedRoomMessage(
   roomId: string,
   authoritative: TeamHubMessage,
 ) {
+  function replace(message: TeamHubMessage) {
+    if (message.id !== authoritative.id) return message;
+    if (
+      message.card &&
+      (!authoritative.card || message.card.version > authoritative.card.version)
+    )
+      return message;
+    return authoritative;
+  }
+
+  queryClient.setQueryData<TeamHubMessage>(
+    roomMessageQueryKey(tenantId, roomId, authoritative.id),
+    (current) => current && replace(current),
+  );
   queryClient.setQueryData<InfiniteData<TeamHubMessagePage>>(
     roomMessagesQueryKey(tenantId, roomId),
     (cached) =>
-      cached
-        ? {
-            ...cached,
-            pages: cached.pages.map((page) => ({
-              ...page,
-              items: page.items.map((message) => {
-                if (message.id !== authoritative.id) return message;
-                if (
-                  message.card &&
-                  (!authoritative.card ||
-                    message.card.version > authoritative.card.version)
-                ) {
-                  return message;
-                }
-                return authoritative;
-              }),
-            })),
-          }
-        : cached,
+      cached && {
+        ...cached,
+        pages: cached.pages.map((page) => ({
+          ...page,
+          items: page.items.map(replace),
+        })),
+      },
   );
 }
 

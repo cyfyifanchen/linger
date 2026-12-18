@@ -120,6 +120,7 @@ describe("MessageMeetingNotes", () => {
     expect(
       await screen.findByText("Pulling the key points out of the transcript…"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("region")).toHaveClass("card-wide");
     expect(
       screen.getByRole("link", { name: "Library › Meetings" }),
     ).toHaveAttribute("href", "/t/tenant-northstar/library/meetings");

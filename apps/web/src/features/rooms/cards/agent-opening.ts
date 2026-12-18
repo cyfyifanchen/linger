@@ -10,8 +10,7 @@ import {
 
 import { agentOpeningMessages as m } from "./agent-opening.messages";
 import { cardPromptsMessages } from "./card-prompts.messages";
-import type { DecisionMessageCard } from "./decision-card";
-import { knownRoomMessageCard } from "./room-message-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Question = NonNullable<
   DecisionMessageCard["question"]
@@ -108,11 +107,12 @@ export function displayAgentOpeningGreeting(
   directPeerId: string | undefined,
   t: Translate,
 ): string | undefined {
-  const opening = knownRoomMessageCard(next?.card);
+  // The greeting only needs the adjacent decision identity, even in a partial history.
+  const opening = next?.card;
   const segment = message.segments[0];
   if (
     !directPeerId ||
-    !opening ||
+    opening?.intent !== "decision_requested" ||
     next?.room_id !== message.room_id ||
     next.author.id !== directPeerId ||
     opening.requester?.id !== directPeerId ||

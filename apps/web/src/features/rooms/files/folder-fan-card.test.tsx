@@ -420,6 +420,53 @@ describe("FolderFanCard", () => {
     expect(pngCard).toHaveTextContent("Binary file");
   });
 
+  it("steps through every file when the rail fits only one preview", async () => {
+    const items = makeItems(3);
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/document-publication-groups/{publicationGroupId}/items",
+      () => ({
+        file_count: items.length,
+        items,
+        publication_group_id: "narrow",
+        root_path: "briefs",
+        total_bytes: 2048,
+      }),
+    );
+    const { container } = renderCard(
+      {
+        content: "briefs",
+        directory_count: 1,
+        file_count: items.length,
+        preview_items: items,
+        publication_group_id: "narrow",
+        root_path: "briefs",
+        total_bytes: 2048,
+        type: "artifact_tree",
+      },
+      { runtime },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Expand folder briefs" }),
+    );
+    await screen.findByRole("button", { name: "Open 02-section.md" });
+    const rail = container.querySelector(".folder-deck-rail-viewport")!;
+    Object.defineProperties(rail, {
+      clientWidth: { value: 264 },
+      scrollWidth: { value: 476 },
+    });
+    fireEvent.scroll(rail);
+    const next = screen.getByRole("button", { name: "Next files" });
+    expect(screen.getByText("1 / 3")).toBeVisible();
+    fireEvent.click(next);
+    expect(screen.getByText("2 / 3")).toBeVisible();
+    fireEvent.click(next);
+    fireEvent.scroll(rail, { target: { scrollLeft: 212 } });
+    expect(screen.getByText("3 / 3")).toBeVisible();
+    expect(next).toBeDisabled();
+  });
+
   it("expands safely without TeamHubRuntimeProvider and disables Download ZIP", async () => {
     const previews = makeItems(2);
     const queryClient = new QueryClient({

@@ -6,7 +6,7 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { cardsMessages } from "./cards.messages";
 import { CreationMessagePreview } from "./creation-message-preview";
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type RoomCreationView = NonNullable<DecisionMessageCard["room_creation"]>;
 
@@ -25,13 +25,13 @@ export function RoomCreationDecisionView({
 }) {
   const t = useT();
   return (
-    <div className="space-y-1.5 text-xs text-app-muted">
+    <div className="space-y-1.5 text-sm text-app-body">
       <p className="[overflow-wrap:anywhere]">
         <RichMessage
           message={cardsMessages.membersLine}
           tags={{
             label: (text) => (
-              <span className="font-medium text-app-body">{text}</span>
+              <span className="mr-2 text-app-muted">{text}</span>
             ),
           }}
           values={{

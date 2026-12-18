@@ -644,9 +644,53 @@ computer` group. An absent model is downloadable unless the Computer refuses
   the microphone track can outlive it, so a new recording turns the
   microphone back on before it starts, and Start on a running paused
   recording keeps it paused.
-- Gmail and Outlook message approvals show the subject and recipients once.
-  The subject row toggles the preview and owns its hover highlight; the
-  recipient line stays outside the control. The shared AutoHeight transition
+- TeamHub owns the decision status and version. Unknown decision kinds and
+  missing views keep the original Message text without approval controls.
+  `useCardDecision` checks the owner, deadline and submission state, binds
+  each answer to its Message and version, and leaves provider calls to the
+  view. Check that the same decision and version are still active after an
+  asynchronous lookup and before starting an external connection.
+- Room cards use `CardBox` for the surface and heading. Expanded approval,
+  mail, meeting summaries and folder views use the wider chat width, bounded by the column.
+  Files, folders and embedded HTML use the same `.card-surface` rules in
+  `src/app/card.css`, imported once by `globals.css`. Edit the card tokens
+  and shared rules there, and the shared markup in `card-shell.tsx`.
+  Login, message copy, the composer and standalone editors keep their own
+  sizing and colors. Keep the affirmative action black in both themes.
+  Place the alternative first in reading and tab order. A question selection
+  is a draft until Next or Send. Computer permissions share one request with
+  one step per permission. Decline only answers the request. Only TeamHub's
+  computer status check confirms a grant. Chrome's checkbox selects whether
+  skipping is remembered. Only the skip button submits that choice.
+  Approval cards show a field, patch excerpt or Agent description above
+  their full details. The excerpt names deleted files and counts omitted changes.
+  While writing a denial, only Cancel and Deny are available. Cancel keeps
+  the draft for that decision. Expiry retires pending approval controls even
+  without a Room event. TeamHub owns the recorded outcome.
+  Room members and the first message are visible inline.
+- Delivery cards group the title, original message text and file items.
+  File rows fill the delivery width. In Voice Mode, adding a file shares the
+  download controls' row. Images and videos keep the button inside their bounds.
+  `CardActions` lays out the controls. Use `CardButton` for labeled actions and
+  `CardIconButton` for icon-only card controls.
+  Embedded content inherits surface tokens without parent selectors reaching
+  into the child controls.
+  File icons follow the source file type even after a display rename.
+  Retire the previous download before the new target becomes interactive so
+  its cleanup cannot cancel the first click on the new file.
+  Only a confirmed personal Profile delivery gains the Profile details and link.
+  The Composio request uses the masked provider form inside the owner's card.
+  The search card keeps the requested provider visible. Switching providers
+  resets the masked field. Keys go directly to provider settings and never
+  into a message or a decision. After a key save, read the Message again.
+  A successful save does not guarantee that TeamHub settled the request.
+  Retry only the status read and keep a confirmed pending request dismissible.
+- The optional AnotherMe web search step lets the owner skip without a key.
+  Enable confirmation when TeamHub reports a recommended provider as `ready`.
+  Providers without a key-check endpoint can have a usable, unverified key.
+- Gmail, Outlook and Feishu Mail message approvals show the subject and recipients once.
+  The read-only approval shows a short plain-text preview when available.
+  The subject toggles the preview. The compact recipient line also opens it. The shared AutoHeight transition
   and chevron rotation use the chat resize timing and reduced-motion setting.
   Expanding replaces the compact recipient line with read-only
   From/To/Cc/Bcc headers, followed by the full body and attachments. An empty
@@ -657,7 +701,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   open OAuth. The connect action starts authorization after setup is ready.
 - A mail canvas (`gmail` or `feishu_mail` target) message segment renders as its email card
   (`rooms/chat/message-mail-canvas.tsx`), laid out like a message approval:
-  subject row with open-in-panel and expand controls, recipient line, then
+  subject and recipient line with open-in-panel and expand controls, then
   Send and Don't send, or one receipt line once decided; an unknown result
   keeps Send again and Don't send. Only members who can edit see the actions,
   and with several Gmail accounts a Send from picker chooses the sender.
@@ -742,6 +786,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   when expanded. Homogeneous folders keep extension badges neutral gray;
   `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
   the expanded rail and Web directory modal off the initial JS bundle budget.
+  The rail steps by at most the number of previews that fit in its viewport.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

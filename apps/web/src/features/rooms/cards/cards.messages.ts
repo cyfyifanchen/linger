@@ -6,9 +6,28 @@ import { defineMessages } from "@/i18n/messages";
  * card becomes. Titles, questions, options and bodies come with the card.
  */
 export const cardsMessages = defineMessages("cards", {
+  webSearch: "Web search",
+  addSearchKey: "Add a search API key",
+  searchProvider: "Provider",
+  addComposioKey: "Add a Composio key",
+  runtimeAccess: "Runtime permission",
+  agentChange: "Agent change",
+  roomRequest: "Room creation request",
+  operationDetails: "Operation details",
+  approveSend: "Send",
+  editDraft: "Edit draft",
+  approveChange: "Approve",
+  setupStep: "Another Me · {step} / 2",
+  connectedCount: "{count} connected",
+  optional: "Optional",
+  personalLink: "Personal link",
+  rememberBrowser: "Use the built-in browser from now on",
+  skipOnce: "Skip just this time",
+  authorizeAccount: "Account to authorize",
+  allowAccountAccess: "Allow {agent} to access your {app} account",
+  continueAuthorization: "Continue authorization",
   // Shared by several cards.
   cardDecisionFailed: "Card decision failed.",
-  cardUpdateFailed: "The card could not be updated.",
   decisionMismatch:
     "Card decision response does not match the active Room command.",
   expired: "Expired",
@@ -32,8 +51,6 @@ export const cardsMessages = defineMessages("cards", {
   alwaysAllowApp: "Always allow {app}",
   deny: "Deny",
   approvalActions: "Approval actions",
-  closeReason: "Close the reason",
-  denyWithoutReason: "Deny without a reason",
   continueReason: "Continue your reason",
   addReason: "Add a reason",
   denyReasonLabel: "Reason for denying",
@@ -79,15 +96,8 @@ export const cardsMessages = defineMessages("cards", {
   agentFieldDescription: "description",
   agentFieldName: "name",
   agentFieldInstructions: "instructions",
-  newAgent: "New Agent {name}",
-  changeAgent: "Change {name}",
-  newRoom: "New Room {name}",
-  memberCount: { one: "{count} member", other: "{count} members" },
-  memberCountWithNames: {
-    one: "{count} member · {names}",
-    other: "{count} members · {names}",
-  },
-
+  agentDetails: "Agent details",
+  agentChanges: "Proposed changes",
   // An Agent change.
   fieldDescription: "Description",
   fieldName: "Name",
@@ -99,7 +109,7 @@ export const cardsMessages = defineMessages("cards", {
   // A Room creation and its first message.
   membersLine: "<label>Members: </label>{names}",
   openRoom: "Open Room",
-  initialTaskInput: "Initial task input",
+  initialTaskInput: "First message",
   referenceTarget: "Reference target: {name} ({type})",
   spaceMember: "Space member",
   fileSegment: "File: {name}",
@@ -113,6 +123,13 @@ export const cardsMessages = defineMessages("cards", {
   screenshotOwnerOnly: "Only {name} can see the screenshot.",
   screenshotAlt: "The screen before this action, with its target marked",
   screenshotCaption: "Before the action · the target is marked",
+  viewChanges: "View changes",
+  hideChanges: "Hide changes",
+  deletedFile: "Delete {path}",
+  moreChangedLines: {
+    one: "{count} more changed line",
+    other: "{count} more changed lines",
+  },
   diffLabel: "Diff · +{added} −{removed}",
   scriptLabel: "Script · {path}",
   scriptLabelWithHash: "Script · {path} · sha256 {hash}",
@@ -123,6 +140,9 @@ export const cardsMessages = defineMessages("cards", {
 
   // A connected app write.
   noSubject: "No subject",
+  emailApproval: "Send approval",
+  emailDraft: "Draft",
+  readOnly: "Read only",
   emailToLine: "To {recipients}",
   emailFrom: "From",
   emailTo: "To",
@@ -138,7 +158,6 @@ export const cardsMessages = defineMessages("cards", {
   // A question.
   labelHumanInteraction: "Human interaction requested",
   previousQuestion: "Previous question",
-  nextQuestion: "Next question",
   chooseAny: "Choose any",
   next: "Next",
   other: "Other…",
@@ -146,6 +165,10 @@ export const cardsMessages = defineMessages("cards", {
   ownAnswer: "Your own answer",
 
   // The Another Me setup cards.
+  setupAppsTitle: "Which apps do you use for work?",
+  setupSourcesTitle: "Share a little about yourself",
+  setupSourcesHint:
+    "Add a website or portfolio, or upload a resume or work samples.",
   labelAnotherMeSetup: "AnotherMe setup",
   linkCount: { one: "{count} link", other: "{count} links" },
   fileCount: { one: "{count} file", other: "{count} files" },
@@ -188,7 +211,6 @@ export const cardsMessages = defineMessages("cards", {
   signInFailed: "Failed: the sign-in did not complete",
   appUnavailableForAgents: "This app is unavailable for Agent access.",
   authorizationNotStarted: "Authorization could not be started.",
-  authorizationNotCancelled: "Authorization could not be cancelled.",
   openAuthorizationWindow: "Open authorization window",
   popupBlocked:
     "Your browser blocked the authorization popup. Allow popups and try again.",
@@ -208,10 +230,12 @@ export const cardsMessages = defineMessages("cards", {
 
   // A Composio API key request.
   labelComposioKey: "Composio API key requested",
-  composioApiKey: "Composio API key",
-  addKey: "Add key",
-  addComposioKeyTitle: "Add a Composio API key",
+  deploymentSettings: "Deployment settings",
   keyAdded: "Key added",
+  keyChecking: "Key saved. Checking the request…",
+  keyPending: "Key saved. This request is still pending.",
+  keyCheckFailed: "Key saved. Couldn’t check the request.",
+  checkRequest: "Check again",
   noKeyAdded: "No key added",
   notCompleted: "Not completed",
 
@@ -221,17 +245,6 @@ export const cardsMessages = defineMessages("cards", {
   labelSearchKey: "Web search key requested",
   requested: "Requested",
   suggested: "Suggested",
-  searchKeyNoLongerAccepted:
-    "{backend} no longer accepts the saved key. Paste a new one.",
-  freeSearchesUsedUp:
-    "The free {backend} searches are used up. Add a key to keep searching.",
-  searchKeySetupTipDetail:
-    "Add a web search API key for faster, cleaner results; this won't block your task.",
-  searchKeyQuotaTipDetail:
-    "{backend} ran out of quota. Add another provider's key below or top up to keep searching; this won't block your task.",
-  otherProviders: "Other providers",
-  otherProvidersCount: "Other providers ({count})",
-  hideOtherProviders: "Hide other providers",
   searchKeyAdded: "{backend} key added. Your Agent is continuing.",
   searchKeyAddedInstead:
     "{backend} key added instead of {requested}. Your Agent continues with {backend}.",
@@ -240,7 +253,7 @@ export const cardsMessages = defineMessages("cards", {
 
   // A browser connection.
   labelBrowserConnection: "Browser connection requested",
-  everydayChrome: "Chrome",
+  everydayChrome: "Use Chrome on this computer",
   skipAndRemember: "Skip and remember",
   skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",
@@ -255,6 +268,8 @@ export const cardsMessages = defineMessages("cards", {
   webSiteAuthAlwaysAllowed: "Always allowed for {site}",
 
   // A system permission of a Computer.
+  declineRequest: "Decline request",
+  permissionHint: "Continues when all permissions are granted",
   labelSystemPermission: "System permission requested",
   permissionAccessibility: "Accessibility",
   permissionScreenRecording: "Screen Recording",

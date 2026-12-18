@@ -24,6 +24,7 @@ import {
 } from "./artifact-renderer-policy";
 import {
   artifactFileTypeLabel,
+  fileItemDetail,
   type ArtifactFileKind,
 } from "./artifact-file-kind";
 import { useDesktopArtifactFileActions } from "./desktop-artifact-files";
@@ -32,7 +33,7 @@ import {
   FileDownloadProgressBar,
 } from "./file-download-control";
 import { filePreviewMessages } from "./file-preview.messages";
-import { fileItemDetail, MessageFileItem } from "./message-file-item";
+import { MessageFileItem } from "./message-file-item";
 import { useFileDownload, type FileDownloadState } from "./use-file-download";
 import { chatMessages } from "../chat/chat.messages";
 import { FileVoiceMaterialButton } from "../chat/voice-mode/file-voice-material-button";
@@ -131,11 +132,20 @@ export function MessageFileAttachment({
       mediaType={mediaType}
     />
   );
+  const voiceAction =
+    documentId && !disabled ? (
+      <FileVoiceMaterialButton
+        documentId={documentId}
+        filename={filename}
+        versionId={versionId}
+      />
+    ) : null;
   const item = (
     <MessageFileItem
       actionLabel={
         actionLabel ?? (renderer === "download" ? "Open" : "Preview")
       }
+      extraAction={voiceAction}
       desktopActions={desktopActions}
       detail={fileItemDetail(
         typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
@@ -151,14 +161,19 @@ export function MessageFileAttachment({
     />
   );
   return (
-    // The hover group is as wide as what it shows, so Add to voice centres
-    // under a file item and under a narrower image alike.
-    <div className="group/file relative w-fit max-w-full">
+    <div
+      className={
+        image || video
+          ? "w-fit max-w-full"
+          : "w-(--chat-card-compact-width) max-w-full"
+      }
+    >
       {image ? (
         <MessageImage
           {...image}
           downloadState={download.state}
           fallback={item}
+          action={voiceAction}
           filename={filename}
           key={`${image.documentId}:${image.versionId}`}
           onCancelDownload={download.cancel}
@@ -167,6 +182,7 @@ export function MessageFileAttachment({
       ) : video ? (
         <MessageVideo
           fallback={item}
+          action={voiceAction}
           filename={filename}
           key={video}
           versionId={video}
@@ -174,13 +190,6 @@ export function MessageFileAttachment({
       ) : (
         item
       )}
-      {documentId && !disabled ? (
-        <FileVoiceMaterialButton
-          documentId={documentId}
-          filename={filename}
-          versionId={versionId}
-        />
-      ) : null}
     </div>
   );
 }
@@ -190,10 +199,12 @@ export function MessageFileAttachment({
  * content URL, so only its metadata loads before someone plays it.
  */
 function MessageVideo({
+  action,
   fallback,
   filename,
   versionId,
 }: {
+  action: ReactNode;
   fallback: ReactNode;
   filename: string;
   versionId: string;
@@ -226,7 +237,7 @@ function MessageVideo({
 
   if (failed) return fallback;
   return (
-    <div className="w-fit max-w-[28rem] overflow-hidden rounded-xl bg-black">
+    <div className="relative w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl bg-black">
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user-provided media has no caption track to reference */}
       <video
         aria-label={filename}
@@ -237,6 +248,7 @@ function MessageVideo({
         preload="metadata"
         src={url}
       />
+      <span className="absolute top-2 right-2 empty:hidden">{action}</span>
     </div>
   );
 }
@@ -248,6 +260,7 @@ function MessageVideo({
 function MessageImage({
   documentId,
   downloadState,
+  action,
   fallback,
   filename,
   onCancelDownload,
@@ -256,6 +269,7 @@ function MessageImage({
 }: {
   documentId: string;
   downloadState: FileDownloadState;
+  action: ReactNode;
   fallback: ReactNode;
   filename: string;
   onCancelDownload?: () => void;
@@ -335,13 +349,13 @@ function MessageImage({
 
   return (
     // Only as wide as the image, so an own Message can align it right.
-    <div className="w-fit max-w-full" ref={container}>
+    <div className="relative w-fit max-w-full" ref={container}>
       {failed ? (
         fallback
       ) : local || objectUrl ? (
         <button
           aria-label={t(chatMessages.previewFile, { name: filename })}
-          className="block w-fit max-w-[28rem] overflow-hidden rounded-xl transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="block w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setViewing(true)}
           type="button"
         >
@@ -363,6 +377,9 @@ function MessageImage({
           {t(chatMessages.loadingImage)}
         </div>
       )}
+      {!failed ? (
+        <span className="absolute top-2 right-2 empty:hidden">{action}</span>
+      ) : null}
       {viewing && (local || objectUrl) ? (
         <MessageImageViewer
           downloadState={downloadState}

@@ -148,7 +148,7 @@ export function FolderFanCard({
     <button
       aria-expanded={false}
       aria-label={t(m.expandFolder, { name: segment.root_path })}
-      className="folder-fan-trigger"
+      className="card-surface folder-fan-trigger"
       data-legacy-fan={isLegacy ? "true" : undefined}
       onClick={() => setExpanded(true)}
       type="button"
@@ -159,16 +159,15 @@ export function FolderFanCard({
         <FanSheet hasMixedTypes={hasMixedTypes} item={rightItem} slot="right" />
       </div>
       <div className="folder-fan-pocket-wrap">
-        <div aria-hidden="true" className="folder-fan-ear" />
+        <span aria-hidden="true" className="folder-fan-emblem">
+          <Icon icon={Folder01Icon} size={24} />
+        </span>
         <div className="folder-fan-pocket">
-          <span aria-hidden="true" className="folder-fan-emblem">
-            <Icon icon={Folder01Icon} size={17} />
-          </span>
           <span className="folder-fan-info">
             <span className="folder-fan-name">{segment.root_path}</span>
             <span className="folder-fan-meta">{metaText}</span>
           </span>
-          <span className="folder-fan-expand-cue">
+          <span className="card-inline-action card-secondary folder-fan-expand-cue">
             <span>{t(m.expand)}</span>
             <Icon icon={ArrowDown01Icon} size={12} />
           </span>

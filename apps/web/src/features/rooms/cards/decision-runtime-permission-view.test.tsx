@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Detail = NonNullable<DecisionMessageCard["runtime_permission"]>;
 
@@ -122,6 +123,86 @@ describe("Runtime permission decisions", () => {
     expect(row).not.toHaveTextContent("Edit deploy/prod/values.yaml");
   });
 
+  it.each([
+    ["*** Delete File: archive.md", 0],
+    [
+      "*** Update File: notes.md\n@@\n- Fri\n+ Thu\n+ Discuss\n+ Plan\n*** Delete File: archive.md",
+      1,
+    ],
+  ] as const)(
+    "discloses deletes and omitted changes before approving %s",
+    (patch, remaining) => {
+      renderCard(
+        permissionCard({ ...patchDetail, patch, title: "Edit files" }),
+      );
+      const toggle = screen.getByRole("button", {
+        name: /View changes/,
+        expanded: false,
+      });
+      expect(toggle).toHaveTextContent("Delete archive.md");
+      if (remaining) {
+        expect(toggle).toHaveTextContent("1 more changed line");
+        expect(toggle).not.toHaveTextContent("+ Plan");
+      }
+      fireEvent.click(toggle);
+      expect(
+        screen.getByText("*** Delete File: archive.md"),
+      ).toBeInTheDocument();
+      if (remaining) expect(screen.getByText("+ Plan")).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: /Hide changes/, expanded: true }),
+      );
+      expect(
+        screen.getByRole("button", { name: /View changes/ }),
+      ).toBeVisible();
+    },
+  );
+
+  it("keeps a reason across updates only for the same decision", () => {
+    const props = {
+      card: permissionCard(),
+      currentActorId: sponsor.id,
+      messageId: "message_1",
+      onDecision: vi.fn(),
+      roomId: "room_1",
+      tenantId: "tenant_1",
+    };
+    const { rerender } = render(<DecisionCard {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "later" },
+    });
+    rerender(<DecisionCard {...props} card={{ ...props.card, version: 2 }} />);
+    expect(screen.getByRole("textbox")).toHaveValue("later");
+    rerender(
+      <DecisionCard
+        {...props}
+        card={{ ...props.card, decision_id: "decision_2" }}
+      />,
+    );
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
+    expect(screen.getByRole("textbox")).toHaveValue("");
+  });
+
+  it("retires pending approval controls at the deadline without a Room event", async () => {
+    vi.useFakeTimers();
+    try {
+      renderCard({
+        ...permissionCard(),
+        expires_at: new Date(Date.now() + 1000).toISOString(),
+      });
+      expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getByText(/Expired/)).toBeVisible();
+      expect(
+        screen.queryByRole("group", { name: "Approval actions" }),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("allows once", () => {
     const onDecision = renderCard(permissionCard());
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
@@ -152,18 +233,15 @@ describe("Runtime permission decisions", () => {
     );
     const reason = screen.getByRole("textbox", { name: "Reason for denying" });
     expect(reason).toHaveFocus();
-    // Allow keeps working as a check mark while the field is open.
-    const approve = within(actions).getByRole("button", {
-      name: "Allow once",
-    });
     expect(
-      within(approve).queryByText("Allow once", {
-        ignore: '[aria-hidden="true"]',
-      }),
-    ).not.toBeInTheDocument();
+      within(actions).queryByRole("button", { name: "Allow once" }),
+    ).toBeNull();
     expect(
-      within(actions).getByRole("button", { name: "Deny without a reason" }),
-    ).toHaveAttribute("aria-pressed", "true");
+      within(actions).getByRole("button", { name: "Cancel" }),
+    ).toBeEnabled();
+    expect(
+      within(actions).getByRole("button", { name: "Deny with this reason" }),
+    ).toBeDisabled();
 
     fireEvent.change(reason, {
       target: { value: "leave prod alone, change staging first" },
@@ -184,25 +262,21 @@ describe("Runtime permission decisions", () => {
     );
   });
 
-  it("hides each deny layer on a wrapper, never on a control that dims when disabled", () => {
-    renderCard(permissionCard());
-    const plain = screen.getByTestId("deny-plain-layer");
-    const reason = screen.getByTestId("deny-reason-layer");
-    expect(reason).toHaveClass("opacity-0");
-    expect(plain).not.toHaveClass("opacity-0");
-
+  it("keeps the draft on Escape and never submits a hidden action", () => {
+    const decide = renderCard(permissionCard());
     fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
-    expect(plain).toHaveClass("opacity-0");
-    expect(plain).toHaveAttribute("inert");
-    // The Deny button dims while a decision is submitting; if it also carried
-    // the hiding opacity, disabled:opacity-45 would win and show it.
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "later" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(decide).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue your reason" }),
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("later");
     expect(
-      within(plain).getByRole("button", {
-        hidden: true,
-        name: "Don't allow",
-      }).className,
-    ).not.toMatch(/\bopacity-0\b/);
-    expect(reason).not.toHaveClass("opacity-0");
+      screen.queryByRole("button", { name: "Allow once", hidden: true }),
+    ).toBeNull();
   });
 
   it("switches back to a plain Don't allow and keeps the draft", () => {
@@ -215,11 +289,8 @@ describe("Runtime permission decisions", () => {
       },
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Deny without a reason" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     const toggle = screen.getByRole("button", { name: "Continue your reason" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(toggle).toHaveFocus();
     expect(
       screen.getByRole("button", { name: "Allow once" }),
@@ -246,12 +317,13 @@ describe("Runtime permission decisions", () => {
     renderCard(permissionCard());
     const deny = screen.getByRole("button", { name: "Don't allow" });
     const toggle = screen.getByRole("button", { name: "Add a reason" });
+    expect(deny.parentElement).toHaveClass("card-deny");
+    expect(toggle.parentElement).toBe(deny.parentElement);
     for (const control of [deny, toggle]) {
-      expect(control).toHaveClass("bg-secondary");
       expect(control.className).not.toMatch(/danger/);
     }
-    expect(deny).toHaveClass("rounded-l-lg");
-    expect(toggle).toHaveClass("rounded-r-lg");
+    expect(deny).toHaveClass("rounded-l-full");
+    expect(toggle).toHaveClass("rounded-r-full");
   });
 
   it("shows other members the box without actions or copy", () => {

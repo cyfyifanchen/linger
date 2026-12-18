@@ -4,7 +4,7 @@ import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 import { decisionCardHeading } from "./card-prompts";
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 afterEach(() => resetLanguageForTest());
 
@@ -27,17 +27,6 @@ describe("decisionCardHeading", () => {
     expect(
       decisionCardHeading(
         card({
-          kind: "connection_auth",
-          connection_auth: { app_key: "notion", account: "work@example.com" },
-        }),
-        translate,
-      ),
-    ).toBe(
-      "Please connect and authorize the Notion account work@example.com so I can continue.",
-    );
-    expect(
-      decisionCardHeading(
-        card({
           kind: "search_key",
           search_key: {
             backend: "brave",
@@ -54,9 +43,6 @@ describe("decisionCardHeading", () => {
 
   it("follows the interface language", async () => {
     await setLanguage("zh-CN");
-    expect(
-      decisionCardHeading(card({ kind: "browser_connection" }), translate),
-    ).toBe(zhCN.cardPrompts.browserConnection);
     expect(
       decisionCardHeading(
         card({
@@ -101,9 +87,9 @@ describe("decisionCardHeading", () => {
     // A card without the fields its wording needs.
     expect(
       decisionCardHeading(
-        card({ kind: "connection_auth", title: "Please connect an app." }),
+        card({ kind: "room_creation", title: "Create a Room." }),
         translate,
       ),
-    ).toBe("Please connect an app.");
+    ).toBe("Create a Room.");
   });
 });

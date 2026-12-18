@@ -14,7 +14,8 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const card: DecisionMessageCard = {
   card_type: "personal_notice",
@@ -69,11 +70,17 @@ async function findBox() {
 }
 
 describe("Web search key card", () => {
+  it("shows a neutral receipt at the local deadline", async () => {
+    setup({ ...card, expires_at: "2001-01-01T00:00:00Z" });
+    expect(await screen.findByText("Expired")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("saves the requested backend's key from the card without answering it", async () => {
     const { decision, runtime, saved } = setup();
     const box = await findBox();
     expect(box).toHaveTextContent(
-      "Please add a Tavily API key so I can search the web.",
+      "Add a key for Tavily or another search provider.",
     );
     expect(within(box).getByText("Requested")).toBeVisible();
     expect(
@@ -106,39 +113,91 @@ describe("Web search key card", () => {
       expect(new URL(read.url).searchParams.get("include_quota")).toBe("false");
   });
 
-  it("opens every other backend with its own field and saves one of them", async () => {
+  it.each([
+    ["a failed read", teamHubErrorResponse(503, "UNAVAILABLE")],
+    [
+      "a mismatched card",
+      {
+        id: "message-1",
+        tenant_id: "tenant_one",
+        room_id: "room-1",
+        author: { tenant_id: "tenant_one" },
+        card: {
+          ...card,
+          kind: "provider_key",
+          search_key: undefined,
+          provider_key: {},
+          version: 2,
+          status: "answered",
+          answer: { decision: "configured" },
+        },
+      },
+    ],
+  ] as const)(
+    "blocks a decline and retries only the Message after %s",
+    async (_, response) => {
+      const { runtime, decision, saved } = setup();
+      const read = vi
+        .fn()
+        .mockReturnValueOnce(response)
+        .mockReturnValue({
+          id: "message-1",
+          tenant_id: "tenant_one",
+          room_id: "room-1",
+          author: { tenant_id: "tenant_one" },
+          card: {
+            ...card,
+            status: "answered",
+            version: 2,
+            answer: { decision: "configured", backend: "brave" },
+          },
+        });
+      runtime.server.on("GET", "/v0/rooms/{roomId}/messages/{messageId}", read);
+      const box = await findBox();
+      fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+        target: { value: "example" },
+      });
+      fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+      const retry = await within(box).findByRole("button", { name: "Retry" });
+      expect(within(box).queryByRole("button", { name: "Not now" })).toBeNull();
+      fireEvent.click(retry);
+      expect(
+        await within(box).findByText(
+          /Brave Search key added instead of Tavily/,
+        ),
+      ).toBeVisible();
+      expect(within(box).queryByRole("button", { name: "Not now" })).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(saved).toHaveLength(1);
+      expect(decision).not.toHaveBeenCalled();
+    },
+  );
+
+  it("switches between key providers without carrying a secret into a different backend", async () => {
     const { saved } = setup({
       ...card,
       search_key: { backend: "tavily", origin: "suggested", reason: "missing" },
     });
     const box = await findBox();
     expect(within(box).getByText("Suggested")).toBeVisible();
-    const toggle = await within(box).findByRole("button", {
-      name: "Other providers (3)",
+    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+      target: { value: "not-for-brave" },
     });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(box).queryByLabelText("Brave Search API key")).toBeNull();
-
-    fireEvent.click(toggle);
-    expect(
-      within(box).getByRole("button", { name: "Hide other providers" }),
-    ).toHaveAttribute("aria-expanded", "true");
-    const others = within(box).getByRole("list", { name: "Other providers" });
-    // Each backend in the list owns its field and Save button.
-    expect(
-      within(others)
-        .getAllByRole("listitem")
-        .map((item) => within(item).getByRole("button", { name: "Save key" })),
-    ).toHaveLength(3);
-    expect(within(others).queryByText("You.com")).toBeNull();
-    expect(within(others).queryByText("DuckDuckGo")).toBeNull();
-    expect(within(others).queryByText("Tavily")).toBeNull();
-
-    const brave = within(others).getByText("Brave Search").closest("li")!;
-    fireEvent.change(within(brave).getByLabelText("Brave Search API key"), {
-      target: { value: "brave-key" },
-    });
-    fireEvent.click(within(brave).getByRole("button", { name: "Save key" }));
+    await within(box).findByText("The real-time search engine for AI agents.");
+    const choose = async (name: string) => {
+      fireEvent.click(within(box).getByRole("combobox", { name: "Provider" }));
+      const option = await screen.findByRole("option", { name });
+      expect(screen.getAllByRole("option")).toHaveLength(4);
+      expect(screen.queryByRole("option", { name: "You.com" })).toBeNull();
+      expect(screen.queryByRole("option", { name: "DuckDuckGo" })).toBeNull();
+      fireEvent.click(option);
+    };
+    await choose("Brave Search");
+    const field = within(box).getByLabelText("Brave Search API key");
+    expect(field).toHaveValue("");
+    expect(within(box).queryByLabelText("Tavily API key")).toBeNull();
+    fireEvent.change(field, { target: { value: "brave-key" } });
+    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
     await waitFor(() =>
       expect(saved).toEqual([
         {
@@ -149,32 +208,52 @@ describe("Web search key card", () => {
     );
   });
 
+  it("keeps a retired request visible without offering to save a key for it", async () => {
+    setup({
+      ...card,
+      search_key: { backend: "you", origin: "requested", reason: "missing" },
+    });
+    const box = await findBox();
+    const picker = await within(box).findByRole("combobox", {
+      name: "Provider",
+    });
+    expect(box).toHaveTextContent("You.com");
+    expect(within(box).queryByLabelText("You.com API key")).toBeNull();
+    fireEvent.click(picker);
+    expect(await screen.findAllByRole("option")).toHaveLength(4);
+    expect(screen.queryByRole("option", { name: "You.com" })).toBeNull();
+  });
+
   it("shows a rejected key under the row it was saved from", async () => {
     const { runtime } = setup();
     runtime.server.on("PUT", "/v0/web-search/backends/{backend}/key", () =>
       teamHubErrorResponse(400, "WEB_SEARCH_KEY_REJECTED"),
     );
     const box = await findBox();
+    await within(box).findByText("The real-time search engine for AI agents.");
+    fireEvent.click(within(box).getByRole("combobox", { name: "Provider" }));
     fireEvent.click(
-      await within(box).findByRole("button", { name: "Other providers (3)" }),
+      await screen.findByRole("option", { name: "Brave Search" }),
     );
-    const brave = within(box).getByText("Brave Search").closest("li")!;
-    fireEvent.change(within(brave).getByLabelText("Brave Search API key"), {
+    fireEvent.change(within(box).getByLabelText("Brave Search API key"), {
       target: { value: "bad" },
     });
-    fireEvent.click(within(brave).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
 
-    expect(await within(brave).findByRole("alert")).toHaveTextContent(
+    expect(await within(box).findByRole("alert")).toHaveTextContent(
       "Brave Search rejected this key. Check it at api-dashboard.search.brave.com and paste it again.",
     );
     expect(within(box).getAllByRole("alert")).toHaveLength(1);
   });
 
   it.each([
-    ["rejected", "Tavily no longer accepts the saved key. Paste a new one."],
+    [
+      "rejected",
+      "Tavily refused the saved API key. Please add a new key so I can search the web.",
+    ],
     [
       "free_limit",
-      "The free Tavily searches are used up. Add a key to keep searching.",
+      "The free Tavily trial is used up. Please add a Tavily API key so I can keep searching.",
     ],
     [
       "setup_tip",

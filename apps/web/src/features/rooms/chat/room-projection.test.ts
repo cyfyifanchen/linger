@@ -27,7 +27,10 @@ import {
   teamHubErrorResponse,
   type TestRouteHandler,
 } from "@/test/teamhub-test-server";
-import { createRoomProjection } from "./room-projection";
+import {
+  createRoomProjection,
+  replaceLoadedRoomMessage,
+} from "./room-projection";
 
 describe("Room projection", () => {
   it("reads back only the Agent Message an event created", async () => {
@@ -508,6 +511,27 @@ describe("Room projection", () => {
       }>(queryKey)?.pages[0]?.items[0],
     ).toEqual(authoritative);
     expect(projection.getLastAppliedRoomSeq()).toBe(1);
+  });
+
+  it("refreshes a card open only in the task dialog and ignores a late pending read", async () => {
+    const client = new QueryClient();
+    const key = roomMessageQueryKey("tenant-1", "room-1", "message-card-1");
+    const pending = coordinationCardMessage(1, "pending");
+    const settled = coordinationCardMessage(2, "approved");
+    client.setQueryData(key, pending);
+    const projection = createRoomProjection({
+      messages: messageClient(() => settled),
+      queryClient: client,
+      roomId: "room-1",
+      tenantId: "tenant-1",
+    });
+    await projection.applyEvent(cardChangedEvent(2));
+    expect(client.getQueryData(key)).toEqual(settled);
+    replaceLoadedRoomMessage(client, "tenant-1", "room-1", pending);
+    expect(client.getQueryData(key)).toEqual(settled);
+    expect(
+      client.getQueryData(roomMessagesQueryKey("tenant-1", "room-1")),
+    ).toBeUndefined();
   });
 
   it("ignores a card event that is not newer than the loaded Message", async () => {

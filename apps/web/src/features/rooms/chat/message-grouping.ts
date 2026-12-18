@@ -3,7 +3,7 @@ import { formatLocale, type Translation } from "@/i18n/language";
 import { dateTimeFormat } from "@/lib/date-format";
 
 import { settledCardNotice } from "../cards/card-notice";
-import { knownRoomMessageCard } from "../cards/room-message-card";
+import { knownRoomMessageCard } from "../cards/room-message-card-contract";
 import { chatMessages } from "./chat.messages";
 
 const messageTimeFormatters = new Map<

@@ -1130,6 +1130,8 @@ describe("ThreadPanel", () => {
     );
 
     fireEvent.click(await screen.findByRole("button", { name: "Ship it" }));
+    expect(decide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
       expect(decide).toHaveBeenCalledWith(
