@@ -10,6 +10,7 @@ import {
   isLocalManagedModel,
   isPlainRecord,
   isUiExecToolName,
+  mergeCurrentSystemMessage,
   nonNegativeSafeInt,
   normalizeAllowlistedUiSummary,
   parseTrustedSummaryFromToolResultEvent,
@@ -27,69 +28,6 @@ const UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS = 2000;
 const UI_OBS_LOCAL_MAX_WATERMARK_TOKENS = 36_000;
 const UI_OBS_LOCAL_MAX_TARGET_TOKENS = 24_000;
 const UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS = 4_000;
-
-function mergeCurrentSystemMessage(messages) {
-  const contentParts = [];
-  const sections = new Map();
-  const tools = new Map();
-  let timestamp;
-  for (const message of messages) {
-    if (message?.role !== "system") {
-      continue;
-    }
-    timestamp = message.timestamp;
-    const text =
-      typeof message.content === "string"
-        ? message.content
-        : Array.isArray(message.content)
-          ? message.content
-              .filter((b) => b?.type === "text" && typeof b.text === "string")
-              .map((b) => b.text)
-              .join("")
-          : "";
-    if (text.length > 0) {
-      contentParts.push(text);
-    }
-    if (isPlainRecord(message.sections)) {
-      for (const [name, value] of Object.entries(message.sections)) {
-        if (value === null) {
-          sections.delete(name);
-        } else if (typeof value === "string") {
-          sections.set(name, value);
-        }
-      }
-    }
-    if (Array.isArray(message.toolsRemoved)) {
-      for (const tool of message.toolsRemoved) {
-        if (typeof tool?.name === "string") {
-          tools.delete(tool.name);
-        }
-      }
-    }
-    if (Array.isArray(message.toolsAdded)) {
-      for (const tool of message.toolsAdded) {
-        if (typeof tool?.name === "string") {
-          tools.set(tool.name, tool);
-        }
-      }
-    }
-  }
-  if (
-    timestamp === undefined &&
-    tools.size === 0 &&
-    contentParts.length === 0 &&
-    sections.size === 0
-  ) {
-    return undefined;
-  }
-  return {
-    role: "system",
-    content: contentParts.join("\n\n"),
-    ...(sections.size > 0 ? { sections: Object.fromEntries(sections) } : {}),
-    ...(tools.size > 0 ? { toolsAdded: [...tools.values()] } : {}),
-    timestamp: timestamp ?? 0,
-  };
-}
 
 function safeEstimateMessageTokens(message, estimateTokensFn) {
   if (!message || typeof message !== "object") {

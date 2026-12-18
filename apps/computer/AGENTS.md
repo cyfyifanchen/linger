@@ -653,6 +653,44 @@
   extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
   cutoff from 32K to 16K; Agent Service's server-side 32K minimal tier remains a
   static cross-service baseline).
+- Managed local Pi models (`isLocalManagedModel`, excluding cloud and loopback
+  `localmodels-byok` proxies) use a hardened compaction path split across
+  `tools/pi-local-compaction.mjs` (policy, payload overrides, Group B
+  preparation selection, shared text/Markdown helpers, and Group D emergency
+  fallback) and `tools/pi-local-prefix-compaction.mjs` (Group C hot-KV prefix
+  tracking, eligibility, instruction building, and 6-section validation), wired
+  into `registerCompactionGuard`: 2-pass split turns are consolidated into a
+  single pass when the merged input fits intact (single-turn splits with empty
+  `messagesToSummarize` stay 1-pass directly; otherwise preferring an intact
+  original 2-pass split, then non-dropping Tier-2 soft-clipping, before
+  resorting to level-1 message-dropping clipping, and when a consolidated
+  single-pass attempt fails with `too_long` or `length_exhausted`, the guarded
+  retry prefers an admitted original split preparation before level-1
+  message-dropping clipping), thinking is disabled
+  via the model's explicit `thinkingLevelMap.off` string (or
+  `qwen-chat-template`/`qwen` controls) and stepped down to the lowest non-null
+  level when `thinkingLevelMap.off === null`, and output is capped at
+  `max_tokens <= 2048`. For hot `threshold` compactions within the 180 s KV TTL
+  with sufficient context headroom, no post-assistant `context_edit`, and a
+  clean `assistant`/`toolResult` tail, it first attempts prefix-preserving
+  in-context compaction (reusing the live system prompt without duplicating
+  projected `role: "system"` messages, preserving the foreground `tools[]`
+  payload, and validating that all 6 requested handoff sections are present
+  with nonempty content and at least one section contains substantive content
+  beyond the `"None"` placeholder) before falling back to guarded summarization
+  (which also stops proactive `threshold` fallback at the first raw model
+  response containing only empty or `"None"` placeholder text, including empty
+  GFM task boxes such as `- [x] (none)` / `- [ ] (none)`, and cancels cleanly).
+  Deterministic zero-LLM emergency compaction triggers only on an explicit
+  allowlist of context/output-limit failures (`unexecutable` `admission` on any
+  reason, `unexecutable` `too_long` on `overflow`, or `overflow` with
+  `length_exhausted`), so proactive `threshold` `too_long` (HTTP 413), transient
+  server outages, auth/missing-model errors, and unclassified stream/provider
+  errors cancel cleanly without aborting or writing a lossy checkpoint,
+  preserving intact conversation history (and a `post_run` local `threshold`
+  cancellation for `too_long` or an empty/placeholder summary skips one
+  immediately following pre-run `threshold` check on the same unchanged branch
+  tip and model). Cloud and BYOK models remain on the standard path.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

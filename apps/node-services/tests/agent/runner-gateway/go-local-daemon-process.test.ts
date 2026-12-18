@@ -2664,6 +2664,14 @@ const stagePiComputerTools = async (root: string): Promise<void> => {
       path.join(computerRoot, "tools/pi-ui-compaction.mjs"),
     ],
     [
+      "extensions/pi-local-compaction.mjs",
+      path.join(computerRoot, "tools/pi-local-compaction.mjs"),
+    ],
+    [
+      "extensions/pi-local-prefix-compaction.mjs",
+      path.join(computerRoot, "tools/pi-local-prefix-compaction.mjs"),
+    ],
+    [
       "extensions/pi-ui-masking.mjs",
       path.join(computerRoot, "tools/pi-ui-masking.mjs"),
     ],

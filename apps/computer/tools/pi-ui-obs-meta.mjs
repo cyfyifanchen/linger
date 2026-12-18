@@ -59,6 +59,150 @@ export function finiteNonNegative(value) {
     : 0;
 }
 
+export function safeSlicePrefix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const code = text.charCodeAt(len - 1);
+  return code >= 0xd800 && code <= 0xdbff
+    ? text.slice(0, len - 1)
+    : text.slice(0, len);
+}
+
+export function safeSliceSuffix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const start = text.length - len;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff
+    ? text.slice(start + 1)
+    : text.slice(start);
+}
+
+export function serializeCompactionFileOps(fileOps) {
+  if (!isPlainRecord(fileOps)) {
+    return { readFiles: [], modifiedFiles: [] };
+  }
+  const modifiedSet = new Set();
+  for (const bucket of [fileOps.written, fileOps.edited]) {
+    if (bucket instanceof Set || Array.isArray(bucket)) {
+      for (const filePath of bucket) {
+        if (typeof filePath === "string" && filePath) {
+          modifiedSet.add(filePath);
+        }
+      }
+    }
+  }
+  const readSet = new Set();
+  if (fileOps.read instanceof Set || Array.isArray(fileOps.read)) {
+    for (const filePath of fileOps.read) {
+      if (
+        typeof filePath === "string" &&
+        filePath &&
+        !modifiedSet.has(filePath)
+      ) {
+        readSet.add(filePath);
+      }
+    }
+  }
+  return {
+    readFiles: [...readSet].sort(),
+    modifiedFiles: [...modifiedSet].sort(),
+  };
+}
+
+/**
+ * Replays `role: "system"` messages (content, section patches/deletions, and
+ * incremental tool declarations) into the single effective system message.
+ */
+export function mergeCurrentSystemMessage(messages) {
+  if (!Array.isArray(messages)) {
+    return undefined;
+  }
+  const contentParts = [];
+  const sections = new Map();
+  const tools = new Map();
+  let timestamp;
+  for (const message of messages) {
+    if (message?.role !== "system") {
+      continue;
+    }
+    timestamp = message.timestamp;
+    const text =
+      typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content
+              .filter((b) => b?.type === "text" && typeof b.text === "string")
+              .map((b) => b.text)
+              .join("")
+          : "";
+    if (text.length > 0) {
+      contentParts.push(text);
+    }
+    if (isPlainRecord(message.sections)) {
+      for (const [name, value] of Object.entries(message.sections)) {
+        if (value === null) {
+          sections.delete(name);
+        } else if (typeof value === "string") {
+          sections.set(name, value);
+        }
+      }
+    }
+    if (Array.isArray(message.toolsRemoved)) {
+      for (const tool of message.toolsRemoved) {
+        if (typeof tool?.name === "string") {
+          tools.delete(tool.name);
+        }
+      }
+    }
+    if (Array.isArray(message.toolsAdded)) {
+      for (const tool of message.toolsAdded) {
+        if (typeof tool?.name === "string") {
+          tools.set(tool.name, tool);
+        }
+      }
+    }
+  }
+  if (
+    timestamp === undefined &&
+    tools.size === 0 &&
+    contentParts.length === 0 &&
+    sections.size === 0
+  ) {
+    return undefined;
+  }
+  return {
+    role: "system",
+    content: contentParts.join("\n\n"),
+    ...(sections.size > 0 ? { sections: Object.fromEntries(sections) } : {}),
+    ...(tools.size > 0 ? { toolsAdded: [...tools.values()] } : {}),
+    timestamp: timestamp ?? 0,
+  };
+}
+
+/**
+ * Formats the replayed system prompt text across all `role: "system"` entries
+ * in `messages`.
+ */
+export function formatReplayedSystemPrompt(messages) {
+  const merged = mergeCurrentSystemMessage(messages);
+  if (!merged) {
+    return "";
+  }
+  const parts = [];
+  if (typeof merged.content === "string" && merged.content.length > 0) {
+    parts.push(merged.content);
+  }
+  if (isPlainRecord(merged.sections)) {
+    for (const value of Object.values(merged.sections)) {
+      if (typeof value === "string" && value.length > 0) {
+        parts.push(value);
+      }
+    }
+  }
+  return parts.join("\n\n");
+}
+
 export function isUiExecToolName(toolName) {
   return toolName === "mcp__computer__ui_exec" || toolName === "ui_exec";
 }

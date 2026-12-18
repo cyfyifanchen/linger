@@ -948,7 +948,35 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Pre-run and mid-run transient compaction failures and post-run `threshold` or
   clean-reply `overflow` checks cancel cleanly without emitting a failure status
   or aborting, whereas post-run `overflow` failures after an error/`length`
-  reply emit `linger.compaction_failure` with `abortRequested: false`. Across
+  reply emit `linger.compaction_failure` with `abortRequested: false`. For
+  managed local models (`isLocalManagedModel`, excluding cloud and loopback
+  `localmodels-byok` proxies), `registerCompactionGuard` delegates to
+  `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs` to consolidate
+  2-pass split turns into one pass when intact admission fits (keeping
+  single-turn splits with empty `messagesToSummarize` directly on their 1-pass
+  turn-prefix path, preferring an intact original split, then non-dropping
+  Tier-2 soft-clipping, ahead of level-1 message-dropping clipping, and
+  retrying `too_long`/`length_exhausted` consolidated failures with an admitted
+  original split before level-1 clipping), disable thinking via explicit
+  `thinkingLevelMap.off` / Qwen controls (or step down to
+  the lowest non-null level when `thinkingLevelMap.off === null`), cap output
+  at `max_tokens <= 2048`, attempt hot-KV prefix-preserving in-context
+  compaction on eligible `threshold` turns within the 180 s TTL (accepting the
+  result only when all 6 requested handoff sections are present with nonempty
+  content and at least one section contains substantive content beyond the
+  `"None"` placeholder, and stopping proactive `threshold` Group B fallback at
+  the first raw model response containing only empty or `"None"` placeholder
+  text, including empty GFM task boxes such as `- [x] (none)` / `- [ ] (none)`,
+  to cancel cleanly), and fall back to deterministic zero-LLM emergency
+  compaction only on an explicit allowlist of context/output-limit failures
+  (`unexecutable` `admission` on any reason, `unexecutable` `too_long` on
+  `overflow`, or `overflow` with `length_exhausted`), cancelling proactive
+  `threshold` `too_long` (HTTP 413) cleanly without aborting or writing a lossy
+  checkpoint (skipping one immediately following pre-run `threshold` check on
+  the same unchanged branch tip and model after a `post_run` cancellation for
+  `too_long` or an empty/placeholder summary) while letting transient,
+  endpoint-fatal, and unclassified stream/provider errors cancel cleanly through
+  the same phase-aware path to preserve intact history. Across
   all Pi runs, `pi-mcp.mjs` (`registerKvCacheTelemetry`) also emits non-mutating
   per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
   (guarded against mid-stream `CacheWarmer` requests and falling back to SSE

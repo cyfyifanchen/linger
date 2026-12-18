@@ -4,9 +4,9 @@
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
-  isPlainRecord,
   isUiExecToolName,
   nonNegativeSafeInt,
+  serializeCompactionFileOps,
 } from "./pi-ui-obs-meta.mjs";
 
 const UI_OBS_MAX_PRESERVED_PROSE_CHARS = 3200;
@@ -24,38 +24,6 @@ function extractMessageText(content) {
       .join(" ");
   }
   return "";
-}
-
-function serializeCompactionFileOps(fileOps) {
-  if (!isPlainRecord(fileOps)) {
-    return { readFiles: [], modifiedFiles: [] };
-  }
-  const modifiedSet = new Set();
-  for (const bucket of [fileOps.written, fileOps.edited]) {
-    if (bucket instanceof Set || Array.isArray(bucket)) {
-      for (const filePath of bucket) {
-        if (typeof filePath === "string" && filePath) {
-          modifiedSet.add(filePath);
-        }
-      }
-    }
-  }
-  const readSet = new Set();
-  if (fileOps.read instanceof Set || Array.isArray(fileOps.read)) {
-    for (const filePath of fileOps.read) {
-      if (
-        typeof filePath === "string" &&
-        filePath &&
-        !modifiedSet.has(filePath)
-      ) {
-        readSet.add(filePath);
-      }
-    }
-  }
-  return {
-    readFiles: [...readSet].sort(),
-    modifiedFiles: [...modifiedSet].sort(),
-  };
 }
 
 function capCarriedPreviousSummary(rawSummary) {
