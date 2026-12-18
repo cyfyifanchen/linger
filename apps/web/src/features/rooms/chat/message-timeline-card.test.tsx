@@ -504,6 +504,22 @@ describe("Room Message timeline cards", () => {
     expect(screen.getAllByText("An ordinary Agent answer")).toHaveLength(2);
   });
 
+  it("uses the document name for the file icon when metadata is unavailable", () => {
+    const message = ordinaryAgentMessage();
+    message.segments = [
+      {
+        type: "document",
+        document_id: "plan",
+        content: "report.pdf",
+        presentation: "card",
+      },
+    ];
+    const view = renderTimeline(message);
+    expect(
+      view.container.querySelector("[data-message-file-item] [data-kind]"),
+    ).toHaveAttribute("data-kind", "pdf");
+  });
+
   it("shows a document card as a placeholder, not a guessed type, until its metadata loads", () => {
     const message = ordinaryAgentMessage();
     message.segments = [
@@ -1317,7 +1333,9 @@ describe("Room Message timeline cards", () => {
       3,
     );
     expect(container.querySelector(".room-message-bubble")).toBeNull();
-    expect(screen.getByText("7 files \u00b7 80 KB")).toBeVisible();
+    const folder = screen.getByText("7 files \u00b7 80 KB");
+    expect(folder).toBeVisible();
+    expect(folder.closest(".room-message-card")).toHaveClass("has-wide-card");
     fireEvent.click(screen.getByRole("button", { name: "Expand folder deck" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Preview deck" }),

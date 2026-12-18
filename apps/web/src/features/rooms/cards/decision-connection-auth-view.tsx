@@ -6,7 +6,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import type { IconSvgElement } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
@@ -166,7 +166,8 @@ function ConnectionAuthCard({
           />
         ) : null)}
       {actions ? <CardActions>{actions}</CardActions> : null}
-      {guide ?? (error ? <CardError>{error}</CardError> : null)}
+      {guide}
+      {error ? <CardError>{error}</CardError> : null}
     </CardBox>
   );
 }
@@ -216,8 +217,8 @@ function ConnectionAuthorizationActions({
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState("");
   const [created, setCreated] = useState<TeamHubExternalConnection>();
-  const [connecting, setConnecting] = useState(false);
-  const busy = connecting || decision.submitting;
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // A Feishu Mail connection the owner's Computer cannot make yet gets steps
   // instead of an error line.
@@ -297,13 +298,19 @@ function ConnectionAuthorizationActions({
     reauthorizationConnectUrl(bound.data) ||
     usableConnectUrl(bound.data);
 
-  async function authorize(newAccount: boolean) {
-    if (!isCurrent()) return;
-    setConnecting(true);
+  async function respond(choice: "deny" | "selected" | "new") {
+    // The first click owns the lookup and connection creation as well as consent.
+    if (inFlight.current || !isCurrent()) return;
+    inFlight.current = true;
+    setBusy(true);
     setError("");
-    setFeishuError(undefined);
     try {
-      let connection = newAccount ? undefined : selected;
+      if (choice === "deny") {
+        await submit({ decision: "deny" });
+        return;
+      }
+      setFeishuError(undefined);
+      let connection = choice === "new" ? undefined : selected;
       let connectUrl = "";
       if (
         app?.supports_reauthorization === false &&
@@ -379,7 +386,8 @@ function ConnectionAuthorizationActions({
             : translate(cardsMessages.authorizationNotStarted),
         );
     } finally {
-      setConnecting(false);
+      inFlight.current = false;
+      setBusy(false);
     }
   }
   const loadError = apps.error ?? connections.error ?? bound.error;
@@ -417,7 +425,7 @@ function ConnectionAuthorizationActions({
           : t(cardsMessages.connectApp, { name: appName })
       }
       disabled={busy || checkingSetup}
-      onClick={() => void authorize(false)}
+      onClick={() => void respond("selected")}
       tone="primary"
     >
       {t(
@@ -430,7 +438,7 @@ function ConnectionAuthorizationActions({
     <CardButton
       aria-label={t(cardsMessages.connectApp, { name: appName })}
       disabled={busy || loading || checkingSetup}
-      onClick={() => void authorize(true)}
+      onClick={() => void respond("new")}
       tone="primary"
     >
       {t(cardsMessages.continueAuthorization)}
@@ -443,10 +451,7 @@ function ConnectionAuthorizationActions({
         <>
           <CardButton
             disabled={busy}
-            onClick={() => {
-              setError("");
-              void submit({ decision: "deny" });
-            }}
+            onClick={() => void respond("deny")}
             tone="subtle"
           >
             {t(authorizing ? commonMessages.cancel : cardsMessages.notNow)}

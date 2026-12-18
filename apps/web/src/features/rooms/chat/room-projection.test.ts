@@ -15,6 +15,7 @@ import {
   roomDocumentCommentThreadsQueryKey,
   roomMembersQueryKey,
   roomMessageQueryKey,
+  roomMessageQueryOptions,
   roomMessagesQueryKey,
   roomTeamMdQueryKey,
   tenantActorsQueryKey,
@@ -533,6 +534,42 @@ describe("Room projection", () => {
       client.getQueryData(roomMessagesQueryKey("tenant-1", "room-1")),
     ).toBeUndefined();
   });
+
+  it.each(["first load", "refresh"])(
+    "keeps the newer card when a task dialog %s finishes after an event",
+    async (mode) => {
+      const client = new QueryClient();
+      const pending = coordinationCardMessage(1, "pending");
+      const settled = coordinationCardMessage(2, "approved");
+      let finishRead!: (message: TeamHubMessage) => void;
+      const delayed = new Promise<TeamHubMessage>((resolve) => {
+        finishRead = resolve;
+      });
+      const messages = messageClient(() => delayed);
+      const options = roomMessageQueryOptions(
+        messages,
+        "tenant-1",
+        "room-1",
+        pending.id,
+      );
+      if (mode === "refresh") client.setQueryData(options.queryKey, pending);
+      const read = client.fetchQuery({ ...options, staleTime: 0 });
+      const projection = createRoomProjection({
+        messages: messageClient(() => settled),
+        queryClient: client,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      });
+      await projection.applyEvent(cardChangedEvent(2));
+      expect(client.getQueryData(options.queryKey)).toEqual(settled);
+      finishRead(pending);
+      await read;
+      expect(client.getQueryData(options.queryKey)).toEqual(settled);
+      expect(
+        client.getQueryData(roomMessagesQueryKey("tenant-1", "room-1")),
+      ).toBeUndefined();
+    },
+  );
 
   it("ignores a card event that is not newer than the loaded Message", async () => {
     const queryClient = new QueryClient();
@@ -1343,9 +1380,8 @@ function messageClient(getMessage: TestRouteHandler) {
     "/v0/rooms/{roomId}/messages/{messageId}",
     getMessage,
   );
-  const { api } = createHttpTeamHubClient({
+  return createHttpTeamHubClient({
     fetchRequest: server.fetch,
     onAuthenticationRequired: () => undefined,
   });
-  return { api };
 }

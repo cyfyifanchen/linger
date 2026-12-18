@@ -54,6 +54,7 @@ import type {
   TeamHubMessageAttachmentUpload,
 } from "@/features/teamhub/teamhub-types";
 
+import { cardButtonClassName } from "./card-button-styles";
 import {
   CardActions,
   CardBox,
@@ -301,7 +302,7 @@ function ProfileSetupWebSearch(props: Props) {
                 <div className="sm:pl-9.5">
                   <WebSearchKeyForm
                     backend={backend ?? { id, name }}
-                    submitClassName="card-inline-action card-primary"
+                    submitClassName={cardButtonClassName("primary", true)}
                   />
                 </div>
               ) : null}

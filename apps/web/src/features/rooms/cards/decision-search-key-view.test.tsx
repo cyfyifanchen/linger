@@ -14,7 +14,7 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const card: DecisionMessageCard = {
@@ -30,8 +30,11 @@ const card: DecisionMessageCard = {
   requester: { id: "writer", display_name: "Writer", kind: "agent" },
 };
 
-function setup(next: DecisionMessageCard = card, actorId = "alice") {
-  const runtime = createTestTeamHubRuntime();
+function setup(
+  next: DecisionMessageCard = card,
+  actorId = "alice",
+  runtime = createTestTeamHubRuntime(),
+) {
   const saved: { backend: string; body: unknown }[] = [];
   runtime.server.on(
     "PUT",
@@ -51,7 +54,7 @@ function setup(next: DecisionMessageCard = card, actorId = "alice") {
       }
     >
       <TeamHubRuntimeProvider runtime={runtime}>
-        <DecisionCard
+        <RoomMessageCard
           card={next}
           currentActorId={actorId}
           messageId="message-1"
@@ -206,6 +209,37 @@ describe("Web search key card", () => {
         },
       ]),
     );
+  });
+
+  it("retries a failed catalog read for a retired provider without claiming key storage is disabled", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on(
+      "GET",
+      "/v0/web-search/backends",
+      vi
+        .fn()
+        .mockReturnValueOnce(
+          teamHubErrorResponse(503, "UNAVAILABLE", "Providers offline"),
+        )
+        .mockReturnValue(runtime.seed.webSearch),
+    );
+    setup(
+      {
+        ...card,
+        search_key: { backend: "you", origin: "requested", reason: "missing" },
+      },
+      "alice",
+      runtime,
+    );
+    const box = await findBox();
+    expect(await within(box).findByText("Providers offline")).toBeVisible();
+    expect(box).not.toHaveTextContent("This server cannot store");
+    expect(within(box).getByRole("button", { name: "Not now" })).toBeEnabled();
+    fireEvent.click(within(box).getByRole("button", { name: "Retry" }));
+    expect(
+      await within(box).findByRole("combobox", { name: "Provider" }),
+    ).toBeVisible();
+    expect(within(box).queryByText("Providers offline")).toBeNull();
   });
 
   it("keeps a retired request visible without offering to save a key for it", async () => {

@@ -140,57 +140,54 @@ export function MessageFileAttachment({
         versionId={versionId}
       />
     ) : null;
+  const overlay = (
+    <span className="absolute top-2 right-2 [--chat-card-button:var(--app-surface)] empty:hidden">
+      {voiceAction}
+    </span>
+  );
   const item = (
-    <MessageFileItem
-      actionLabel={
-        actionLabel ?? (renderer === "download" ? "Open" : "Preview")
-      }
-      extraAction={voiceAction}
-      desktopActions={desktopActions}
-      detail={fileItemDetail(
-        typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
-        sizeBytes,
-      )}
-      disabled={disabled}
+    <div className="w-(--chat-card-compact-width) max-w-full">
+      <MessageFileItem
+        actionLabel={
+          actionLabel ?? (renderer === "download" ? "Open" : "Preview")
+        }
+        extraAction={voiceAction}
+        desktopActions={desktopActions}
+        detail={fileItemDetail(
+          typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
+          sizeBytes,
+        )}
+        disabled={disabled}
+        downloadState={download.state}
+        name={filename}
+        onCancelDownload={download.cancel}
+        onDownload={download.start}
+        onOpen={canOpen ? onOpen : undefined}
+        visual={icon}
+      />
+    </div>
+  );
+  return image ? (
+    <MessageImage
+      {...image}
       downloadState={download.state}
-      name={filename}
+      fallback={item}
+      action={overlay}
+      filename={filename}
+      key={`${image.documentId}:${image.versionId}`}
       onCancelDownload={download.cancel}
       onDownload={download.start}
-      onOpen={canOpen ? onOpen : undefined}
-      visual={icon}
     />
-  );
-  return (
-    <div
-      className={
-        image || video
-          ? "w-fit max-w-full"
-          : "w-(--chat-card-compact-width) max-w-full"
-      }
-    >
-      {image ? (
-        <MessageImage
-          {...image}
-          downloadState={download.state}
-          fallback={item}
-          action={voiceAction}
-          filename={filename}
-          key={`${image.documentId}:${image.versionId}`}
-          onCancelDownload={download.cancel}
-          onDownload={download.start}
-        />
-      ) : video ? (
-        <MessageVideo
-          fallback={item}
-          action={voiceAction}
-          filename={filename}
-          key={video}
-          versionId={video}
-        />
-      ) : (
-        item
-      )}
-    </div>
+  ) : video ? (
+    <MessageVideo
+      fallback={item}
+      action={overlay}
+      filename={filename}
+      key={video}
+      versionId={video}
+    />
+  ) : (
+    item
   );
 }
 
@@ -248,7 +245,7 @@ function MessageVideo({
         preload="metadata"
         src={url}
       />
-      <span className="absolute top-2 right-2 empty:hidden">{action}</span>
+      {action}
     </div>
   );
 }
@@ -347,12 +344,11 @@ function MessageImage({
     };
   }, [client, documentId, hasLocalFile, versionId]);
 
+  if (failed) return fallback;
   return (
     // Only as wide as the image, so an own Message can align it right.
     <div className="relative w-fit max-w-full" ref={container}>
-      {failed ? (
-        fallback
-      ) : local || objectUrl ? (
+      {local || objectUrl ? (
         <button
           aria-label={t(chatMessages.previewFile, { name: filename })}
           className="block w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -377,9 +373,7 @@ function MessageImage({
           {t(chatMessages.loadingImage)}
         </div>
       )}
-      {!failed ? (
-        <span className="absolute top-2 right-2 empty:hidden">{action}</span>
-      ) : null}
+      {action}
       {viewing && (local || objectUrl) ? (
         <MessageImageViewer
           downloadState={downloadState}

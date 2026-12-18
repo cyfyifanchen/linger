@@ -12,7 +12,7 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { getTranslation } from "@/i18n/language";
 
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 import { createTeamHubApi } from "@/features/teamhub/teamhub-api";
 import { fetchDouble } from "@/features/teamhub/teamhub-client-test-support";
@@ -79,7 +79,7 @@ function setup(next: Card = card, actorId = "alice") {
       }
     >
       <TeamHubRuntimeProvider runtime={{ client } as never}>
-        <DecisionCard
+        <RoomMessageCard
           card={next}
           currentActorId={actorId}
           messageId="message-1"

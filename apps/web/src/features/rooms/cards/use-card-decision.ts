@@ -45,7 +45,20 @@ export function useCardDecision(
   const lapsed = useDecisionExpired(deadline);
   const canDecide = authorized && !lapsed && card.status === "pending";
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{
+    id: string;
+    version: number;
+    status: DecisionProps["card"]["status"];
+    message: string;
+  }>();
+  const error =
+    authorized &&
+    !lapsed &&
+    failure?.id === card.decision_id &&
+    failure.version === card.version &&
+    failure.status === card.status
+      ? failure.message
+      : "";
   const inFlight = useRef(false);
 
   // An awaited operation may outlive its card, owner or version. Only
@@ -84,7 +97,7 @@ export function useCardDecision(
       return false;
     inFlight.current = true;
     setSubmitting(true);
-    setError("");
+    setFailure(undefined);
     try {
       await onDecision({
         ...answer,
@@ -95,12 +108,16 @@ export function useCardDecision(
       return true;
     } catch (cause) {
       if (!isCurrent()) return false;
-      setError(
-        errorMessage?.(cause) ??
+      setFailure({
+        id: card.decision_id,
+        version: card.version,
+        status: card.status,
+        message:
+          errorMessage?.(cause) ??
           (cause instanceof Error
             ? cause.message
             : translate(cardsMessages.cardDecisionFailed)),
-      );
+      });
       return false;
     } finally {
       inFlight.current = false;

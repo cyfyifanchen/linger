@@ -93,7 +93,9 @@ describe("FileVoiceMaterialButton", () => {
 
     fireEvent.error(screen.getByLabelText("clip.mp4"));
 
-    expect(voiceButton().closest("[data-message-file-item]")).not.toBeNull();
+    expect(
+      voiceButton().closest("[data-message-file-item]")?.parentElement,
+    ).toHaveClass("w-(--chat-card-compact-width)");
     fireEvent.click(voiceButton());
     expect(
       screen.getByRole("button", { name: "clip.mp4 added to voice" }),

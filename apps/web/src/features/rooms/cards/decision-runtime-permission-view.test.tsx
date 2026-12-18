@@ -1,7 +1,8 @@
+import { RuntimePermissionDecision } from "./decision-runtime-permission-view";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Detail = NonNullable<DecisionMessageCard["runtime_permission"]>;
@@ -65,7 +66,7 @@ function renderCard(
   onDecision = vi.fn(),
 ) {
   render(
-    <DecisionCard
+    <RuntimePermissionDecision
       card={card}
       currentActorId={currentActorId}
       messageId="message_1"
@@ -158,7 +159,7 @@ describe("Runtime permission decisions", () => {
     },
   );
 
-  it("keeps a reason across updates only for the same decision", () => {
+  it("keeps a reason across updates only for the same decision", async () => {
     const props = {
       card: permissionCard(),
       currentActorId: sponsor.id,
@@ -167,15 +168,19 @@ describe("Runtime permission decisions", () => {
       roomId: "room_1",
       tenantId: "tenant_1",
     };
-    const { rerender } = render(<DecisionCard {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
+    const { rerender } = render(<RoomMessageCard {...props} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add a reason" }),
+    );
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "later" },
     });
-    rerender(<DecisionCard {...props} card={{ ...props.card, version: 2 }} />);
+    rerender(
+      <RoomMessageCard {...props} card={{ ...props.card, version: 2 }} />,
+    );
     expect(screen.getByRole("textbox")).toHaveValue("later");
     rerender(
-      <DecisionCard
+      <RoomMessageCard
         {...props}
         card={{ ...props.card, decision_id: "decision_2" }}
       />,
@@ -390,7 +395,7 @@ describe("Runtime permission decisions", () => {
     ];
     for (const { card, done, tone } of cases) {
       const { unmount } = render(
-        <DecisionCard
+        <RuntimePermissionDecision
           card={card}
           currentActorId={sponsor.id}
           messageId="message_1"

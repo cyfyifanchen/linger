@@ -23,6 +23,7 @@ import { tenantWorkItemsDashboardQueryKey } from "@/features/work-items/work-ite
 
 import {
   captureQuickNotesQueryKey,
+  readRoomMessage,
   roomBackgroundTasksQueryKey,
   roomDocumentsQueryKey,
   roomDocumentCommentThreadsQueryKey,
@@ -256,7 +257,12 @@ async function projectEvent(
         payload.message.author.kind === "agent" &&
         payload.message.message_kind === "conversation"
       )
-        void getMessage(messages, roomId, payload.message.id).then(
+        void readRoomMessage(
+          messages,
+          tenantId,
+          roomId,
+          payload.message.id,
+        ).then(
           (authoritative) =>
             replaceLoadedRoomMessage(
               queryClient,
@@ -444,18 +450,6 @@ async function refreshActiveQuery(
   await refreshQueriesInBackground(queryClient, { queryKey });
 }
 
-function getMessage(
-  messages: Pick<TeamHubClient, "api">,
-  roomId: string,
-  messageId: string,
-) {
-  return teamHubData(
-    messages.api.GET("/v0/rooms/{roomId}/messages/{messageId}", {
-      params: { path: { roomId, messageId } },
-    }),
-  );
-}
-
 async function hydrateChangedRoomMessage(
   queryClient: QueryClient,
   messages: Pick<TeamHubClient, "api">,
@@ -471,17 +465,24 @@ async function hydrateChangedRoomMessage(
     .flatMap((page) => page.items)
     .find((message) => message.id === messageId);
 
-  const detail = queryClient.getQueryData<TeamHubMessage>(
+  const detail = queryClient.getQueryState<TeamHubMessage>(
     roomMessageQueryKey(tenantId, roomId, messageId),
   );
+  const opening = !detail?.data && detail?.fetchStatus === "fetching";
   if (
-    ![loaded, detail].some(
+    !opening &&
+    ![loaded, detail?.data].some(
       (message) => message && (message.card?.version ?? 0) < eventVersion,
     )
   )
     return;
 
-  const authoritative = await getMessage(messages, roomId, messageId);
+  const authoritative = await readRoomMessage(
+    messages,
+    tenantId,
+    roomId,
+    messageId,
+  );
   replaceLoadedRoomMessage(queryClient, tenantId, roomId, authoritative);
 }
 
@@ -501,10 +502,14 @@ export function replaceLoadedRoomMessage(
     return authoritative;
   }
 
-  queryClient.setQueryData<TeamHubMessage>(
-    roomMessageQueryKey(tenantId, roomId, authoritative.id),
-    (current) => current && replace(current),
-  );
+  const detailKey = roomMessageQueryKey(tenantId, roomId, authoritative.id);
+  const detail = queryClient.getQueryState<TeamHubMessage>(detailKey);
+  if (detail?.data || detail?.fetchStatus === "fetching") {
+    queryClient.setQueryData(
+      detailKey,
+      detail.data ? replace(detail.data) : authoritative,
+    );
+  }
   queryClient.setQueryData<InfiniteData<TeamHubMessagePage>>(
     roomMessagesQueryKey(tenantId, roomId),
     (cached) =>

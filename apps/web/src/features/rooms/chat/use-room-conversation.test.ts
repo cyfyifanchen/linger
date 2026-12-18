@@ -37,6 +37,16 @@ function cardMessage(
         display_name: "Codex",
         kind: "agent",
       },
+      ...(!card.kind
+        ? {
+            computer_permission: {
+              computer_id: "computer-mac",
+              subject: "linger",
+              permissions: ["accessibility"],
+              reason: "Control the Computer",
+            },
+          }
+        : {}),
       ...(card.expires_at ? { expires_at: card.expires_at } : {}),
       ...(card.search_key ? { search_key: card.search_key } : {}),
     },
@@ -45,6 +55,14 @@ function cardMessage(
 
 describe("pendingDecisionsByRequester", () => {
   it.each([
+    ["an unknown decision", { kind: "future_decision" }],
+    ["a missing view", { kind: "question" }],
+    [
+      "conflicting views",
+      {
+        search_key: { backend: "exa", origin: "requested", reason: "missing" },
+      },
+    ],
     ["an answered card", { status: "answered" }],
     ["a card another Human decides", { owner: "bob" }],
     ["an expired card", { expires_at: "2026-11-26T07:59:59Z" }],

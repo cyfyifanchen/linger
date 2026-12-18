@@ -531,7 +531,7 @@ export function FolderFanDeck({
 
   return (
     <>
-      <CardBox wide label={segment.root_path} className="folder-deck mt-0">
+      <CardBox wide label={segment.root_path} className="folder-deck">
         <div className="folder-deck-hdr">
           <div className="folder-deck-hdr-left">
             <span aria-hidden="true" className="folder-deck-emblem-sm">
