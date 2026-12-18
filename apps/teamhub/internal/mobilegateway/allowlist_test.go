@@ -88,3 +88,23 @@ func TestAllowedIMChannels(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedLiveViewport(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{"GET", "/v0/rooms/room_1/live-viewport", true},
+		{"GET", "/v0/rooms/room_1/live-viewport/vp_1/frame", true},
+		{"POST", "/v0/rooms/room_1/live-viewport/vp_1/control", true},
+		{"POST", "/v0/rooms/room_1/live-viewport", false},
+		{"POST", "/v0/rooms/room_1/live-viewport/vp_1/frame", false},
+		{"GET", "/v0/rooms/room_1/live-viewport/vp_1/control", false},
+		{"DELETE", "/v0/rooms/room_1/live-viewport/vp_1", false},
+	} {
+		if got := allowed(tc.method, tc.path); got != tc.want {
+			t.Errorf("allowed(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}

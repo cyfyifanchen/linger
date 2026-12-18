@@ -639,6 +639,23 @@
   mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
   embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
   automatic fallback to `/usr/bin/osascript`).
+- Live computer viewport supervision (`internal/linger/localtools/live_viewport.go`)
+  extends the private `takeoverBridge` Unix socket with `POST /live-viewport`
+  (zero-capture metadata discovery, preempted by active `takeover` handoffs),
+  `POST /live-viewport/frame` (on-demand read-only JPEG capture with SHA-256
+  versioning, `ETag`/`If-None-Match`/`sinceVersion` `304` deduplication, and
+  `maxWidth` downscaling), and `POST /live-viewport/control` (`pause`/`resume`
+  wired to `op.pauseGate.TrySetPaused` and synchronized to `windowShareWatcher`
+  via `{"paused": bool}`). `Manager.pauseGateEnabled()` enables `pauseGate` on
+  macOS whenever either desktop `PiP` or the mobile `takeover` bridge is active,
+  and `nativeBrowserCall` checks `op.pauseGate.Wait(ctx)` before acquiring
+  browser locks or journal slots. Agent Chrome capture opens an ephemeral
+  read-only CDP connection (`Target.attachToTarget` + `Page.captureScreenshot` +
+  `Target.detachFromTarget`) serialized with `pinTakeoverPage` via
+  `acquireViewportCaptureSlot` and never modifies viewport metrics; macOS native
+  windows and everyday Chrome capture on demand via `linger-window-share`'s
+  `capture_frame` command (`SCScreenshotManager.captureImage`) without keeping
+  background capture streams running when no phone is observing.
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

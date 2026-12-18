@@ -14,6 +14,7 @@ type TakeoverRun struct {
 	OwnerActorID string `json:"ownerActorId"`
 	ComputerID   string `json:"computerId"`
 	AgentID      string `json:"agentId"`
+	AgentActorID string `json:"agentActorId,omitempty"`
 	TaskID       string `json:"taskId"`
 }
 
@@ -31,7 +32,7 @@ func (s *Service) BrowserTakeoverRuns(ctx context.Context, accountID, sessionID,
 		result = append(result, TakeoverRun{
 			RunID: run.RunID, ContextKey: run.ContextKey, TenantID: run.TenantID,
 			OwnerActorID: run.OwnerActorID, ComputerID: run.ComputerID,
-			AgentID: run.AgentManagementID, TaskID: run.TaskID,
+			AgentID: run.AgentManagementID, AgentActorID: run.AgentActorID, TaskID: run.TaskID,
 		})
 	}
 	return result, nil

@@ -39,7 +39,7 @@ func (q *Queries) GetBrowserTakeoverAlertRoom(ctx context.Context, runID string)
 
 const listBrowserTakeoverRuns = `-- name: ListBrowserTakeoverRuns :many
 SELECT run.run_id,ctx.context_key,ctx.tenant_id,owner.id AS owner_actor_id,
-       computer.computer_id,ctx.agent_management_id,COALESCE(ctx.task_id,'')::text AS task_id
+       computer.computer_id,ctx.agent_management_id,ctx.agent_actor_id,COALESCE(ctx.task_id,'')::text AS task_id
 FROM paired_phones phone
 JOIN auth_sessions device ON device.id=phone.session_id AND device.account_id=phone.account_id
  AND device.revoked_at IS NULL AND device.expires_at>now()
@@ -112,6 +112,7 @@ type ListBrowserTakeoverRunsRow struct {
 	OwnerActorID      string `json:"owner_actor_id"`
 	ComputerID        string `json:"computer_id"`
 	AgentManagementID string `json:"agent_management_id"`
+	AgentActorID      string `json:"agent_actor_id"`
 	TaskID            string `json:"task_id"`
 }
 
@@ -138,6 +139,7 @@ func (q *Queries) ListBrowserTakeoverRuns(ctx context.Context, arg ListBrowserTa
 			&i.OwnerActorID,
 			&i.ComputerID,
 			&i.AgentManagementID,
+			&i.AgentActorID,
 			&i.TaskID,
 		); err != nil {
 			return nil, err

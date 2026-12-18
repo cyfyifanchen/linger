@@ -37,6 +37,7 @@ func phoneChallenge(args json.RawMessage) bool {
 // One request owns its Agent browser until return. The shared desktop is
 // reserved only while the phone actually controls the tab.
 type takeoverBridge struct {
+	manager *Manager
 	server  *http.Server
 	secret  string
 	mu      sync.Mutex
@@ -45,7 +46,7 @@ type takeoverBridge struct {
 }
 
 type takeoverRun struct {
-	RunID, ContextKey, TenantID, OwnerActorID, ComputerID, AgentID, TaskID string
+	RunID, ContextKey, TenantID, OwnerActorID, ComputerID, AgentID, AgentActorID, TaskID string
 }
 
 type takeoverRequest struct {
@@ -192,6 +193,8 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 		cancel()
 		return nil, false
 	}
+	op.viewportTakeoverBusy.Store(true)
+	defer op.viewportTakeoverBusy.Store(false)
 	p, err := op.pinTakeoverPage(desktop, check.URL)
 	cancel()
 	if err != nil {
@@ -347,6 +350,19 @@ func (b *takeoverBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(notice)
 		return
 	}
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/live-viewport":
+			b.serveLiveViewport(w, r)
+			return
+		case "/live-viewport/frame":
+			b.serveLiveViewportFrame(w, r)
+			return
+		case "/live-viewport/control":
+			b.serveLiveViewportControl(w, r)
+			return
+		}
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/browser-takeover" {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -372,6 +388,7 @@ func (b *takeoverBridge) handle(ctx context.Context, req takeoverRequest) (any, 
 		for _, run := range req.Runs {
 			task := run.TaskID
 			run.TaskID = ""
+			run.AgentActorID = ""
 			if run == h.run {
 				wasControlled := h.status == "controlled"
 				result, code := h.apply(ctx, req, task)

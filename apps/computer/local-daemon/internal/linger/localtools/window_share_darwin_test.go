@@ -939,3 +939,42 @@ done
 		t.Fatalf("ensureCua replacement on shared watcher must not emit stop_task:\n%s", string(raw))
 	}
 }
+
+func TestWindowShareCaptureFrameAndSetPaused(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-capture.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  case "$line" in
+    *'"capture_frame"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+      printf '{"frame_result":{"id":"%s","width":320,"height":200,"jpeg_base64":"AQID"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	defer watcher.close()
+
+	data, w, h, err := watcher.captureFrame(context.Background(), 777, "", 960, 70)
+	if err != nil {
+		t.Fatalf("captureFrame: %v", err)
+	}
+	if w != 320 || h != 200 || len(data) != 3 || data[0] != 1 || data[1] != 2 || data[2] != 3 {
+		t.Fatalf("unexpected frame result: (%dx%d, %v)", w, h, data)
+	}
+	watcher.setPaused(true)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, readErr := os.ReadFile(logPath); readErr == nil && strings.Contains(string(raw), `"paused":true`) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, _ := os.ReadFile(logPath)
+	t.Fatalf("expected paused command in log:\n%s", string(raw))
+}

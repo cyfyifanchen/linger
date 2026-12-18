@@ -85,6 +85,13 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if err != nil {
 		return nil, err
 	}
+	if op.pauseGate != nil {
+		if _, resumed, waitErr := op.pauseGate.Wait(ctx); waitErr != nil {
+			return nil, waitErr
+		} else if resumed {
+			op.invalidateCuaSnapshotsAfterPause()
+		}
+	}
 	requestedURL := requestedNavigateURL(name, args)
 	op.manager.retryCleanup()
 	// Calls of one task take turns from here on: switching to the owner's
@@ -215,6 +222,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}()
 	if chrome != nil {
 		reused = op.browser != nil
+		op.recordViewportUserChrome(chrome)
 		return op.userChromeCallTimed(ctx, chrome, name, args, &confirmed, &timing)
 	}
 	if op.nativeBrowser == nil {
@@ -245,6 +253,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
+	op.recordViewportAgentBrowser(op.nativeBrowser, op.nativeProxy)
 	op.nativeProxy.resume()
 	if op.browser == nil {
 		op.browser, err = op.startBrowser(ctx, op.nativeProxy.endpoint, "active")
@@ -253,15 +262,15 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			return nil, err
 		}
 	}
-	op.pages.targetID = ""
+	op.pages.setTargetID("")
 	result, err := op.requestBrowserTimed(ctx, name, args, &timing)
 	if err == nil {
-		op.pages.targetID = op.nativeProxy.solePage()
+		op.pages.setTargetID(op.nativeProxy.solePage())
 	}
 	confirmed = !errors.Is(err, errOutcomeUnknown)
 	if resuming {
 		url, _ := op.pages.current()
-		if err != nil || toolResultError(result) != nil || op.pages.targetID != op.pages.returnedID || takeoverOrigin(url) != op.pages.returnedOrigin {
+		if err != nil || toolResultError(result) != nil || op.pages.currentTargetID() != op.pages.returnedID || takeoverOrigin(url) != op.pages.returnedOrigin {
 			return nil, op.stopTakeoverResume()
 		}
 		op.pages.returnedID, op.pages.returnedOrigin = "", ""

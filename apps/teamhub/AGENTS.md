@@ -694,6 +694,17 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   content-free verification alert or the request ends. A desktop left
   open defers the alert for at most 30 seconds. Notification handles
   never contain Run or takeover IDs. See `docs/mobile.md` for the protocol.
+- Live computer viewport (`internal/app/handlers_live_viewport.go`) reuses the
+  paired-phone Noise session guard, `ListBrowserTakeoverRuns` (which also
+  projects `ctx.agent_actor_id`), and the private `BrowserTakeoverSocket`
+  bridge for `GET /v0/rooms/:roomId/live-viewport`,
+  `GET /v0/rooms/:roomId/live-viewport/:sessionId/frame`, and
+  `POST /v0/rooms/:roomId/live-viewport/:sessionId/control`. Metadata discovery
+  never triggers frame capture; `/frame` and `/control` return `410` for ended
+  sessions and `409` for transient capture/budget/takeover conflicts (reserving
+  `404` strictly for unconfigured/unsupported hosts so mobile `WeakSet`
+  downgrade caches are never poisoned). Frame responses are bounded to 2 MiB
+  and never persisted or cached (`Cache-Control: no-store`).
 - Mobile Gateway (`internal/mobilegateway`) runs whenever `LINGER_SECRET_SEED`
   supplies a static key secret (without one, pairing and relay endpoints answer
   `503 MOBILE_UNAVAILABLE`). It keeps one Relay control link per

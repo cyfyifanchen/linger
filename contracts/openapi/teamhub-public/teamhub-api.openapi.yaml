@@ -2728,6 +2728,148 @@ paths:
           $ref: '../components/common.yaml#/components/responses/Gone'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/rooms/{roomId}/live-viewport:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    get:
+      tags: [Messages]
+      operationId: getLiveViewport
+      summary: Read lightweight active computer/browser supervision metadata for the Computer owner's paired phone.
+      responses:
+        '200':
+          description: The active live viewport state or null if no authorized run is operating a browser or desktop window.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/live-viewport.yaml#/components/schemas/LiveViewportResponse'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/rooms/{roomId}/live-viewport/{sessionId}/frame:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    get:
+      tags: [Messages]
+      operationId: getLiveViewportFrame
+      summary: Capture one on-demand read-only JPEG frame for an active live viewport session.
+      parameters:
+        - name: maxWidth
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 240
+            maximum: 1280
+            default: 960
+        - name: quality
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 30
+            maximum: 90
+            default: 70
+        - name: sinceVersion
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One read-only JPEG frame captured on demand. Never persist or cache this frame.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            ETag:
+              description: Strong quoted frame content version.
+              schema: { type: string }
+            X-Frame-Width:
+              schema: { type: integer }
+            X-Frame-Height:
+              schema: { type: integer }
+            X-Frame-Version:
+              schema: { type: integer }
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+        '304':
+          description: The current frame matches If-None-Match or sinceVersion.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            ETag:
+              schema: { type: string }
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '410':
+          $ref: '../components/common.yaml#/components/responses/Gone'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/rooms/{roomId}/live-viewport/{sessionId}/control:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          $ref: '../components/common.yaml#/components/schemas/Id'
+    post:
+      tags: [Messages]
+      operationId: controlLiveViewport
+      summary: Pause or resume an active live viewport operation from the Computer owner's paired phone.
+      parameters:
+        - $ref: '../components/common.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/live-viewport.yaml#/components/schemas/LiveViewportControlRequest'
+      responses:
+        '200':
+          description: The updated pause state and remaining pause budget.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/live-viewport.yaml#/components/schemas/LiveViewportControlResult'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/common.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '410':
+          $ref: '../components/common.yaml#/components/responses/Gone'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/rooms/{roomId}/run-statuses:
     parameters:
       - $ref: '#/components/parameters/RoomId'

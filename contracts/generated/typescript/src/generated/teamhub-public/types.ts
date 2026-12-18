@@ -1932,6 +1932,65 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/rooms/{roomId}/live-viewport": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    /** Read lightweight active computer/browser supervision metadata for the Computer owner's paired phone. */
+    get: operations["getLiveViewport"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/live-viewport/{sessionId}/frame": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    /** Capture one on-demand read-only JPEG frame for an active live viewport session. */
+    get: operations["getLiveViewportFrame"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/rooms/{roomId}/live-viewport/{sessionId}/control": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Pause or resume an active live viewport operation from the Computer owner's paired phone. */
+    post: operations["controlLiveViewport"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/rooms/{roomId}/run-statuses": {
     parameters: {
       query?: never;
@@ -8538,6 +8597,39 @@ export interface components {
        */
       focus?: string;
     };
+    /** @enum {string} */
+    LiveViewportModeKind: "observing" | "takeover";
+    /** @enum {string} */
+    LiveViewportSource: "agent_browser" | "desktop_window" | "user_chrome";
+    LiveViewportState: {
+      mode: components["schemas"]["LiveViewportModeKind"];
+      sessionId: components["schemas"]["Id"];
+      runId: components["schemas"]["Id"];
+      taskId?: components["schemas"]["Id"];
+      agentActorId: components["schemas"]["Id"];
+      source: components["schemas"]["LiveViewportSource"];
+      appName: string;
+      bundleId?: string;
+      summary?: string;
+      paused: boolean;
+      pauseBudgetRemainingSec: number;
+      canPause: boolean;
+      canObserveFrame: boolean;
+      canTakeover: boolean;
+      takeover?: components["schemas"]["BrowserTakeover"];
+    };
+    LiveViewportResponse: {
+      viewport: components["schemas"]["LiveViewportState"] | null;
+    };
+    /** @enum {string} */
+    LiveViewportControlAction: "pause" | "resume";
+    LiveViewportControlRequest: {
+      action: components["schemas"]["LiveViewportControlAction"];
+    };
+    LiveViewportControlResult: {
+      paused: boolean;
+      pauseBudgetRemainingSec: number;
+    };
     RoomRunStatusList: {
       items: components["schemas"]["RoomRunStatus"][];
     };
@@ -14231,6 +14323,120 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["BrowserTakeoverResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLiveViewport: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        roomId: components["parameters"]["RoomId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The active live viewport state or null if no authorized run is operating a browser or desktop window. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LiveViewportResponse"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLiveViewportFrame: {
+    parameters: {
+      query?: {
+        maxWidth?: number;
+        quality?: number;
+        sinceVersion?: number;
+      };
+      header?: {
+        "If-None-Match"?: string;
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One read-only JPEG frame captured on demand. Never persist or cache this frame. */
+      200: {
+        headers: {
+          "Cache-Control"?: string;
+          /** @description Strong quoted frame content version. */
+          ETag?: string;
+          "X-Frame-Width"?: number;
+          "X-Frame-Height"?: number;
+          "X-Frame-Version"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "image/jpeg": string;
+        };
+      };
+      /** @description The current frame matches If-None-Match or sinceVersion. */
+      304: {
+        headers: {
+          "Cache-Control"?: string;
+          ETag?: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      410: components["responses"]["Gone"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  controlLiveViewport: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+      };
+      path: {
+        roomId: components["parameters"]["RoomId"];
+        sessionId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LiveViewportControlRequest"];
+      };
+    };
+    responses: {
+      /** @description The updated pause state and remaining pause budget. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LiveViewportControlResult"];
         };
       };
       400: components["responses"]["BadRequest"];
