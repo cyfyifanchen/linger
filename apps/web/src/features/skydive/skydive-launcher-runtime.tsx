@@ -106,7 +106,7 @@ export function SkydiveLauncherRuntime({ tenantId }: { tenantId: string }) {
   return (
     <div
       aria-label={t(m.launcherGroup)}
-      className="flex items-center gap-1"
+      className="flex flex-col items-center gap-1.5"
       role="group"
     >
       <button
