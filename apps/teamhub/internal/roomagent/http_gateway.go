@@ -23,6 +23,9 @@ type HTTPGateway struct {
 	toolClient    *agentapi.ClientWithResponses
 	// localModelsClient waits out a local-models action acknowledgement.
 	localModelsClient *agentapi.ClientWithResponses
+	// benchStreamClient streams long-running benchmark SSE without a fixed
+	// total request timeout, relying on request context cancellation instead.
+	benchStreamClient *agentapi.ClientWithResponses
 	// localTtsSynthesizeClient covers Node Services' 60s local TTS synthesis budget.
 	localTtsSynthesizeClient *agentapi.ClientWithResponses
 	// modelSourceClient waits out a model-source switch.
@@ -83,11 +86,18 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 	if err != nil {
 		return nil, fmt.Errorf("create model source contract client: %w", err)
 	}
+	benchStreamHTTPClient := *client
+	benchStreamHTTPClient.Timeout = 0
+	benchStreamClient, err := NewAgentManagementClient(baseURL, token, &benchStreamHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("create local models benchmark stream contract client: %w", err)
+	}
 	return &HTTPGateway{
 		client:                   generatedClient,
 		browserClient:            browserClient,
 		toolClient:               toolClient,
 		localModelsClient:        localModelsClient,
+		benchStreamClient:        benchStreamClient,
 		localTtsSynthesizeClient: localTtsSynthesizeClient,
 		modelSourceClient:        modelSourceClient,
 	}, nil

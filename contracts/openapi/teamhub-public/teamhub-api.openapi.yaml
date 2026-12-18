@@ -1196,6 +1196,172 @@ paths:
           $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
         '504':
           $ref: '../components/local-models.yaml#/components/responses/LocalModelsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/benchmark:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '#/components/parameters/LocalModelId'
+    post:
+      tags: [Local Computers]
+      operationId: startLocalComputerModelBenchmark
+      summary: Start a post-deploy deployment health check benchmark on a loaded local model.
+      description: >-
+        Owner-only. Starts a non-blocking loopback benchmark against the already-loaded model
+        instance without interrupting active chats. Progress and results arrive over the
+        corresponding benchmark SSE stream endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelBenchStartRequest'
+      responses:
+        '200':
+          description: Benchmark accepted and running.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelBenchStartResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '422':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/benchmark/cancel:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '#/components/parameters/LocalModelId'
+    post:
+      tags: [Local Computers]
+      operationId: cancelLocalComputerModelBenchmark
+      summary: Cancel an active post-deploy benchmark on an owned Local Computer.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-models.yaml#/components/schemas/LocalModelBenchCancelRequest'
+      responses:
+        '200':
+          description: Cancellation result.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelBenchCancelResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '422':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/benchmark/stream:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '#/components/parameters/LocalModelId'
+    get:
+      tags: [Local Computers]
+      operationId: streamLocalComputerModelBenchmark
+      summary: Stream live and replayed post-deploy benchmark events as SSE.
+      description: >-
+        Owner-only Server-Sent Events proxy streaming bench.event progress and terminal frames
+        without database persistence. Reconnects replay missed events via after_seq or Last-Event-ID.
+      parameters:
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Credentialed SSE stream of bench.event frames.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '422':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}/benchmark/history:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+      - $ref: '#/components/parameters/LocalModelId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerModelBenchmarkHistory
+      summary: Read local rolling benchmark history for one model on an owned Local Computer.
+      responses:
+        '200':
+          description: Local rolling empirical benchmark history.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-models.yaml#/components/schemas/LocalModelBenchHistoryResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '422':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '502':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '503':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
+        '504':
+          $ref: '../components/local-models.yaml#/components/responses/LocalModelBenchRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-speech:
     parameters:
       - $ref: '#/components/parameters/TenantId'

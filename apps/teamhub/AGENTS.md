@@ -657,6 +657,20 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `TerminateComputerModelWork` before forwarding). `sanitizeLocalModelsSnapshot`
   and `localModelsView` validate and scrub `engine_update` diagnostics and strip
   non-owner error details/paths.
+- Post-deploy local model benchmarks (`internal/app/handlers_local_models_bench.go`,
+  `internal/roomagent/local_models_bench.go`): exposes four strictly owner-only
+  routes under `/v0/tenants/{tenantId}/local-computers/{computerId}/local-models/{modelId}`
+  (`POST .../benchmark`, `POST .../benchmark/cancel`, `GET .../benchmark/stream`,
+  `GET .../benchmark/history`), rejecting non-owners with `403 LOCAL_MODEL_ACTION_FORBIDDEN`
+  and enforcing the 60-second online freshness gate (`503 LOCAL_COMPUTER_OFFLINE`).
+  `LocalModelsView.benchmark_supported` is stored in the existing snapshot JSON
+  and exposed only to the Computer owner (`handlers_local_models.go`); zero
+  Postgres migrations are added. `GET .../benchmark/stream` proxies the Agent
+  Service's ephemeral SSE stream with `http.NewResponseController`, cancels on
+  client disconnect or `a.streamsDone`, clears per-write 10-second deadlines
+  after each flush, and runs zero database queries per streamed event. Daemon
+  refusal codes map to `LocalModelBenchErrorCode` (including `BENCH_TIMEOUT` ->
+  `504 LOCAL_MODEL_ACTION_UNCONFIRMED` and upstream HTTP 502 -> `502 LOCAL_MODEL_ACTION_FAILED`).
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and

@@ -8,6 +8,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/LocalModelsErrorResponse"
+    LocalModelBenchRefused:
+      description: >-
+        The Computer or TeamHub refused the local-model benchmark request;
+        error.code is one of LocalModelBenchErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LocalModelBenchErrorResponse"
   schemas:
     LocalModelId:
       description: >-
@@ -1537,6 +1545,11 @@ components:
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer; config_path is omitted for non-owners.
+        benchmark_supported:
+          type: boolean
+          description: >-
+            Whether the installed localmodels kit supports post-deploy
+            benchmarks. Present only for the Computer owner when reported.
     LocalModelBenchPillar:
       type: string
       enum: [throughput, accuracy, context]
@@ -1678,6 +1691,41 @@ components:
           maxItems: 20
           items:
             $ref: "#/components/schemas/LocalModelBenchHistoryEntry"
+    LocalModelBenchHistoryResponse:
+      type: object
+      additionalProperties: false
+      required: [computer_id, model_id, entries]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        model_id:
+          $ref: "#/components/schemas/LocalModelId"
+        updated_at:
+          type: string
+          minLength: 1
+          maxLength: 64
+        entries:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/LocalModelBenchHistoryEntry"
+    LocalModelBenchStartRequest:
+      description: Owner request to start a post-deploy benchmark on a loaded local model.
+      type: object
+      additionalProperties: false
+      required: [tests, preset]
+      properties:
+        tests:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/LocalModelBenchPillar"
+        preset:
+          $ref: "#/components/schemas/LocalModelBenchPreset"
+        no_history:
+          type: boolean
     LocalModelBenchStartCommand:
       description: TeamHub internal command asking Agent Service to start a post-deploy benchmark.
       type: object
@@ -1717,6 +1765,31 @@ components:
           maxLength: 128
         refusal:
           $ref: "#/components/schemas/LocalModelBenchRefusal"
+    LocalModelBenchStartResponse:
+      type: object
+      additionalProperties: false
+      required: [outcome, computer_id, model_id, run_id]
+      properties:
+        outcome:
+          type: string
+          enum: [accepted]
+          x-enum-varnames: [LocalModelBenchStartResponseAccepted]
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        model_id:
+          $ref: "#/components/schemas/LocalModelId"
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+    LocalModelBenchCancelRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
     LocalModelBenchCancelCommand:
       type: object
       additionalProperties: false
@@ -1737,6 +1810,82 @@ components:
       properties:
         request_id:
           $ref: "./common.yaml#/components/schemas/Id"
+        cancelled:
+          type: boolean
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+    LocalModelBenchErrorCode:
+      description: >-
+        error.code of a refused local-model benchmark request (403, 409, 422,
+        502, 503, 504); 400, 401, and 404 use the common codes.
+      type: string
+      enum:
+        - LOCAL_MODEL_BENCH_UNSUPPORTED
+        - LOCAL_MODEL_IDLE
+        - LOCAL_MODEL_SLOTS_BUSY
+        - LOCAL_MODEL_JOB_RUNNING
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_MODEL_ACTION_FORBIDDEN
+        - LOCAL_MODEL_UNKNOWN
+        - LOCAL_MODEL_INVALID_STATE
+        - LOCAL_MODELS_UNAVAILABLE
+        - LOCAL_MODEL_ACTION_FAILED
+        - LOCAL_MODEL_ACTION_UNCONFIRMED
+        - LOCAL_MODELS_SERVICE_UNAVAILABLE
+      x-enum-varnames:
+        - LocalModelBenchErrorCodeLOCALMODELBENCHUNSUPPORTED
+        - LocalModelBenchErrorCodeLOCALMODELIDLE
+        - LocalModelBenchErrorCodeLOCALMODELSLOTSBUSY
+        - LocalModelBenchErrorCodeLOCALMODELJOBRUNNING
+        - LocalModelBenchErrorCodeLOCALCOMPUTEROFFLINE
+        - LocalModelBenchErrorCodeLOCALMODELACTIONFORBIDDEN
+        - LocalModelBenchErrorCodeLOCALMODELUNKNOWN
+        - LocalModelBenchErrorCodeLOCALMODELINVALIDSTATE
+        - LocalModelBenchErrorCodeLOCALMODELSUNAVAILABLE
+        - LocalModelBenchErrorCodeLOCALMODELACTIONFAILED
+        - LocalModelBenchErrorCodeLOCALMODELACTIONUNCONFIRMED
+        - LocalModelBenchErrorCodeLOCALMODELSSERVICEUNAVAILABLE
+    LocalModelBenchError:
+      description: The common error body with error.code narrowed to LocalModelBenchErrorCode.
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelBenchErrorCode"
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable summary safe to display; clients branch on code, not message.
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    LocalModelBenchErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/LocalModelBenchError"
+    LocalModelBenchCancelResponse:
+      type: object
+      additionalProperties: false
+      required: [computer_id, model_id, cancelled]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        model_id:
+          $ref: "#/components/schemas/LocalModelId"
         cancelled:
           type: boolean
         run_id:

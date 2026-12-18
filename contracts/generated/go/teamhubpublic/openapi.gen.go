@@ -2378,6 +2378,150 @@ func (e LocalModelAvailabilityReasonMemoryKind) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelBenchErrorCode.
+const (
+	LocalModelBenchErrorCodeLOCALCOMPUTEROFFLINE          LocalModelBenchErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LocalModelBenchErrorCodeLOCALMODELACTIONFAILED        LocalModelBenchErrorCode = "LOCAL_MODEL_ACTION_FAILED"
+	LocalModelBenchErrorCodeLOCALMODELACTIONFORBIDDEN     LocalModelBenchErrorCode = "LOCAL_MODEL_ACTION_FORBIDDEN"
+	LocalModelBenchErrorCodeLOCALMODELACTIONUNCONFIRMED   LocalModelBenchErrorCode = "LOCAL_MODEL_ACTION_UNCONFIRMED"
+	LocalModelBenchErrorCodeLOCALMODELBENCHUNSUPPORTED    LocalModelBenchErrorCode = "LOCAL_MODEL_BENCH_UNSUPPORTED"
+	LocalModelBenchErrorCodeLOCALMODELIDLE                LocalModelBenchErrorCode = "LOCAL_MODEL_IDLE"
+	LocalModelBenchErrorCodeLOCALMODELINVALIDSTATE        LocalModelBenchErrorCode = "LOCAL_MODEL_INVALID_STATE"
+	LocalModelBenchErrorCodeLOCALMODELJOBRUNNING          LocalModelBenchErrorCode = "LOCAL_MODEL_JOB_RUNNING"
+	LocalModelBenchErrorCodeLOCALMODELSLOTSBUSY           LocalModelBenchErrorCode = "LOCAL_MODEL_SLOTS_BUSY"
+	LocalModelBenchErrorCodeLOCALMODELSSERVICEUNAVAILABLE LocalModelBenchErrorCode = "LOCAL_MODELS_SERVICE_UNAVAILABLE"
+	LocalModelBenchErrorCodeLOCALMODELSUNAVAILABLE        LocalModelBenchErrorCode = "LOCAL_MODELS_UNAVAILABLE"
+	LocalModelBenchErrorCodeLOCALMODELUNKNOWN             LocalModelBenchErrorCode = "LOCAL_MODEL_UNKNOWN"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchErrorCode enum.
+func (e LocalModelBenchErrorCode) Valid() bool {
+	switch e {
+	case LocalModelBenchErrorCodeLOCALCOMPUTEROFFLINE:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELACTIONFAILED:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELACTIONFORBIDDEN:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELACTIONUNCONFIRMED:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELBENCHUNSUPPORTED:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELIDLE:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELINVALIDSTATE:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELJOBRUNNING:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELSLOTSBUSY:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELSSERVICEUNAVAILABLE:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELSUNAVAILABLE:
+		return true
+	case LocalModelBenchErrorCodeLOCALMODELUNKNOWN:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchHistoryEntryConfidence.
+const (
+	LocalModelBenchConfidenceHigh   LocalModelBenchHistoryEntryConfidence = "high"
+	LocalModelBenchConfidenceLow    LocalModelBenchHistoryEntryConfidence = "low"
+	LocalModelBenchConfidenceMedium LocalModelBenchHistoryEntryConfidence = "medium"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchHistoryEntryConfidence enum.
+func (e LocalModelBenchHistoryEntryConfidence) Valid() bool {
+	switch e {
+	case LocalModelBenchConfidenceHigh:
+		return true
+	case LocalModelBenchConfidenceLow:
+		return true
+	case LocalModelBenchConfidenceMedium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchHistoryEntryValidity.
+const (
+	LocalModelBenchValidityDegraded LocalModelBenchHistoryEntryValidity = "degraded"
+	LocalModelBenchValidityInvalid  LocalModelBenchHistoryEntryValidity = "invalid"
+	LocalModelBenchValidityValid    LocalModelBenchHistoryEntryValidity = "valid"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchHistoryEntryValidity enum.
+func (e LocalModelBenchHistoryEntryValidity) Valid() bool {
+	switch e {
+	case LocalModelBenchValidityDegraded:
+		return true
+	case LocalModelBenchValidityInvalid:
+		return true
+	case LocalModelBenchValidityValid:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchPillar.
+const (
+	LocalModelBenchPillarAccuracy   LocalModelBenchPillar = "accuracy"
+	LocalModelBenchPillarContext    LocalModelBenchPillar = "context"
+	LocalModelBenchPillarThroughput LocalModelBenchPillar = "throughput"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchPillar enum.
+func (e LocalModelBenchPillar) Valid() bool {
+	switch e {
+	case LocalModelBenchPillarAccuracy:
+		return true
+	case LocalModelBenchPillarContext:
+		return true
+	case LocalModelBenchPillarThroughput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchPreset.
+const (
+	LocalModelBenchPresetQuick    LocalModelBenchPreset = "quick"
+	LocalModelBenchPresetThorough LocalModelBenchPreset = "thorough"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchPreset enum.
+func (e LocalModelBenchPreset) Valid() bool {
+	switch e {
+	case LocalModelBenchPresetQuick:
+		return true
+	case LocalModelBenchPresetThorough:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchStartResponseOutcome.
+const (
+	LocalModelBenchStartResponseAccepted LocalModelBenchStartResponseOutcome = "accepted"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchStartResponseOutcome enum.
+func (e LocalModelBenchStartResponseOutcome) Valid() bool {
+	switch e {
+	case LocalModelBenchStartResponseAccepted:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelCapability.
 const (
 	LocalModelCapabilityCoding       LocalModelCapability = "coding"
@@ -9293,6 +9437,103 @@ type LocalModelBaselineComparison struct {
 	ReferenceQuant     string `json:"reference_quant"`
 }
 
+// LocalModelBenchCancelRequest defines model for LocalModelBenchCancelRequest.
+type LocalModelBenchCancelRequest struct {
+	RunId *string `json:"run_id,omitempty"`
+}
+
+// LocalModelBenchCancelResponse defines model for LocalModelBenchCancelResponse.
+type LocalModelBenchCancelResponse struct {
+	Cancelled bool `json:"cancelled"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId LocalModelId `json:"model_id"`
+	RunId   *string      `json:"run_id,omitempty"`
+}
+
+// LocalModelBenchError The common error body with error.code narrowed to LocalModelBenchErrorCode.
+type LocalModelBenchError struct {
+	// Code error.code of a refused local-model benchmark request (403, 409, 422, 502, 503, 504); 400, 401, and 404 use the common codes.
+	Code    LocalModelBenchErrorCode `json:"code"`
+	Details *[]ErrorDetail           `json:"details,omitempty"`
+
+	// Message Human-readable summary safe to display; clients branch on code, not message.
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
+}
+
+// LocalModelBenchErrorCode error.code of a refused local-model benchmark request (403, 409, 422, 502, 503, 504); 400, 401, and 404 use the common codes.
+type LocalModelBenchErrorCode string
+
+// LocalModelBenchErrorResponse defines model for LocalModelBenchErrorResponse.
+type LocalModelBenchErrorResponse struct {
+	// Error The common error body with error.code narrowed to LocalModelBenchErrorCode.
+	Error LocalModelBenchError `json:"error"`
+}
+
+// LocalModelBenchHistoryEntry One empirical summary entry persisted locally by localmodels in library/bench-history/<model>.json.
+type LocalModelBenchHistoryEntry struct {
+	Confidence            LocalModelBenchHistoryEntryConfidence `json:"confidence"`
+	ContextTokens         *int64                                `json:"context_tokens,omitempty"`
+	DecodeTokS            *float64                              `json:"decode_tok_s,omitempty"`
+	DeployedContextTokens int64                                 `json:"deployed_context_tokens"`
+	Engine                string                                `json:"engine"`
+	EngineVersion         string                                `json:"engine_version"`
+	PrefillTokS           *float64                              `json:"prefill_tok_s,omitempty"`
+	Timestamp             string                                `json:"timestamp"`
+	TtfoMs                *float64                              `json:"ttfo_ms,omitempty"`
+	TtftMs                *float64                              `json:"ttft_ms,omitempty"`
+	Validity              LocalModelBenchHistoryEntryValidity   `json:"validity"`
+}
+
+// LocalModelBenchHistoryEntryConfidence defines model for LocalModelBenchHistoryEntry.Confidence.
+type LocalModelBenchHistoryEntryConfidence string
+
+// LocalModelBenchHistoryEntryValidity defines model for LocalModelBenchHistoryEntry.Validity.
+type LocalModelBenchHistoryEntryValidity string
+
+// LocalModelBenchHistoryResponse defines model for LocalModelBenchHistoryResponse.
+type LocalModelBenchHistoryResponse struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id                            `json:"computer_id"`
+	Entries    []LocalModelBenchHistoryEntry `json:"entries"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId   LocalModelId `json:"model_id"`
+	UpdatedAt *string      `json:"updated_at,omitempty"`
+}
+
+// LocalModelBenchPillar defines model for LocalModelBenchPillar.
+type LocalModelBenchPillar string
+
+// LocalModelBenchPreset defines model for LocalModelBenchPreset.
+type LocalModelBenchPreset string
+
+// LocalModelBenchStartRequest Owner request to start a post-deploy benchmark on a loaded local model.
+type LocalModelBenchStartRequest struct {
+	NoHistory *bool                   `json:"no_history,omitempty"`
+	Preset    LocalModelBenchPreset   `json:"preset"`
+	Tests     []LocalModelBenchPillar `json:"tests"`
+}
+
+// LocalModelBenchStartResponse defines model for LocalModelBenchStartResponse.
+type LocalModelBenchStartResponse struct {
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId LocalModelId                        `json:"model_id"`
+	Outcome LocalModelBenchStartResponseOutcome `json:"outcome"`
+	RunId   string                              `json:"run_id"`
+}
+
+// LocalModelBenchStartResponseOutcome defines model for LocalModelBenchStartResponse.Outcome.
+type LocalModelBenchStartResponseOutcome string
+
 // LocalModelCapability Model capability verified by localmodels on this platform.
 type LocalModelCapability string
 
@@ -9768,8 +10009,11 @@ type LocalModelsRefreshAcceptedAction string
 
 // LocalModelsView One Computer's model library as last reported. Only the Computer owner can act (viewer_is_owner); other Tenant members who can see the Computer read it.
 type LocalModelsView struct {
-	Available bool                `json:"available"`
-	Computer  LocalModelsComputer `json:"computer"`
+	Available bool `json:"available"`
+
+	// BenchmarkSupported Whether the installed localmodels kit supports post-deploy benchmarks. Present only for the Computer owner when reported.
+	BenchmarkSupported *bool               `json:"benchmark_supported,omitempty"`
+	Computer           LocalModelsComputer `json:"computer"`
 
 	// Debug Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 	Debug  *LocalModelsDebugInfo `json:"debug,omitempty"`
@@ -13671,6 +13915,9 @@ type Gone = ErrorResponse
 // InternalError defines model for InternalError.
 type InternalError = ErrorResponse
 
+// LocalModelBenchRefused defines model for LocalModelBenchRefused.
+type LocalModelBenchRefused = LocalModelBenchErrorResponse
+
 // LocalModelsKitRefused defines model for LocalModelsKitRefused.
 type LocalModelsKitRefused = LocalModelsKitErrorResponse
 
@@ -13962,6 +14209,12 @@ type UploadAgentSkillPackageParams struct {
 type UploadTenantDocumentParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// StreamLocalComputerModelBenchmarkParams defines parameters for StreamLocalComputerModelBenchmark.
+type StreamLocalComputerModelBenchmarkParams struct {
+	AfterSeq    *int    `form:"after_seq,omitempty" json:"after_seq,omitempty"`
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
 }
 
 // ListPocketNotesParams defines parameters for ListPocketNotes.
@@ -14389,6 +14642,12 @@ type ActOnLocalComputerModelsKitUpdateJSONRequestBody = LocalModelsKitUpdateActi
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest
+
+// StartLocalComputerModelBenchmarkJSONRequestBody defines body for StartLocalComputerModelBenchmark for application/json ContentType.
+type StartLocalComputerModelBenchmarkJSONRequestBody = LocalModelBenchStartRequest
+
+// CancelLocalComputerModelBenchmarkJSONRequestBody defines body for CancelLocalComputerModelBenchmark for application/json ContentType.
+type CancelLocalComputerModelBenchmarkJSONRequestBody = LocalModelBenchCancelRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionRequest
