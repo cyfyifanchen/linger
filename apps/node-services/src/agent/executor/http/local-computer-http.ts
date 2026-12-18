@@ -26,6 +26,12 @@ import {
   type LocalModelActionCommand,
 } from "../../runner-gateway/runner-local-models.js";
 import {
+  LocalModelsBenchFailedError,
+  LocalModelsBenchTimeoutError,
+  type LocalModelBenchPillar,
+  type LocalModelBenchPreset,
+} from "../../runner-gateway/runner-local-models-bench.js";
+import {
   LocalModelsKitActionTimeoutError,
   type LocalModelsKitActionCommand,
 } from "../../runner-gateway/runner-local-models-kit.js";
@@ -100,6 +106,18 @@ export interface LocalComputerRouteHandlers {
     context: Context,
   ): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
+  startLocalComputerModelBenchmark(
+    context: Context,
+  ): Promise<Response> | Response;
+  cancelLocalComputerModelBenchmark(
+    context: Context,
+  ): Promise<Response> | Response;
+  streamLocalComputerModelBenchmark(
+    context: Context,
+  ): Promise<Response> | Response;
+  getLocalComputerModelBenchmarkHistory(
+    context: Context,
+  ): Promise<Response> | Response;
   actOnLocalComputerModelsKit(context: Context): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
@@ -315,6 +333,201 @@ export const createLocalComputerRouteHandlers = (options: {
       });
     } catch (error) {
       throw localModelsRequestError(error);
+    }
+  },
+  startLocalComputerModelBenchmark: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.startLocalModelBenchmark) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_BENCH_UNAVAILABLE",
+        "Local model benchmarking is unavailable",
+      );
+    }
+    const modelId = options.pathId(context, "modelId");
+    if (!isLocalModelId(modelId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_local_model_benchmark",
+        "Local model id is invalid",
+      );
+    }
+    const body = parseLocalModelBenchStartCommand(
+      await options.readJsonBody(context),
+    );
+    try {
+      const ack = await management.startLocalModelBenchmark({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        modelId,
+        tests: body.tests,
+        preset: body.preset,
+        ...(body.no_history === undefined
+          ? {}
+          : { noHistory: body.no_history }),
+        expiresAt: body.expires_at,
+        signal: context.req.raw.signal,
+      });
+      if (ack.outcome === "accepted") {
+        return writeJson(context, 200, {
+          request_id: body.request_id,
+          outcome: "accepted",
+          run_id: ack.runId,
+        });
+      }
+      return writeJson(context, 200, {
+        request_id: body.request_id,
+        outcome: "refused",
+        refusal: ack.refusal,
+      });
+    } catch (error) {
+      throw localModelsBenchRequestError(error);
+    }
+  },
+  cancelLocalComputerModelBenchmark: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.cancelLocalModelBenchmark) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_BENCH_UNAVAILABLE",
+        "Local model benchmarking is unavailable",
+      );
+    }
+    const modelId = options.pathId(context, "modelId");
+    if (!isLocalModelId(modelId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_local_model_benchmark",
+        "Local model id is invalid",
+      );
+    }
+    const body = parseLocalModelBenchCancelCommand(
+      await options.readJsonBody(context),
+    );
+    try {
+      const ack = await management.cancelLocalModelBenchmark({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        modelId,
+        ...(body.run_id === undefined ? {} : { runId: body.run_id }),
+        expiresAt: body.expires_at,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, {
+        request_id: body.request_id,
+        cancelled: ack.cancelled,
+        ...(ack.runId === undefined ? {} : { run_id: ack.runId }),
+      });
+    } catch (error) {
+      throw localModelsBenchRequestError(error);
+    }
+  },
+  streamLocalComputerModelBenchmark: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.streamLocalModelBenchmark) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_BENCH_UNAVAILABLE",
+        "Local model benchmarking is unavailable",
+      );
+    }
+    const modelId = options.pathId(context, "modelId");
+    if (!isLocalModelId(modelId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_local_model_benchmark",
+        "Local model id is invalid",
+      );
+    }
+    const afterSeqParam = context.req.query("after_seq");
+    let afterSeq: number | undefined;
+    if (afterSeqParam !== undefined && afterSeqParam !== "") {
+      if (!/^(0|[1-9]\d*)$/u.test(afterSeqParam)) {
+        throw new LocalComputerHttpError(
+          400,
+          "invalid_local_model_benchmark",
+          "after_seq must be a non-negative integer",
+        );
+      }
+      const parsed = Number(afterSeqParam);
+      if (!Number.isSafeInteger(parsed)) {
+        throw new LocalComputerHttpError(
+          400,
+          "invalid_local_model_benchmark",
+          "after_seq must be a non-negative integer",
+        );
+      }
+      afterSeq = parsed;
+    }
+    const lastEventId = context.req.header("last-event-id");
+    if (lastEventId !== undefined && lastEventId.length > 256) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_local_model_benchmark",
+        "Last-Event-ID is too long",
+      );
+    }
+    try {
+      const stream = await management.streamLocalModelBenchmark({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        modelId,
+        ...(afterSeq === undefined ? {} : { afterSeq }),
+        ...(lastEventId === undefined ? {} : { lastEventId }),
+        signal: context.req.raw.signal,
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: new Headers({
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+        }),
+      });
+    } catch (error) {
+      throw localModelsBenchRequestError(error);
+    }
+  },
+  getLocalComputerModelBenchmarkHistory: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.getLocalModelBenchmarkHistory) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_MODELS_BENCH_UNAVAILABLE",
+        "Local model benchmarking is unavailable",
+      );
+    }
+    const modelId = options.pathId(context, "modelId");
+    if (!isLocalModelId(modelId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "invalid_local_model_benchmark",
+        "Local model id is invalid",
+      );
+    }
+    try {
+      const history = await management.getLocalModelBenchmarkHistory({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        modelId,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, history);
+    } catch (error) {
+      throw localModelsBenchRequestError(error);
     }
   },
   actOnLocalComputerModelsKit: async (context) => {
@@ -1384,6 +1597,31 @@ export const registerLocalComputerModelRoutes = (
   app.all(path, (context) => methodNotAllowed(context, "POST"));
 };
 
+export function registerLocalComputerModelBenchmarkRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    | "startLocalComputerModelBenchmark"
+    | "cancelLocalComputerModelBenchmark"
+    | "streamLocalComputerModelBenchmark"
+    | "getLocalComputerModelBenchmarkHistory"
+  >,
+): void {
+  const basePath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-models/:modelId/benchmark";
+  const cancelPath = `${basePath}/cancel`;
+  const streamPath = `${basePath}/stream`;
+  const historyPath = `${basePath}/history`;
+  app.post(basePath, handlers.startLocalComputerModelBenchmark);
+  app.all(basePath, (context) => methodNotAllowed(context, "POST"));
+  app.post(cancelPath, handlers.cancelLocalComputerModelBenchmark);
+  app.all(cancelPath, (context) => methodNotAllowed(context, "POST"));
+  app.get(streamPath, handlers.streamLocalComputerModelBenchmark);
+  app.all(streamPath, (context) => methodNotAllowed(context, "GET"));
+  app.get(historyPath, handlers.getLocalComputerModelBenchmarkHistory);
+  app.all(historyPath, (context) => methodNotAllowed(context, "GET"));
+}
+
 export function registerLocalComputerModelsKitRoutes(
   app: Hono,
   handlers: Pick<LocalComputerRouteHandlers, "actOnLocalComputerModelsKit">,
@@ -1550,6 +1788,113 @@ const localModelsRequestError = (error: unknown): Error => {
   return error instanceof Error
     ? error
     : new Error("Local models action failed");
+};
+
+const LOCAL_MODEL_BENCH_PILLARS: ReadonlySet<unknown> = new Set([
+  "throughput",
+  "accuracy",
+  "context",
+]);
+
+const parseLocalModelBenchStartCommand = (value: unknown) => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        key !== "request_id" &&
+        key !== "tests" &&
+        key !== "preset" &&
+        key !== "no_history" &&
+        key !== "expires_at",
+    ) ||
+    !isProtocolId(value.request_id) ||
+    !isTimestamp(value.expires_at) ||
+    (value.preset !== "quick" && value.preset !== "thorough") ||
+    !Array.isArray(value.tests) ||
+    value.tests.length < 1 ||
+    value.tests.length > 3 ||
+    new Set(value.tests).size !== value.tests.length ||
+    value.tests.some((item) => !LOCAL_MODEL_BENCH_PILLARS.has(item)) ||
+    (value.no_history !== undefined && typeof value.no_history !== "boolean")
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "invalid_local_model_benchmark",
+      "Local model benchmark start command is invalid",
+    );
+  }
+  const preset: LocalModelBenchPreset =
+    value.preset === "thorough" ? "thorough" : "quick";
+  return {
+    request_id: value.request_id,
+    tests: value.tests as LocalModelBenchPillar[],
+    preset,
+    ...(value.no_history === undefined ? {} : { no_history: value.no_history }),
+    expires_at: value.expires_at,
+  };
+};
+
+const parseLocalModelBenchCancelCommand = (value: unknown) => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) => key !== "request_id" && key !== "run_id" && key !== "expires_at",
+    ) ||
+    !isProtocolId(value.request_id) ||
+    !isTimestamp(value.expires_at) ||
+    (value.run_id !== undefined &&
+      (typeof value.run_id !== "string" ||
+        value.run_id.length < 1 ||
+        value.run_id.length > 128))
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "invalid_local_model_benchmark",
+      "Local model benchmark cancel command is invalid",
+    );
+  }
+  return {
+    request_id: value.request_id,
+    ...(value.run_id === undefined ? {} : { run_id: value.run_id }),
+    expires_at: value.expires_at,
+  };
+};
+
+const localModelsBenchRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_MODEL_BENCH_UNSUPPORTED",
+      error.message,
+    );
+  }
+  if (error instanceof LocalModelsBenchTimeoutError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_MODELS_BENCH_TIMEOUT",
+      error.message,
+    );
+  }
+  if (error instanceof LocalModelsBenchFailedError) {
+    return new LocalComputerHttpError(502, error.code, error.message);
+  }
+  return error instanceof Error
+    ? error
+    : new Error("Local model benchmark failed");
 };
 
 const LOCAL_MODELS_KIT_ACTIONS: ReadonlySet<unknown> = new Set([

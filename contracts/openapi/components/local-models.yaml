@@ -1171,6 +1171,12 @@ components:
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer.
+        benchmark_supported:
+          type: boolean
+          description: >-
+            Whether the installed localmodels kit supports post-deploy
+            benchmarks (capability benchmark >= 1.0). Sent only when
+            service_features declares local_models_benchmark.
     RecordLocalModelsRequest:
       description: >-
         The latest runner.local_models snapshot of one Computer. TeamHub keeps
@@ -1531,3 +1537,209 @@ components:
         debug:
           $ref: "#/components/schemas/LocalModelsDebugInfo"
           description: Present only when localmodels debug mode is active on the Computer; config_path is omitted for non-owners.
+    LocalModelBenchPillar:
+      type: string
+      enum: [throughput, accuracy, context]
+      x-enum-varnames:
+        [
+          LocalModelBenchPillarThroughput,
+          LocalModelBenchPillarAccuracy,
+          LocalModelBenchPillarContext,
+        ]
+    LocalModelBenchPreset:
+      type: string
+      enum: [quick, thorough]
+      x-enum-varnames:
+        [LocalModelBenchPresetQuick, LocalModelBenchPresetThorough]
+    LocalModelBenchRefusalCode:
+      type: string
+      enum:
+        - BENCH_UNSUPPORTED
+        - MODEL_IDLE
+        - MODEL_UNKNOWN
+        - SLOTS_BUSY
+        - JOB_RUNNING
+        - BENCH_ALREADY_RUNNING
+        - ENDPOINT_UNREACHABLE
+        - TOOL_NOT_INSTALLED
+        - INVALID_STATE
+        - INVALID_ARGUMENT
+        - NON_LOOPBACK_REFUSED
+        - BENCH_FAILED
+        - BENCH_TIMEOUT
+      x-enum-varnames:
+        - LocalModelBenchRefusalCodeBENCHUNSUPPORTED
+        - LocalModelBenchRefusalCodeMODELIDLE
+        - LocalModelBenchRefusalCodeMODELUNKNOWN
+        - LocalModelBenchRefusalCodeSLOTSBUSY
+        - LocalModelBenchRefusalCodeJOBRUNNING
+        - LocalModelBenchRefusalCodeBENCHALREADYRUNNING
+        - LocalModelBenchRefusalCodeENDPOINTUNREACHABLE
+        - LocalModelBenchRefusalCodeTOOLNOTINSTALLED
+        - LocalModelBenchRefusalCodeINVALIDSTATE
+        - LocalModelBenchRefusalCodeINVALIDARGUMENT
+        - LocalModelBenchRefusalCodeNONLOOPBACKREFUSED
+        - LocalModelBenchRefusalCodeBENCHFAILED
+        - LocalModelBenchRefusalCodeBENCHTIMEOUT
+    LocalModelBenchRefusal:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalModelBenchRefusalCode"
+        detail:
+          description: Diagnostic text for display; never matched on.
+          type: string
+          maxLength: 2000
+    LocalModelBenchHistoryEntry:
+      description: >-
+        One empirical summary entry persisted locally by localmodels in
+        library/bench-history/<model>.json.
+      type: object
+      additionalProperties: false
+      required:
+        [
+          deployed_context_tokens,
+          engine,
+          engine_version,
+          timestamp,
+          validity,
+          confidence,
+        ]
+      properties:
+        prefill_tok_s:
+          type: number
+          format: double
+          minimum: 0
+        decode_tok_s:
+          type: number
+          format: double
+          minimum: 0
+        ttft_ms:
+          type: number
+          format: double
+          minimum: 0
+        ttfo_ms:
+          type: number
+          format: double
+          minimum: 0
+        context_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        deployed_context_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+        engine:
+          type: string
+          minLength: 1
+          maxLength: 64
+        engine_version:
+          type: string
+          minLength: 1
+          maxLength: 128
+        timestamp:
+          type: string
+          minLength: 1
+          maxLength: 64
+        validity:
+          type: string
+          enum: [valid, degraded, invalid]
+          x-enum-varnames:
+            [
+              LocalModelBenchValidityValid,
+              LocalModelBenchValidityDegraded,
+              LocalModelBenchValidityInvalid,
+            ]
+        confidence:
+          type: string
+          enum: [high, medium, low]
+          x-enum-varnames:
+            [
+              LocalModelBenchConfidenceHigh,
+              LocalModelBenchConfidenceMedium,
+              LocalModelBenchConfidenceLow,
+            ]
+    LocalModelBenchHistory:
+      type: object
+      additionalProperties: false
+      required: [model_id, entries]
+      properties:
+        model_id:
+          $ref: "#/components/schemas/LocalModelId"
+        updated_at:
+          type: string
+          minLength: 1
+          maxLength: 64
+        entries:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/LocalModelBenchHistoryEntry"
+    LocalModelBenchStartCommand:
+      description: TeamHub internal command asking Agent Service to start a post-deploy benchmark.
+      type: object
+      additionalProperties: false
+      required: [request_id, tests, preset, expires_at]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        tests:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/LocalModelBenchPillar"
+        preset:
+          $ref: "#/components/schemas/LocalModelBenchPreset"
+        no_history:
+          type: boolean
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    LocalModelBenchStartAck:
+      type: object
+      additionalProperties: false
+      required: [request_id, outcome]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        outcome:
+          type: string
+          enum: [accepted, refused]
+          x-enum-varnames:
+            [LocalModelBenchStartAccepted, LocalModelBenchStartRefused]
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        refusal:
+          $ref: "#/components/schemas/LocalModelBenchRefusal"
+    LocalModelBenchCancelCommand:
+      type: object
+      additionalProperties: false
+      required: [request_id, expires_at]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    LocalModelBenchCancelAck:
+      type: object
+      additionalProperties: false
+      required: [request_id, cancelled]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        cancelled:
+          type: boolean
+        run_id:
+          type: string
+          minLength: 1
+          maxLength: 128

@@ -126,163 +126,208 @@ type TeamHubLocalComputerClient = Pick<
     >
   >;
 
+const BENCHMARK_SUPPORTED_STRIP_TTL_MS = 5 * 60_000;
+
+export interface TeamHubLocalComputerRegistryOptions {
+  readonly now?: () => number;
+  readonly benchmarkSupportedStripTtlMs?: number;
+}
+
 export const createTeamHubLocalComputerRegistry = (
   client: TeamHubLocalComputerClient,
+  options?: TeamHubLocalComputerRegistryOptions,
 ): LocalComputerRegistry =>
-  buildTeamHubLocalComputerRegistry(client, createMonotonicSeenAt());
+  buildTeamHubLocalComputerRegistry(client, createMonotonicSeenAt(), options);
 
 const buildTeamHubLocalComputerRegistry = (
   client: TeamHubLocalComputerClient,
   seenAt: ReturnType<typeof createMonotonicSeenAt>,
-): LocalComputerRegistry => ({
-  async credentialGeneration(computerId, owner) {
-    let computer: RuntimeStateSchemas["AgentRuntimeLocalComputer"];
-    try {
-      computer = await client.getLocalComputer(computerId);
-    } catch (error) {
-      if (error instanceof TeamHubRuntimeStateError && error.status === 404)
-        return null;
-      throw error;
-    }
-    return computer.owner.tenant_id === owner.tenantId &&
-      computer.owner.owner_actor_id === owner.ownerActorId
-      ? Number(computer.credential_generation)
-      : null;
-  },
-  async connect({
-    computerId,
-    owner,
-    credentialGeneration,
-    hello,
-    status,
-    recommendedVersion,
-  }) {
-    let result: RuntimeStateSchemas["ConnectAgentRuntimeLocalComputerResult"];
-    try {
-      result = await client.connectLocalComputer({
-        computer_id: computerId,
-        owner: {
-          tenant_id: owner.tenantId,
-          owner_actor_id: owner.ownerActorId,
-        },
-        credential_generation: String(credentialGeneration),
-        daemon_id: hello.daemon_identity.daemon_id,
-        daemon_public_key: hello.daemon_identity.public_key,
-        identity_version: String(hello.daemon_identity.identity_version),
-        status,
-        seen_at: seenAt.next(computerId),
-        display_name: hello.display_name ?? computerId,
-        platform: hello.platform,
-        // A rolling upgrade can still route this reconnect to an older TeamHub.
-        ...(hello.capacity === undefined ? {} : { capacity: hello.capacity }),
-        runtimes: [...hello.runtimes],
-        runtime_diagnostics: jsonObjects(hello.runtime_diagnostics),
-        workspace_grants: jsonObjects(hello.workspace_grants),
-        daemon_version: hello.daemon_version,
-        ...(recommendedVersion === undefined
-          ? {}
-          : { recommended_version: recommendedVersion }),
-      });
-    } catch (error) {
-      if (
-        error instanceof TeamHubRuntimeStateError &&
-        error.code === "DAEMON_IDENTITY_IN_USE"
-      ) {
-        throw new RunnerDaemonIdentityInUseError(error.message);
+  options?: TeamHubLocalComputerRegistryOptions,
+): LocalComputerRegistry => {
+  // Rolling deploy compatibility: temporarily strip benchmark_supported when an
+  // older TeamHub rejects it with HTTP 400, then re-probe after the TTL so
+  // Node Services self-heals once TeamHub finishes upgrading.
+  const now = options?.now ?? Date.now;
+  const stripTtlMs =
+    options?.benchmarkSupportedStripTtlMs ?? BENCHMARK_SUPPORTED_STRIP_TTL_MS;
+  let stripBenchmarkSupportedUntilMs = 0;
+  return {
+    async credentialGeneration(computerId, owner) {
+      let computer: RuntimeStateSchemas["AgentRuntimeLocalComputer"];
+      try {
+        computer = await client.getLocalComputer(computerId);
+      } catch (error) {
+        if (error instanceof TeamHubRuntimeStateError && error.status === 404)
+          return null;
+        throw error;
       }
-      throw error;
-    }
-    return {
-      placements: result.placements.map((placement) => ({
-        agentId: placement.agent_id,
-        tenantId: placement.tenant_id,
-        ownerActorId: placement.owner_actor_id,
-        runtimeType: placement.runtime_type,
-        model: placement.model,
-        ...(placement.reasoning_effort === undefined
+      return computer.owner.tenant_id === owner.tenantId &&
+        computer.owner.owner_actor_id === owner.ownerActorId
+        ? Number(computer.credential_generation)
+        : null;
+    },
+    async connect({
+      computerId,
+      owner,
+      credentialGeneration,
+      hello,
+      status,
+      recommendedVersion,
+    }) {
+      let result: RuntimeStateSchemas["ConnectAgentRuntimeLocalComputerResult"];
+      try {
+        result = await client.connectLocalComputer({
+          computer_id: computerId,
+          owner: {
+            tenant_id: owner.tenantId,
+            owner_actor_id: owner.ownerActorId,
+          },
+          credential_generation: String(credentialGeneration),
+          daemon_id: hello.daemon_identity.daemon_id,
+          daemon_public_key: hello.daemon_identity.public_key,
+          identity_version: String(hello.daemon_identity.identity_version),
+          status,
+          seen_at: seenAt.next(computerId),
+          display_name: hello.display_name ?? computerId,
+          platform: hello.platform,
+          // A rolling upgrade can still route this reconnect to an older TeamHub.
+          ...(hello.capacity === undefined ? {} : { capacity: hello.capacity }),
+          runtimes: [...hello.runtimes],
+          runtime_diagnostics: jsonObjects(hello.runtime_diagnostics),
+          workspace_grants: jsonObjects(hello.workspace_grants),
+          daemon_version: hello.daemon_version,
+          ...(recommendedVersion === undefined
+            ? {}
+            : { recommended_version: recommendedVersion }),
+        });
+      } catch (error) {
+        if (
+          error instanceof TeamHubRuntimeStateError &&
+          error.code === "DAEMON_IDENTITY_IN_USE"
+        ) {
+          throw new RunnerDaemonIdentityInUseError(error.message);
+        }
+        throw error;
+      }
+      return {
+        placements: result.placements.map((placement) => ({
+          agentId: placement.agent_id,
+          tenantId: placement.tenant_id,
+          ownerActorId: placement.owner_actor_id,
+          runtimeType: placement.runtime_type,
+          model: placement.model,
+          ...(placement.reasoning_effort === undefined
+            ? {}
+            : { reasoningEffort: placement.reasoning_effort }),
+          workspaceGrantId: placement.workspace_grant_id,
+          assignmentRevision: Number(placement.assignment_revision),
+        })),
+        ...(result.connected_apps === undefined
           ? {}
-          : { reasoningEffort: placement.reasoning_effort }),
-        workspaceGrantId: placement.workspace_grant_id,
-        assignmentRevision: Number(placement.assignment_revision),
-      })),
-      ...(result.connected_apps === undefined
-        ? {}
-        : { connectedApps: result.connected_apps }),
-      ...(result.permission_review === undefined
-        ? {}
-        : { permissionReview: result.permission_review }),
-    };
-  },
-  async touch(computerId, touch) {
-    await client.touchLocalComputer({
-      computer_id: computerId,
-      status: touch.status,
-      seen_at: seenAt.next(computerId, touch.seenAt),
-      ...(touch.activeOperations === undefined
-        ? {}
-        : { active_operations: touch.activeOperations }),
-      ...(touch.runtimes === undefined
-        ? {}
-        : { runtimes: [...touch.runtimes] }),
-      ...(touch.runtimeDiagnostics === undefined
-        ? {}
-        : { runtime_diagnostics: jsonObjects(touch.runtimeDiagnostics) }),
-      ...(touch.daemonVersion === undefined
-        ? {}
-        : { daemon_version: touch.daemonVersion }),
-      ...(touch.recommendedVersion === undefined
-        ? {}
-        : { recommended_version: touch.recommendedVersion }),
-    });
-  },
-  async recordLocalModels(computerId, snapshot) {
-    await client.recordLocalModels({
-      computer_id: computerId,
-      snapshot: structuredClone(snapshot),
-    });
-  },
-  async recordLocalModelsKit(computerId, report) {
-    await client.recordLocalModelsKit?.({
-      computer_id: computerId,
-      observed_at: report.observedAt,
-      status: structuredClone(report.status),
-    });
-  },
-  async recordLocalSpeech(computerId, snapshot) {
-    await client.recordLocalSpeech?.({
-      computer_id: computerId,
-      snapshot: structuredClone(snapshot),
-    });
-  },
-  async recordLocalTts(computerId, snapshot) {
-    await client.recordLocalTts?.({
-      computer_id: computerId,
-      snapshot: structuredClone(snapshot),
-    });
-  },
-  async remove({ computerId, tenantId, ownerActorId }) {
-    const response = await client.removeLocalComputer({
-      computer_id: computerId,
-      owner: { tenant_id: tenantId, owner_actor_id: ownerActorId },
-    });
-    if (
-      response.status === "removed" ||
-      response.status === "already_removed"
-    ) {
-      seenAt.forget(computerId);
-    }
-    switch (response.status) {
-      case "already_removed":
-        return "already-removed";
-      case "not_found":
-        return "not-found";
-      case "has_agents":
-        return "has-agents";
-      case "removed":
-        return "removed";
-    }
-  },
-});
+          : { connectedApps: result.connected_apps }),
+        ...(result.permission_review === undefined
+          ? {}
+          : { permissionReview: result.permission_review }),
+      };
+    },
+    async touch(computerId, touch) {
+      await client.touchLocalComputer({
+        computer_id: computerId,
+        status: touch.status,
+        seen_at: seenAt.next(computerId, touch.seenAt),
+        ...(touch.activeOperations === undefined
+          ? {}
+          : { active_operations: touch.activeOperations }),
+        ...(touch.runtimes === undefined
+          ? {}
+          : { runtimes: [...touch.runtimes] }),
+        ...(touch.runtimeDiagnostics === undefined
+          ? {}
+          : { runtime_diagnostics: jsonObjects(touch.runtimeDiagnostics) }),
+        ...(touch.daemonVersion === undefined
+          ? {}
+          : { daemon_version: touch.daemonVersion }),
+        ...(touch.recommendedVersion === undefined
+          ? {}
+          : { recommended_version: touch.recommendedVersion }),
+      });
+    },
+    async recordLocalModels(computerId, snapshot) {
+      const cloned = structuredClone(snapshot);
+      const stripping = now() < stripBenchmarkSupportedUntilMs;
+      if (stripping) {
+        delete cloned.benchmark_supported;
+      }
+      try {
+        await client.recordLocalModels({
+          computer_id: computerId,
+          snapshot: cloned,
+        });
+        if (!stripping) {
+          stripBenchmarkSupportedUntilMs = 0;
+        }
+      } catch (error) {
+        if (
+          !stripping &&
+          cloned.benchmark_supported !== undefined &&
+          error instanceof TeamHubRuntimeStateError &&
+          error.status === 400
+        ) {
+          const downgraded = structuredClone(cloned);
+          delete downgraded.benchmark_supported;
+          await client.recordLocalModels({
+            computer_id: computerId,
+            snapshot: downgraded,
+          });
+          stripBenchmarkSupportedUntilMs = now() + stripTtlMs;
+          return;
+        }
+        throw error;
+      }
+    },
+    async recordLocalModelsKit(computerId, report) {
+      await client.recordLocalModelsKit?.({
+        computer_id: computerId,
+        observed_at: report.observedAt,
+        status: structuredClone(report.status),
+      });
+    },
+    async recordLocalSpeech(computerId, snapshot) {
+      await client.recordLocalSpeech?.({
+        computer_id: computerId,
+        snapshot: structuredClone(snapshot),
+      });
+    },
+    async recordLocalTts(computerId, snapshot) {
+      await client.recordLocalTts?.({
+        computer_id: computerId,
+        snapshot: structuredClone(snapshot),
+      });
+    },
+    async remove({ computerId, tenantId, ownerActorId }) {
+      const response = await client.removeLocalComputer({
+        computer_id: computerId,
+        owner: { tenant_id: tenantId, owner_actor_id: ownerActorId },
+      });
+      if (
+        response.status === "removed" ||
+        response.status === "already_removed"
+      ) {
+        seenAt.forget(computerId);
+      }
+      switch (response.status) {
+        case "already_removed":
+          return "already-removed";
+        case "not_found":
+          return "not-found";
+        case "has_agents":
+          return "has-agents";
+        case "removed":
+          return "removed";
+      }
+    },
+  };
+};
 
 // TeamHub ignores a touch whose seen_at is not strictly newer than the last
 // write, so keep per-computer timestamps strictly monotonic even within 1ms.

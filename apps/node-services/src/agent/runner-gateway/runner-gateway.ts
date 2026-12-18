@@ -7,6 +7,7 @@ import type {
   DebugHistoryInspectionRequest,
   DebugHistoryInspectionResult,
   LocalMcpRelayDescriptor,
+  LocalModelBenchHistory,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
@@ -68,6 +69,15 @@ import {
   type LocalModelActionAck,
   type LocalModelActionCommand,
 } from "./runner-local-models.js";
+import {
+  RunnerLocalModelsBench,
+  type LocalModelBenchCancelAck,
+  type LocalModelBenchCancelCommand,
+  type LocalModelBenchHistoryCommand,
+  type LocalModelBenchStartAck,
+  type LocalModelBenchStartCommand,
+  type LocalModelBenchStreamCommand,
+} from "./runner-local-models-bench.js";
 import {
   RunnerLocalModelsKit,
   type LocalModelsKitActionAck,
@@ -184,6 +194,7 @@ export class RunnerGateway
   readonly #queue: ModelQueue;
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
+  readonly #localModelsBench: RunnerLocalModelsBench;
   readonly #localModelsKit: RunnerLocalModelsKit;
   readonly #localSpeech: RunnerLocalSpeech;
   readonly #localTts: RunnerLocalTts;
@@ -202,6 +213,7 @@ export class RunnerGateway
       queue: () => this.#queue,
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
+      localModelsBench: () => this.#localModelsBench,
       localModelsKit: () => this.#localModelsKit,
       localSpeech: () => this.#localSpeech,
       localTts: () => this.#localTts,
@@ -264,6 +276,7 @@ export class RunnerGateway
     );
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
+    this.#localModelsBench = new RunnerLocalModelsBench(context, owners);
     this.#localModelsKit = new RunnerLocalModelsKit(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
     this.#localTts = new RunnerLocalTts(context, owners);
@@ -433,6 +446,30 @@ export class RunnerGateway
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck> {
     return this.#localModels.act(command);
+  }
+
+  async startLocalModelBenchmark(
+    command: LocalModelBenchStartCommand,
+  ): Promise<LocalModelBenchStartAck> {
+    return this.#localModelsBench.start(command);
+  }
+
+  async cancelLocalModelBenchmark(
+    command: LocalModelBenchCancelCommand,
+  ): Promise<LocalModelBenchCancelAck> {
+    return this.#localModelsBench.cancel(command);
+  }
+
+  async streamLocalModelBenchmark(
+    command: LocalModelBenchStreamCommand,
+  ): Promise<ReadableStream<Uint8Array>> {
+    return this.#localModelsBench.stream(command);
+  }
+
+  async getLocalModelBenchmarkHistory(
+    command: LocalModelBenchHistoryCommand,
+  ): Promise<LocalModelBenchHistory> {
+    return this.#localModelsBench.history(command);
   }
 
   async actOnLocalModelsKit(

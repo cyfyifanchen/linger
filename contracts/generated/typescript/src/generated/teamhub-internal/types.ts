@@ -3462,6 +3462,8 @@ export interface components {
       models: components["schemas"]["LocalModel"][];
       /** @description Present only when localmodels debug mode is active on the Computer. */
       debug?: components["schemas"]["LocalModelsDebugInfo"];
+      /** @description Whether the installed localmodels kit supports post-deploy benchmarks (capability benchmark >= 1.0). Sent only when service_features declares local_models_benchmark. */
+      benchmark_supported?: boolean;
     };
     /** @description The latest runner.local_models snapshot of one Computer. TeamHub keeps only the latest per Computer, so an offline Computer still shows what it last reported. */
     RecordLocalModelsRequest: {

@@ -200,7 +200,14 @@ request. The Live route must not retry it again, with or without tools.
   accept or refusal, `LOCAL_MODELS_ACTION_TIMEOUT` past the command's
   `expires_at` (at most 30 seconds; the Daemon never answers after that
   deadline, so the outcome is unknown, not refused), or
-  `LOCAL_COMPUTER_OFFLINE`.
+  `LOCAL_COMPUTER_OFFLINE`. Post-deploy local model benchmarks
+  (`runner-gateway/runner-local-models-bench.ts`, internal `/v1/.../benchmark*`
+  routes) gate `execute:local_models_bench` on Computer 0.81.0 or later
+  (`FIRST_LOCAL_MODELS_BENCHMARK_COMPUTER_VERSION`), advertise
+  `local_models_benchmark` in `runner.welcome`, fall back on HTTP 400 by
+  stripping `benchmark_supported` for older TeamHub instances, keep an in-memory
+  event ring buffer and SSE fanout with `after_seq`/`Last-Event-ID` replay and
+  cold-connect Daemon `status` hydration, and persist nothing to Postgres.
 - A Computer's model source is the Daemon's too
   (`runner-gateway/runner-local-capabilities.ts`, `modelSource`). Agent Service
   sends `execute` `model_source` only to Computer 0.54.0 or later

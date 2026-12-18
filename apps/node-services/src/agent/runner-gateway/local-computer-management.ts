@@ -11,6 +11,14 @@ import type {
   LocalModelActionCommand,
 } from "./runner-local-models.js";
 import type {
+  LocalModelBenchCancelAck,
+  LocalModelBenchCancelCommand,
+  LocalModelBenchHistoryCommand,
+  LocalModelBenchStartAck,
+  LocalModelBenchStartCommand,
+  LocalModelBenchStreamCommand,
+} from "./runner-local-models-bench.js";
+import type {
   LocalModelsKitActionAck,
   LocalModelsKitActionCommand,
 } from "./runner-local-models-kit.js";
@@ -35,6 +43,7 @@ import type {
   ByokTestResult,
   ComputerPermissionStatus,
   LocalModel,
+  LocalModelBenchHistory,
   LocalModelsSnapshot,
   ModelSourceStatus,
   RuntimeSetupStatus,
@@ -193,6 +202,12 @@ export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
 // additionalProperties: false and close the connection on unknown fields.
 export const FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION = "0.80.0";
 
+// The first release that decodes `execute:local_models_bench` and emits
+// `runner.local_models_bench.event` frames and `benchmark_supported` once
+// welcomed with `local_models_benchmark`. Older Computers reject unknown
+// command kinds and close the connection.
+export const FIRST_LOCAL_MODELS_BENCHMARK_COMPUTER_VERSION = "0.81.0";
+
 /** Reports whether the Computer Daemon decodes `warm_prefix` on `provider.prepare`. */
 export function supportsProviderPrepareWarmPrefix(
   daemonVersion: string | undefined,
@@ -320,6 +335,22 @@ export interface LocalComputerManagement {
   actOnLocalModels?(
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck>;
+
+  startLocalModelBenchmark?(
+    command: LocalModelBenchStartCommand,
+  ): Promise<LocalModelBenchStartAck>;
+
+  cancelLocalModelBenchmark?(
+    command: LocalModelBenchCancelCommand,
+  ): Promise<LocalModelBenchCancelAck>;
+
+  streamLocalModelBenchmark?(
+    command: LocalModelBenchStreamCommand,
+  ): Promise<ReadableStream<Uint8Array>>;
+
+  getLocalModelBenchmarkHistory?(
+    command: LocalModelBenchHistoryCommand,
+  ): Promise<LocalModelBenchHistory>;
 
   actOnLocalModelsKit?(
     command: LocalModelsKitActionCommand,

@@ -65,6 +65,7 @@ import {
 } from "./runner-gateway-principal.js";
 import { isLocalSkillOutcome } from "./runner-local-capabilities.js";
 import { isLocalModelsOutcome } from "./runner-local-models.js";
+import { isLocalModelsBenchOutcome } from "./runner-local-models-bench.js";
 import { isLocalModelsKitOutcome } from "./runner-local-models-kit.js";
 import {
   isLocalAsrTranscribeOutcome,
@@ -124,6 +125,7 @@ export class RunnerConnections {
       | "modelInvocation"
       | "computerTools"
       | "localModels"
+      | "localModelsBench"
       | "localModelsKit"
       | "localSpeech"
       | "localTts"
@@ -599,6 +601,7 @@ export class RunnerConnections {
               "local_models_kit_current_engines",
               "local_models_kit_auto_update",
               "local_models_engine_upgrade",
+              "local_models_benchmark",
               "byok_concurrency",
               "model_invoke_delta",
               "antigravity_model_source",
@@ -902,6 +905,14 @@ export class RunnerConnections {
       this.owners.localModels().receiveOutcome(connection, envelope);
       return;
     }
+    if (envelope.type === "runner.local_models_bench.event") {
+      this.owners.localModelsBench().receiveEvent(connection, envelope);
+      return;
+    }
+    if (isLocalModelsBenchOutcome(envelope)) {
+      this.owners.localModelsBench().receiveOutcome(connection, envelope);
+      return;
+    }
     if (envelope.type === "runner.local_models_kit") {
       this.owners.localModelsKit().receiveStatus(connection, envelope);
       return;
@@ -994,14 +1005,6 @@ export class RunnerConnections {
         .modelInvocation()
         .receiveModelInvoked(connection.runnerId, envelope);
       return;
-    }
-    if (
-      envelope.type === "runner.local_models_bench.event" ||
-      (envelope.type === "executed" && envelope.kind === "local_models_bench")
-    ) {
-      throw new RunnerGatewayProtocolError(
-        `Unexpected unadvertised local_models_bench frame "${envelope.type}"`,
-      );
     }
     await this.owners.operations().receiveOperation(connection, envelope);
   }
@@ -1311,6 +1314,7 @@ export class RunnerConnections {
     this.owners.computerTools().disconnected(connection);
     this.owners.cli().rejectCredentialWaitersForComputer(connection);
     this.owners.localModels().disconnected(connection);
+    this.owners.localModelsBench().disconnected(connection);
     this.owners.localModelsKit().disconnected(connection);
     this.owners.localSpeech().disconnected(connection);
     this.owners.localTts().disconnected(connection);

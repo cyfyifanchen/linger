@@ -1052,6 +1052,156 @@ func (e LocalModelActionRefusalCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelBenchHistoryEntryConfidence.
+const (
+	LocalModelBenchConfidenceHigh   LocalModelBenchHistoryEntryConfidence = "high"
+	LocalModelBenchConfidenceLow    LocalModelBenchHistoryEntryConfidence = "low"
+	LocalModelBenchConfidenceMedium LocalModelBenchHistoryEntryConfidence = "medium"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchHistoryEntryConfidence enum.
+func (e LocalModelBenchHistoryEntryConfidence) Valid() bool {
+	switch e {
+	case LocalModelBenchConfidenceHigh:
+		return true
+	case LocalModelBenchConfidenceLow:
+		return true
+	case LocalModelBenchConfidenceMedium:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchHistoryEntryValidity.
+const (
+	LocalModelBenchValidityDegraded LocalModelBenchHistoryEntryValidity = "degraded"
+	LocalModelBenchValidityInvalid  LocalModelBenchHistoryEntryValidity = "invalid"
+	LocalModelBenchValidityValid    LocalModelBenchHistoryEntryValidity = "valid"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchHistoryEntryValidity enum.
+func (e LocalModelBenchHistoryEntryValidity) Valid() bool {
+	switch e {
+	case LocalModelBenchValidityDegraded:
+		return true
+	case LocalModelBenchValidityInvalid:
+		return true
+	case LocalModelBenchValidityValid:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchPillar.
+const (
+	LocalModelBenchPillarAccuracy   LocalModelBenchPillar = "accuracy"
+	LocalModelBenchPillarContext    LocalModelBenchPillar = "context"
+	LocalModelBenchPillarThroughput LocalModelBenchPillar = "throughput"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchPillar enum.
+func (e LocalModelBenchPillar) Valid() bool {
+	switch e {
+	case LocalModelBenchPillarAccuracy:
+		return true
+	case LocalModelBenchPillarContext:
+		return true
+	case LocalModelBenchPillarThroughput:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchPreset.
+const (
+	LocalModelBenchPresetQuick    LocalModelBenchPreset = "quick"
+	LocalModelBenchPresetThorough LocalModelBenchPreset = "thorough"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchPreset enum.
+func (e LocalModelBenchPreset) Valid() bool {
+	switch e {
+	case LocalModelBenchPresetQuick:
+		return true
+	case LocalModelBenchPresetThorough:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchRefusalCode.
+const (
+	LocalModelBenchRefusalCodeBENCHALREADYRUNNING LocalModelBenchRefusalCode = "BENCH_ALREADY_RUNNING"
+	LocalModelBenchRefusalCodeBENCHFAILED         LocalModelBenchRefusalCode = "BENCH_FAILED"
+	LocalModelBenchRefusalCodeBENCHTIMEOUT        LocalModelBenchRefusalCode = "BENCH_TIMEOUT"
+	LocalModelBenchRefusalCodeBENCHUNSUPPORTED    LocalModelBenchRefusalCode = "BENCH_UNSUPPORTED"
+	LocalModelBenchRefusalCodeENDPOINTUNREACHABLE LocalModelBenchRefusalCode = "ENDPOINT_UNREACHABLE"
+	LocalModelBenchRefusalCodeINVALIDARGUMENT     LocalModelBenchRefusalCode = "INVALID_ARGUMENT"
+	LocalModelBenchRefusalCodeINVALIDSTATE        LocalModelBenchRefusalCode = "INVALID_STATE"
+	LocalModelBenchRefusalCodeJOBRUNNING          LocalModelBenchRefusalCode = "JOB_RUNNING"
+	LocalModelBenchRefusalCodeMODELIDLE           LocalModelBenchRefusalCode = "MODEL_IDLE"
+	LocalModelBenchRefusalCodeMODELUNKNOWN        LocalModelBenchRefusalCode = "MODEL_UNKNOWN"
+	LocalModelBenchRefusalCodeNONLOOPBACKREFUSED  LocalModelBenchRefusalCode = "NON_LOOPBACK_REFUSED"
+	LocalModelBenchRefusalCodeSLOTSBUSY           LocalModelBenchRefusalCode = "SLOTS_BUSY"
+	LocalModelBenchRefusalCodeTOOLNOTINSTALLED    LocalModelBenchRefusalCode = "TOOL_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchRefusalCode enum.
+func (e LocalModelBenchRefusalCode) Valid() bool {
+	switch e {
+	case LocalModelBenchRefusalCodeBENCHALREADYRUNNING:
+		return true
+	case LocalModelBenchRefusalCodeBENCHFAILED:
+		return true
+	case LocalModelBenchRefusalCodeBENCHTIMEOUT:
+		return true
+	case LocalModelBenchRefusalCodeBENCHUNSUPPORTED:
+		return true
+	case LocalModelBenchRefusalCodeENDPOINTUNREACHABLE:
+		return true
+	case LocalModelBenchRefusalCodeINVALIDARGUMENT:
+		return true
+	case LocalModelBenchRefusalCodeINVALIDSTATE:
+		return true
+	case LocalModelBenchRefusalCodeJOBRUNNING:
+		return true
+	case LocalModelBenchRefusalCodeMODELIDLE:
+		return true
+	case LocalModelBenchRefusalCodeMODELUNKNOWN:
+		return true
+	case LocalModelBenchRefusalCodeNONLOOPBACKREFUSED:
+		return true
+	case LocalModelBenchRefusalCodeSLOTSBUSY:
+		return true
+	case LocalModelBenchRefusalCodeTOOLNOTINSTALLED:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalModelBenchStartAckOutcome.
+const (
+	LocalModelBenchStartAccepted LocalModelBenchStartAckOutcome = "accepted"
+	LocalModelBenchStartRefused  LocalModelBenchStartAckOutcome = "refused"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelBenchStartAckOutcome enum.
+func (e LocalModelBenchStartAckOutcome) Valid() bool {
+	switch e {
+	case LocalModelBenchStartAccepted:
+		return true
+	case LocalModelBenchStartRefused:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsKitActionAckOutcome.
 const (
 	LocalModelsKitActionOutcomeAccepted LocalModelsKitActionAckOutcome = "accepted"
@@ -2964,6 +3114,97 @@ type LocalModelActionRefusal struct {
 // LocalModelActionRefusalCode Why the Computer refused an action before starting it: a localmodels library error or a reason the library is unavailable.
 type LocalModelActionRefusalCode string
 
+// LocalModelBenchCancelAck defines model for LocalModelBenchCancelAck.
+type LocalModelBenchCancelAck struct {
+	Cancelled bool `json:"cancelled"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id      `json:"request_id"`
+	RunId     *string `json:"run_id,omitempty"`
+}
+
+// LocalModelBenchCancelCommand defines model for LocalModelBenchCancelCommand.
+type LocalModelBenchCancelCommand struct {
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp `json:"expires_at"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id      `json:"request_id"`
+	RunId     *string `json:"run_id,omitempty"`
+}
+
+// LocalModelBenchHistory defines model for LocalModelBenchHistory.
+type LocalModelBenchHistory struct {
+	Entries []LocalModelBenchHistoryEntry `json:"entries"`
+
+	// ModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
+	ModelId   LocalModelId `json:"model_id"`
+	UpdatedAt *string      `json:"updated_at,omitempty"`
+}
+
+// LocalModelBenchHistoryEntry One empirical summary entry persisted locally by localmodels in library/bench-history/<model>.json.
+type LocalModelBenchHistoryEntry struct {
+	Confidence            LocalModelBenchHistoryEntryConfidence `json:"confidence"`
+	ContextTokens         *int64                                `json:"context_tokens,omitempty"`
+	DecodeTokS            *float64                              `json:"decode_tok_s,omitempty"`
+	DeployedContextTokens int64                                 `json:"deployed_context_tokens"`
+	Engine                string                                `json:"engine"`
+	EngineVersion         string                                `json:"engine_version"`
+	PrefillTokS           *float64                              `json:"prefill_tok_s,omitempty"`
+	Timestamp             string                                `json:"timestamp"`
+	TtfoMs                *float64                              `json:"ttfo_ms,omitempty"`
+	TtftMs                *float64                              `json:"ttft_ms,omitempty"`
+	Validity              LocalModelBenchHistoryEntryValidity   `json:"validity"`
+}
+
+// LocalModelBenchHistoryEntryConfidence defines model for LocalModelBenchHistoryEntry.Confidence.
+type LocalModelBenchHistoryEntryConfidence string
+
+// LocalModelBenchHistoryEntryValidity defines model for LocalModelBenchHistoryEntry.Validity.
+type LocalModelBenchHistoryEntryValidity string
+
+// LocalModelBenchPillar defines model for LocalModelBenchPillar.
+type LocalModelBenchPillar string
+
+// LocalModelBenchPreset defines model for LocalModelBenchPreset.
+type LocalModelBenchPreset string
+
+// LocalModelBenchRefusal defines model for LocalModelBenchRefusal.
+type LocalModelBenchRefusal struct {
+	Code LocalModelBenchRefusalCode `json:"code"`
+
+	// Detail Diagnostic text for display; never matched on.
+	Detail *string `json:"detail,omitempty"`
+}
+
+// LocalModelBenchRefusalCode defines model for LocalModelBenchRefusalCode.
+type LocalModelBenchRefusalCode string
+
+// LocalModelBenchStartAck defines model for LocalModelBenchStartAck.
+type LocalModelBenchStartAck struct {
+	Outcome LocalModelBenchStartAckOutcome `json:"outcome"`
+	Refusal *LocalModelBenchRefusal        `json:"refusal,omitempty"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id      `json:"request_id"`
+	RunId     *string `json:"run_id,omitempty"`
+}
+
+// LocalModelBenchStartAckOutcome defines model for LocalModelBenchStartAck.Outcome.
+type LocalModelBenchStartAckOutcome string
+
+// LocalModelBenchStartCommand TeamHub internal command asking Agent Service to start a post-deploy benchmark.
+type LocalModelBenchStartCommand struct {
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt Timestamp             `json:"expires_at"`
+	NoHistory *bool                 `json:"no_history,omitempty"`
+	Preset    LocalModelBenchPreset `json:"preset"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id                      `json:"request_id"`
+	Tests     []LocalModelBenchPillar `json:"tests"`
+}
+
 // LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 type LocalModelId = string
 
@@ -4282,6 +4523,12 @@ type NormalizeDocumentParams struct {
 	XSourceRepresentationFormat *string `json:"X-Source-Representation-Format,omitempty"`
 }
 
+// StreamLocalComputerModelBenchmarkParams defines parameters for StreamLocalComputerModelBenchmark.
+type StreamLocalComputerModelBenchmarkParams struct {
+	AfterSeq    *int    `form:"after_seq,omitempty" json:"after_seq,omitempty"`
+	LastEventID *string `json:"Last-Event-ID,omitempty"`
+}
+
 // ExportDocumentJSONRequestBody defines body for ExportDocument for application/json ContentType.
 type ExportDocumentJSONRequestBody = ExportDocumentRequest
 
@@ -4365,6 +4612,12 @@ type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
 // ActOnLocalComputerModelsKitJSONRequestBody defines body for ActOnLocalComputerModelsKit for application/json ContentType.
 type ActOnLocalComputerModelsKitJSONRequestBody = LocalModelsKitActionCommand
+
+// StartLocalComputerModelBenchmarkJSONRequestBody defines body for StartLocalComputerModelBenchmark for application/json ContentType.
+type StartLocalComputerModelBenchmarkJSONRequestBody = LocalModelBenchStartCommand
+
+// CancelLocalComputerModelBenchmarkJSONRequestBody defines body for CancelLocalComputerModelBenchmark for application/json ContentType.
+type CancelLocalComputerModelBenchmarkJSONRequestBody = LocalModelBenchCancelCommand
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionCommand
@@ -5458,6 +5711,22 @@ type ClientInterface interface {
 
 	ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// StartLocalComputerModelBenchmarkWithBody request with any body
+	StartLocalComputerModelBenchmarkWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	StartLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body StartLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CancelLocalComputerModelBenchmarkWithBody request with any body
+	CancelLocalComputerModelBenchmarkWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CancelLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body CancelLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetLocalComputerModelBenchmarkHistory request
+	GetLocalComputerModelBenchmarkHistory(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StreamLocalComputerModelBenchmark request
+	StreamLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, params *StreamLocalComputerModelBenchmarkParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ActOnLocalComputerSpeechWithBody request with any body
 	ActOnLocalComputerSpeechWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -6382,6 +6651,78 @@ func (c *Client) ActOnLocalComputerModelsKitWithBody(ctx context.Context, tenant
 
 func (c *Client) ActOnLocalComputerModelsKit(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerModelsKitRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartLocalComputerModelBenchmarkWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartLocalComputerModelBenchmarkRequestWithBody(c.Server, tenantId, ownerActorId, computerId, modelId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body StartLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartLocalComputerModelBenchmarkRequest(c.Server, tenantId, ownerActorId, computerId, modelId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CancelLocalComputerModelBenchmarkWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelLocalComputerModelBenchmarkRequestWithBody(c.Server, tenantId, ownerActorId, computerId, modelId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CancelLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body CancelLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelLocalComputerModelBenchmarkRequest(c.Server, tenantId, ownerActorId, computerId, modelId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetLocalComputerModelBenchmarkHistory(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetLocalComputerModelBenchmarkHistoryRequest(c.Server, tenantId, ownerActorId, computerId, modelId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StreamLocalComputerModelBenchmark(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, params *StreamLocalComputerModelBenchmarkParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStreamLocalComputerModelBenchmarkRequest(c.Server, tenantId, ownerActorId, computerId, modelId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -8715,6 +9056,294 @@ func NewActOnLocalComputerModelsKitRequestWithBody(server string, tenantId Tenan
 	return req, nil
 }
 
+// NewStartLocalComputerModelBenchmarkRequest calls the generic StartLocalComputerModelBenchmark builder with application/json body
+func NewStartLocalComputerModelBenchmarkRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body StartLocalComputerModelBenchmarkJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStartLocalComputerModelBenchmarkRequestWithBody(server, tenantId, ownerActorId, computerId, modelId, "application/json", bodyReader)
+}
+
+// NewStartLocalComputerModelBenchmarkRequestWithBody generates requests for StartLocalComputerModelBenchmark with any type of body
+func NewStartLocalComputerModelBenchmarkRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "modelId", modelId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/%s/benchmark", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCancelLocalComputerModelBenchmarkRequest calls the generic CancelLocalComputerModelBenchmark builder with application/json body
+func NewCancelLocalComputerModelBenchmarkRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body CancelLocalComputerModelBenchmarkJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCancelLocalComputerModelBenchmarkRequestWithBody(server, tenantId, ownerActorId, computerId, modelId, "application/json", bodyReader)
+}
+
+// NewCancelLocalComputerModelBenchmarkRequestWithBody generates requests for CancelLocalComputerModelBenchmark with any type of body
+func NewCancelLocalComputerModelBenchmarkRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "modelId", modelId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/%s/benchmark/cancel", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGetLocalComputerModelBenchmarkHistoryRequest generates requests for GetLocalComputerModelBenchmarkHistory
+func NewGetLocalComputerModelBenchmarkHistoryRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "modelId", modelId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/%s/benchmark/history", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewStreamLocalComputerModelBenchmarkRequest generates requests for StreamLocalComputerModelBenchmark
+func NewStreamLocalComputerModelBenchmarkRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, params *StreamLocalComputerModelBenchmarkParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam3 string
+
+	pathParam3, err = runtime.StyleParamWithOptions("simple", false, "modelId", modelId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-models/%s/benchmark/stream", pathParam0, pathParam1, pathParam2, pathParam3)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.AfterSeq != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "after_seq", *params.AfterSeq, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.LastEventID != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Last-Event-ID", *params.LastEventID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Last-Event-ID", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewActOnLocalComputerSpeechRequest calls the generic ActOnLocalComputerSpeech builder with application/json body
 func NewActOnLocalComputerSpeechRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -9675,6 +10304,22 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerModelsKitWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
 
 	ActOnLocalComputerModelsKitWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerModelsKitJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerModelsKitResponse, error)
+
+	// StartLocalComputerModelBenchmarkWithBodyWithResponse request with any body
+	StartLocalComputerModelBenchmarkWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartLocalComputerModelBenchmarkResponse, error)
+
+	StartLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body StartLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*StartLocalComputerModelBenchmarkResponse, error)
+
+	// CancelLocalComputerModelBenchmarkWithBodyWithResponse request with any body
+	CancelLocalComputerModelBenchmarkWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CancelLocalComputerModelBenchmarkResponse, error)
+
+	CancelLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body CancelLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*CancelLocalComputerModelBenchmarkResponse, error)
+
+	// GetLocalComputerModelBenchmarkHistoryWithResponse request
+	GetLocalComputerModelBenchmarkHistoryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, reqEditors ...RequestEditorFn) (*GetLocalComputerModelBenchmarkHistoryResponse, error)
+
+	// StreamLocalComputerModelBenchmarkWithResponse request
+	StreamLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, params *StreamLocalComputerModelBenchmarkParams, reqEditors ...RequestEditorFn) (*StreamLocalComputerModelBenchmarkResponse, error)
 
 	// ActOnLocalComputerSpeechWithBodyWithResponse request with any body
 	ActOnLocalComputerSpeechWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
@@ -11250,6 +11895,149 @@ func (r ActOnLocalComputerModelsKitResponse) ContentType() string {
 	return ""
 }
 
+type StartLocalComputerModelBenchmarkResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelBenchStartAck
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r StartLocalComputerModelBenchmarkResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StartLocalComputerModelBenchmarkResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StartLocalComputerModelBenchmarkResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CancelLocalComputerModelBenchmarkResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelBenchCancelAck
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelLocalComputerModelBenchmarkResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelLocalComputerModelBenchmarkResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelLocalComputerModelBenchmarkResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetLocalComputerModelBenchmarkHistoryResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalModelBenchHistory
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r GetLocalComputerModelBenchmarkHistoryResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetLocalComputerModelBenchmarkHistoryResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetLocalComputerModelBenchmarkHistoryResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type StreamLocalComputerModelBenchmarkResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r StreamLocalComputerModelBenchmarkResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StreamLocalComputerModelBenchmarkResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StreamLocalComputerModelBenchmarkResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ActOnLocalComputerSpeechResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -12338,6 +13126,58 @@ func (c *ClientWithResponses) ActOnLocalComputerModelsKitWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseActOnLocalComputerModelsKitResponse(rsp)
+}
+
+// StartLocalComputerModelBenchmarkWithBodyWithResponse request with arbitrary body returning *StartLocalComputerModelBenchmarkResponse
+func (c *ClientWithResponses) StartLocalComputerModelBenchmarkWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartLocalComputerModelBenchmarkResponse, error) {
+	rsp, err := c.StartLocalComputerModelBenchmarkWithBody(ctx, tenantId, ownerActorId, computerId, modelId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartLocalComputerModelBenchmarkResponse(rsp)
+}
+
+func (c *ClientWithResponses) StartLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body StartLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*StartLocalComputerModelBenchmarkResponse, error) {
+	rsp, err := c.StartLocalComputerModelBenchmark(ctx, tenantId, ownerActorId, computerId, modelId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartLocalComputerModelBenchmarkResponse(rsp)
+}
+
+// CancelLocalComputerModelBenchmarkWithBodyWithResponse request with arbitrary body returning *CancelLocalComputerModelBenchmarkResponse
+func (c *ClientWithResponses) CancelLocalComputerModelBenchmarkWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CancelLocalComputerModelBenchmarkResponse, error) {
+	rsp, err := c.CancelLocalComputerModelBenchmarkWithBody(ctx, tenantId, ownerActorId, computerId, modelId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelLocalComputerModelBenchmarkResponse(rsp)
+}
+
+func (c *ClientWithResponses) CancelLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, body CancelLocalComputerModelBenchmarkJSONRequestBody, reqEditors ...RequestEditorFn) (*CancelLocalComputerModelBenchmarkResponse, error) {
+	rsp, err := c.CancelLocalComputerModelBenchmark(ctx, tenantId, ownerActorId, computerId, modelId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelLocalComputerModelBenchmarkResponse(rsp)
+}
+
+// GetLocalComputerModelBenchmarkHistoryWithResponse request returning *GetLocalComputerModelBenchmarkHistoryResponse
+func (c *ClientWithResponses) GetLocalComputerModelBenchmarkHistoryWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, reqEditors ...RequestEditorFn) (*GetLocalComputerModelBenchmarkHistoryResponse, error) {
+	rsp, err := c.GetLocalComputerModelBenchmarkHistory(ctx, tenantId, ownerActorId, computerId, modelId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetLocalComputerModelBenchmarkHistoryResponse(rsp)
+}
+
+// StreamLocalComputerModelBenchmarkWithResponse request returning *StreamLocalComputerModelBenchmarkResponse
+func (c *ClientWithResponses) StreamLocalComputerModelBenchmarkWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, modelId LocalModelId, params *StreamLocalComputerModelBenchmarkParams, reqEditors ...RequestEditorFn) (*StreamLocalComputerModelBenchmarkResponse, error) {
+	rsp, err := c.StreamLocalComputerModelBenchmark(ctx, tenantId, ownerActorId, computerId, modelId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStreamLocalComputerModelBenchmarkResponse(rsp)
 }
 
 // ActOnLocalComputerSpeechWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerSpeechResponse
@@ -14775,6 +15615,271 @@ func ParseActOnLocalComputerModelsKitResponse(rsp *http.Response) (*ActOnLocalCo
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStartLocalComputerModelBenchmarkResponse parses an HTTP response from a StartLocalComputerModelBenchmarkWithResponse call
+func ParseStartLocalComputerModelBenchmarkResponse(rsp *http.Response) (*StartLocalComputerModelBenchmarkResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StartLocalComputerModelBenchmarkResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelBenchStartAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCancelLocalComputerModelBenchmarkResponse parses an HTTP response from a CancelLocalComputerModelBenchmarkWithResponse call
+func ParseCancelLocalComputerModelBenchmarkResponse(rsp *http.Response) (*CancelLocalComputerModelBenchmarkResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelLocalComputerModelBenchmarkResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelBenchCancelAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetLocalComputerModelBenchmarkHistoryResponse parses an HTTP response from a GetLocalComputerModelBenchmarkHistoryWithResponse call
+func ParseGetLocalComputerModelBenchmarkHistoryResponse(rsp *http.Response) (*GetLocalComputerModelBenchmarkHistoryResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetLocalComputerModelBenchmarkHistoryResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalModelBenchHistory
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStreamLocalComputerModelBenchmarkResponse parses an HTTP response from a StreamLocalComputerModelBenchmarkWithResponse call
+func ParseStreamLocalComputerModelBenchmarkResponse(rsp *http.Response) (*StreamLocalComputerModelBenchmarkResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StreamLocalComputerModelBenchmarkResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest BadRequest
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

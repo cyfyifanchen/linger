@@ -5033,6 +5033,9 @@ type LocalModelsKitUpdateStatus struct {
 type LocalModelsSnapshot struct {
 	Available bool `json:"available"`
 
+	// BenchmarkSupported Whether the installed localmodels kit supports post-deploy benchmarks (capability benchmark >= 1.0). Sent only when service_features declares local_models_benchmark.
+	BenchmarkSupported *bool `json:"benchmark_supported,omitempty"`
+
 	// Debug Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 	Debug *LocalModelsDebugInfo `json:"debug,omitempty"`
 

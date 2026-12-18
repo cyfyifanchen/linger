@@ -56,6 +56,7 @@ import type { RunnerOperations } from "./runner-operations.js";
 import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
+import type { RunnerLocalModelsBench } from "./runner-local-models-bench.js";
 import type { RunnerLocalModelsKit } from "./runner-local-models-kit.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
 import type { RunnerLocalTts } from "./runner-local-tts.js";
@@ -417,6 +418,7 @@ export interface RunnerGatewayControllers {
   readonly queue: () => ModelQueue;
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
+  readonly localModelsBench: () => RunnerLocalModelsBench;
   readonly localModelsKit: () => RunnerLocalModelsKit;
   readonly localSpeech: () => RunnerLocalSpeech;
   readonly localTts: () => RunnerLocalTts;

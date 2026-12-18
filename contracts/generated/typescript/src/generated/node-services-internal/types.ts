@@ -127,6 +127,100 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start one post-deploy local model benchmark on an owned Local Computer
+     * @description Agent Service sends execute with kind local_models_bench (action start) and returns the Computer's immediate accepted or refused answer. Progress and results stream only over the ephemeral benchmark SSE endpoint.
+     */
+    post: operations["startLocalComputerModelBenchmark"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/cancel": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Cancel an active post-deploy local model benchmark on an owned Local Computer */
+    post: operations["cancelLocalComputerModelBenchmark"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/stream": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Stream live and replayed post-deploy benchmark events as SSE
+     * @description Replays buffered bench.event frames after after_seq or Last-Event-ID (hydrating from the Computer via action status when needed), streams live events with keepalive comments, and closes cleanly on terminal events.
+     */
+    get: operations["streamLocalComputerModelBenchmark"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/history": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    /** Read local rolling benchmark history for one model on an owned Local Computer */
+    get: operations["getLocalComputerModelBenchmarkHistory"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions": {
     parameters: {
       query?: never;
@@ -1980,6 +2074,82 @@ export interface components {
       /** @description Present only when refused. */
       refusal?: components["schemas"]["LocalModelActionRefusal"];
     };
+    /** @enum {string} */
+    LocalModelBenchPillar: "throughput" | "accuracy" | "context";
+    /** @enum {string} */
+    LocalModelBenchPreset: "quick" | "thorough";
+    /** @description TeamHub internal command asking Agent Service to start a post-deploy benchmark. */
+    LocalModelBenchStartCommand: {
+      request_id: components["schemas"]["Id"];
+      tests: components["schemas"]["LocalModelBenchPillar"][];
+      preset: components["schemas"]["LocalModelBenchPreset"];
+      no_history?: boolean;
+      expires_at: components["schemas"]["Timestamp"];
+    };
+    /** @enum {string} */
+    LocalModelBenchRefusalCode:
+      | "BENCH_UNSUPPORTED"
+      | "MODEL_IDLE"
+      | "MODEL_UNKNOWN"
+      | "SLOTS_BUSY"
+      | "JOB_RUNNING"
+      | "BENCH_ALREADY_RUNNING"
+      | "ENDPOINT_UNREACHABLE"
+      | "TOOL_NOT_INSTALLED"
+      | "INVALID_STATE"
+      | "INVALID_ARGUMENT"
+      | "NON_LOOPBACK_REFUSED"
+      | "BENCH_FAILED"
+      | "BENCH_TIMEOUT";
+    LocalModelBenchRefusal: {
+      code: components["schemas"]["LocalModelBenchRefusalCode"];
+      /** @description Diagnostic text for display; never matched on. */
+      detail?: string;
+    };
+    LocalModelBenchStartAck: {
+      request_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      outcome: "accepted" | "refused";
+      run_id?: string;
+      refusal?: components["schemas"]["LocalModelBenchRefusal"];
+    };
+    LocalModelBenchCancelCommand: {
+      request_id: components["schemas"]["Id"];
+      run_id?: string;
+      expires_at: components["schemas"]["Timestamp"];
+    };
+    LocalModelBenchCancelAck: {
+      request_id: components["schemas"]["Id"];
+      cancelled: boolean;
+      run_id?: string;
+    };
+    /** @description One empirical summary entry persisted locally by localmodels in library/bench-history/<model>.json. */
+    LocalModelBenchHistoryEntry: {
+      /** Format: double */
+      prefill_tok_s?: number;
+      /** Format: double */
+      decode_tok_s?: number;
+      /** Format: double */
+      ttft_ms?: number;
+      /** Format: double */
+      ttfo_ms?: number;
+      /** Format: int64 */
+      context_tokens?: number;
+      /** Format: int64 */
+      deployed_context_tokens: number;
+      engine: string;
+      engine_version: string;
+      timestamp: string;
+      /** @enum {string} */
+      validity: "valid" | "degraded" | "invalid";
+      /** @enum {string} */
+      confidence: "high" | "medium" | "low";
+    };
+    LocalModelBenchHistory: {
+      model_id: components["schemas"]["LocalModelId"];
+      updated_at?: string;
+      entries: components["schemas"]["LocalModelBenchHistoryEntry"][];
+    };
     /**
      * @description Action the owner can trigger on a Computer's localmodels kit updater.
      * @enum {string}
@@ -3073,6 +3243,7 @@ export interface components {
     TenantId: components["schemas"]["Id"];
     OwnerActorId: components["schemas"]["Id"];
     ComputerId: components["schemas"]["Id"];
+    LocalModelId: components["schemas"]["LocalModelId"];
     DocumentId: components["schemas"]["DocumentInternalId"];
   };
   requestBodies: never;
@@ -3283,6 +3454,142 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["LocalModelActionAck"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  startLocalComputerModelBenchmark: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelBenchStartCommand"];
+      };
+    };
+    responses: {
+      /** @description The Computer's immediate answer. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelBenchStartAck"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  cancelLocalComputerModelBenchmark: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalModelBenchCancelCommand"];
+      };
+    };
+    responses: {
+      /** @description Cancellation result. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelBenchCancelAck"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  streamLocalComputerModelBenchmark: {
+    parameters: {
+      query?: {
+        after_seq?: number;
+      };
+      header?: {
+        "Last-Event-ID"?: string;
+      };
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Server-Sent Events stream of bench.event JSON payloads. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/event-stream": string;
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  getLocalComputerModelBenchmarkHistory: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+        modelId: components["parameters"]["LocalModelId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Local rolling empirical benchmark history. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalModelBenchHistory"];
         };
       };
       400: components["responses"]["BadRequest"];

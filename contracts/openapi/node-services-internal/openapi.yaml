@@ -244,6 +244,159 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "#/components/parameters/LocalModelId"
+    post:
+      summary: Start one post-deploy local model benchmark on an owned Local Computer
+      description: >-
+        Agent Service sends execute with kind local_models_bench (action start)
+        and returns the Computer's immediate accepted or refused answer. Progress
+        and results stream only over the ephemeral benchmark SSE endpoint.
+      operationId: startLocalComputerModelBenchmark
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models.yaml#/components/schemas/LocalModelBenchStartCommand
+      responses:
+        "200":
+          description: The Computer's immediate answer.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models.yaml#/components/schemas/LocalModelBenchStartAck
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/cancel:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "#/components/parameters/LocalModelId"
+    post:
+      summary: Cancel an active post-deploy local model benchmark on an owned Local Computer
+      operationId: cancelLocalComputerModelBenchmark
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../components/local-models.yaml#/components/schemas/LocalModelBenchCancelCommand
+      responses:
+        "200":
+          description: Cancellation result.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models.yaml#/components/schemas/LocalModelBenchCancelAck
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/stream:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "#/components/parameters/LocalModelId"
+    get:
+      summary: Stream live and replayed post-deploy benchmark events as SSE
+      description: >-
+        Replays buffered bench.event frames after after_seq or Last-Event-ID
+        (hydrating from the Computer via action status when needed), streams
+        live events with keepalive comments, and closes cleanly on terminal events.
+      operationId: streamLocalComputerModelBenchmark
+      parameters:
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        "200":
+          description: Server-Sent Events stream of bench.event JSON payloads.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models/{modelId}/benchmark/history:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+      - $ref: "#/components/parameters/LocalModelId"
+    get:
+      summary: Read local rolling benchmark history for one model on an owned Local Computer
+      operationId: getLocalComputerModelBenchmarkHistory
+      responses:
+        "200":
+          description: Local rolling empirical benchmark history.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/local-models.yaml#/components/schemas/LocalModelBenchHistory
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/local-models-kit-actions:
     parameters:
       - $ref: "#/components/parameters/TenantId"
@@ -2026,6 +2179,12 @@ components:
       required: true
       schema:
         $ref: ../components/common.yaml#/components/schemas/Id
+    LocalModelId:
+      name: modelId
+      in: path
+      required: true
+      schema:
+        $ref: ../components/local-models.yaml#/components/schemas/LocalModelId
     DocumentId:
       name: documentId
       in: path
