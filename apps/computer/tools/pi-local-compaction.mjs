@@ -657,22 +657,25 @@ export function modelIdentityKey(model) {
 /**
  * Selects the Group B preparation for a managed local model while preserving
  * message history ahead of destructive clipping:
- * 1. Non-split preparations pass through directly.
- * 2. Intact Tier-3 single-pass consolidated input is preferred first.
- * 3. Intact Tier-3 original 2-pass split input is preferred over any clipping.
- * 4. Non-dropping Tier-2 soft-clipped input (consolidated, then original split)
+ * 1. Intact Tier-3 single-pass consolidated input is preferred first.
+ * 2. Intact Tier-3 original 2-pass split input is preferred over any clipping.
+ * 3. Non-dropping Tier-2 soft-clipped input (consolidated, then original split)
  *    is preferred over dropping oldest messages.
- * 5. Level-1 aggressive clipping runs only when neither intact nor Tier-2
- *    soft-clipped admission fits (covering both 2-part splits and oversized
- *    empty-history single-turn splits).
+ * 4. Non-split Tier-1 (`> contextWindow`) inputs remain unexecutable so they
+ *    route directly to emergency compaction.
+ * 5. Level-1 aggressive clipping runs when neither intact nor Tier-2
+ *    soft-clipped admission fits (covering Tier-2 non-split inputs, oversized
+ *    empty-history splits, and 2-part splits); for 2-part splits where
+ *    flattened single-pass clipping would drop messages, level-1 clipping
+ *    targets the original split preparation (`isSplitTurn: true`) so both prior
+ *    history and the split turn's initiating `user` message are preserved.
  */
 export function resolveLocalGroupBPreparation(
   { preparation, effectivePreparation, contextWindow, customInstructions },
   { evaluateCompactionAdmission, clipCompactionPreparation },
 ) {
-  if (!preparation?.isSplitTurn && effectivePreparation === preparation) {
-    return effectivePreparation;
-  }
+  const isNonSplit =
+    !preparation?.isSplitTurn && effectivePreparation === preparation;
   const consolidatedAdmission = evaluateCompactionAdmission(
     effectivePreparation,
     contextWindow,
@@ -698,13 +701,50 @@ export function resolveLocalGroupBPreparation(
   if (originalAdmission.executable) {
     return preparation;
   }
+  if (isNonSplit && consolidatedAdmission.tier !== 2) {
+    return effectivePreparation;
+  }
   const clippedSinglePass = clipCompactionPreparation(
     effectivePreparation,
     1,
     consolidatedAdmission.safeLimit,
     customInstructions,
-    { preserveSplitTurnUser: true },
+    {
+      preserveSplitTurnUser: true,
+      preserveHistoryLeadingUser: true,
+    },
   );
+  const singlePassDroppedMessages =
+    !clippedSinglePass ||
+    (Array.isArray(effectivePreparation.messagesToSummarize) &&
+      clippedSinglePass.messagesToSummarize.length <
+        effectivePreparation.messagesToSummarize.length);
+  if (
+    preparation?.isSplitTurn &&
+    effectivePreparation !== preparation &&
+    singlePassDroppedMessages
+  ) {
+    const clippedOriginalSplit = clipCompactionPreparation(
+      preparation,
+      1,
+      originalAdmission.safeLimit,
+      customInstructions,
+      {
+        preserveSplitTurnUser: true,
+        preserveHistoryLeadingUser: true,
+      },
+    );
+    if (
+      clippedOriginalSplit &&
+      evaluateCompactionAdmission(
+        clippedOriginalSplit,
+        contextWindow,
+        customInstructions,
+      ).executable
+    ) {
+      return clippedOriginalSplit;
+    }
+  }
   if (
     clippedSinglePass &&
     evaluateCompactionAdmission(

@@ -2494,7 +2494,7 @@ export function clipCompactionPreparation(
   level,
   targetTokens,
   customInstructions,
-  { preserveSplitTurnUser = false } = {},
+  { preserveSplitTurnUser = false, preserveHistoryLeadingUser = false } = {},
 ) {
   if (!preparation || typeof preparation !== "object") {
     return null;
@@ -2537,6 +2537,7 @@ export function clipCompactionPreparation(
     messagesToSummarize,
     historyFixedTokens,
     targetTokens,
+    { preserveLeadingUser: preserveHistoryLeadingUser },
   );
 
   if (clipped.isSplitTurn) {
@@ -3023,6 +3024,7 @@ export async function runGuardedCompaction({
   preparation,
   fallbackPreparation,
   preserveSplitTurnUser = false,
+  preserveHistoryLeadingUser = false,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3099,13 +3101,40 @@ export async function runGuardedCompaction({
           currentPrep = fallbackAdmission.preparation;
           continue;
         }
+        if (preserveSplitTurnUser) {
+          const clippedFallback = clipCompactionPreparation(
+            fallbackPreparation,
+            1,
+            aggressiveTarget,
+            customInstructions,
+            {
+              preserveSplitTurnUser: true,
+              ...(preserveHistoryLeadingUser
+                ? { preserveHistoryLeadingUser: true }
+                : {}),
+            },
+          );
+          if (clippedFallback) {
+            currentPrep = clippedFallback;
+            continue;
+          }
+        }
       }
+      const clipOptions =
+        preserveSplitTurnUser || preserveHistoryLeadingUser
+          ? {
+              ...(preserveSplitTurnUser ? { preserveSplitTurnUser: true } : {}),
+              ...(preserveHistoryLeadingUser
+                ? { preserveHistoryLeadingUser: true }
+                : {}),
+            }
+          : undefined;
       const clipped = clipCompactionPreparation(
         currentPrep,
         1,
         aggressiveTarget,
         customInstructions,
-        preserveSplitTurnUser ? { preserveSplitTurnUser: true } : undefined,
+        clipOptions,
       );
       if (!clipped) {
         break;
@@ -3916,6 +3945,7 @@ export function registerCompactionGuard(
       ...(isLocal && preparation.isSplitTurn
         ? { preserveSplitTurnUser: true }
         : {}),
+      ...(isLocal ? { preserveHistoryLeadingUser: true } : {}),
       contextWindow,
       modelMaxTokens: isLocal ? localMaxTokens : modelMaxTokens,
       customInstructions,

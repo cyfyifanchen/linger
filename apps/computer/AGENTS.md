@@ -663,14 +663,21 @@
   single pass when the merged input fits intact (single-turn splits with empty
   `messagesToSummarize` stay 1-pass directly; otherwise preferring an intact
   original 2-pass split, then non-dropping Tier-2 soft-clipping, before
-  resorting to level-1 message-dropping clipping — including for oversized
-  empty-history single-turn splits whose soft-clipped input still exceeds the
-  safe limit, and preserving the clipped initiating `user` message while
-  trimming older `assistant`/`toolResult` history within budget on both initial
-  level-1 admission selection and `too_long`/`length_exhausted` retry — and
-  when a consolidated single-pass attempt fails with `too_long`
-  or `length_exhausted`, the guarded retry prefers an admitted original split
-  preparation before level-1 message-dropping clipping), thinking is disabled
+  resorting to level-1 message-dropping clipping — including for Tier-2
+  non-split admission failures (while keeping Tier-1 `> contextWindow` inputs
+  on emergency compaction) and oversized empty-history single-turn splits whose
+  soft-clipped input still exceeds the safe limit, preserving the clipped
+  initiating `user` message and leading history `user` message while trimming
+  older `assistant`/`toolResult` history within budget; for 2-part split turns
+  where single-pass level-1 clipping would drop messages (or on
+  `too_long`/`length_exhausted` retry when an unclipped original split fails
+  Tier-2 admission), level-1 clipping targets the original split preparation
+  (`isSplitTurn: true`) with `preserveSplitTurnUser` and
+  `preserveHistoryLeadingUser` so both prior history and the split turn's
+  initiating `user` message survive — and when a consolidated single-pass
+  attempt fails with `too_long` or `length_exhausted`, the guarded retry
+  prefers an admitted original split preparation before level-1 clipping),
+  thinking is disabled
   via the model's explicit `thinkingLevelMap.off` string (or
   `qwen-chat-template`/`qwen` controls) and stepped down to the lowest non-null
   level when `thinkingLevelMap.off === null`, and output is capped at

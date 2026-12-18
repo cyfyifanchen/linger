@@ -956,13 +956,19 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   single-turn splits with empty `messagesToSummarize` directly on their 1-pass
   turn-prefix path, preferring an intact original split, then non-dropping
   Tier-2 soft-clipping, ahead of level-1 message-dropping clipping — including
-  for oversized empty-history single-turn splits whose soft-clipped input still
-  exceeds the safe limit, while preserving the clipped initiating `user`
-  message and trimming older `assistant`/`toolResult` history within budget on
-  both initial level-1 selection and `too_long`/`length_exhausted` retry — and
-  retrying `too_long`/`length_exhausted`
-  consolidated failures with an admitted original split before level-1
-  clipping), disable thinking via explicit `thinkingLevelMap.off` / Qwen
+  for Tier-2 non-split admission failures (leaving Tier-1 `> contextWindow` on
+  emergency compaction) and oversized empty-history single-turn splits whose
+  soft-clipped input still exceeds the safe limit, while preserving the clipped
+  initiating `user` message and leading history `user` message; for 2-part
+  split turns where flattened single-pass clipping would drop messages (or on
+  `too_long`/`length_exhausted` retry when unclipped `fallbackPreparation`
+  fails Tier-2 admission), level-1 clipping targets the original split
+  preparation (`isSplitTurn: true`) with `preserveSplitTurnUser` and
+  `preserveHistoryLeadingUser` so both prior history and the split turn's
+  initiating `user` message are retained — and retrying
+  `too_long`/`length_exhausted` consolidated failures with an admitted original
+  split before level-1 clipping), disable thinking via explicit
+  `thinkingLevelMap.off` / Qwen
   controls (or step down to the lowest non-null level when
   `thinkingLevelMap.off === null`), cap output at `max_tokens <= 2048`, attempt
   hot-KV prefix-preserving in-context compaction on eligible `threshold` turns
