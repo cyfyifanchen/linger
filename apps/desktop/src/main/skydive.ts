@@ -211,10 +211,19 @@ export class SkydiveModule implements Module {
       ...stored
     } = ctx.config.get().skydive ?? {};
     this.#voiceModeExplicit = Boolean(voiceModeExplicit);
-    const initialSettings = createSkydiveSettingsState({
+    const rawInitialSettings = createSkydiveSettingsState({
       mode: "drive",
       ...stored,
     });
+    // Self-heal stale persisted `supportsVision: false` on BYOK/OpenAI-compatible
+    // endpoints that are actually vision-capable (older builds cleared it on switch).
+    const initialSettings =
+      rawInitialSettings.provider === "openai-compatible" &&
+      rawInitialSettings.supportsVision === false &&
+      this.#options.modelBridge.resolveAdapterConfig(rawInitialSettings)
+        .supportsVision !== false
+        ? { ...rawInitialSettings, supportsVision: true }
+        : rawInitialSettings;
     const logger: SkydiveLogger = {
       info: (event, fields) => ctx.log.info(event, fields),
       warn: (event, fields) => ctx.log.warn(event, fields),
@@ -286,6 +295,9 @@ export class SkydiveModule implements Module {
     });
 
     this.#engine = engine;
+    if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
+      this.#persistSettingsFromEngine();
+    }
     this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
       void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
     });
@@ -414,6 +426,52 @@ export class SkydiveModule implements Module {
     }
     const prevState = engine.getSettingsState();
     const prevProvider = prevState.provider;
+    if (id === "modelSelection") {
+      const separatorIdx = value.indexOf("::");
+      if (separatorIdx <= 0) {
+        throw new Error(`Invalid modelSelection value: ${value}`);
+      }
+      const nextProvider = value.slice(0, separatorIdx).trim();
+      const nextModel = value.slice(separatorIdx + 2).trim();
+      if (!nextModel) {
+        throw new Error("Model name must not be empty");
+      }
+      if (nextProvider !== prevProvider) {
+        const providerRes = engine.updateSetting("provider", nextProvider);
+        if (!providerRes.ok) {
+          throw new Error(
+            providerRes.error ?? `Failed to switch provider to ${nextProvider}`,
+          );
+        }
+        if (engine.getSettingsState().baseUrl.trim().length > 0) {
+          engine.updateSetting("baseUrl", "");
+        }
+      }
+      if (nextModel !== engine.getSettingsState().modelName) {
+        const modelRes = engine.updateSetting("modelName", nextModel);
+        if (!modelRes.ok) {
+          throw new Error(
+            modelRes.error ?? `Failed to update modelName to ${nextModel}`,
+          );
+        }
+      }
+      const nextSettings = engine.getSettingsState();
+      await this.#options.modelBridge.refreshModelCatalog(nextSettings);
+      if (engine.getStatus().error) {
+        engine.setModelAdapter(
+          this.#options.modelBridge.createAdapter(nextSettings),
+        );
+      }
+      if (nextProvider !== prevProvider) {
+        if (nextSettings.voiceMode === "xai-live") {
+          await this.#refreshVoiceProxyUrl();
+        }
+        await engine.reconfigureVoice();
+      }
+      this.#persistSettingsFromEngine();
+      this.#emitStatus();
+      return engine.getSettings();
+    }
     if (id === "modelName" && value.trim() === prevState.modelName) {
       return engine.getSettings();
     }
@@ -431,15 +489,18 @@ export class SkydiveModule implements Module {
         engine.getSettingsState(),
       );
       if (switchedProvider !== prevProvider) {
-        // Clear any stale baseUrl / modelName belonging to the previous runtime
-        // and auto-select the new runtime's best discovered/default model.
+        // Clear any stale baseUrl / modelName belonging to the previous provider
+        // and auto-select the new provider's best discovered/default model.
         if (engine.getSettingsState().baseUrl.trim().length > 0) {
           engine.updateSetting("baseUrl", "");
         }
-        const newChoices = this.#options.modelBridge.getModelChoices({
-          ...engine.getSettingsState(),
-          modelName: "",
-        });
+        const newChoices = this.#options.modelBridge.getModelChoicesForProvider(
+          switchedProvider,
+          {
+            ...engine.getSettingsState(),
+            modelName: "",
+          },
+        );
         const currentModel = engine.getSettingsState().modelName.trim();
         const modelValidForProvider =
           currentModel.length > 0 &&

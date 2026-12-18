@@ -93,10 +93,14 @@ function installMockSkydive(overrides?: {
           value: "codex-cli",
           enabled: true,
           choices: [
-            { value: "codex-cli", label: "Codex CLI" },
-            { value: "openai", label: "OpenAI" },
-            { value: "anthropic", label: "Anthropic" },
-            { value: "openai-compatible", label: "BYOK" },
+            {
+              value: "openai-compatible",
+              label: "Linger Local / BYOK",
+              needsApiKey: false,
+            },
+            { value: "codex-cli", label: "Codex", needsApiKey: false },
+            { value: "openai", label: "OpenAI", needsApiKey: true },
+            { value: "anthropic", label: "Anthropic", needsApiKey: true },
           ],
         },
         {
@@ -107,12 +111,35 @@ function installMockSkydive(overrides?: {
           enabled: true,
           choices: [
             {
+              value: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+              label: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+              group: "Linger Local / BYOK",
+              provider: "openai-compatible",
+              caption: "Linger BYOK",
+              needsApiKey: false,
+            },
+            {
               value: "gpt-6.3-astra",
               label: "gpt-6.3-astra",
+              group: "Codex",
+              provider: "codex-cli",
               caption: "Codex default",
+              needsApiKey: false,
             },
-            { value: "gpt-6.1-terra", label: "gpt-6.1-terra" },
-            { value: "gpt-5.4", label: "gpt-5.4" },
+            {
+              value: "gpt-6.1-terra",
+              label: "gpt-6.1-terra",
+              group: "Codex",
+              provider: "codex-cli",
+              needsApiKey: false,
+            },
+            {
+              value: "claude-sonnet-5-5",
+              label: "claude-sonnet-5-5",
+              group: "Anthropic",
+              provider: "anthropic",
+              needsApiKey: true,
+            },
           ],
         },
         {
@@ -165,6 +192,22 @@ function installMockSkydive(overrides?: {
       if (id === "enabled") {
         currentStatus = { ...currentStatus, enabled: value === "true" };
       }
+      if (id === "modelSelection") {
+        const sep = value.indexOf("::");
+        const nextProvider = value.slice(0, sep);
+        const nextModel = value.slice(sep + 2);
+        currentSections = currentSections.map((section) => ({
+          ...section,
+          controls: section.controls.map((control) =>
+            control.id === "provider"
+              ? { ...control, value: nextProvider }
+              : control.id === "modelName"
+                ? { ...control, value: nextModel }
+                : control,
+          ),
+        }));
+        return currentSections;
+      }
       currentSections = currentSections.map((section) => ({
         ...section,
         controls: section.controls.map((control) =>
@@ -173,7 +216,23 @@ function installMockSkydive(overrides?: {
       }));
       return currentSections;
     }),
-    setSecret: vi.fn(async () => undefined),
+    setSecret: vi.fn(async (provider: string) => {
+      currentSections = currentSections.map((section) => ({
+        ...section,
+        controls: section.controls.map((control) =>
+          control.choices
+            ? {
+                ...control,
+                choices: control.choices.map((choice) =>
+                  choice.provider === provider || choice.value === provider
+                    ? { ...choice, needsApiKey: false }
+                    : choice,
+                ),
+              }
+            : control,
+        ),
+      }));
+    }),
     runDryRunCheck: vi.fn(
       async (): Promise<SkydiveDryRunResult> => ({
         ok: true,
@@ -302,12 +361,14 @@ describe("Skydive launcher and minimalist settings UI", () => {
     // Permissions card stays hidden once all macOS permissions are granted.
     expect(screen.queryByText("Permissions")).toBeNull();
 
-    // Confusing legacy mode/voice controls are not shown on the settings page.
+    // Confusing legacy mode/voice controls and separate Runtime row are not shown.
     expect(screen.queryByText("Operating mode")).toBeNull();
     expect(screen.queryByText("Dry-run")).toBeNull();
     expect(screen.queryByText("Voice mode")).toBeNull();
     expect(screen.queryByText("Open with voice")).toBeNull();
     expect(screen.queryByText("Advanced")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Runtime" })).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
 
     // Hotkey select updates launcherShortcut
     fireEvent.click(screen.getByRole("combobox", { name: "Hotkey" }));
@@ -321,29 +382,47 @@ describe("Skydive launcher and minimalist settings UI", () => {
       ),
     );
 
-    // Runtime select updates provider
-    fireEvent.click(screen.getByRole("combobox", { name: "Runtime" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Anthropic" }));
+    // Single grouped Model select lists groups and atomically updates provider + model
+    fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
+    expect(await screen.findByText("Linger Local / BYOK")).toBeTruthy();
+    expect(screen.getByText("Anthropic")).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: /gpu3-qwen4\/qwen4-35b-a3b-ud-q4_k_xl/,
+      }),
+    );
     await waitFor(() =>
       expect(mock.api.updateSetting).toHaveBeenCalledWith(
-        "provider",
-        "anthropic",
+        "modelSelection",
+        "openai-compatible::gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
       ),
     );
+    // Linger Local / BYOK needs zero extra API key rows
+    expect(screen.queryByLabelText("API key")).toBeNull();
 
-    // Model select lists dynamic choices and updates modelName immediately
+    // Selecting a cloud model without a saved API key reveals inline API key input only for it
     fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
     fireEvent.click(
-      await screen.findByRole("option", { name: "gpt-6.1-terra" }),
+      await screen.findByRole("option", { name: /claude-sonnet-5-5/ }),
     );
     await waitFor(() =>
       expect(mock.api.updateSetting).toHaveBeenCalledWith(
-        "modelName",
-        "gpt-6.1-terra",
+        "modelSelection",
+        "anthropic::claude-sonnet-5-5",
       ),
     );
+    const apiKeyInput = await screen.findByLabelText("API key");
+    fireEvent.change(apiKeyInput, { target: { value: "sk-ant-test-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(mock.api.setSecret).toHaveBeenCalledWith(
+        "anthropic",
+        "sk-ant-test-key",
+      ),
+    );
+    await waitFor(() => expect(screen.queryByLabelText("API key")).toBeNull());
 
-    // Custom model option reveals inline input and saves on Save click
+    // Custom model option reveals inline input and saves atomically via modelSelection
     fireEvent.click(screen.getByRole("combobox", { name: "Model" }));
     fireEvent.click(
       await screen.findByRole("option", { name: "Custom model…" }),
@@ -355,8 +434,8 @@ describe("Skydive launcher and minimalist settings UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(mock.api.updateSetting).toHaveBeenCalledWith(
-        "modelName",
-        "claude-sonnet-5-5-custom",
+        "modelSelection",
+        "anthropic::claude-sonnet-5-5-custom",
       ),
     );
 

@@ -261,6 +261,29 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
     [bridge],
   );
 
+  const handleSaveApiKey = useCallback(
+    async (provider: string, apiKey: string) => {
+      if (!bridge.setSecret) return;
+      setSavingControlId("apiKey");
+      setActionFailed(false);
+      try {
+        await bridge.setSecret(provider, apiKey);
+        const [nextStatus, nextSections] = await Promise.all([
+          bridge.getStatus(),
+          bridge.getSettings(),
+        ]);
+        setData((prev) =>
+          prev ? { ...prev, status: nextStatus, sections: nextSections } : prev,
+        );
+      } catch {
+        setActionFailed(true);
+      } finally {
+        setSavingControlId(null);
+      }
+    },
+    [bridge],
+  );
+
   const handleClearMemory = useCallback(async () => {
     setSavingControlId("clearMemory");
     setActionFailed(false);
@@ -380,9 +403,13 @@ function SkydiveSettingsContent({ bridge }: { bridge: SkydiveDesktopApi }) {
 
             {data.sections.length > 0 ? (
               <SkydiveMinimalSettingsList
+                canSetSecret={typeof bridge.setSecret === "function"}
                 clearedNotice={clearedNotice}
                 modelNameControl={modelNameControl}
                 onClearMemory={() => void handleClearMemory()}
+                onSaveApiKey={(provider, apiKey) =>
+                  handleSaveApiKey(provider, apiKey)
+                }
                 onUpdate={(id, value) => void handleUpdateSetting(id, value)}
                 pointerSpeedControl={pointerSpeedControl}
                 providerControl={providerControl}
@@ -541,10 +568,39 @@ function SkydivePermissionsBanner({
 
 const CUSTOM_MODEL_VALUE = "__skydive_custom_model__";
 
+function defaultGroupForProvider(provider: string): string {
+  switch (provider) {
+    case "openai-compatible":
+      return "Linger Local / BYOK";
+    case "codex-cli":
+      return "Codex";
+    case "openai":
+      return "OpenAI";
+    case "anthropic":
+      return "Anthropic";
+    case "gemini":
+      return "Google Gemini";
+    default:
+      return provider;
+  }
+}
+
+interface GroupedModelOption {
+  readonly compositeValue: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly label: string;
+  readonly group: string;
+  readonly caption?: string;
+  readonly needsApiKey: boolean;
+}
+
 function SkydiveMinimalSettingsList({
+  canSetSecret,
   clearedNotice,
   modelNameControl,
   onClearMemory,
+  onSaveApiKey,
   onUpdate,
   pointerSpeedControl,
   providerControl,
@@ -552,9 +608,11 @@ function SkydiveMinimalSettingsList({
   shortcutControl,
   systemPromptControl,
 }: {
+  canSetSecret: boolean;
   clearedNotice: boolean;
   modelNameControl: SkydiveSettingControl | undefined;
   onClearMemory: () => void;
+  onSaveApiKey: (provider: string, apiKey: string) => Promise<void>;
   onUpdate: (id: string, value: string) => void;
   pointerSpeedControl: SkydiveSettingControl | undefined;
   providerControl: SkydiveSettingControl | undefined;
@@ -565,81 +623,103 @@ function SkydiveMinimalSettingsList({
   const t = useT();
   const [customModelOpen, setCustomModelOpen] = useState(false);
   const [customModelDraft, setCustomModelDraft] = useState("");
-  const [prevProvider, setPrevProvider] = useState(providerControl?.value);
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const activeProvider = providerControl?.value || "openai-compatible";
+  const [prevProvider, setPrevProvider] = useState(activeProvider);
 
-  if (prevProvider !== providerControl?.value) {
-    setPrevProvider(providerControl?.value);
+  if (prevProvider !== activeProvider) {
+    setPrevProvider(activeProvider);
     setCustomModelOpen(false);
     setCustomModelDraft("");
+    setApiKeyDraft("");
   }
 
-  const activeProviderChoice = useMemo(
-    () =>
-      (providerControl?.choices ?? []).find(
-        (choice) => choice.value === providerControl?.value,
-      ),
-    [providerControl?.choices, providerControl?.value],
-  );
-  const reusedByokSummary = providerControl?.hint?.startsWith(
-    "[Reusing Linger BYOK]",
-  )
-    ? providerControl.hint.slice("[Reusing Linger BYOK]".length).trim()
-    : undefined;
-  const runtimeCaption = activeProviderChoice?.caption ?? reusedByokSummary;
+  const providerNeedsKeyMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const choice of providerControl?.choices ?? []) {
+      if (choice.needsApiKey !== undefined) {
+        map.set(choice.value, choice.needsApiKey);
+      }
+    }
+    return map;
+  }, [providerControl?.choices]);
 
-  const modelOptions = useMemo(() => {
-    const items: Array<{
-      readonly value: string;
-      readonly label: string;
-      readonly caption?: string;
-    }> = [];
+  const groupedModelOptions = useMemo(() => {
+    const items: GroupedModelOption[] = [];
     const seen = new Set<string>();
     for (const choice of modelNameControl?.choices ?? []) {
-      const val = choice.value.trim();
-      if (!val || seen.has(val)) continue;
-      seen.add(val);
+      const modelId = choice.value.trim();
+      if (!modelId) continue;
+      const provider = choice.provider?.trim() || activeProvider;
+      const compositeValue = `${provider}::${modelId}`;
+      if (seen.has(compositeValue)) continue;
+      seen.add(compositeValue);
       items.push({
-        value: val,
+        compositeValue,
+        provider,
+        modelId,
         label: choice.label,
+        group: choice.group ?? defaultGroupForProvider(provider),
         ...(choice.caption ? { caption: choice.caption } : {}),
+        needsApiKey:
+          choice.needsApiKey ?? providerNeedsKeyMap.get(provider) ?? false,
       });
     }
     const current = modelNameControl?.value.trim() ?? "";
     if (
       current &&
       current !== "fake-v1" &&
-      providerControl?.value !== "fake" &&
-      !seen.has(current)
+      activeProvider !== "fake" &&
+      !seen.has(`${activeProvider}::${current}`)
     ) {
-      items.push({ value: current, label: current });
+      items.unshift({
+        compositeValue: `${activeProvider}::${current}`,
+        provider: activeProvider,
+        modelId: current,
+        label: current,
+        group: defaultGroupForProvider(activeProvider),
+        needsApiKey: providerNeedsKeyMap.get(activeProvider) ?? false,
+      });
     }
     return items;
   }, [
+    activeProvider,
     modelNameControl?.choices,
     modelNameControl?.value,
-    providerControl?.value,
+    providerNeedsKeyMap,
   ]);
 
   const effectiveModelValue =
     modelNameControl?.value &&
     modelNameControl.value !== "fake-v1" &&
-    providerControl?.value !== "fake"
-      ? modelNameControl.value
-      : (modelOptions[0]?.value ?? "");
-  const activeModelChoice = modelOptions.find(
-    (option) => option.value === effectiveModelValue,
+    activeProvider !== "fake"
+      ? `${activeProvider}::${modelNameControl.value.trim()}`
+      : (groupedModelOptions[0]?.compositeValue ?? "");
+
+  const activeModelOption = groupedModelOptions.find(
+    (option) => option.compositeValue === effectiveModelValue,
   );
-  const modelCaption = activeModelChoice?.caption ?? reusedByokSummary;
+  const activeSourceLabel =
+    activeModelOption?.group ?? defaultGroupForProvider(activeProvider);
+  const activeNeedsApiKey = Boolean(
+    canSetSecret &&
+    (activeModelOption?.needsApiKey ??
+      providerNeedsKeyMap.get(activeProvider) ??
+      false) &&
+    (activeProvider === "openai" ||
+      activeProvider === "anthropic" ||
+      activeProvider === "gemini"),
+  );
 
   const handleModelSelectChange = (nextValue: string) => {
     if (nextValue === CUSTOM_MODEL_VALUE) {
-      setCustomModelDraft(effectiveModelValue);
+      setCustomModelDraft(activeModelOption?.modelId ?? "");
       setCustomModelOpen(true);
       return;
     }
     setCustomModelOpen(false);
-    if (nextValue && nextValue !== modelNameControl?.value) {
-      onUpdate("modelName", nextValue);
+    if (nextValue && nextValue !== effectiveModelValue) {
+      onUpdate("modelSelection", nextValue);
     }
   };
 
@@ -647,9 +727,18 @@ function SkydiveMinimalSettingsList({
     const trimmed = customModelDraft.trim();
     if (!trimmed) return;
     setCustomModelOpen(false);
-    if (trimmed !== modelNameControl?.value) {
-      onUpdate("modelName", trimmed);
+    const composite = `${activeProvider}::${trimmed}`;
+    if (composite !== effectiveModelValue) {
+      onUpdate("modelSelection", composite);
     }
+  };
+
+  const commitApiKey = () => {
+    const trimmed = apiKeyDraft.trim();
+    if (!trimmed) return;
+    void onSaveApiKey(activeProvider, trimmed).then(() => {
+      setApiKeyDraft("");
+    });
   };
 
   const shortcutOptions = useMemo(() => {
@@ -706,80 +795,72 @@ function SkydiveMinimalSettingsList({
         </div>
       ) : null}
 
-      {providerControl ? (
-        <div
-          className="flex items-center justify-between gap-4 py-4"
-          data-skydive-control={providerControl.id}
-        >
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-foreground">
-              {t(m.runtimeLabel)}
-            </div>
-            {runtimeCaption ? (
-              <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                {runtimeCaption}
-              </div>
-            ) : null}
-          </div>
-          <div className="min-w-0 shrink-0 sm:max-w-60">
-            <Select
-              align="right"
-              aria-label={t(m.runtimeLabel)}
-              disabled={
-                !providerControl.enabled || savingControlId === "provider"
-              }
-              onValueChange={(value) => onUpdate("provider", value)}
-              value={providerControl.value}
-              variant="pill"
-            >
-              {(providerControl.choices ?? []).map((choice) => (
-                <SelectItem key={choice.value} value={choice.value}>
-                  {choice.label}
-                </SelectItem>
-              ))}
-            </Select>
-          </div>
-        </div>
-      ) : null}
-
-      {modelNameControl && providerControl?.value !== "fake" ? (
+      {modelNameControl && activeProvider !== "fake" ? (
         <div
           className="flex flex-col gap-2.5 py-4"
           data-skydive-control={modelNameControl.id}
         >
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
             <div className="min-w-0">
               <div className="text-sm font-medium text-foreground">
                 {t(m.modelLabel)}
               </div>
-              {modelCaption ? (
-                <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                  {modelCaption}
-                </div>
-              ) : null}
+              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                {activeSourceLabel}
+              </div>
             </div>
-            <div className="min-w-0 shrink-0 sm:max-w-72">
+            <div className="w-full min-w-0 sm:w-[292px] sm:shrink-0">
               <Select
                 align="right"
                 aria-label={t(m.modelLabel)}
+                className="h-9 w-full min-w-0 text-xs"
                 disabled={
                   !modelNameControl.enabled ||
-                  savingControlId === "modelName" ||
-                  savingControlId === "provider"
+                  savingControlId === "modelSelection" ||
+                  savingControlId === "modelName"
                 }
                 onValueChange={handleModelSelectChange}
                 placeholder={t(m.modelCustomOption)}
+                popupClassName="max-h-96 w-[360px] max-w-[min(420px,calc(100vw-2rem))] overflow-y-auto"
                 value={
                   customModelOpen ? CUSTOM_MODEL_VALUE : effectiveModelValue
                 }
-                variant="pill"
+                variant="field"
               >
-                {modelOptions.map((choice) => (
-                  <SelectItem key={choice.value} value={choice.value}>
-                    {choice.label}
+                {groupedModelOptions.map((choice) => (
+                  <SelectItem
+                    group={choice.group}
+                    key={choice.compositeValue}
+                    triggerLabel={
+                      <span
+                        className="block min-w-0 truncate"
+                        title={choice.label}
+                      >
+                        {choice.label}
+                      </span>
+                    }
+                    value={choice.compositeValue}
+                  >
+                    <span className="flex w-full min-w-0 items-center justify-between gap-2.5">
+                      <span
+                        className="min-w-0 truncate text-xs"
+                        title={choice.label}
+                      >
+                        {choice.label}
+                      </span>
+                      {choice.needsApiKey ? (
+                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                          {t(m.apiKeyRequiredBadge)}
+                        </span>
+                      ) : choice.caption ? (
+                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                          {choice.caption}
+                        </span>
+                      ) : null}
+                    </span>
                   </SelectItem>
                 ))}
-                <SelectItem value={CUSTOM_MODEL_VALUE}>
+                <SelectItem separated value={CUSTOM_MODEL_VALUE}>
                   {t(m.modelCustomOption)}
                 </SelectItem>
               </Select>
@@ -807,7 +888,8 @@ function SkydiveMinimalSettingsList({
               />
               <Button
                 disabled={
-                  !customModelDraft.trim() || savingControlId === "modelName"
+                  !customModelDraft.trim() ||
+                  savingControlId === "modelSelection"
                 }
                 onClick={commitCustomModel}
                 size="compact"
@@ -821,6 +903,39 @@ function SkydiveMinimalSettingsList({
                 tone="ghost"
               >
                 {t(m.modelCustomCancel)}
+              </Button>
+            </div>
+          ) : null}
+
+          {activeNeedsApiKey ? (
+            <div
+              className="flex items-center gap-2"
+              data-skydive-api-key-prompt={activeProvider}
+            >
+              <input
+                aria-label={t(m.apiKeyLabel)}
+                autoComplete="off"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/30 focus:ring-2 focus:ring-ring/30 focus:outline-none"
+                onChange={(event) => setApiKeyDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitApiKey();
+                  }
+                }}
+                placeholder={t(m.apiKeyPlaceholder, {
+                  provider: activeSourceLabel,
+                })}
+                type="password"
+                value={apiKeyDraft}
+              />
+              <Button
+                disabled={!apiKeyDraft.trim() || savingControlId === "apiKey"}
+                onClick={commitApiKey}
+                size="compact"
+                tone="primary"
+              >
+                {t(m.modelCustomSave)}
               </Button>
             </div>
           ) : null}

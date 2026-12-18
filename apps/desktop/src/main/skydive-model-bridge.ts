@@ -813,11 +813,30 @@ export function discoverLocalModelsState(
 
   let byokEndpoint: DiscoveredByokEndpoint | undefined;
   const byokEndpoints: DiscoveredByokEndpoint[] = [];
-  const seenByokKeys = new Set<string>();
+  const seenByokIndices = new Map<string, number>();
   const pushByokEndpoint = (ep: DiscoveredByokEndpoint): void => {
     const dedupeKey = `${ep.baseUrl.toLowerCase()}|${(ep.model ?? "").toLowerCase()}`;
-    if (seenByokKeys.has(dedupeKey)) return;
-    seenByokKeys.add(dedupeKey);
+    const existingIndex = seenByokIndices.get(dedupeKey);
+    if (existingIndex !== undefined) {
+      const existing = byokEndpoints[existingIndex]!;
+      const merged: DiscoveredByokEndpoint = {
+        ...existing,
+        ...(existing.supportsVision === undefined &&
+        ep.supportsVision !== undefined
+          ? { supportsVision: ep.supportsVision }
+          : {}),
+        ...(!existing.thinkingControl && ep.thinkingControl
+          ? { thinkingControl: ep.thinkingControl }
+          : {}),
+        ...(!existing.apiKey && ep.apiKey ? { apiKey: ep.apiKey } : {}),
+      };
+      byokEndpoints[existingIndex] = merged;
+      if (byokEndpoint === existing) {
+        byokEndpoint = merged;
+      }
+      return;
+    }
+    seenByokIndices.set(dedupeKey, byokEndpoints.length);
     byokEndpoints.push(ep);
   };
   const collectByokProvider = (
@@ -1380,7 +1399,6 @@ export class SkydiveModelBridge {
    * BYOK / local endpoints so Settings › Skydive lists all live server models.
    */
   async refreshModelCatalog(settings: SkydiveSettingsState): Promise<void> {
-    if (settings.provider !== "openai-compatible") return;
     const discovered = this.discoverLocalState();
     const targets: Array<{
       readonly baseUrl: string;
@@ -1393,7 +1411,8 @@ export class SkydiveModelBridge {
       seenUrls.add(normalized.toLowerCase());
       targets.push({ baseUrl: normalized, apiKey });
     };
-    const explicitUrl = settings.baseUrl.trim();
+    const explicitUrl =
+      settings.provider === "openai-compatible" ? settings.baseUrl.trim() : "";
     if (explicitUrl) {
       const safe = validateByokHttpBaseUrl(explicitUrl);
       if (safe) {
@@ -1484,6 +1503,7 @@ export class SkydiveModelBridge {
       {
         value: "openai-compatible",
         label: "Linger Local / BYOK",
+        needsApiKey: false,
         caption: byokHost
           ? `Configured · ${byokHost}`
           : discovered.localModelIds && discovered.localModelIds.length > 0
@@ -1492,12 +1512,14 @@ export class SkydiveModelBridge {
       },
       {
         value: "codex-cli",
-        label: "Codex CLI",
+        label: "Codex",
+        needsApiKey: false,
         caption: codexDefault ? `Default · ${codexDefault}` : "Local Codex CLI",
       },
       {
         value: "openai",
         label: "OpenAI",
+        needsApiKey: !this.#secretStore.hasSecret("openai"),
         caption: this.#secretStore.hasSecret("openai")
           ? "API key saved"
           : "API key required",
@@ -1505,6 +1527,9 @@ export class SkydiveModelBridge {
       {
         value: "anthropic",
         label: "Anthropic",
+        needsApiKey:
+          !this.#secretStore.hasSecret("anthropic") &&
+          discovered.byokEndpoint?.protocol !== "anthropic",
         caption: this.#secretStore.hasSecret("anthropic")
           ? "API key saved"
           : discovered.byokEndpoint?.protocol === "anthropic"
@@ -1514,6 +1539,7 @@ export class SkydiveModelBridge {
       {
         value: "gemini",
         label: "Google Gemini",
+        needsApiKey: !this.#secretStore.hasSecret("gemini"),
         caption: this.#secretStore.hasSecret("gemini")
           ? "API key saved"
           : "API key required",
@@ -1523,16 +1549,41 @@ export class SkydiveModelBridge {
       choices.push({
         value: "fake",
         label: "Fake (Deterministic Scripted)",
+        needsApiKey: false,
       });
     }
     return choices;
   }
 
-  getModelChoices(
+  getModelChoicesForProvider(
+    provider: SkydiveModelProvider,
     settings: SkydiveSettingsState,
+    discovered: DiscoveredLocalModelsState = this.discoverLocalState(),
   ): readonly SkydiveControlOption[] {
     const out: SkydiveControlOption[] = [];
     const seen = new Set<string>();
+    const groupLabel =
+      provider === "openai-compatible"
+        ? "Linger Local / BYOK"
+        : provider === "codex-cli"
+          ? "Codex"
+          : provider === "openai"
+            ? "OpenAI"
+            : provider === "anthropic"
+              ? "Anthropic"
+              : provider === "gemini"
+                ? "Google Gemini"
+                : "Fake";
+    const needsApiKey =
+      provider === "openai"
+        ? !this.#secretStore.hasSecret("openai")
+        : provider === "anthropic"
+          ? !this.#secretStore.hasSecret("anthropic") &&
+            discovered.byokEndpoint?.protocol !== "anthropic"
+          : provider === "gemini"
+            ? !this.#secretStore.hasSecret("gemini")
+            : false;
+
     const add = (value: string | undefined, caption?: string): void => {
       const trimmed = value?.trim();
       if (!trimmed || trimmed === "fake-v1" || seen.has(trimmed)) return;
@@ -1540,12 +1591,14 @@ export class SkydiveModelBridge {
       out.push({
         value: trimmed,
         label: trimmed,
+        group: groupLabel,
+        provider,
+        needsApiKey,
         ...(caption ? { caption } : {}),
       });
     };
 
-    if (settings.provider === "openai-compatible") {
-      const discovered = this.discoverLocalState();
+    if (provider === "openai-compatible") {
       if (discovered.byokEndpoint?.model) {
         add(
           discovered.byokEndpoint.model,
@@ -1564,9 +1617,11 @@ export class SkydiveModelBridge {
         }
         add(ep.model, hostCaption);
       }
-      // Include live /v1/models entries discovered on reachable endpoints.
       const probedBaseUrls = new Set<string>();
-      if (settings.baseUrl.trim()) {
+      if (
+        settings.provider === "openai-compatible" &&
+        settings.baseUrl.trim()
+      ) {
         probedBaseUrls.add(
           settings.baseUrl.trim().replace(/\/+$/, "").toLowerCase(),
         );
@@ -1597,7 +1652,7 @@ export class SkydiveModelBridge {
       for (const item of discovered.localModelIds ?? []) {
         add(item.id, item.state === "loaded" ? "Local · Loaded" : "Local");
       }
-    } else if (settings.provider === "codex-cli") {
+    } else if (provider === "codex-cli") {
       const codexDefault = discoverCodexConfigModel(this.#codexHome?.());
       if (codexDefault) {
         add(codexDefault, "Codex default");
@@ -1605,15 +1660,21 @@ export class SkydiveModelBridge {
       for (const option of CURATED_PROVIDER_MODELS["codex-cli"]) {
         add(option.value, option.caption);
       }
-    } else if (settings.provider === "fake") {
-      return CURATED_PROVIDER_MODELS.fake;
+    } else if (provider === "fake") {
+      return CURATED_PROVIDER_MODELS.fake.map((option) => ({
+        ...option,
+        group: groupLabel,
+        provider: "fake",
+        needsApiKey: false,
+      }));
     } else {
-      for (const option of CURATED_PROVIDER_MODELS[settings.provider]) {
+      for (const option of CURATED_PROVIDER_MODELS[provider]) {
         add(option.value, option.caption);
       }
     }
 
     if (
+      settings.provider === provider &&
       settings.modelName.trim() &&
       settings.modelName !== "fake-v1" &&
       !seen.has(settings.modelName.trim())
@@ -1621,6 +1682,25 @@ export class SkydiveModelBridge {
       add(settings.modelName.trim(), "Custom");
     }
     return out;
+  }
+
+  getModelChoices(
+    settings: SkydiveSettingsState,
+  ): readonly SkydiveControlOption[] {
+    if (settings.provider === "fake") {
+      return this.getModelChoicesForProvider("fake", settings);
+    }
+    const discovered = this.discoverLocalState();
+    const providerOrder: readonly SkydiveModelProvider[] = [
+      "openai-compatible",
+      "codex-cli",
+      "openai",
+      "anthropic",
+      "gemini",
+    ];
+    return providerOrder.flatMap((provider) =>
+      this.getModelChoicesForProvider(provider, settings, discovered),
+    );
   }
 
   getDefaultModelForProvider(
@@ -1631,7 +1711,7 @@ export class SkydiveModelBridge {
       modelName: "",
       baseUrl: "",
     });
-    return this.getModelChoices(probeSettings)[0]?.value;
+    return this.getModelChoicesForProvider(provider, probeSettings)[0]?.value;
   }
 
   /**
@@ -1715,7 +1795,7 @@ export class SkydiveModelBridge {
               model: model ?? byok.model,
               apiKey: byok.apiKey,
               baseUrl: explicitUrl || byok.baseUrl,
-              supportsVision: byok.supportsVision ?? settings.supportsVision,
+              supportsVision: byok.supportsVision ?? true,
             };
           }
         }
@@ -1758,7 +1838,9 @@ export class SkydiveModelBridge {
             baseUrl: explicitUrl,
             apiKey: storedKey ?? matchedByok?.apiKey ?? xaiFallbackKey,
             supportsVision:
-              matchedByok?.supportsVision ?? settings.supportsVision,
+              matchedByok !== undefined
+                ? (matchedByok.supportsVision ?? true)
+                : settings.supportsVision,
             ...(matchedByok
               ? thinkingControlAdapterOptions(
                   matchedByok.thinkingControl,
@@ -1785,7 +1867,7 @@ export class SkydiveModelBridge {
           byok: DiscoveredByokEndpoint | undefined = discovered.byokEndpoint,
         ): ModelAdapterConfig | undefined => {
           if (!byok) return undefined;
-          const supportsVision = byok.supportsVision ?? settings.supportsVision;
+          const supportsVision = byok.supportsVision ?? true;
           if (byok.protocol === "anthropic") {
             return {
               provider: "anthropic",

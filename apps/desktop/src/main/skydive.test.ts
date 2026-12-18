@@ -1777,21 +1777,141 @@ describe("SkydiveModule", () => {
       .flatMap((s) => s.controls)
       .find((c) => c.id === "modelName");
     expect(codexModelCtrl?.value).toBe("gpt-6.3-astra");
-    expect(codexModelCtrl?.choices?.[0]).toMatchObject({
+    expect(
+      codexModelCtrl?.choices?.find(
+        (c) => c.provider === "codex-cli" && c.value === "gpt-6.3-astra",
+      ),
+    ).toMatchObject({
       value: "gpt-6.3-astra",
+      group: "Codex",
+      provider: "codex-cli",
       caption: "Codex default",
+      needsApiKey: false,
+    });
+    expect(
+      codexModelCtrl?.choices?.find(
+        (c) => c.provider === "openai" && c.value === "gpt-5.4",
+      ),
+    ).toMatchObject({
+      group: "OpenAI",
+      provider: "openai",
+      needsApiKey: true,
     });
     expect(host.ctx.config.get().skydive?.modelName).toBe("gpt-6.3-astra");
 
-    // Switching back to openai-compatible auto-selects primary BYOK model!
-    const afterSwitchBack = await skydive.updateSetting(
-      "provider",
-      "openai-compatible",
+    // Atomic single-dropdown `modelSelection` persists BOTH provider & modelName
+    // and keeps supportsVision === true for BYOK models.
+    const afterAtomicByok = await skydive.updateSetting(
+      "modelSelection",
+      "openai-compatible::gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
     );
-    const byokModelCtrl = afterSwitchBack
+    const byokModelCtrl = afterAtomicByok
       .flatMap((s) => s.controls)
       .find((c) => c.id === "modelName");
     expect(byokModelCtrl?.value).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(host.ctx.config.get().skydive?.provider).toBe("openai-compatible");
+    expect(host.ctx.config.get().skydive?.modelName).toBe(
+      "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+    );
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
+
+    await host.stop("quit");
+  });
+
+  it("self-heals stale persisted supportsVision:false for BYOK gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl and preserves vision across provider switches", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    const piAgentDir = path.join(stateDir, "pi-home", ".pi", "agent");
+    mkdirSync(piAgentDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    // Standard Linger byok.json v2 omits `supports_vision`.
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen-vision-key",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        thinking_control: "qwen_chat_template",
+      }),
+    );
+    // Pi agent models.json declares `input: ["text", "image"]`.
+    writeFileSync(
+      path.join(piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "localmodels-byok": {
+            api: "openai-completions",
+            baseUrl: "http://192.168.10.118:3425/v1",
+            models: [
+              {
+                id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+                input: ["text", "image"],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+      codexHome: () => tempDirectory(),
+    });
+
+    // Discovered BYOK endpoint merges models.json vision metadata.
+    const discovered = bridge.discoverLocalState();
+    expect(discovered.byokEndpoint?.supportsVision).toBe(true);
+
+    // Even when persisted config has stale `supportsVision: false`, Skydive self-heals on start.
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {
+        skydive: {
+          provider: "openai-compatible",
+          modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+          supportsVision: false,
+        },
+      },
+    );
+    await host.start();
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
+
+    const adapter = bridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        supportsVision: false,
+      }),
+    );
+    expect(adapter.supportsVision).toBe(true);
+
+    // Switching codex-cli -> openai-compatible keeps supportsVision: true.
+    await skydive.updateSetting("modelSelection", "codex-cli::gpt-6.3-astra");
+    await skydive.updateSetting(
+      "modelSelection",
+      "openai-compatible::gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+    );
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
 
     await host.stop("quit");
   });
