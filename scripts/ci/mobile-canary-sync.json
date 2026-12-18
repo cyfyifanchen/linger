@@ -2,12 +2,12 @@
   "channel": "canary",
   "branch": "canary",
   "version": "0.1.0",
-  "iosBuild": "35",
-  "androidBuild": "19",
-  "commit": "bf9cf7d0455e61cc5f74174208580e7dd9f9f944",
-  "apkUrl": "https://expo.dev/artifacts/eas/fnABqb4ouk5sBrOiyYpcBpDoTBVuBK9BgaExxDFyRoY.apk",
-  "easIosBuildId": "bec7870b-bf89-4897-8d5c-1793d9f5a3ca",
-  "easAndroidBuildId": "bdfba138-8904-400c-8a42-1726220adcab",
+  "iosBuild": "36",
+  "androidBuild": "20",
+  "commit": "4d5e8ee4e7ec747032e52c23ec42fd394295af7a",
+  "apkUrl": "https://expo.dev/artifacts/eas/KyTI14mHuCRNSZna6e5M_hPLlEWg7u4YwPsNUc_k-48.apk",
+  "easIosBuildId": "27a20f60-5930-4584-8e2e-445afec13e61",
+  "easAndroidBuildId": "3a0f7bb7-be91-480e-85fc-77468effcbc6",
   "includedPrs": [
     "#40",
     "#42",
@@ -19,7 +19,8 @@
     "#51",
     "#52",
     "#53",
-    "#54"
+    "#54",
+    "#55"
   ],
-  "notes": "Canary internal preview: Craft Porcelain v4.1 message cards & sources card (WHI-1606, WHI-1616), warm-gray agent reply bubbles (Plan A), unified chat typography & 4pt alignment grid (WHI-1607, WHI-1610), live action capsule & noise filtering (WHI-1608, WHI-1618, WHI-1620), streamlined Room/Agent editing & 3-state WeChat card (WHI-1609, WHI-1617, WHI-1619), foreground catch-up & image/PPTX preview speedup (WHI-1587, WHI-1599..1602), Linger Canary amber icon & name."
+  "notes": "Canary internal preview (4d5e8ee4, PR #55 rebuild): restores PR #45 top-right apricot meeting record button and bottom-right black live-call button (removes duplicate record item from attach menu), plus Craft Porcelain v4.1 message cards & sources card (WHI-1606, WHI-1616), warm-gray agent reply bubbles (Plan A), unified chat typography & 4pt alignment grid (WHI-1607, WHI-1610), live action capsule & noise filtering (WHI-1608, WHI-1618, WHI-1620), streamlined Room/Agent editing & 3-state WeChat card (WHI-1609, WHI-1617, WHI-1619), foreground catch-up & image/PPTX preview speedup (WHI-1587, WHI-1599..1602), Linger Canary amber icon & name."
 }
