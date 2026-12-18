@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Linger Skydive</string>
+  <key>CFBundleExecutable</key>
+  <string>linger-skydive</string>
+  <key>CFBundleIconFile</key>
+  <string>linger-skydive</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.heylinger.skydive</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>LingerSkydive</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Linger Skydive uses the microphone for push-to-talk voice commands you start.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Linger Skydive captures your screen when you ask it to observe or guide actions.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Linger Skydive uses speech recognition to transcribe your voice requests.</string>
+</dict>
+</plist>

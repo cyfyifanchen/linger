@@ -851,6 +851,13 @@ function createSettingsRoute(): RouteObject {
         }),
         path: "services",
       },
+      {
+        lazy: async () => ({
+          Component: (await import("@/features/skydive/skydive-settings-page"))
+            .SkydiveSettingsPage,
+        }),
+        path: "skydive",
+      },
       { loader: openGeneral, path: "account" },
       { loader: openGeneral, path: "language" },
       { loader: openModels, path: "local-models" },

@@ -1,0 +1,611 @@
+import {
+  getStrippedSecureIndices,
+  sanitizeAxElements,
+  type AxElementEntry,
+  type AxElementsData,
+  type DisplayInfo,
+  type MediaFrameMetaData,
+  type SkydiveCoordinateSpace,
+} from "../protocol/index.js";
+
+// Hidden rows can share a zero-height rectangle at a scroll boundary.
+export function isInActiveImage(
+  el: AxElementEntry,
+  meta: MediaFrameMetaData,
+): boolean {
+  const [left, top, width, height] = meta.active_display_rect;
+  const [x, y, w, h] = el.bounds;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  return (
+    w > 0 &&
+    h > 0 &&
+    cx >= left &&
+    cy >= top &&
+    cx < left + width &&
+    cy < top + height
+  );
+}
+
+// Browsers can publish the role one scan before its action list.
+const PRESS_ROLES = new Set([
+  "AXButton",
+  "AXCheckBox",
+  "AXRadioButton",
+  "AXMenuItem",
+  "AXMenuButton",
+  "AXPopUpButton",
+  "AXLink",
+  "AXDisclosureTriangle",
+  "AXTab",
+]);
+
+export function isPressTarget(el: AxElementEntry | undefined): boolean {
+  return !!el && (PRESS_ROLES.has(el.role) || el.actions.includes("AXPress"));
+}
+
+// Table numbers and text counters may change while all buttons stay in place.
+function pressTargets(
+  table: AxElementsData,
+  meta: MediaFrameMetaData,
+): Set<string> {
+  const keys = new Set<string>();
+  for (const el of table.elements) {
+    if (el.enabled !== false && isPressTarget(el) && isInActiveImage(el, meta))
+      keys.add(JSON.stringify([el.role, el.name, el.bounds.map(Math.round)]));
+  }
+  return keys;
+}
+
+export interface GlobalPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly displayId: number;
+}
+
+export interface GlobalRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly displayId: number;
+}
+
+export interface DisplayFenceCheck {
+  readonly ok: boolean;
+  readonly currentFrameGen: number;
+  readonly reason?: "stale_display_frame";
+}
+
+export type ResolvedCoordinateSpace = "pixels" | "norm1000";
+
+export function resolveEffectiveCoordinateSpace(
+  space: SkydiveCoordinateSpace,
+  provider?: string,
+): ResolvedCoordinateSpace {
+  if (space === "pixels" || space === "norm1000") {
+    return space;
+  }
+  if (provider === "gemini" || provider === "fake") {
+    return "norm1000";
+  }
+  return "pixels";
+}
+
+export class MultiDisplayComposition {
+  #frameGen = 0;
+  #frameSeq = 0;
+  #activeDisplayId = 0;
+  #activeRect: readonly [number, number, number, number] = [0, 0, 1440, 900];
+  #pixelWidth = 1440;
+  #pixelHeight = 900;
+  #scale = 1;
+  #displays: readonly DisplayInfo[] = [];
+  #capturePid: number | undefined;
+  #frontmostBundleId: string | undefined;
+  #frontmostApp: string | undefined;
+  #secureInput = false;
+
+  get frameGen(): number {
+    return this.#frameGen;
+  }
+
+  get frameSeq(): number {
+    return this.#frameSeq;
+  }
+
+  get activeDisplayId(): number {
+    return this.#activeDisplayId;
+  }
+
+  get activeRect(): readonly [number, number, number, number] {
+    return this.#activeRect;
+  }
+
+  get pixelWidth(): number {
+    return this.#pixelWidth;
+  }
+
+  get pixelHeight(): number {
+    return this.#pixelHeight;
+  }
+
+  get scale(): number {
+    return this.#scale;
+  }
+
+  get displays(): readonly DisplayInfo[] {
+    return this.#displays;
+  }
+
+  get capturePid(): number | undefined {
+    return this.#capturePid;
+  }
+
+  reset(): void {
+    this.#frameGen = 0;
+    this.#frameSeq = 0;
+    this.#capturePid = undefined;
+    this.#frontmostBundleId = undefined;
+    this.#frontmostApp = undefined;
+    this.#secureInput = false;
+    this.#displays = [];
+    this.#activeDisplayId = 0;
+    this.#activeRect = [0, 0, 1440, 900];
+    this.#pixelWidth = this.#activeRect[2];
+    this.#pixelHeight = this.#activeRect[3];
+    this.#scale = 1;
+  }
+
+  get frontmostBundleId(): string | undefined {
+    return this.#frontmostBundleId;
+  }
+
+  get frontmostApp(): string | undefined {
+    return this.#frontmostApp;
+  }
+
+  get secureInput(): boolean {
+    return this.#secureInput;
+  }
+
+  updateFromMeta(meta: MediaFrameMetaData): {
+    readonly displayChanged: boolean;
+  } {
+    const prevDisplay = this.#activeDisplayId;
+    const prevRect = this.#activeRect;
+    const rectChanged =
+      prevRect[0] !== meta.active_display_rect[0] ||
+      prevRect[1] !== meta.active_display_rect[1] ||
+      prevRect[2] !== meta.active_display_rect[2] ||
+      prevRect[3] !== meta.active_display_rect[3];
+    const displayChanged =
+      this.#frameSeq > 0 && (meta.display_id !== prevDisplay || rectChanged);
+
+    this.#frameSeq = meta.seq;
+    this.#activeDisplayId = meta.display_id;
+    this.#activeRect = meta.active_display_rect;
+    this.#pixelWidth = Math.max(1, meta.width);
+    this.#pixelHeight = Math.max(1, meta.height);
+    this.#scale = meta.scale > 0 ? meta.scale : 1;
+    this.#displays = meta.displays;
+    this.#capturePid = meta.capture_pid;
+    this.#frontmostBundleId = meta.frontmost_bundle_id;
+    this.#frontmostApp = meta.frontmost_app;
+    this.#secureInput = Boolean(meta.secure_input);
+
+    if (meta.frame_gen > this.#frameGen) {
+      this.#frameGen = meta.frame_gen;
+    } else if (displayChanged) {
+      this.#frameGen += 1;
+    }
+
+    return { displayChanged };
+  }
+
+  toGlobalPoint(
+    x: number,
+    y: number,
+    space: SkydiveCoordinateSpace,
+  ): GlobalPoint {
+    const effective: ResolvedCoordinateSpace =
+      space === "pixels" ? "pixels" : "norm1000";
+    const [rx, ry, rw, rh] = this.#activeRect;
+    if (effective === "norm1000") {
+      const px = (x / 1000) * this.#pixelWidth;
+      const py = (y / 1000) * this.#pixelHeight;
+      const gx = rx + (px / this.#pixelWidth) * rw;
+      const gy = ry + (py / this.#pixelHeight) * rh;
+      return {
+        x: Math.round(gx * 100) / 100,
+        y: Math.round(gy * 100) / 100,
+        displayId: this.#activeDisplayId,
+      };
+    }
+
+    const gx = rx + (x / this.#pixelWidth) * rw;
+    const gy = ry + (y / this.#pixelHeight) * rh;
+    return {
+      x: Math.round(gx * 100) / 100,
+      y: Math.round(gy * 100) / 100,
+      displayId: this.#activeDisplayId,
+    };
+  }
+
+  fromGlobalPoint(
+    gx: number,
+    gy: number,
+    space: ResolvedCoordinateSpace,
+  ): readonly [number, number] {
+    const [rx, ry, rw, rh] = this.#activeRect;
+    const safeW = Math.max(1, rw);
+    const safeH = Math.max(1, rh);
+    const nx = Math.max(0, Math.min(1, (gx - rx) / safeW));
+    const ny = Math.max(0, Math.min(1, (gy - ry) / safeH));
+    if (space === "norm1000") {
+      return [Math.round(nx * 1000), Math.round(ny * 1000)];
+    }
+    return [
+      Math.round(nx * this.#pixelWidth),
+      Math.round(ny * this.#pixelHeight),
+    ];
+  }
+
+  toGlobalRect(
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    space: SkydiveCoordinateSpace,
+  ): GlobalRect {
+    const effective: ResolvedCoordinateSpace =
+      space === "pixels" ? "pixels" : "norm1000";
+    const origin = this.toGlobalPoint(x, y, effective);
+    const [, , rw, rh] = this.#activeRect;
+    if (effective === "norm1000") {
+      return {
+        x: origin.x,
+        y: origin.y,
+        width: Math.round((w / 1000) * rw * 100) / 100,
+        height: Math.round((h / 1000) * rh * 100) / 100,
+        displayId: this.#activeDisplayId,
+      };
+    }
+    return {
+      x: origin.x,
+      y: origin.y,
+      width: Math.round((w / this.#pixelWidth) * rw * 100) / 100,
+      height: Math.round((h / this.#pixelHeight) * rh * 100) / 100,
+      displayId: this.#activeDisplayId,
+    };
+  }
+}
+
+export class DisplayFrameFence {
+  readonly #composition: MultiDisplayComposition;
+
+  constructor(composition: MultiDisplayComposition) {
+    this.#composition = composition;
+  }
+
+  get currentFrameGen(): number {
+    return this.#composition.frameGen;
+  }
+
+  check(commandFrameGen: number): DisplayFenceCheck {
+    const current = this.#composition.frameGen;
+    if (commandFrameGen < current) {
+      return {
+        ok: false,
+        currentFrameGen: current,
+        reason: "stale_display_frame",
+      };
+    }
+    return {
+      ok: true,
+      currentFrameGen: current,
+    };
+  }
+}
+
+export interface BufferedFrame {
+  readonly seq: number;
+  readonly frameGen: number;
+  readonly ts: number;
+  readonly meta?: MediaFrameMetaData;
+  readonly jpeg?: Uint8Array;
+  readonly roiJpeg?: Uint8Array;
+}
+
+export interface CompleteFrame extends BufferedFrame {
+  readonly meta: MediaFrameMetaData;
+  readonly jpeg: Uint8Array;
+  readonly roiJpeg?: Uint8Array;
+}
+
+export class FrameRing {
+  readonly #arrivals = new Set<(frame: CompleteFrame) => void>();
+  readonly #axArrivals = new Set<(ax: AxElementsData) => void>();
+  readonly #capacity: number;
+  readonly #frames: BufferedFrame[] = [];
+  #latestAx: AxElementsData | undefined;
+  #strippedSecureIndices = new Set<number>();
+  #frameVersion = 0;
+  #axVersion = 0;
+
+  constructor(capacity = 8) {
+    if (!Number.isInteger(capacity) || capacity < 1) {
+      throw new RangeError("FrameRing capacity must be >= 1");
+    }
+    this.#capacity = capacity;
+  }
+
+  get size(): number {
+    return this.#frames.length;
+  }
+
+  get frameVersion(): number {
+    return this.#frameVersion;
+  }
+
+  get axVersion(): number {
+    return this.#axVersion;
+  }
+
+  get latestFrame(): BufferedFrame | undefined {
+    return this.latestComplete() ?? this.#frames.at(-1);
+  }
+
+  latestComplete(
+    match?: (frame: CompleteFrame) => boolean,
+  ): CompleteFrame | undefined {
+    for (let i = this.#frames.length - 1; i >= 0; i--) {
+      const frame = this.#frames[i]!;
+      if (!frame.jpeg?.byteLength || !frame.meta) continue;
+      const complete = frame as CompleteFrame;
+      if (!match || match(complete)) return complete;
+    }
+    return undefined;
+  }
+
+  earliestComplete(
+    match: (frame: CompleteFrame) => boolean,
+  ): CompleteFrame | undefined {
+    let earliest: CompleteFrame | undefined;
+    for (const frame of this.#frames) {
+      if (
+        !frame.jpeg?.byteLength ||
+        !frame.meta ||
+        (earliest && earliest.seq <= frame.seq)
+      )
+        continue;
+      const complete = frame as CompleteFrame;
+      if (match(complete)) earliest = complete;
+    }
+    return earliest;
+  }
+
+  /** Metadata and pixels can arrive in separate socket reads, in either order. */
+  async waitForFrame(
+    match: (frame: CompleteFrame) => boolean,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<CompleteFrame | undefined> {
+    return this.#waitFor(
+      this.#arrivals,
+      this.latestComplete(match),
+      match,
+      timeoutMs,
+      signal,
+    );
+  }
+
+  async waitForAx(
+    match: (ax: AxElementsData) => boolean,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<AxElementsData | undefined> {
+    const current = this.#latestAx;
+    return this.#waitFor(
+      this.#axArrivals,
+      current && match(current) ? current : undefined,
+      match,
+      timeoutMs,
+      signal,
+    );
+  }
+
+  async waitForTargetChange(
+    previous: AxElementsData,
+    meta: MediaFrameMetaData,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<AxElementsData | undefined> {
+    const targets = pressTargets(previous, meta);
+    if (!targets.size) return undefined;
+    return this.waitForAx(
+      (next) => {
+        if (
+          next.target_pid !== previous.target_pid ||
+          next.target_bundle_id !== previous.target_bundle_id ||
+          next.frame_seq <= meta.seq
+        )
+          return false;
+        const changedFrame = this.latestComplete(
+          (f) =>
+            f.seq === next.frame_seq &&
+            f.frameGen === meta.frame_gen &&
+            f.meta.tile_budget_tier !== "inspect" &&
+            f.meta.capture_pid === next.target_pid &&
+            (f.meta.capture_monotonic_ms ?? 0) >=
+              (meta.capture_monotonic_ms ?? 0),
+        );
+        if (!changedFrame) return false;
+        const current = pressTargets(next, changedFrame.meta);
+        for (const key of targets) if (!current.has(key)) return true;
+        return false;
+      },
+      timeoutMs,
+      signal,
+    );
+  }
+
+  async #waitFor<T>(
+    listeners: Set<(item: T) => void>,
+    available: T | undefined,
+    match: (item: T) => boolean,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<T | undefined> {
+    if (signal.aborted) return undefined;
+    if (available !== undefined || timeoutMs <= 0) return available;
+    return new Promise((resolve) => {
+      const finish = (item?: T): void => {
+        clearTimeout(timer);
+        listeners.delete(onItem);
+        signal.removeEventListener("abort", onAbort);
+        resolve(item);
+      };
+      const onAbort = (): void => finish();
+      const onItem = (item: T): void => {
+        if (match(item)) finish(item);
+      };
+      const timer = setTimeout(onAbort, timeoutMs);
+      timer.unref();
+      signal.addEventListener("abort", onAbort, { once: true });
+      listeners.add(onItem);
+    });
+  }
+
+  #notify(frame: BufferedFrame): void {
+    if (!frame.meta || !frame.jpeg?.byteLength) return;
+    for (const onFrame of this.#arrivals) onFrame(frame as CompleteFrame);
+  }
+
+  get latestAx(): AxElementsData | undefined {
+    return this.#latestAx;
+  }
+
+  pushMeta(meta: MediaFrameMetaData, ts = Date.now()): void {
+    const existing = this.#frames.find((entry) => entry.seq === meta.seq);
+    if (existing) {
+      const idx = this.#frames.indexOf(existing);
+      this.#frames[idx] = { ...existing, meta, frameGen: meta.frame_gen, ts };
+      this.#notify(this.#frames[idx]);
+      return;
+    }
+    this.#push({
+      seq: meta.seq,
+      frameGen: meta.frame_gen,
+      ts,
+      meta,
+    });
+  }
+
+  pushJpeg(seq: number, ts: number, jpeg: Uint8Array, frameGen = 0): void {
+    this.#frameVersion += 1;
+    const existing = this.#frames.find((entry) => entry.seq === seq);
+    if (existing) {
+      const idx = this.#frames.indexOf(existing);
+      this.#frames[idx] = { ...existing, jpeg, ts };
+      this.#notify(this.#frames[idx]);
+      return;
+    }
+    this.#push({
+      seq,
+      frameGen,
+      ts,
+      jpeg,
+    });
+  }
+
+  pushRoiJpeg(
+    seq: number,
+    ts: number,
+    roiJpeg: Uint8Array,
+    frameGen = 0,
+  ): void {
+    const existing = this.#frames.find((entry) => entry.seq === seq);
+    if (existing) {
+      const idx = this.#frames.indexOf(existing);
+      this.#frames[idx] = { ...existing, roiJpeg, ts };
+      return;
+    }
+    this.#push({
+      seq,
+      frameGen,
+      ts,
+      roiJpeg,
+    });
+  }
+
+  setAxElements(data: AxElementsData): AxElementsData {
+    if (this.#latestAx && data.frame_seq < this.#latestAx.frame_seq)
+      return this.#latestAx;
+    const preStripped = getStrippedSecureIndices(data);
+    const sanitized = sanitizeAxElements(data);
+    const postStripped = getStrippedSecureIndices(sanitized);
+    const combined = new Set<number>(preStripped);
+    for (const idx of postStripped) combined.add(idx);
+    this.#strippedSecureIndices = combined;
+    this.#latestAx = sanitized;
+    this.#axVersion += 1;
+    for (const onAx of this.#axArrivals) onAx(sanitized);
+    return sanitized;
+  }
+
+  findAxElement(index: number): AxElementEntry | undefined {
+    return this.#latestAx?.elements.find((el) => el.n === index);
+  }
+
+  findAxElementAtPoint(
+    gx: number,
+    gy: number,
+    table = this.#latestAx,
+  ): AxElementEntry | undefined {
+    const elements = table?.elements;
+    if (!elements || elements.length === 0) return undefined;
+    let best: AxElementEntry | undefined;
+    let bestPress = false;
+    let bestArea = Number.POSITIVE_INFINITY;
+    for (const el of elements) {
+      const [x, y, w, h] = el.bounds;
+      if (w <= 0 || h <= 0) continue;
+      if (gx >= x && gx <= x + w && gy >= y && gy <= y + h) {
+        // Native hit-testing climbs from a static label to the control it activates.
+        const press = isPressTarget(el);
+        const area = w * h;
+        if (
+          (press && !bestPress) ||
+          (press === bestPress && area <= bestArea)
+        ) {
+          best = el;
+          bestPress = press;
+          bestArea = area;
+        }
+      }
+    }
+    return best;
+  }
+
+  isStrippedSecureElement(index: number): boolean {
+    return this.#strippedSecureIndices.has(index);
+  }
+
+  clearSensitive(): void {
+    this.#frames.length = 0;
+    this.#latestAx = undefined;
+    this.#strippedSecureIndices.clear();
+  }
+
+  snapshot(): readonly BufferedFrame[] {
+    return [...this.#frames];
+  }
+
+  #push(frame: BufferedFrame): void {
+    if (this.#frames.length >= this.#capacity) {
+      this.#frames.shift();
+    }
+    this.#frames.push(frame);
+  }
+}

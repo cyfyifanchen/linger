@@ -253,6 +253,60 @@ class MacSigningTest(unittest.TestCase):
         self.assertIn(f"{expected_rel}:runtime", flags)
         self.assertFalse(any(item.startswith(f"{expected_rel}:") for item in entitlements))
 
+    def test_skydive_helper_bundle_layout_and_signing(self):
+        app = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, app)
+        raw_helper = os.path.join(app, "raw-skydive")
+        with open(raw_helper, "wb") as out:
+            out.write(MACHO)
+        skydive_dir = os.path.join(app, "Contents", "Resources", "skydive")
+        os.makedirs(skydive_dir, exist_ok=True)
+        bundle = self.mac.stage_skydive_bundle(skydive_dir, raw_helper, "1.2.3")
+        os.remove(raw_helper)
+
+        executable = os.path.join(bundle, "Contents", "MacOS", "linger-skydive")
+        plist_path = os.path.join(bundle, "Contents", "Info.plist")
+        icon_path = os.path.join(bundle, "Contents", "Resources", "linger-skydive.icns")
+        self.assertTrue(os.path.isfile(executable))
+        self.assertTrue(os.path.isfile(icon_path))
+        with open(plist_path, "rb") as source:
+            info = plistlib.load(source)
+        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.skydive")
+        self.assertEqual(info["CFBundleExecutable"], "linger-skydive")
+        self.assertEqual(info["CFBundleIconFile"], "linger-skydive")
+        self.assertEqual(info["LSMinimumSystemVersion"], "14.0")
+        self.assertIs(info["LSUIElement"], True)
+        self.assertIn("microphone", info["NSMicrophoneUsageDescription"].lower())
+        self.assertIn("screen", info["NSScreenCaptureUsageDescription"].lower())
+        self.assertIn("speech", info["NSSpeechRecognitionUsageDescription"].lower())
+
+        args = self.mac.Signing("rcodesign", "id.p12", "id.password").app_args(app)
+        flags = [args[i + 1] for i, arg in enumerate(args) if arg == "--code-signature-flags"]
+        entitlements = [args[i + 1] for i, arg in enumerate(args) if arg == "--entitlements-xml-file"]
+        expected_rel = "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive"
+        skydive_entitlements = os.path.join(HERE, "mac", "skydive-entitlements.plist")
+        self.assertIn(f"{expected_rel}:runtime", flags)
+        self.assertIn(f"{expected_rel}:{skydive_entitlements}", entitlements)
+        with open(skydive_entitlements, "rb") as source:
+            parsed_ent = plistlib.load(source)
+        self.assertIs(parsed_ent.get("com.apple.security.device.audio-input"), True)
+        self.assertIs(parsed_ent.get("com.apple.security.automation.apple-events"), True)
+        self.assertNotIn("com.apple.security.cs.allow-jit", parsed_ent)
+
+        with tempfile.NamedTemporaryFile(delete=False) as override_file:
+            override_file.write(MACHO)
+            override_path = override_file.name
+        self.addCleanup(lambda: os.path.exists(override_path) and os.remove(override_path))
+        with mock.patch.dict(os.environ, {"LINGER_MACOS_SKYDIVE_BIN": override_path}):
+            resolved = self.mac.skydive_binary("x64")
+            self.assertEqual(resolved, override_path)
+
+        missing_override = os.path.join(app, "missing-linger-skydive")
+        with mock.patch.dict(os.environ, {"LINGER_MACOS_SKYDIVE_BIN": missing_override}):
+            with self.assertRaises(SystemExit) as stopped:
+                self.mac.skydive_binary("arm64")
+            self.assertIn("LINGER_MACOS_SKYDIVE_BIN", str(stopped.exception))
+
     @staticmethod
     def _macos_swift_toolchain():
         if sys.platform != "darwin" or not os.path.isfile("/usr/bin/xcode-select"):
@@ -529,6 +583,8 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
         usage = self.mac.PRIVACY_USAGE["NSMicrophoneUsageDescription"]
         self.assertIn("Linger", usage)
         self.assertNotEqual(usage, "This app needs access to the microphone")
+        speech_usage = self.mac.PRIVACY_USAGE["NSSpeechRecognitionUsageDescription"]
+        self.assertIn("speech", speech_usage.lower())
 
     @staticmethod
     def signed_macho(flags, cms):

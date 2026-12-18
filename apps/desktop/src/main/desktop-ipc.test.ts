@@ -50,9 +50,11 @@ const fixture = async (
     changelog?: ChangelogReader;
     shellVersion?: string;
     withIMessage?: boolean;
+    withSkydive?: boolean;
   } = {},
 ) => {
   const withIMessage = options.withIMessage ?? false;
+  const withSkydive = options.withSkydive ?? false;
   const permissionCalls: string[] = [];
   const permissions = {
     permissions: {
@@ -213,6 +215,36 @@ const fixture = async (
     set: vi.fn(() => ({ ok: true })),
     act: vi.fn(async () => ({ enabled: false })),
   };
+  const skydive = {
+    ...stubModule("Skydive"),
+    getStatus: vi.fn(() => ({
+      available: true,
+      enabled: true,
+      state: "closed",
+      mode: "dry-run",
+      settingsReady: true,
+      companionConnected: false,
+    })),
+    open: vi.fn(async () => {}),
+    hide: vi.fn(async () => {}),
+    stopSession: vi.fn(async () => {}),
+    getSettings: vi.fn(() => []),
+    updateSetting: vi.fn(async () => []),
+    setSecret: vi.fn(),
+    getPermissions: vi.fn(async () => ({
+      screen_recording: "granted",
+      accessibility: "granted",
+      microphone: "not_determined",
+      relaunch_required: false,
+    })),
+    requestPermission: vi.fn(async () => ({
+      screen_recording: "granted",
+      accessibility: "granted",
+      microphone: "granted",
+      relaunch_required: false,
+    })),
+    runDryRunCheck: vi.fn(async () => ({ ok: true, commands: ['say "ok"'] })),
+  };
   const bus = new EventBus();
   const language = new LanguageModule({ systemLanguages: () => ["en-US"] });
   const host = testHost(
@@ -231,6 +263,7 @@ const fixture = async (
         : []),
       local as never,
       ...(withIMessage ? [imessage as never] : []),
+      ...(withSkydive ? [skydive as never] : []),
       new DesktopIpcModule({
         defaultDisplayName: "Desk",
         ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
@@ -242,6 +275,7 @@ const fixture = async (
         piPrewarmer,
         ...(options.changelog ? { changelog: options.changelog } : {}),
         imessage: withIMessage,
+        skydive: withSkydive,
       }),
     ],
     { serverUrl: SERVER, ...options.config },
@@ -312,6 +346,7 @@ const fixture = async (
     permissionCalls,
     permissions,
     imessage,
+    skydive,
     language,
     local,
     power,
@@ -1350,6 +1385,103 @@ describe("DesktopIpcModule iMessage", () => {
     f.bus.emit("imessage.changed", { enabled: true } as never);
     expect(f.send).toHaveBeenLastCalledWith(IPC.imessageStatusEvent, {
       enabled: true,
+    });
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule Skydive", () => {
+  it("registers no Skydive channels without the module", async () => {
+    const f = await fixture();
+    expect(handlers.has(IPC.skydiveStatus)).toBe(false);
+    expect(handlers.has(IPC.skydiveSettingsUpdate)).toBe(false);
+    await f.host.stop("quit");
+  });
+
+  it("enforces mainFrame, sameOrigin, and Zod validation on all Skydive channels", async () => {
+    const f = await fixture({}, { withSkydive: true });
+    const evil = "https://evil.example.com";
+
+    for (const channel of [
+      IPC.skydiveStatus,
+      IPC.skydiveOpen,
+      IPC.skydiveHide,
+      IPC.skydiveStop,
+      IPC.skydiveSettingsGet,
+      IPC.skydiveSettingsUpdate,
+      IPC.skydiveSecretSet,
+      IPC.skydivePermissionsGet,
+      IPC.skydivePermissionsRequest,
+      IPC.skydiveDryRunCheck,
+    ]) {
+      expect(() => f.invoke(channel, evil)).toThrow("Not allowed");
+      expect(() => f.invokeSubframe(channel, SERVER)).toThrow("Not allowed");
+    }
+
+    expect(() => f.invoke(IPC.skydiveOpen, SERVER, { x: "bad" })).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydiveSettingsUpdate, SERVER, "", "true"),
+    ).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydiveSecretSet, SERVER, "unknown-provider", "sk-123"),
+    ).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydivePermissionsRequest, SERVER, "microphone", "kill"),
+    ).toThrow();
+
+    expect(f.skydive.open).not.toHaveBeenCalled();
+    expect(f.skydive.setSecret).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("forwards valid Skydive IPC calls and emits status events", async () => {
+    const f = await fixture({}, { withSkydive: true });
+    await f.invoke(IPC.skydiveStatus);
+    expect(f.skydive.getStatus).toHaveBeenCalledOnce();
+
+    await f.invoke(IPC.skydiveOpen, SERVER, { x: 10, y: 20, diameter: 28 });
+    expect(f.skydive.open).toHaveBeenCalledWith({ x: 10, y: 20, diameter: 28 });
+
+    await f.invoke(IPC.skydiveSettingsUpdate, SERVER, "mode", "guide");
+    expect(f.skydive.updateSetting).toHaveBeenCalledWith("mode", "guide");
+
+    await f.invoke(IPC.skydiveSecretSet, SERVER, "openai", "sk-test");
+    expect(f.skydive.setSecret).toHaveBeenCalledWith("openai", "sk-test");
+
+    await f.invoke(
+      IPC.skydivePermissionsRequest,
+      SERVER,
+      "microphone",
+      "prompt",
+    );
+    expect(f.skydive.requestPermission).toHaveBeenCalledWith(
+      "microphone",
+      "prompt",
+    );
+
+    await f.invoke(IPC.skydiveDryRunCheck, SERVER, "check");
+    expect(f.skydive.runDryRunCheck).toHaveBeenCalledWith("check");
+
+    await f.invoke(IPC.skydiveHide);
+    await f.invoke(IPC.skydiveStop);
+    expect(f.skydive.hide).toHaveBeenCalledOnce();
+    expect(f.skydive.stopSession).toHaveBeenCalledWith("user_stop");
+
+    f.bus.emit("skydive.changed", {
+      available: true,
+      enabled: true,
+      state: "working",
+      mode: "guide",
+      settingsReady: true,
+      companionConnected: true,
+    });
+    expect(f.send).toHaveBeenLastCalledWith(IPC.skydiveStatusEvent, {
+      available: true,
+      enabled: true,
+      state: "working",
+      mode: "guide",
+      settingsReady: true,
+      companionConnected: true,
     });
     await f.host.stop("quit");
   });

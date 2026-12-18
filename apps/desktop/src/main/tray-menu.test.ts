@@ -345,4 +345,49 @@ describe("the tray in Chinese", () => {
       label: "Restart to Update (0.2.0)",
     });
   });
+
+  it("shows Open / Hide / Stop Skydive when Skydive is available", () => {
+    const zh = translator("zh-CN");
+    expect(
+      menu({
+        status: { tone: "online", label: "Online" },
+        preventSleep: false,
+        enrolled: true,
+        skydive: { available: true, state: "closed" },
+      }),
+    ).toContainEqual({
+      kind: "action",
+      action: "open-skydive",
+      label: "Open Skydive",
+    });
+
+    expect(
+      menu({
+        status: { tone: "online", label: "Online" },
+        preventSleep: false,
+        enrolled: true,
+        skydive: { available: true, state: "visible" },
+      }),
+    ).toContainEqual({
+      kind: "action",
+      action: "hide-skydive",
+      label: "Hide Skydive",
+    });
+
+    expect(
+      trayMenu(
+        {
+          status: { tone: "busy", label: zhCN.status.idle },
+          preventSleep: false,
+          enrolled: true,
+          skydive: { available: true, state: "working" },
+        },
+        zh,
+      ),
+    ).toContainEqual({
+      kind: "action",
+      action: "stop-skydive",
+      label: zhCN.tray.stopSkydive,
+    });
+  });
 });

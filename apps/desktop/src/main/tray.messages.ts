@@ -49,4 +49,7 @@ export const trayMessages = defineMessages("tray", {
   computerUse: "Computer Use",
   stopUsingApp: "Stop Using {app}",
   stopAllComputerUse: "Stop All Computer Use",
+  openSkydive: "Open Skydive",
+  hideSkydive: "Hide Skydive",
+  stopSkydive: "Stop Skydive",
 });
