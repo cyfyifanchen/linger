@@ -29,6 +29,7 @@ const windowSharePipSource = path.join(
   "packaging/mac/FloatingPIP.swift",
 );
 const windowShareIcon = path.join(desktop, "resources/linger.icns");
+const skydiveIcon = path.join(desktop, "resources/linger-skydive.icns");
 const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
 const WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
 const skydiveSourceDir = path.join(desktop, "packaging/mac/skydive");
@@ -246,7 +247,7 @@ async function stageSkydiveHelper(target, go) {
     path.join(skydiveSourceDir, "Info.plist"),
     path.join(bundleContents, "Info.plist"),
   );
-  await copyFile(windowShareIcon, path.join(resourcesDir, "linger.icns"));
+  await copyFile(skydiveIcon, path.join(resourcesDir, "linger-skydive.icns"));
 
   if (process.platform === "darwin") {
     await run("codesign", [

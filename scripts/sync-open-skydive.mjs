@@ -178,7 +178,7 @@ export function renderSkydiveInfoPlist(version = "0.1.0") {
   <key>CFBundleExecutable</key>
   <string>linger-skydive</string>
   <key>CFBundleIconFile</key>
-  <string>linger</string>
+  <string>linger-skydive</string>
   <key>CFBundleIdentifier</key>
   <string>com.heylinger.skydive</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -262,6 +262,16 @@ export async function collectDesiredSyncFiles(sourceDir) {
     "apps/desktop/packaging/mac/skydive/Info.plist",
     Buffer.from(renderSkydiveInfoPlist(), "utf8"),
   );
+  const skydiveIcns = path.join(
+    sourceDir,
+    "native/macos/Resources/linger-skydive.icns",
+  );
+  if (statSync(skydiveIcns, { throwIfNoEntry: false })) {
+    desired.set(
+      "apps/desktop/resources/linger-skydive.icns",
+      readFileSync(skydiveIcns),
+    );
+  }
 
   return desired;
 }

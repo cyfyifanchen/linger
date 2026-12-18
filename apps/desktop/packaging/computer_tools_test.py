@@ -264,13 +264,14 @@ class MacSigningTest(unittest.TestCase):
 
         executable = os.path.join(bundle, "Contents", "MacOS", "linger-skydive")
         plist_path = os.path.join(bundle, "Contents", "Info.plist")
-        icon_path = os.path.join(bundle, "Contents", "Resources", "linger.icns")
+        icon_path = os.path.join(bundle, "Contents", "Resources", "linger-skydive.icns")
         self.assertTrue(os.path.isfile(executable))
         self.assertTrue(os.path.isfile(icon_path))
         with open(plist_path, "rb") as source:
             info = plistlib.load(source)
         self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.skydive")
         self.assertEqual(info["CFBundleExecutable"], "linger-skydive")
+        self.assertEqual(info["CFBundleIconFile"], "linger-skydive")
         self.assertEqual(info["LSMinimumSystemVersion"], "14.0")
         self.assertIs(info["LSUIElement"], True)
         self.assertIn("microphone", info["NSMicrophoneUsageDescription"].lower())

@@ -373,12 +373,12 @@ def stage_skydive_bundle(skydive_dir, helper_binary, version):
     dest = os.path.join(macos_dir, SKYDIVE_EXECUTABLE)
     shutil.copy2(helper_binary, dest)
     os.chmod(dest, 0o755)
-    shutil.copy2(os.path.join(DESKTOP, "resources", "linger.icns"), os.path.join(resources_dir, "linger.icns"))
+    shutil.copy2(os.path.join(DESKTOP, "resources", "linger-skydive.icns"), os.path.join(resources_dir, "linger-skydive.icns"))
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": "Linger Skydive",
         "CFBundleExecutable": SKYDIVE_EXECUTABLE,
-        "CFBundleIconFile": "linger",
+        "CFBundleIconFile": "linger-skydive",
         "CFBundleIdentifier": SKYDIVE_BUNDLE_ID,
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "LingerSkydive",
