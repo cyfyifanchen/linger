@@ -25,6 +25,11 @@ import (
 // relayMaxMessage matches the Relay's per-message limit.
 const relayMaxMessage = 70000
 
+// tcpNotSentLowatBytes caps unsent bytes queued in the kernel TCP send buffer
+// on Darwin and Linux so control and interactive frames never sit behind
+// megabytes of buffered bulk download data, and backpressure surfaces early.
+const tcpNotSentLowatBytes = 128 * 1024
+
 // wsWire adapts a gorilla WebSocket to wire.
 type wsWire struct {
 	conn      *websocket.Conn
@@ -32,8 +37,36 @@ type wsWire struct {
 	closeOnce sync.Once
 }
 
+func unwrapTCPConn(conn net.Conn) *net.TCPConn {
+	for conn != nil {
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			return tcp
+		}
+		unwrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return nil
+		}
+		next := unwrapper.NetConn()
+		if next == conn {
+			return nil
+		}
+		conn = next
+	}
+	return nil
+}
+
 func newWSWire(conn *websocket.Conn) *wsWire {
 	conn.SetReadLimit(relayMaxMessage)
+	if tcp := unwrapTCPConn(conn.NetConn()); tcp != nil {
+		_ = setTCPNotSentLowat(tcp, tcpNotSentLowatBytes)
+	}
+	// Replace gorilla's default 1-second ping writeWait: under brief TCP
+	// backpressure a 1s WriteControl deadline poisons conn.writeErr fatally on
+	// the Relay's 20-second WebSocket pings.
+	conn.SetPingHandler(func(data string) error {
+		_ = conn.WriteControl(websocket.PongMessage, []byte(data), deadline(sessionWriteTimeout))
+		return nil
+	})
 	return &wsWire{conn: conn}
 }
 
@@ -62,10 +95,52 @@ func (w *wsWire) Read(ctx context.Context) ([]byte, error) {
 func (w *wsWire) Write(ctx context.Context, message []byte) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
 	if d, ok := ctx.Deadline(); ok {
 		_ = w.conn.SetWriteDeadline(d)
+	} else {
+		_ = w.conn.SetWriteDeadline(time.Time{})
 	}
-	return w.conn.WriteMessage(websocket.BinaryMessage, message)
+	netConn := w.conn.NetConn()
+	var (
+		writeDone chan struct{}
+		afterDone chan struct{}
+		stop      func() bool
+	)
+	if netConn != nil {
+		writeDone = make(chan struct{})
+		afterDone = make(chan struct{})
+		stop = context.AfterFunc(ctx, func() {
+			defer close(afterDone)
+			_ = netConn.SetWriteDeadline(time.Now())
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-writeDone:
+					return
+				case <-ticker.C:
+					_ = netConn.SetWriteDeadline(time.Now())
+				}
+			}
+		})
+	}
+	err := w.conn.WriteMessage(websocket.BinaryMessage, message)
+	if stop != nil {
+		close(writeDone)
+		if !stop() {
+			<-afterDone
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
+	return nil
 }
 
 func (w *wsWire) Close(code int, reason string) {

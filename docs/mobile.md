@@ -158,16 +158,32 @@ u8 type | u32 stream (big endian) | payload
 | 6    | `socket`   | phone → computer | JSON `{"path"}` opens a message stream to the Voice Bridge |
 | 7    | `text`     | both             | one UTF-8 socket text message                              |
 | 8    | `control`  | both             | JSON on stream 0: `ping`, `pong`, `approved`               |
-| 9    | `window`   | computer → phone | u32 big-endian credit for a stream                         |
+| 9    | `window`   | both             | u32 big-endian credit for a stream                         |
 
 - The phone opens odd stream IDs. At most 64 streams are open at once.
-- Bodies travel in `data` frames of at most 60 KiB. The phone may send at
-  most 256 KiB on a stream beyond the credit the computer granted; the
-  Gateway grants credit as TeamHub consumes the body, and closes a session
-  that overruns it.
+- Bodies travel in `data` frames of at most 60 KiB (bulk responses over a Relay
+  use 16 KiB frames so control, voice, and interactive traffic preempt
+  frequently). The phone may send at most 256 KiB on a stream beyond the credit
+  the computer granted; the Gateway grants credit as TeamHub consumes the body,
+  and closes a session that overruns it.
+- Optional downlink flow control: a phone may include a positive
+  `downlink_window` (bytes) in its `hello` payload. A Gateway that supports it
+  clamps the value to `[64 KiB, 4 MiB]` and echoes `downlink_window` in its
+  `welcome` or `pending` reply. The Gateway then bounds unacknowledged `data`
+  bytes per HTTP response stream to that window and waits for the phone's
+  `window` frames on that stream before sending more; late `window` frames for
+  finished streams are ignored. Older phones omit `downlink_window` and keep
+  working without sending `window` frames; on Relay links without negotiated
+  windows, the Gateway smoothly paces bulk download traffic and adapts downward
+  under socket backpressure.
 - The Gateway streams a response as TeamHub writes it, so Server-Sent Events
-  and downloads work unchanged. Frames of socket streams (voice) leave before
-  queued frames of request streams, so a download never delays audio.
+  and downloads work unchanged. Outbound frames schedule in four tiers:
+  `control` (`ping`/`pong`, `approved`) ahead of urgent frames (voice socket,
+  upload `window` credits, `reset`), ahead of interactive HTTP responses and
+  `text/event-stream` streams, ahead of bulk downloads (non-SSE responses past
+  128 KiB, bounded to two queued frames per stream in round-robin). Resetting a
+  stream immediately purges its unsent queued frames so abandoned downloads
+  never keep draining into a slow socket.
 - A pending phone may send only `control` frames.
 
 ### What a session may reach

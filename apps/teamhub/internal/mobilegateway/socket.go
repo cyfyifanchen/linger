@@ -19,11 +19,11 @@ func (s *session) dispatchSocket(st *stream, raw []byte) {
 	defer st.finish()
 	var head socketHead
 	if err := json.Unmarshal(raw, &head); err != nil || head.Path != voiceBridgePath {
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "NOT_FOUND"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "NOT_FOUND"})
 		return
 	}
 	if s.gateway.voiceBridgeURL == "" {
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "VOICE_UNAVAILABLE"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "VOICE_UNAVAILABLE"})
 		return
 	}
 	header := http.Header{}
@@ -36,7 +36,7 @@ func (s *session) dispatchSocket(st *stream, raw []byte) {
 	}
 	if err != nil {
 		s.logger.Warn("mobile.voice_bridge_unreachable", "error", err)
-		_ = s.emitJSON(st.ctx, frameReset, st.id, resetPayload{Code: "VOICE_UNAVAILABLE"})
+		_ = s.emitUrgentJSON(st.ctx, frameReset, st.id, resetPayload{Code: "VOICE_UNAVAILABLE"})
 		return
 	}
 	defer conn.Close()

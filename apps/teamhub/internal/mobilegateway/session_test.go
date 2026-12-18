@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,7 @@ func (p *pipeWire) Close(code int, _ string) {
 }
 
 type fakePhones struct {
+	mu      sync.Mutex
 	known   map[string]Phone
 	invites map[string]bool
 	// pending makes Pair record phones that wait for approval.
@@ -82,6 +84,8 @@ type fakePhones struct {
 }
 
 func (f *fakePhones) Resume(_ context.Context, key []byte) (Phone, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	phone, ok := f.known[string(key)]
 	if !ok {
 		return Phone{}, ErrUnknownPhone
@@ -90,6 +94,8 @@ func (f *fakePhones) Resume(_ context.Context, key []byte) (Phone, error) {
 }
 
 func (f *fakePhones) Pair(_ context.Context, request PairRequest) (Phone, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if !f.invites[request.Invite] {
 		return Phone{}, ErrInviteInvalid
 	}
