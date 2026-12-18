@@ -2418,7 +2418,12 @@ function estimateSerializedMessagesTokens(messages) {
   return estimateUtf8Tokens(serializeConversation(convertToLlm(messages)));
 }
 
-function trimOldestMessagesToTarget(messages, fixedTokens, targetTokens) {
+function trimOldestMessagesToTarget(
+  messages,
+  fixedTokens,
+  targetTokens,
+  { preserveLeadingUser = false } = {},
+) {
   if (messages.length <= 1 || !positiveInt(targetTokens)) {
     return messages;
   }
@@ -2427,6 +2432,35 @@ function trimOldestMessagesToTarget(messages, fixedTokens, targetTokens) {
     targetTokens
   ) {
     return messages;
+  }
+  if (preserveLeadingUser && messages[0]?.role === "user") {
+    const leadingUser = messages[0];
+    const rest = messages.slice(1);
+    const buildCandidate = (startIdx) =>
+      startIdx < rest.length
+        ? [leadingUser, ...rest.slice(startIdx)]
+        : [leadingUser];
+    if (
+      estimateSerializedMessagesTokens(buildCandidate(rest.length - 1)) +
+        fixedTokens >
+      targetTokens
+    ) {
+      return [leadingUser];
+    }
+    let lo = 0;
+    let hi = rest.length - 1;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (
+        estimateSerializedMessagesTokens(buildCandidate(mid)) + fixedTokens <=
+        targetTokens
+      ) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return buildCandidate(hi);
   }
   if (
     estimateSerializedMessagesTokens(messages.slice(messages.length - 1)) +
@@ -2460,6 +2494,7 @@ export function clipCompactionPreparation(
   level,
   targetTokens,
   customInstructions,
+  { preserveSplitTurnUser = false } = {},
 ) {
   if (!preparation || typeof preparation !== "object") {
     return null;
@@ -2512,6 +2547,7 @@ export function clipCompactionPreparation(
       turnPrefixMessages,
       turnPrefixFixedTokens,
       targetTokens,
+      { preserveLeadingUser: preserveSplitTurnUser },
     );
   }
 
@@ -2986,6 +3022,7 @@ function abortableCompactionSleep(ms, signal) {
 export async function runGuardedCompaction({
   preparation,
   fallbackPreparation,
+  preserveSplitTurnUser = false,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3068,6 +3105,7 @@ export async function runGuardedCompaction({
         1,
         aggressiveTarget,
         customInstructions,
+        preserveSplitTurnUser ? { preserveSplitTurnUser: true } : undefined,
       );
       if (!clipped) {
         break;
@@ -3874,6 +3912,9 @@ export function registerCompactionGuard(
       Array.isArray(preparation.messagesToSummarize) &&
       preparation.messagesToSummarize.length > 0
         ? { fallbackPreparation: preparation }
+        : {}),
+      ...(isLocal && preparation.isSplitTurn
+        ? { preserveSplitTurnUser: true }
         : {}),
       contextWindow,
       modelMaxTokens: isLocal ? localMaxTokens : modelMaxTokens,

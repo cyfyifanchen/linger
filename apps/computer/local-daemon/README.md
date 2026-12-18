@@ -957,7 +957,10 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   turn-prefix path, preferring an intact original split, then non-dropping
   Tier-2 soft-clipping, ahead of level-1 message-dropping clipping — including
   for oversized empty-history single-turn splits whose soft-clipped input still
-  exceeds the safe limit — and retrying `too_long`/`length_exhausted`
+  exceeds the safe limit, while preserving the clipped initiating `user`
+  message and trimming older `assistant`/`toolResult` history within budget on
+  both initial level-1 selection and `too_long`/`length_exhausted` retry — and
+  retrying `too_long`/`length_exhausted`
   consolidated failures with an admitted original split before level-1
   clipping), disable thinking via explicit `thinkingLevelMap.off` / Qwen
   controls (or step down to the lowest non-null level when

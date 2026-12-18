@@ -703,6 +703,7 @@ export function resolveLocalGroupBPreparation(
     1,
     consolidatedAdmission.safeLimit,
     customInstructions,
+    { preserveSplitTurnUser: true },
   );
   if (
     clippedSinglePass &&

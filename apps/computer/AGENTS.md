@@ -665,7 +665,10 @@
   original 2-pass split, then non-dropping Tier-2 soft-clipping, before
   resorting to level-1 message-dropping clipping — including for oversized
   empty-history single-turn splits whose soft-clipped input still exceeds the
-  safe limit — and when a consolidated single-pass attempt fails with `too_long`
+  safe limit, and preserving the clipped initiating `user` message while
+  trimming older `assistant`/`toolResult` history within budget on both initial
+  level-1 admission selection and `too_long`/`length_exhausted` retry — and
+  when a consolidated single-pass attempt fails with `too_long`
   or `length_exhausted`, the guarded retry prefers an admitted original split
   preparation before level-1 message-dropping clipping), thinking is disabled
   via the model's explicit `thinkingLevelMap.off` string (or

@@ -137,6 +137,7 @@ interface PiLocalCompactionExports {
         level: number,
         targetTokens: number,
         customInstructions?: string,
+        options?: { preserveSplitTurnUser?: boolean },
       ) => CompactionPreparation | null;
     },
   ) => CompactionPreparation;
@@ -163,7 +164,16 @@ interface PiMcpCompactionExports {
     level: number,
     targetTokens: number,
     customInstructions?: string,
+    options?: { preserveSplitTurnUser?: boolean },
   ) => CompactionPreparation | null;
+  estimateCompactionTokens: (
+    prep: CompactionPreparation,
+    customInstructions?: string,
+  ) => {
+    maxRequestTokens: number;
+    historyTokens: number;
+    turnPrefixTokens: number;
+  };
   evaluateCompactionAdmission: (
     prep: CompactionPreparation,
     contextWindow: number,
@@ -180,6 +190,7 @@ interface PiMcpCompactionExports {
   runGuardedCompaction: (options: {
     preparation: CompactionPreparation;
     fallbackPreparation?: CompactionPreparation;
+    preserveSplitTurnUser?: boolean;
     contextWindow: number;
     modelMaxTokens?: number;
     customInstructions?: string;
@@ -6132,22 +6143,37 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
     },
   );
 
-  // Oversized empty-history single-turn split (~76 tool call/result pairs
-  // whose Tier-2 soft-clipped estimate still exceeds safeLimit):
-  // resolveLocalGroupBPreparation must apply level-1 clipping so Group B runs
-  // in 1 model request instead of dropping into 0-request emergency compaction,
-  // preserving the first user message constraint (after char 400) and any
-  // leading constraint in a long previousSummary across disk reopen for both
-  // threshold and overflow reasons.
+  // Oversized empty-history single-turn split (~76 tool call/result pairs)
+  // parameterized across 3 tool-result text-block layouts:
+  // - Layout A [950]: direct level-1 clip shrinks each toolResult to fit in 1 request.
+  // - Layout B [320, 320, 310]: every block <= 400 chars, so direct level-1
+  //   prefix trimming MUST drop older assistant/toolResult messages while
+  //   preserving turnPrefixMessages[0] (the initiating user message) in 1 request.
+  // - Layout C [480, 470] with 60 KiB HTTP 413 wire limit: Attempt 0 returns 413,
+  //   Attempt 1 retry clips to aggressiveTarget while preserving the initiating
+  //   user message and succeeds in 2 requests.
   const { resolveLocalGroupBPreparation } = await loadLocalCompaction();
-  const { clipCompactionPreparation } = await loadPiMcp();
-  const oversizedSingleTurnMessages: TestMessage[] = [
+  const { clipCompactionPreparation, estimateCompactionTokens } =
+    await loadPiMcp();
+  const taskMarker = "TASK-MIGRATE-BILLING-LEDGER-V4";
+  const userMessageWithTaskAndLateConstraint = `Task ${taskMarker}: ${"p".repeat(420)} Must keep ${turnConstraint} across recovery.`;
+  expect(userMessageWithTaskAndLateConstraint.indexOf(taskMarker)).toBeLessThan(
+    32,
+  );
+  expect(
+    userMessageWithTaskAndLateConstraint.indexOf(turnConstraint),
+  ).toBeGreaterThan(400);
+
+  const buildMultiBlockSplitMessages = (
+    blockLengths: readonly number[],
+    pairCount: number,
+  ): TestMessage[] => [
     {
       role: "user",
-      content: [{ type: "text", text: userMessageWithLateConstraint }],
+      content: [{ type: "text", text: userMessageWithTaskAndLateConstraint }],
       timestamp: 1000,
     },
-    ...Array.from({ length: 76 }, (_, idx) => [
+    ...Array.from({ length: pairCount }, (_, idx) => [
       {
         role: "assistant",
         content: [
@@ -6166,22 +6192,111 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
         toolCallId: `call_ov_${idx}`,
         toolName: "read",
         isError: false,
-        content: [
-          {
+        content: blockLengths.map((len, blockIdx) => {
+          const prefix = `r${String(idx).padStart(2, "0")}b${blockIdx} `;
+          return {
             type: "text",
-            text: `result-${String(idx).padStart(2, "0")} ${"r".repeat(920)}`,
-          },
-        ],
+            text: `${prefix}${"r".repeat(Math.max(1, len - prefix.length))}`,
+          };
+        }),
         timestamp: 1011 + idx * 2,
       },
     ]).flat(),
   ];
 
+  // Focused unit check on clipCompactionPreparation({ preserveSplitTurnUser }):
+  // preserves turnPrefixMessages[0] while trimming older assistant/toolResult
+  // messages within targetTokens, still returns null if [leadingUser] alone
+  // exceeds targetTokens, and leaves default behavior (option omitted) intact.
+  const unitSplitPrep = makeSplitPreparation({
+    isSplitTurn: true,
+    messagesToSummarize: [],
+    turnPrefixMessages: buildMultiBlockSplitMessages([320, 320, 310], 76),
+    tokensBefore: 22100,
+  });
+  const preservedClip = clipCompactionPreparation(
+    unitSplitPrep,
+    1,
+    10_000,
+    undefined,
+    { preserveSplitTurnUser: true },
+  );
+  expect(preservedClip).not.toBeNull();
+  expect(preservedClip!.turnPrefixMessages[0]?.role).toBe("user");
+  expect(JSON.stringify(preservedClip!.turnPrefixMessages[0])).toContain(
+    taskMarker,
+  );
+  expect(JSON.stringify(preservedClip!.turnPrefixMessages[0])).toContain(
+    turnConstraint,
+  );
+  expect(preservedClip!.turnPrefixMessages.length).toBeLessThan(
+    unitSplitPrep.turnPrefixMessages.length,
+  );
+  expect(
+    estimateCompactionTokens(preservedClip!).maxRequestTokens,
+  ).toBeLessThanOrEqual(10_000);
+
+  // When even [leadingUser] alone exceeds targetTokens, return null.
+  expect(
+    clipCompactionPreparation(unitSplitPrep, 1, 200, undefined, {
+      preserveSplitTurnUser: true,
+    }),
+  ).toBeNull();
+
+  // Default behavior (preserveSplitTurnUser omitted) remains unchanged and
+  // trims from the front without pinning turnPrefixMessages[0].
+  const defaultClip = clipCompactionPreparation(unitSplitPrep, 1, 10_000);
+  expect(defaultClip).not.toBeNull();
+  expect(defaultClip!.turnPrefixMessages[0]?.role).not.toBe("user");
+
+  const oversizedLayouts = [
+    {
+      name: "layout-a-950",
+      blockLengths: [950],
+      maxWireBytes: undefined as number | undefined,
+      expectedRequests: 1,
+      expectMessageDropInResolve: false,
+    },
+    {
+      name: "layout-b-320-320-310",
+      blockLengths: [320, 320, 310],
+      maxWireBytes: undefined as number | undefined,
+      expectedRequests: 1,
+      expectMessageDropInResolve: true,
+    },
+    {
+      name: "layout-c-480-470-413-retry",
+      blockLengths: [480, 470],
+      maxWireBytes: 61_440,
+      expectedRequests: 2,
+      expectMessageDropInResolve: true,
+    },
+  ] as const;
+
+  let activeMaxWireBytes: number | undefined;
   const oversizedBodies: string[] = [];
   await withLocalWireModel(
     "linger-local-compact-oversized-single-turn-",
     ({ rawBody, res }) => {
       oversizedBodies.push(rawBody);
+      if (
+        activeMaxWireBytes !== undefined &&
+        Buffer.byteLength(rawBody, "utf8") > activeMaxWireBytes
+      ) {
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              code: "request_too_large",
+              message: "Single-turn prefix exceeds 60 KiB request limit",
+            },
+          }),
+        );
+        return;
+      }
+      const echoedTask = rawBody.includes(taskMarker)
+        ? `Continue ${taskMarker}.`
+        : "MISSING-TASK-MARKER";
       const echoedTurnConstraint = rawBody.includes(turnConstraint)
         ? `- ${turnConstraint}`
         : "- MISSING-TURN-CONSTRAINT";
@@ -6189,7 +6304,7 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
         id: `chatcmpl_ov_st_${oversizedBodies.length}`,
         content: [
           "## Original Request",
-          "Continue oversized single-turn migration.",
+          echoedTask,
           "",
           "## Context Needed to Continue",
           echoedTurnConstraint,
@@ -6202,106 +6317,143 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
       });
     },
     async ({ modelRegistry, wireModel, tmpRoot }) => {
-      for (const reason of ["threshold", "overflow"] as const) {
-        for (const variant of [
-          { name: "no-prior-history", previousSummary: undefined },
-          {
-            name: "with-long-previous-summary",
-            previousSummary: longPreviousSummary,
-          },
-        ] as const) {
-          const label = `oversized:${reason}:${variant.name}`;
-          oversizedBodies.length = 0;
-          const { keptEntryId, persistAndReloadProjection } =
-            await createDiskSessionFixture(
-              tmpRoot,
-              `sessions-ov-${reason}-${variant.name}`,
-              oversizedSingleTurnMessages,
-              "Kept tail entry after oversized single-turn split.",
-              variant.previousSummary,
+      for (const layout of oversizedLayouts) {
+        const layoutMessages = buildMultiBlockSplitMessages(
+          layout.blockLengths,
+          76,
+        );
+        activeMaxWireBytes = layout.maxWireBytes;
+        for (const reason of ["threshold", "overflow"] as const) {
+          for (const variant of [
+            { name: "no-prior-history", previousSummary: undefined },
+            {
+              name: "with-long-previous-summary",
+              previousSummary: longPreviousSummary,
+            },
+          ] as const) {
+            const label = `oversized:${layout.name}:${reason}:${variant.name}`;
+            oversizedBodies.length = 0;
+            const { keptEntryId, persistAndReloadProjection } =
+              await createDiskSessionFixture(
+                tmpRoot,
+                `sessions-ov-${layout.name}-${reason}-${variant.name}`,
+                layoutMessages,
+                "Kept tail entry after oversized single-turn split.",
+                variant.previousSummary,
+              );
+            const oversizedPrep = makeSplitPreparation({
+              firstKeptEntryId: keptEntryId,
+              isSplitTurn: true,
+              messagesToSummarize: [],
+              turnPrefixMessages: layoutMessages,
+              ...(variant.previousSummary !== undefined
+                ? { previousSummary: variant.previousSummary }
+                : {}),
+              tokensBefore: 22100,
+            });
+
+            // Confirm Tier-2 soft-clip fails admission while level-1 selection
+            // yields an executable preparation that preserves the initiating user.
+            expect(
+              evaluateCompactionAdmission(oversizedPrep, 24576).executable,
+              label,
+            ).toBe(false);
+            const resolvedPrep = resolveLocalGroupBPreparation(
+              {
+                preparation: oversizedPrep,
+                effectivePreparation: oversizedPrep,
+                contextWindow: 24576,
+              },
+              { evaluateCompactionAdmission, clipCompactionPreparation },
             );
-          const oversizedPrep = makeSplitPreparation({
-            firstKeptEntryId: keptEntryId,
-            isSplitTurn: true,
-            messagesToSummarize: [],
-            turnPrefixMessages: oversizedSingleTurnMessages,
-            ...(variant.previousSummary !== undefined
-              ? { previousSummary: variant.previousSummary }
-              : {}),
-            tokensBefore: 22100,
-          });
+            expect(
+              evaluateCompactionAdmission(resolvedPrep, 24576).executable,
+              label,
+            ).toBe(true);
+            expect(resolvedPrep.turnPrefixMessages[0]?.role, label).toBe(
+              "user",
+            );
+            if (layout.expectMessageDropInResolve) {
+              expect(
+                resolvedPrep.turnPrefixMessages.length,
+                label,
+              ).toBeLessThan(oversizedPrep.turnPrefixMessages.length);
+            }
 
-          // Confirm Tier-2 soft-clip fails admission while level-1 selection
-          // yields an executable preparation.
-          expect(
-            evaluateCompactionAdmission(oversizedPrep, 24576).executable,
-            label,
-          ).toBe(false);
-          const resolvedPrep = resolveLocalGroupBPreparation(
-            {
-              preparation: oversizedPrep,
-              effectivePreparation: oversizedPrep,
-              contextWindow: 24576,
-            },
-            { evaluateCompactionAdmission, clipCompactionPreparation },
-          );
-          expect(
-            evaluateCompactionAdmission(resolvedPrep, 24576).executable,
-            label,
-          ).toBe(true);
+            const harness = createMockPi(["read"]);
+            let nowMs = 17_000_000;
+            registerCompactionGuard(harness.pi, {
+              retryDelayMs: 0,
+              nowFn: () => nowMs,
+            });
+            const ctx = {
+              model: wireModel,
+              thinkingLevel: "high",
+              getSystemPrompt: () => "System prompt.",
+              modelRegistry,
+              ui: { setStatus: () => undefined },
+              abort: () => undefined,
+            };
+            // Even when KV is warm, tokensBefore = 22100 leaves insufficient
+            // headroom for Group C, routing cleanly into Group B.
+            await warmForegroundTurn(harness, ctx, []);
+            nowMs += 1_000;
 
-          const harness = createMockPi(["read"]);
-          let nowMs = 17_000_000;
-          registerCompactionGuard(harness.pi, {
-            retryDelayMs: 0,
-            nowFn: () => nowMs,
-          });
-          const ctx = {
-            model: wireModel,
-            thinkingLevel: "high",
-            getSystemPrompt: () => "System prompt.",
-            modelRegistry,
-            ui: { setStatus: () => undefined },
-            abort: () => undefined,
-          };
-          // Even when KV is warm, tokensBefore = 22100 leaves insufficient
-          // headroom for Group C, routing cleanly into Group B.
-          await warmForegroundTurn(harness, ctx, []);
-          nowMs += 1_000;
+            const res = (await harness.emit(
+              "session_before_compact",
+              {
+                reason,
+                preparation: oversizedPrep,
+                branchEntries: makeBranchEntries({ tailRole: "assistant" }),
+              },
+              ctx,
+            )) as BeforeCompactReturn;
 
-          const res = (await harness.emit(
-            "session_before_compact",
-            {
-              reason,
-              preparation: oversizedPrep,
-              branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-            },
-            ctx,
-          )) as BeforeCompactReturn;
+            expect(oversizedBodies, label).toHaveLength(
+              layout.expectedRequests,
+            );
+            if (layout.maxWireBytes !== undefined) {
+              const attempt0Bytes = Buffer.byteLength(
+                oversizedBodies[0]!,
+                "utf8",
+              );
+              const attempt1Bytes = Buffer.byteLength(
+                oversizedBodies[1]!,
+                "utf8",
+              );
+              expect(attempt0Bytes, label).toBeGreaterThan(layout.maxWireBytes);
+              expect(attempt1Bytes, label).toBeLessThanOrEqual(
+                layout.maxWireBytes,
+              );
+              expect(attempt1Bytes, label).toBeLessThan(attempt0Bytes);
+            }
+            const winningBody = oversizedBodies[oversizedBodies.length - 1]!;
+            expect(winningBody, label).toContain(taskMarker);
+            expect(winningBody, label).toContain(turnConstraint);
+            expect(res.cancel, label).toBeUndefined();
+            expect(res.compaction, label).toBeDefined();
+            expect(res.compaction?.summary, label).not.toContain(
+              "Emergency Local Context Summary",
+            );
+            expect(res.compaction?.summary, label).toContain(taskMarker);
+            expect(res.compaction?.summary, label).toContain(turnConstraint);
+            if (variant.previousSummary !== undefined) {
+              expect(res.compaction?.summary, label).toContain(prevConstraint);
+            }
 
-          expect(oversizedBodies, label).toHaveLength(1);
-          expect(oversizedBodies[0], label).toContain(turnConstraint);
-          expect(res.cancel, label).toBeUndefined();
-          expect(res.compaction, label).toBeDefined();
-          expect(res.compaction?.summary, label).not.toContain(
-            "Emergency Local Context Summary",
-          );
-          expect(res.compaction?.summary, label).toContain(turnConstraint);
-          if (variant.previousSummary !== undefined) {
-            expect(res.compaction?.summary, label).toContain(prevConstraint);
-          }
-
-          const reopened = persistAndReloadProjection(res.compaction!);
-          const expectedCompactionEntries =
-            variant.previousSummary !== undefined ? 2 : 1;
-          expect(
-            reopened.entries.filter((e) => e.type === "compaction"),
-            label,
-          ).toHaveLength(expectedCompactionEntries);
-          const projectedJson = JSON.stringify(reopened.messages);
-          expect(projectedJson, label).toContain(turnConstraint);
-          if (variant.previousSummary !== undefined) {
-            expect(projectedJson, label).toContain(prevConstraint);
+            const reopened = persistAndReloadProjection(res.compaction!);
+            const expectedCompactionEntries =
+              variant.previousSummary !== undefined ? 2 : 1;
+            expect(
+              reopened.entries.filter((e) => e.type === "compaction"),
+              label,
+            ).toHaveLength(expectedCompactionEntries);
+            const projectedJson = JSON.stringify(reopened.messages);
+            expect(projectedJson, label).toContain(taskMarker);
+            expect(projectedJson, label).toContain(turnConstraint);
+            if (variant.previousSummary !== undefined) {
+              expect(projectedJson, label).toContain(prevConstraint);
+            }
           }
         }
       }
