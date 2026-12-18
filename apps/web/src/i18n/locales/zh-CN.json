@@ -4671,5 +4671,13 @@
     "permissionRelaunch": "重新启动",
     "refresh": "刷新",
     "noDynamicSections": "伴侣设置暂不可用。请先打开 Skydive 或检查权限。"
+  },
+  "setupTelemetry": {
+    "title": "帮我们把 Linger 优化得更流畅",
+    "body": "Linger 希望针对不同电脑把本地性能调到最好。如果你愿意，仅匿名发回系统、内存和应用版本。只发这一次，不再打扰。",
+    "privacyNote": "<strong>绝不收集：</strong>聊天、录音、纪要、文件或任何个人信息。",
+    "dismiss": "不了，谢谢",
+    "share": "愿意分享一次",
+    "sharedToast": "感谢支持，已记录匿名装机配置"
   }
 }
