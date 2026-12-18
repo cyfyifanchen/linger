@@ -68,7 +68,7 @@ function MessageCardLayout({
     <CardBox
       label={title}
       wide={wide || Boolean(profile)}
-      className="mt-0 flex flex-col gap-3"
+      className="flex flex-col gap-3"
       data-message-card
     >
       <header className="flex min-w-0 items-center gap-3">
@@ -90,7 +90,7 @@ function MessageCardLayout({
         </div>
         {profile ? (
           <Link
-            className="card-secondary inline-flex min-h-9 max-w-[45%] shrink-0 items-center justify-center rounded-full px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
+            className="card-link card-secondary max-w-[45%]"
             to={profile.wikiPath}
           >
             {t(chatMessages.viewProfile)}

@@ -408,6 +408,26 @@ export function roomMessageQueryKey(
   return [...roomMessagesQueryKey(tenantId, roomId), messageId] as const;
 }
 
+export async function readRoomMessage(
+  client: Pick<TeamHubClient, "api">,
+  tenantId: string,
+  roomId: string,
+  messageId: string,
+) {
+  const message = await teamHubData(
+    client.api.GET("/v0/rooms/{roomId}/messages/{messageId}", {
+      params: { path: { roomId, messageId } },
+    }),
+  );
+  return requireScope(
+    message.id === messageId &&
+      message.room_id === roomId &&
+      message.tenant_id === tenantId &&
+      message.author.tenant_id === tenantId,
+    message,
+  );
+}
+
 export function roomMessageQueryOptions(
   client: TeamHubClient,
   tenantId: string,
@@ -415,15 +435,14 @@ export function roomMessageQueryOptions(
   messageId: string,
 ) {
   return queryOptions({
-    queryFn: async () =>
-      requireMessageScope(
-        await teamHubData(
-          client.api.GET("/v0/rooms/{roomId}/messages/{messageId}", {
-            params: { path: { roomId, messageId } },
-          }),
+    queryFn: () => readRoomMessage(client, tenantId, roomId, messageId),
+    structuralSharing: (cached, incoming) =>
+      replaceEqualDeep(
+        cached,
+        withLatestCard(
+          incoming as TeamHubMessage,
+          (cached as TeamHubMessage | undefined)?.card,
         ),
-        tenantId,
-        roomId,
       ),
     queryKey: roomMessageQueryKey(tenantId, roomId, messageId),
     staleTime: 10_000,
@@ -674,6 +693,13 @@ function requireRunStatusListScope(
   );
 }
 
+// A Room event can advance the card while a timeline or detail read is in flight.
+function withLatestCard(message: TeamHubMessage, cached?: RoomMessageCard) {
+  return cached && (!message.card || message.card.version < cached.version)
+    ? { ...message, card: cached }
+    : message;
+}
+
 function reconcileRoomMessages(
   cached: RoomMessagesInfiniteData | undefined,
   incoming: RoomMessagesInfiniteData,
@@ -705,16 +731,9 @@ function reconcileRoomMessages(
 
   const pages = incoming.pages.map((page) => ({
     ...page,
-    items: page.items.map((message) => {
-      const cachedCard = cachedCards.get(message.id);
-      if (
-        !cachedCard ||
-        (message.card && message.card.version >= cachedCard.version)
-      ) {
-        return message;
-      }
-      return { ...message, card: cachedCard };
-    }),
+    items: page.items.map((message) =>
+      withLatestCard(message, cachedCards.get(message.id)),
+    ),
   }));
   const newestPage = pages[0];
   if (newestPage && concurrentMessages.size > 0) {
@@ -739,19 +758,6 @@ function compareMessages(left: TeamHubMessage, right: TeamHubMessage) {
   }
   if (left.id === right.id) return 0;
   return left.id < right.id ? -1 : 1;
-}
-
-function requireMessageScope(
-  message: TeamHubMessage,
-  tenantId: string,
-  roomId: string,
-) {
-  return requireScope(
-    message.room_id === roomId &&
-      message.tenant_id === tenantId &&
-      message.author.tenant_id === tenantId,
-    message,
-  );
 }
 
 function requireDocumentPageScope(

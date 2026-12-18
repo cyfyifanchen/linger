@@ -30,6 +30,7 @@ import {
   CardButton,
   CardBox,
   CardDone,
+  CardError,
 } from "../cards/card-shell";
 import {
   progressText,
@@ -112,10 +113,10 @@ export function MessageMailCanvas({
           {subject.trim() || t(chatMessages.emailNoSubject)}
         </button>
       </h3>
-      <div className="mt-1 flex min-w-0 items-center justify-end">
+      <div className="mt-1 flex min-w-0 items-center justify-end gap-1">
         {!open ? (
           <p
-            className="line-clamp-2 min-w-0 text-sm text-app-muted [overflow-wrap:anywhere]"
+            className="line-clamp-2 min-w-0 flex-1 text-sm text-app-muted [overflow-wrap:anywhere]"
             title={to}
           >
             {to
@@ -144,7 +145,7 @@ export function MessageMailCanvas({
         </button>
         <button
           aria-label={t(chatMessages.openInSidePanel)}
-          className={cn(iconButton, !open && "ml-auto")}
+          className={iconButton}
           onClick={onOpen}
           title={t(chatMessages.openInSidePanel)}
           type="button"
@@ -302,56 +303,48 @@ function MailCardFooter({
   return (
     <>
       {receipt}
-      <CardActions>
-        {mail.accounts.length > 1 && mail.account ? (
-          <Select
-            aria-label={t(chatMessages.emailSendFrom)}
-            onValueChange={mail.choose}
-            value={mail.account.id}
-            variant="pill"
-          >
-            {mail.accounts.map((account) => (
-              <SelectItem key={account.id} value={account.id}>
-                {account.identity_label ||
-                  t(chatMessages.mailAccount, { app: mail.app })}
-              </SelectItem>
-            ))}
-          </Select>
-        ) : null}
-        <div
-          aria-label={t(chatMessages.approvalActions)}
-          className="card-decisions"
-          role="group"
+      {mail.accounts.length > 1 && mail.account ? (
+        <Select
+          className="mt-4 w-full"
+          aria-label={t(chatMessages.emailSendFrom)}
+          onValueChange={mail.choose}
+          value={mail.account.id}
         >
-          <CardButton
-            data-voice-risk="never"
-            disabled={mail.declining}
-            onClick={mail.decline}
-            tone="subtle"
-          >
-            {t(chatMessages.emailDontSend)}
-          </CardButton>
-          <CardButton
-            data-voice-risk="never"
-            disabled={!mail.canSend || mail.declining}
-            onClick={mail.send}
-            tone="primary"
-          >
-            {status === "unknown"
-              ? t(chatMessages.emailSendAgain)
-              : t(chatMessages.emailSend)}
-          </CardButton>
-        </div>
-        {mail.note ? (
-          <span className="text-xs text-app-muted" role="status">
-            {mail.note}
-          </span>
-        ) : null}
+          {mail.accounts.map((account) => (
+            <SelectItem key={account.id} value={account.id}>
+              {account.identity_label ||
+                t(chatMessages.mailAccount, { app: mail.app })}
+            </SelectItem>
+          ))}
+        </Select>
+      ) : null}
+      <CardActions label={t(chatMessages.approvalActions)}>
+        <CardButton
+          data-voice-risk="never"
+          disabled={mail.declining}
+          onClick={mail.decline}
+          tone="subtle"
+        >
+          {t(chatMessages.emailDontSend)}
+        </CardButton>
+        <CardButton
+          data-voice-risk="never"
+          disabled={!mail.canSend || mail.declining}
+          onClick={mail.send}
+          tone="primary"
+        >
+          {status === "unknown"
+            ? t(chatMessages.emailSendAgain)
+            : t(chatMessages.emailSend)}
+        </CardButton>
       </CardActions>
-      {mail.problem && status !== "failed" ? (
-        <p className="pb-1.5 text-xs text-app-danger" role="alert">
-          {mail.problem}
+      {mail.note ? (
+        <p className="mt-2 text-xs text-app-muted" role="status">
+          {mail.note}
         </p>
+      ) : null}
+      {mail.problem && status !== "failed" ? (
+        <CardError>{mail.problem}</CardError>
       ) : null}
     </>
   );

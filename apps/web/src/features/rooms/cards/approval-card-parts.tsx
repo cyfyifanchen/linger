@@ -11,7 +11,7 @@ import { cn } from "@/lib/cn";
 import { isImeComposition } from "@/lib/ime";
 
 import { ConnectedAppIcon } from "./connected-app-identity";
-import { CardButton, CardContext } from "./card-shell";
+import { CardActions, CardButton, CardContext } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 
 export function MailCardContext({
@@ -140,7 +140,7 @@ export function DecisionActions({
   const groupLabel = t(cardsMessages.approvalActions);
   if (composing) {
     return (
-      <div aria-label={groupLabel} className="card-decisions" role="group">
+      <CardActions label={groupLabel}>
         <input
           aria-label={t(cardsMessages.denyReasonLabel)}
           className="card-action-row ui-field-control w-full min-w-0 px-3 text-sm placeholder:text-app-placeholder"
@@ -167,12 +167,12 @@ export function DecisionActions({
         >
           {t(cardsMessages.denyWithReason)}
         </CardButton>
-      </div>
+      </CardActions>
     );
   }
 
   return (
-    <div aria-label={groupLabel} className="card-decisions" role="group">
+    <CardActions label={groupLabel}>
       {reasonMode === "optional" ? (
         <div className="card-deny">
           <button
@@ -244,7 +244,7 @@ export function DecisionActions({
           {remember.label}
         </CardButton>
       ) : null}
-    </div>
+    </CardActions>
   );
 }
 

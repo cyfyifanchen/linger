@@ -644,8 +644,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   the microphone track can outlive it, so a new recording turns the
   microphone back on before it starts, and Start on a running paused
   recording keeps it paused.
-- TeamHub owns the decision status and version. Unknown decision kinds and
-  missing views keep the original Message text without approval controls.
+- TeamHub owns the decision status and version. Timeline and task dialog
+  reads keep a newer card received during the request, including the first
+  dialog load. Only a known decision with one matching view can show controls
+  or mark the Agent as waiting. Other cards keep the original Message text.
+  A submission error belongs to the active decision version and status.
   `useCardDecision` checks the owner, deadline and submission state, binds
   each answer to its Message and version, and leaves provider calls to the
   view. Check that the same decision and version are still active after an
@@ -662,8 +665,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   one step per permission. Decline only answers the request. Only TeamHub's
   computer status check confirms a grant. Chrome's checkbox selects whether
   skipping is remembered. Only the skip button submits that choice.
-  Approval cards show a field, patch excerpt or Agent description above
-  their full details. The excerpt names deleted files and counts omitted changes.
+  `RoomMessageCard` loads the matching view. Approval views share
+  `ApprovalDetails` and `ApprovalFooter`. They show a field, patch excerpt
+  or Agent description above their full details. The excerpt names deleted
+  files and counts omitted changes.
   While writing a denial, only Cancel and Deny are available. Cancel keeps
   the draft for that decision. Expiry retires pending approval controls even
   without a Room event. TeamHub owns the recorded outcome.
@@ -671,8 +676,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Delivery cards group the title, original message text and file items.
   File rows fill the delivery width. In Voice Mode, adding a file shares the
   download controls' row. Images and videos keep the button inside their bounds.
-  `CardActions` lays out the controls. Use `CardButton` for labeled actions and
-  `CardIconButton` for icon-only card controls.
+  Keep sender fields, status and errors outside the `CardActions` button row.
+  Use `CardButton` for labeled actions and `CardIconButton` for icon-only
+  card controls.
   Embedded content inherits surface tokens without parent selectors reaching
   into the child controls.
   File icons follow the source file type even after a display rename.

@@ -12,7 +12,7 @@ import { createTeamHubApi } from "@/features/teamhub/teamhub-api";
 import { fetchDouble } from "@/features/teamhub/teamhub-client-test-support";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type Card = DecisionMessageCard;
@@ -136,7 +136,7 @@ function setup({
           } as never
         }
       >
-        <DecisionCard
+        <RoomMessageCard
           card={next}
           currentActorId={actorId}
           messageId="message-1"

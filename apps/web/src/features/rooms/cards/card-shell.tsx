@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { cn } from "@/lib/cn";
 
+import { cardButtonClassName } from "./card-button-styles";
+
 export type ReceiptTone = "danger" | "muted" | "success" | "warning";
 
 /** The text color of each receipt tone. */
@@ -36,11 +38,7 @@ export function CardBox({
     <section
       {...props}
       aria-label={label}
-      className={cn(
-        "card-surface card-box mt-1.5",
-        wide && "card-wide",
-        className,
-      )}
+      className={cn("card-surface card-box", wide && "card-wide", className)}
     >
       {context}
       {heading ? <CardHeading>{heading}</CardHeading> : null}
@@ -129,11 +127,7 @@ export function CardButton({
       {...props}
       size={inline ? "default" : "large"}
       tone={tone}
-      className={cn(
-        inline ? "card-inline-action" : "card-action",
-        tone === "primary" ? "card-primary" : "card-secondary",
-        className,
-      )}
+      className={cn(cardButtonClassName(tone, inline), className)}
     />
   );
 }
@@ -146,7 +140,7 @@ export function CardIconButton({
   return (
     <Button
       {...props}
-      className="card-icon-action"
+      className="card-icon-action card-secondary"
       loading={loading}
       size="icon"
       tone="ghost"
@@ -156,8 +150,22 @@ export function CardIconButton({
   );
 }
 
-export function CardActions({ children }: { children: ReactNode }) {
-  return <div className="card-actions">{children}</div>;
+export function CardActions({
+  children,
+  label,
+}: {
+  children: ReactNode;
+  label?: string;
+}) {
+  return (
+    <div
+      className="card-actions"
+      role={label ? "group" : undefined}
+      aria-label={label}
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Why the last action did not go through. */

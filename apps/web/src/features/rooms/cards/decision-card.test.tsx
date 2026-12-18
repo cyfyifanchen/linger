@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getTranslation } from "@/i18n/language";
 
 import { cardNoticeLines, settledCardNotice } from "./card-notice";
-import { DecisionCard } from "./decision-card";
+import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type ConnectorView = NonNullable<DecisionMessageCard["connector_write"]>;
@@ -139,13 +139,13 @@ function agentCard(
   };
 }
 
-function renderCard(
+async function renderCard(
   card: DecisionMessageCard,
   currentActorId = sponsor.id,
   onDecision = vi.fn(),
 ) {
   const view = render(
-    <DecisionCard
+    <RoomMessageCard
       card={card}
       currentActorId={currentActorId}
       messageId="message_1"
@@ -154,6 +154,7 @@ function renderCard(
       tenantId="tenant_1"
     />,
   );
+  await screen.findByRole("region", { name: /request/i });
   return { ...view, onDecision };
 }
 
@@ -170,9 +171,9 @@ function openSummary() {
   );
 }
 
-describe("DecisionCard", () => {
-  it("shows the subject and recipient once and expands into a complete email", () => {
-    renderCard(
+describe("RoomMessageCard", () => {
+  it("shows the subject and recipient once and expands into a complete email", async () => {
+    await renderCard(
       connectorCard(
         messageDetail({
           attachments: ["plan.pdf", "budget.xlsx"],
@@ -276,7 +277,7 @@ describe("DecisionCard", () => {
     const pending = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    const { onDecision } = renderCard(
+    const { onDecision } = await renderCard(
       connectorCard(),
       sponsor.id,
       vi.fn(() => pending),
@@ -302,7 +303,7 @@ describe("DecisionCard", () => {
   });
 
   it("uses the email layout for Outlook and keeps an empty Cc row visible", async () => {
-    renderCard(
+    await renderCard(
       connectorCard({
         ...messageDetail({
           to: ["bob@example.com", "Carol <carol@example.com>"],
@@ -330,19 +331,21 @@ describe("DecisionCard", () => {
     expect(screen.queryByText("Bcc")).not.toBeInTheDocument();
   });
 
-  it("names the app by its readable name and falls back to its key", () => {
-    const { unmount } = renderCard(
+  it("names the app by its readable name and falls back to its key", async () => {
+    const { unmount } = await renderCard(
       connectorCard({ ...changeDetail, account: "" }),
     );
     expect(screen.getByText("Notion")).toBeInTheDocument();
     unmount();
-    renderCard(connectorCard({ ...changeDetail, account: "me", app: "zoom" }));
+    await renderCard(
+      connectorCard({ ...changeDetail, account: "me", app: "zoom" }),
+    );
     expect(screen.getByText("zoom")).toBeVisible();
     expect(screen.getByText("me")).toBeVisible();
   });
 
-  it("never repeats the heading's text in the summary row", () => {
-    renderCard(connectorCard(changeDetail));
+  it("never repeats the heading's text in the summary row", async () => {
+    await renderCard(connectorCard(changeDetail));
     expect(screen.getAllByText("Update a Notion page")).toHaveLength(1);
     const row = screen.getByRole("button", { expanded: false });
     expect(screen.getByText("Notion")).toBeVisible();
@@ -351,8 +354,8 @@ describe("DecisionCard", () => {
     expect(row).toHaveTextContent("NOTION_UPDATE_PAGE");
   });
 
-  it("renders an HTML body sanitized in a sandboxed frame", () => {
-    renderCard(
+  it("renders an HTML body sanitized in a sandboxed frame", async () => {
+    await renderCard(
       connectorCard(
         messageDetail({
           body: '<html><head><style>p{color:red}</style></head><body><p>Hi <b>Bob</b></p><script>alert(1)</script><img src="x" onerror="alert(2)"><a href="javascript:alert(3)">bad</a><a href="https://example.com/doc">doc</a></body></html>',
@@ -378,8 +381,8 @@ describe("DecisionCard", () => {
     );
   });
 
-  it("renders a Markdown body with the Room Markdown renderer", () => {
-    renderCard(
+  it("renders a Markdown body with the Room Markdown renderer", async () => {
+    await renderCard(
       connectorCard({
         ...messageDetail({
           body: "Looks **good** to me.\n\n- first\n- second",
@@ -407,8 +410,8 @@ describe("DecisionCard", () => {
     expect(within(preview).queryByText(/\*\*/)).not.toBeInTheDocument();
   });
 
-  it("renders Slack mrkdwn as Slack shows it, not as Markdown", () => {
-    renderCard(
+  it("renders Slack mrkdwn as Slack shows it, not as Markdown", async () => {
+    await renderCard(
       connectorCard({
         ...messageDetail({
           body: [
@@ -456,8 +459,8 @@ describe("DecisionCard", () => {
     expect(code.parentElement?.tagName).toBe("PRE");
   });
 
-  it("shows a change's fields, keeping the lines of multi-line values", () => {
-    renderCard(connectorCard(changeDetail));
+  it("shows a change's fields, keeping the lines of multi-line values", async () => {
+    await renderCard(connectorCard(changeDetail));
     openSummary();
 
     expect(
@@ -473,8 +476,8 @@ describe("DecisionCard", () => {
     expect(values).toHaveClass("font-mono", "whitespace-pre-wrap");
   });
 
-  it("leaves the raw tool call out when the message or fields show the write", () => {
-    renderCard(connectorCard());
+  it("leaves the raw tool call out when the message or fields show the write", async () => {
+    await renderCard(connectorCard());
     openSummary();
     expect(
       screen.queryByRole("button", { name: "Details" }),
@@ -482,13 +485,13 @@ describe("DecisionCard", () => {
     expect(screen.queryByText(/Full call/)).not.toBeInTheDocument();
 
     cleanup();
-    renderCard(connectorCard(changeDetail));
+    await renderCard(connectorCard(changeDetail));
     openSummary();
     expect(screen.queryByText(/Full call/)).not.toBeInTheDocument();
   });
 
-  it("shows the full call at once for a tool without its own layout", () => {
-    renderCard(
+  it("shows the full call at once for a tool without its own layout", async () => {
+    await renderCard(
       connectorCard({
         account: "octo",
         app: "github",
@@ -510,8 +513,8 @@ describe("DecisionCard", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows a new Agent's name, description, and collapsed instructions", () => {
-    renderCard(agentCard());
+  it("shows a new Agent's name, description, and collapsed instructions", async () => {
+    await renderCard(agentCard());
 
     expect(
       screen.getByRole("heading", {
@@ -547,8 +550,8 @@ describe("DecisionCard", () => {
     expect(screen.getByRole("button", { name: "Don't create" })).toBeVisible();
   });
 
-  it("shows each current Agent value beside its replacement", () => {
-    renderCard(agentCard(updateDetail()));
+  it("shows each current Agent value beside its replacement", async () => {
+    await renderCard(agentCard(updateDetail()));
 
     expect(
       screen.getByRole("heading", { level: 3, name: "Change Agent “Nova”" }),
@@ -576,8 +579,8 @@ describe("DecisionCard", () => {
     expect(screen.getByRole("button", { name: "Don't apply" })).toBeVisible();
   });
 
-  it("sends through the decision route", () => {
-    const { onDecision } = renderCard(connectorCard());
+  it("sends through the decision route", async () => {
+    const { onDecision } = await renderCard(connectorCard());
     expect(screen.getByRole("button", { name: "Send" })).toHaveClass(
       "bg-primary",
     );
@@ -591,22 +594,22 @@ describe("DecisionCard", () => {
     });
   });
 
-  it("approves or denies a generic change in plain words", () => {
-    const approve = renderCard(connectorCard(changeDetail));
+  it("approves or denies a generic change in plain words", async () => {
+    const approve = await renderCard(connectorCard(changeDetail));
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(approve.onDecision).toHaveBeenLastCalledWith(
       expect.objectContaining({ decision: "approve" }),
     );
     approve.unmount();
-    const { onDecision } = renderCard(connectorCard(changeDetail));
+    const { onDecision } = await renderCard(connectorCard(changeDetail));
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     expect(onDecision).toHaveBeenLastCalledWith(
       expect.objectContaining({ decision: "deny", feedback: undefined }),
     );
   });
 
-  it("denies with a reason", () => {
-    const { onDecision } = renderCard(agentCard());
+  it("denies with a reason", async () => {
+    const { onDecision } = await renderCard(agentCard());
     fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
     const reason = screen.getByRole("textbox", { name: "Reason for denying" });
     fireEvent.change(reason, { target: { value: "Wrong recipient" } });
@@ -624,7 +627,7 @@ describe("DecisionCard", () => {
   });
 
   it("shows a failed decision", async () => {
-    renderCard(
+    await renderCard(
       connectorCard(),
       sponsor.id,
       vi.fn().mockRejectedValue(new Error("The card changed.")),
@@ -635,8 +638,8 @@ describe("DecisionCard", () => {
     );
   });
 
-  it("shows other members the box without actions or copy", () => {
-    renderCard(connectorCard(), "actor_someone_else");
+  it("shows other members the box without actions or copy", async () => {
+    await renderCard(connectorCard(), "actor_someone_else");
     expect(
       screen.getByRole("region", { name: "Confirmation request" }),
     ).toBeVisible();
@@ -647,7 +650,7 @@ describe("DecisionCard", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("puts a done line in place of the actions once a request is decided or expired", () => {
+  it("puts a done line in place of the actions once a request is decided or expired", async () => {
     const past = new Date(Date.now() - 3600_000).toISOString();
     const approved = { decision: "approve" as const };
     const cases: {
@@ -774,7 +777,7 @@ describe("DecisionCard", () => {
       },
     ];
     for (const { card, done, tone } of cases) {
-      const { unmount } = renderCard(card);
+      const { unmount } = await renderCard(card);
       const line = screen.getByText(done);
       expect(line.closest("p")?.querySelector("svg")).toHaveClass(tone);
       // The heading and the collapsed summary row stay.
@@ -794,8 +797,8 @@ describe("DecisionCard", () => {
     }
   });
 
-  it("offers Always allow <App> only when connector_write sets can_remember", () => {
-    const { onDecision, unmount } = renderCard(
+  it("offers Always allow <App> only when connector_write sets can_remember", async () => {
+    const { onDecision, unmount } = await renderCard(
       connectorCard({
         account: "workspace@example.com",
         app: "linear",
@@ -809,7 +812,7 @@ describe("DecisionCard", () => {
     );
 
     const actions = screen.getByRole("group", { name: "Approval actions" });
-    expect(actions).toHaveClass("card-decisions");
+    expect(actions).toHaveClass("card-actions");
     expect(actions).not.toHaveClass("grid");
     const approveButton = screen.getByRole("button", { name: "Approve" });
     const alwaysButton = screen.getByRole("button", {
@@ -838,7 +841,7 @@ describe("DecisionCard", () => {
     });
     unmount();
 
-    renderCard(
+    await renderCard(
       connectorCard({
         account: "workspace@example.com",
         app: "linear",
@@ -855,7 +858,7 @@ describe("DecisionCard", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders a 3-button per-app desktop approval card with Window-only capture badge", () => {
+  it("renders a 3-button per-app desktop approval card with Window-only capture badge", async () => {
     const appCard = (
       overrides: Partial<DecisionMessageCard> = {},
       canRemember = true,
@@ -894,10 +897,10 @@ describe("DecisionCard", () => {
       ...overrides,
     });
 
-    const { onDecision, unmount } = renderCard(appCard());
+    const { onDecision, unmount } = await renderCard(appCard());
     expect(screen.getByText("Window-only capture")).toBeVisible();
     const actions = screen.getByRole("group", { name: "Approval actions" });
-    expect(actions).toHaveClass("card-decisions");
+    expect(actions).toHaveClass("card-actions");
     expect(actions).not.toHaveClass("grid");
     const taskButton = screen.getByRole("button", {
       name: "Allow for this task",
@@ -932,7 +935,7 @@ describe("DecisionCard", () => {
     unmount();
 
     const { onDecision: onDenyDecision, unmount: unmountDeny } =
-      renderCard(appCard());
+      await renderCard(appCard());
     fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
     expect(onDenyDecision).toHaveBeenCalledWith({
       approvalScope: undefined,
@@ -946,7 +949,7 @@ describe("DecisionCard", () => {
     unmountDeny();
 
     const { onDecision: onAlwaysDecision, unmount: unmountAlways } =
-      renderCard(appCard());
+      await renderCard(appCard());
     fireEvent.click(
       screen.getByRole("button", { name: "Always allow Safari" }),
     );
@@ -961,7 +964,7 @@ describe("DecisionCard", () => {
     });
     unmountAlways();
 
-    const { unmount: unmountSettled } = renderCard(
+    const { unmount: unmountSettled } = await renderCard(
       appCard({
         answer: { approval_scope: "always", decision: "approve" },
         expires_at: "2020-01-01T00:00:00Z",
@@ -971,7 +974,7 @@ describe("DecisionCard", () => {
     expect(screen.getByText("Always allowed")).toBeVisible();
     unmountSettled();
 
-    const { unmount: unmountTask } = renderCard(
+    const { unmount: unmountTask } = await renderCard(
       appCard({
         answer: { approval_scope: "task", decision: "approve" },
         status: "approved",
@@ -980,7 +983,7 @@ describe("DecisionCard", () => {
     expect(screen.getByText("Allowed for this task")).toBeVisible();
     unmountTask();
 
-    const { unmount: unmountOnce } = renderCard(
+    const { unmount: unmountOnce } = await renderCard(
       appCard({
         answer: { approval_scope: "once", decision: "approve" },
         status: "approved",
@@ -989,7 +992,7 @@ describe("DecisionCard", () => {
     expect(screen.getByText("Allowed once")).toBeVisible();
     unmountOnce();
 
-    const { unmount: unmountLegacy } = renderCard(
+    const { unmount: unmountLegacy } = await renderCard(
       appCard({
         answer: { decision: "approve" },
         status: "approved",
@@ -998,7 +1001,7 @@ describe("DecisionCard", () => {
     expect(screen.getByText("Allowed once")).toBeVisible();
     unmountLegacy();
 
-    renderCard(appCard({}, false));
+    await renderCard(appCard({}, false));
     expect(
       screen.queryByRole("button", { name: "Always allow Safari" }),
     ).not.toBeInTheDocument();
@@ -1007,7 +1010,7 @@ describe("DecisionCard", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders withdrawn and stopped badges for expired cards with structured outcome_code", () => {
+  it("renders withdrawn and stopped badges for expired cards with structured outcome_code", async () => {
     const base: DecisionMessageCard = {
       card_type: "personal_notice",
       decision_id: "decision_w1",
@@ -1028,7 +1031,7 @@ describe("DecisionCard", () => {
       },
     };
 
-    const { unmount: unmountWithdrawn } = renderCard({
+    const { unmount: unmountWithdrawn } = await renderCard({
       ...base,
       outcome_code: "withdrawn_by_agent",
     });
@@ -1038,7 +1041,7 @@ describe("DecisionCard", () => {
     ).not.toBeInTheDocument();
     unmountWithdrawn();
 
-    renderCard({
+    await renderCard({
       ...base,
       outcome_code: "stopped_by_user",
     });

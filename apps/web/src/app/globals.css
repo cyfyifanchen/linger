@@ -4545,7 +4545,7 @@ input:focus-visible + .select-pill {
   .ui-button-compact,
   .ui-button-default,
   .ui-button-large,
-  .typed-card-link {
+  .card-link {
     min-height: 2.75rem;
     height: auto;
   }
@@ -4901,7 +4901,6 @@ input:focus-visible + .select-pill {
   .message-row-actions,
   .message-row-sent-at,
   .room-message-card,
-  .typed-card-link,
   .work-item-card {
     transition: none;
   }

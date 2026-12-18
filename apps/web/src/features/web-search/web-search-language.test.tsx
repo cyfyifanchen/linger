@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectedAppsPage } from "@/features/apps/connected-apps-page";
-import { DecisionCard } from "@/features/rooms/cards/decision-card";
+import { RoomMessageCard } from "@/features/rooms/cards/room-message-card";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
@@ -108,7 +108,7 @@ describe("web search in the language on screen", () => {
     const runtime = createTestTeamHubRuntime();
     renderWith(
       runtime,
-      <DecisionCard
+      <RoomMessageCard
         card={{
           card_type: "personal_notice",
           intent: "decision_requested",

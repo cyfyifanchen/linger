@@ -84,7 +84,7 @@ export function MessageMeetingNotes({
   // transcript stand alone, with where the full notes will appear.
   if (notes?.state === "failed" || gaveUp || capture.isError) {
     return (
-      <CardBox wide label={t(chatMessages.meetingNotes)} className="mt-0">
+      <CardBox wide label={t(chatMessages.meetingNotes)}>
         <FullNotesStatus
           captureId={segment.capture_id}
           tenantId={tenantId}
@@ -94,7 +94,7 @@ export function MessageMeetingNotes({
     );
   }
   return (
-    <CardBox wide label={t(chatMessages.meetingSummary)} className="mt-0">
+    <CardBox wide label={t(chatMessages.meetingSummary)}>
       <CardContext>
         <Icon icon={Mic01Icon} size={17} />
         {t(chatMessages.meetingSummary)}
@@ -176,7 +176,7 @@ function FullNotesStatus({
             </strong>
           </span>
           <Link
-            className="card-primary inline-flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-[13px] font-medium"
+            className="card-link card-primary"
             to={meetingPath(tenantId, meeting.id)}
           >
             {t(commonMessages.open)}
