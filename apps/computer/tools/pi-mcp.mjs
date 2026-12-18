@@ -3461,6 +3461,9 @@ function stripFileOpsTags(summary) {
     .replace(/<modified-files>[\s\S]*?<\/modified-files>/g, "");
 }
 
+const INVALID_LOCAL_SUMMARY =
+  "Local compaction produced an empty or placeholder-only summary";
+
 function createCompactionAttemptObserver({ ctx, configuredTimeoutMs }) {
   let lastResponse;
   let lastStreamError;
@@ -3583,13 +3586,13 @@ function createCompactionAttemptObserver({ ctx, configuredTimeoutMs }) {
           lastResponse = response;
           if (
             payloadOverrides?.validateSubstantiveResponse &&
-            response?.stopReason === "stop" &&
+            // A tool-use finish can arrive without a tool block for Pi to reject.
+            (response?.stopReason === "stop" ||
+              response?.stopReason === "toolUse") &&
             !hasSubstantiveCompactionText(extractAssistantText(response))
           ) {
             sawEmptyOrPlaceholderResponse = true;
-            throw new Error(
-              "Local threshold compaction produced empty or placeholder-only summary",
-            );
+            throw new Error(INVALID_LOCAL_SUMMARY);
           }
           return response;
         },
@@ -3654,7 +3657,6 @@ function createCompactionAttemptRunner({
       }
       if (
         isLocal &&
-        event.reason === "threshold" &&
         (observer.hasEmptyOrPlaceholderResponse() ||
           (!lastResponse &&
             !hasSubstantiveCompactionText(stripFileOpsTags(result?.summary))))
@@ -3663,8 +3665,7 @@ function createCompactionAttemptRunner({
         return {
           ok: false,
           ...observer.buildFailureFields(),
-          detail:
-            "Local threshold compaction produced empty or placeholder-only summary",
+          detail: INVALID_LOCAL_SUMMARY,
         };
       }
       return { ok: true, compaction: result };
@@ -3883,7 +3884,8 @@ export function registerCompactionGuard(
         ? {
             maxTokens: localMaxTokens,
             disableThinking: localThinkingLevel === "off",
-            validateSubstantiveResponse: event.reason === "threshold",
+            // Pi joins split summaries and appends file metadata after this check.
+            validateSubstantiveResponse: true,
           }
         : undefined,
     );

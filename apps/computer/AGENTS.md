@@ -681,11 +681,12 @@
   projected `role: "system"` messages, preserving the foreground `tools[]`
   payload, and validating that all 6 requested handoff sections are present
   with nonempty content and at least one section contains substantive content
-  beyond the `"None"` placeholder) before falling back to guarded summarization
-  (which also stops proactive `threshold` fallback at the first raw model
-  response containing only empty or `"None"` placeholder text — including paired
-  quotes like `"None"`, empty GFM task boxes such as `- [x] (none)` /
-  `- [ ] (none)`, and single enclosing Markdown fences — and cancels cleanly).
+  beyond the `"None"` placeholder) before falling back to guarded summarization.
+  Both `threshold` and `overflow` require substantive text from each summary
+  pass before Pi joins the parts or appends file metadata. An empty or
+  placeholder-only response cancels compaction without a checkpoint or
+  automatic continuation. This includes quoted `"None"`, empty GFM task
+  boxes such as `- [x] (none)` / `- [ ] (none)`, and fenced placeholders.
   Deterministic zero-LLM emergency compaction triggers only on an explicit
   allowlist of context/output-limit failures (`unexecutable` `admission` on any
   reason, `unexecutable` `too_long` on `overflow`, or `overflow` with

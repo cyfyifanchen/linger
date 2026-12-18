@@ -5534,6 +5534,62 @@ it("retries failed consolidated local Group B compaction using the admitted orig
   );
 });
 
+it.each([
+  ["merged", 1, "", "stop"],
+  ["merged", 1, "## Goal\nNone", "stop"],
+  ["history", 2, "", "stop"],
+  ["history", 2, "## Goal\nNone", "stop"],
+  ["turn", 3, "", "stop"],
+  ["turn", 3, "## Goal\nNone", "stop"],
+  ["turn", 3, "", "tool_calls"],
+] as const)(
+  "cancels overflow on an invalid %s summary (request %i, %j, %s)",
+  async (_, invalidAt, reply, finishReason) => {
+    const { registerCompactionGuard } = await loadPiMcp();
+    let requests = 0;
+    await withLocalWireModel(
+      "linger-local-compact-invalid-overflow-",
+      ({ res }) => {
+        requests++;
+        // Reject the merged request to exercise each part of the split retry.
+        if (requests === 1 && invalidAt > 1) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "request_too_large" } }));
+          return;
+        }
+        writeSseCompletion(res, {
+          id: `chatcmpl_overflow_${requests}`,
+          content: requests === invalidAt ? reply : VALID_PREFIX_SUMMARY,
+          finishReason: requests === invalidAt ? finishReason : "stop",
+        });
+      },
+      async ({ modelRegistry, wireModel, tmpRoot }) => {
+        const preparation = makeSplitPreparation();
+        const session = await createDiskSessionFixture(tmpRoot, "session", [
+          ...preparation.messagesToSummarize,
+          ...preparation.turnPrefixMessages,
+        ]);
+        preparation.firstKeptEntryId = session.keptEntryId;
+        const before = session.reloadProjection();
+        const harness = createMockPi();
+        registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+        const result = (await harness.emit(
+          "session_before_compact",
+          { reason: "overflow", preparation, willRetry: true },
+          { model: wireModel, modelRegistry },
+        )) as BeforeCompactReturn;
+
+        const reopened = result.compaction
+          ? session.persistAndReloadProjection(result.compaction)
+          : session.reloadProjection();
+        expect(reopened.messages).toEqual(before.messages);
+        expect(result).toEqual({ cancel: true });
+        expect(requests).toBe(invalidAt);
+      },
+    );
+  },
+);
+
 it("cancels without Group D on real loopback SSE stream drops and finish_reason network_error while allowing HTTP 413 and length_exhausted on overflow", async () => {
   const { COMPACTION_FAILURE_STATUS_KEY, registerCompactionGuard } =
     await loadPiMcp();

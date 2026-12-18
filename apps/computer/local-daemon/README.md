@@ -969,12 +969,12 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   hot-KV prefix-preserving in-context compaction on eligible `threshold` turns
   within the 180 s TTL (accepting the result only when all 6 requested handoff
   sections are present with nonempty content and at least one section contains
-  substantive content beyond the `"None"` placeholder, and stopping proactive
-  `threshold` Group B fallback at the first raw model response containing only
-  empty or `"None"` placeholder text — including paired quotes like `"None"`,
-  empty GFM task boxes such as `- [x] (none)` / `- [ ] (none)`, and single
-  enclosing Markdown fences — to cancel cleanly), and fall back to deterministic
-  zero-LLM emergency compaction only on an explicit allowlist of
+  substantive content beyond the `"None"` placeholder). During guarded
+  summarization, both `threshold` and `overflow` cancel on the first empty
+  or placeholder-only response, including either part of a split retry.
+  Pi retains the original context and does not resume an interrupted turn
+  with a partial summary. Deterministic zero-LLM emergency compaction runs
+  only on an explicit allowlist of
   context/output-limit failures (`unexecutable` `admission` on any reason,
   `unexecutable` `too_long` on `overflow`, or `overflow` with
   `length_exhausted`), cancelling proactive `threshold` `too_long` (HTTP 413)
