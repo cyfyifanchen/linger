@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { TeamHubArtifactDownloadProgress } from "@/features/teamhub/teamhub-types";
 
@@ -88,7 +88,8 @@ export function useFileDownload({
     pendingProgressRef.current = null;
   }, []);
 
-  useEffect(() => {
+  // Retire the old target before the newly enabled control can start a transfer.
+  useLayoutEffect(() => {
     return () => {
       controllerRef.current?.abort();
       controllerRef.current = null;

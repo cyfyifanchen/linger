@@ -11,6 +11,7 @@ import { Icon } from "@/components/ui/icon";
 
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { CardIconButton } from "../cards/card-shell";
 import { writeClipboardText } from "@/lib/clipboard";
 
 import { chatMessages } from "./chat.messages";
@@ -144,7 +145,7 @@ export function HtmlFragmentFrame({
 
   return (
     <div
-      // An explicit width, the chat card width like every other card: the
+      // An explicit width for rich content: the
       // Message column shrinks to fit, so a percentage alone would leave the
       // frame at an iframe's default 300px. A fragment that caps its own
       // width narrower gets a frame that hugs it (plus the 1px border on
@@ -159,7 +160,7 @@ export function HtmlFragmentFrame({
     >
       {nearViewport ? (
         <iframe
-          className="block w-full rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
+          className="block card-surface card-wide"
           data-html-fragment=""
           onLoad={syncTheme}
           ref={frameRef}
@@ -173,7 +174,7 @@ export function HtmlFragmentFrame({
       ) : (
         <div
           aria-label={title}
-          className="w-full rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
+          className="card-surface card-wide"
           data-html-fragment-placeholder=""
           role="img"
           style={{ height: height + 2 }}
@@ -223,23 +224,22 @@ function FragmentHostActions({ html, title }: { html: string; title: string }) {
 
   return (
     <div
-      className={`absolute right-2 top-2 z-10 ${
+      className={`absolute right-3 top-3 z-10 ${
         open
           ? "opacity-100"
           : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
       }`}
       ref={rootRef}
     >
-      <button
+      <CardIconButton
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={t(chatMessages.widgetActions)}
-        className="flex size-7 items-center justify-center rounded-md border border-transparent bg-app-surface text-app-muted shadow-sm transition-colors hover:bg-app-hover hover:text-app-ink"
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
         <Icon icon={MoreHorizontalIcon} size={16} />
-      </button>
+      </CardIconButton>
       {open ? (
         <div
           className="absolute right-0 mt-1 w-max min-w-[12rem] rounded-xl border border-app-border bg-app-surface p-1.5 shadow-md"

@@ -4,126 +4,84 @@ import {
   Globe02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
-import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
-import { CardActions, CardError, CardRow } from "./approval-card-parts";
+import { DecisionActions } from "./approval-card-parts";
 import { decisionCardHeading } from "./card-prompts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import {
+  CardActions,
+  CardBox,
+  CardContext,
+  CardDone,
+  CardError,
+  type ReceiptTone,
+} from "./card-shell";
 import { cardsMessages as m } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 /**
  * Asks the Human to authorize one Agent to read pages on a registrable site
  * domain using the Human's signed-in local browser (background zero-CDP
  * window). Supports "Allow once (1 hour)", "Always for <domain>", and "Deny".
  */
-export function WebSiteAuthDecision({
-  card,
-  currentActorId,
-  messageId,
-  onDecision,
-}: {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-}) {
+export function WebSiteAuthDecision(props: DecisionProps) {
   const t = useT();
-  const [now] = useState(Date.now);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const { card, canDecide, submitting, error, submit } = useCardDecision(props);
   const view = card.web_site_auth;
   if (!view) return null;
 
-  const owner = currentActorId === card.decision_owner.id;
-  const lapsed =
-    card.expires_at !== undefined && Date.parse(card.expires_at) <= now;
-  const pending = card.status === "pending" && !lapsed;
-
-  async function decide(
-    decision: "approve" | "deny",
-    approvalScope?: "once" | "always",
-  ) {
-    setBusy(true);
-    setError("");
-    try {
-      await onDecision({
-        approvalScope,
-        decision,
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
-      });
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : t(m.cardDecisionFailed),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const result = pending
-    ? null
-    : siteAuthResult(card, lapsed, view.site_domain, t);
+  const result =
+    card.status === "pending"
+      ? null
+      : siteAuthResult(card, view.site_domain, t);
 
   return (
     <CardBox
+      context={
+        <CardContext>
+          <Icon icon={Globe02Icon} size={16} />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {view.site_domain}
+          </span>
+        </CardContext>
+      }
       heading={decisionCardHeading(card, t)}
       label={t(m.labelWebSiteAuth)}
     >
-      <CardRow
-        detail={formatUrlPreview(view.url)}
-        icon={<Icon icon={Globe02Icon} size={16} />}
-        title={view.site_domain}
-      />
+      <p className="mb-2 text-sm text-app-muted [overflow-wrap:anywhere]">
+        {formatUrlPreview(view.url)}
+      </p>
       {result ? (
         <CardDone icon={result.icon} text={result.text} tone={result.tone} />
-      ) : owner ? (
+      ) : canDecide ? (
         <>
-          <p className="px-2 pb-2 text-xs text-app-muted">
-            {t(m.webSiteAuthDetail)}
-          </p>
+          <p className="text-xs text-app-muted">{t(m.webSiteAuthDetail)}</p>
           <CardActions>
-            <div
-              aria-label={t(m.approvalActions)}
-              className="flex flex-wrap gap-2"
-              role="group"
-            >
-              <Button
-                data-voice-risk="confirm"
-                disabled={busy}
-                onClick={() => void decide("approve", "once")}
-                size="large"
-                tone="primary"
-              >
-                {t(m.allowSiteOnce)}
-              </Button>
-              <Button
-                data-voice-risk="confirm"
-                disabled={busy}
-                onClick={() => void decide("approve", "always")}
-                size="large"
-                tone="secondary"
-              >
-                {t(m.alwaysAllowSite, { site: view.site_domain })}
-              </Button>
-              <Button
-                data-voice-risk="confirm"
-                disabled={busy}
-                onClick={() => void decide("deny")}
-                size="large"
-                tone="subtle"
-              >
-                {t(m.deny)}
-              </Button>
-            </div>
+            <DecisionActions
+              reasonMode="none"
+              approveLabel={t(m.allowSiteOnce)}
+              approveRisk="confirm"
+              denyLabel={t(m.deny)}
+              denyRisk="confirm"
+              disabled={submitting}
+              onApprove={() =>
+                void submit({ decision: "approve", approvalScope: "once" })
+              }
+              onDeny={() => void submit({ decision: "deny" })}
+              remember={{
+                label: t(m.alwaysAllowSite, { site: view.site_domain }),
+                voiceRisk: "confirm",
+                onApprove: () =>
+                  void submit({ decision: "approve", approvalScope: "always" }),
+              }}
+            />
           </CardActions>
         </>
       ) : null}
@@ -145,7 +103,6 @@ function formatUrlPreview(rawUrl: string): string {
 
 function siteAuthResult(
   card: DecisionMessageCard,
-  lapsed: boolean,
   siteDomain: string,
   t: Translate,
 ): { icon: IconSvgElement; text: string; tone: ReceiptTone } {
@@ -162,7 +119,7 @@ function siteAuthResult(
   if (card.status === "denied") {
     return { icon: Cancel01Icon, text: t(m.notAllowed), tone: "muted" };
   }
-  if (card.status === "expired" || lapsed) {
+  if (card.status === "expired") {
     return { icon: Clock01Icon, text: t(m.expired), tone: "muted" };
   }
   return { icon: Cancel01Icon, text: t(m.notCompleted), tone: "muted" };

@@ -10,6 +10,7 @@ export const folderFanMessages = defineMessages("folderFan", {
   previewFolderEntry: "Preview {name}",
   previousFiles: "Previous files",
   nextFiles: "Next files",
+  positionLabel: "{current} / {total}",
   rangeLabel: "{start}\u2013{end} / {total}",
   downloadZip: "Download ZIP",
   downloadingZip: "Packing ZIP\u2026",

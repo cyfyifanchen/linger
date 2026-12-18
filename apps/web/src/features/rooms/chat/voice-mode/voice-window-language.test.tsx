@@ -230,11 +230,11 @@ describe("Voice Mode window in the language on screen", () => {
       screen.getByRole("button", {
         name: chat.fileAdded.replace("{filename}", "Plan.md"),
       }),
-    ).toHaveTextContent(chat.addedToVoice);
+    ).toHaveAttribute("title", chat.addedToVoice);
     expect(
       screen.getByRole("button", {
         name: chat.addFile.replace("{filename}", "Notes.md"),
       }),
-    ).toHaveTextContent(chat.addToVoice);
+    ).toHaveAttribute("title", chat.addToVoice);
   });
 });

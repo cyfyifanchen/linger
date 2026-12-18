@@ -1,4 +1,5 @@
 import {
+  AiBrain01Icon,
   AlertCircleIcon,
   Cancel01Icon,
   Clock01Icon,
@@ -7,19 +8,16 @@ import {
   HelpCircleIcon,
   Loading03Icon,
   Tick02Icon,
-  UserAdd01Icon,
-  UserEdit01Icon,
+  ArrowRight01Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import type { VoiceRisk } from "@/features/rooms/chat/voice-mode/voice-ui-bridge";
-import type { TeamHubMessageCard } from "@/features/teamhub/teamhub-types";
 import {
   formatLocale,
-  translate,
   type Translate,
   type Translation,
 } from "@/i18n/language";
@@ -28,14 +26,19 @@ import { useTranslation } from "@/i18n/use-translation";
 import { formatDateTime } from "@/lib/date-format";
 
 import {
-  CardActions,
-  CardError,
-  CardRow,
   CardRowDetails,
   DecisionActions,
+  MailCardContext,
 } from "./approval-card-parts";
 import { decisionCardHeading } from "./card-prompts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import {
+  CardActions,
+  CardBox,
+  CardContext,
+  CardDone,
+  CardError,
+  type ReceiptTone,
+} from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import { ConnectedAppIcon } from "./connected-app-identity";
 import { connectedAppDisplayName } from "./connected-app-names";
@@ -49,11 +52,17 @@ import {
   RoomCreationDecisionView,
 } from "./decision-room-creation-view";
 import {
-  diffStats,
+  DiffBlock,
   PermissionScreenshot,
   RuntimePermissionDecisionView,
 } from "./decision-runtime-permission-view";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import {
+  decisionFields,
+  knownRoomMessageCard,
+  type DecisionMessageCard,
+  type RoomMessageCardProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 const QuestionDecision = lazy(async () => {
   const module = await import("./decision-question-view");
@@ -88,10 +97,6 @@ const WebSiteAuthDecision = lazy(async () => {
   return { default: module.WebSiteAuthDecision };
 });
 
-export type DecisionMessageCard = Extract<
-  TeamHubMessageCard,
-  { intent: "decision_requested" }
->;
 type DecisionState =
   | "pending"
   | "approved"
@@ -103,108 +108,46 @@ type DecisionState =
   | "denied"
   | "expired";
 
-interface DecisionCardProps {
-  actorDisplayNames?: Readonly<Record<string, string>>;
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-  roomId: string;
-  /** Any member may decide a Room creation an Agent visible to the whole
-   * workspace asked for. */
-  roomMemberDecisionAllowed?: boolean;
-  tenantId: string;
+const views = {
+  question: QuestionDecision,
+  profile_setup: ProfileSetupDecision,
+  connection_auth: ConnectionAuthDecision,
+  provider_key: ProviderKeyDecision,
+  search_key: SearchKeyDecision,
+  browser_connection: BrowserConnectionDecision,
+  computer_permission: ComputerPermissionDecision,
+  web_site_auth: WebSiteAuthDecision,
+  agent_change: ApprovalDecision,
+  connector_write: ApprovalDecision,
+  room_creation: ApprovalDecision,
+  runtime_permission: ApprovalDecision,
+};
+
+export function DecisionCard(props: RoomMessageCardProps) {
+  const card = knownRoomMessageCard(props.card);
+  if (!card) return null;
+  const View = views[decisionFields[card.kind]];
+  return (
+    <Suspense key={card.decision_id} fallback={null}>
+      <View {...props} card={card} />
+    </Suspense>
+  );
 }
 
-/**
- * Every card that waits on one Human's decision. A question, the AnotherMe
- * setup cards, a connection authorization (its OAuth connection), a
- * Composio or web search key request, a browser connection and a computer
- * permission take their answer in their own slot; every other kind shows its
- * request and the view its kind adds, Approve or Deny with a reason, and how
- * it ended.
- */
-export function DecisionCard(props: DecisionCardProps) {
-  const { card } = props;
-  switch (card.kind) {
-    case "question":
-      return (
-        <Suspense fallback={null}>
-          <QuestionDecision {...props} />
-        </Suspense>
-      );
-    case "profile_setup_apps":
-    case "profile_setup_web_search":
-    case "profile_setup_sources":
-      return (
-        <Suspense fallback={null}>
-          <ProfileSetupDecision {...props} />
-        </Suspense>
-      );
-    case "connection_auth":
-      return (
-        <Suspense fallback={null}>
-          <ConnectionAuthDecision {...props} />
-        </Suspense>
-      );
-    case "provider_key":
-      return (
-        <Suspense fallback={null}>
-          <ProviderKeyDecision {...props} />
-        </Suspense>
-      );
-    case "search_key":
-      return (
-        <Suspense fallback={null}>
-          <SearchKeyDecision {...props} />
-        </Suspense>
-      );
-    case "browser_connection":
-      return (
-        <Suspense fallback={null}>
-          <BrowserConnectionDecision {...props} />
-        </Suspense>
-      );
-    case "computer_permission":
-      return (
-        <Suspense fallback={null}>
-          <ComputerPermissionDecision {...props} />
-        </Suspense>
-      );
-    case "web_site_auth":
-      return (
-        <Suspense fallback={null}>
-          <WebSiteAuthDecision {...props} />
-        </Suspense>
-      );
-    default:
-      return <ApprovalDecision {...props} />;
-  }
-}
-
-/**
- * An approval: the request as one more bubble from the Agent, then a box
- * with the one thing TeamHub will run, which opens to its full view, and the
- * buttons, or how it ended. TeamHub runs an approved Connector write or Agent
- * change itself, and creates an approved Room at once; an approved Runtime
- * permission lets the Agent retry its call once.
- */
-function ApprovalDecision({
-  actorDisplayNames,
-  card,
-  currentActorId,
-  messageId,
-  onDecision,
-  roomMemberDecisionAllowed,
-  tenantId,
-}: DecisionCardProps) {
+function ApprovalDecision(props: RoomMessageCardProps) {
+  const { actorDisplayNames, tenantId } = props;
   const translation = useTranslation();
   const { t } = translation;
-  const [now] = useState(Date.now);
+  const {
+    card,
+    owner,
+    canDecide,
+    submit,
+    submitting,
+    error: decisionError,
+  } = useCardDecision(props);
   const [open, setOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [decisionError, setDecisionError] = useState<string | null>(null);
-  const state = decisionState(card, now);
+  const state = decisionState(card);
   const roomCreation = card.kind === "room_creation";
   const write = card.connector_write;
   const computerApp = card.runtime_permission?.computer_app;
@@ -215,42 +158,6 @@ function ApprovalDecision({
       write.app === "feishu_mail")
       ? write.message
       : undefined;
-  const canDecide =
-    state === "pending" &&
-    Boolean(currentActorId) &&
-    (currentActorId === card.decision_owner.id ||
-      (roomCreation && Boolean(roomMemberDecisionAllowed)));
-
-  async function decide(
-    decision: "approve" | "deny",
-    reason?: string,
-    options?: {
-      approvalScope?: "once" | "task" | "always";
-      remember?: boolean;
-    },
-  ) {
-    setDecisionError(null);
-    setSubmitting(true);
-    try {
-      await onDecision({
-        approvalScope: options?.approvalScope,
-        decision,
-        expectedVersion: card.version,
-        feedback: reason || undefined,
-        messageId,
-        remember: options?.remember || undefined,
-        requestId: card.decision_id,
-      });
-    } catch (error) {
-      setDecisionError(
-        error instanceof Error
-          ? error.message
-          : translate(cardsMessages.cardDecisionFailed),
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
 
   const label = t(
     card.kind === "runtime_permission"
@@ -259,167 +166,180 @@ function ApprovalDecision({
         ? cardsMessages.labelRoomCreation
         : cardsMessages.labelConfirmationRequest,
   );
+  const remember =
+    !email && write?.can_remember
+      ? {
+          label: t(cardsMessages.alwaysAllowApp, {
+            app: connectedAppDisplayName(write.app),
+          }),
+          onApprove: () => void submit({ decision: "approve", remember: true }),
+        }
+      : computerApp?.can_remember
+        ? {
+            label: t(cardsMessages.alwaysAllowApp, {
+              app: computerApp.app_name || computerApp.bundle_id,
+            }),
+            onApprove: () =>
+              void submit({ decision: "approve", approvalScope: "always" }),
+          }
+        : undefined;
   const words = approvalWords(card);
-  // The title heads the box; the row then names what runs without repeating it.
-  const summary = approvalSummary(card, actorDisplayNames, card.title, t);
+  const summary = approvalSummary(card, t);
   const done = doneLine(state, card, words, translation);
   const screenshot = card.runtime_permission?.screenshot ? (
     <PermissionScreenshot
-      canSee={currentActorId === card.decision_owner.id}
+      canSee={owner}
       ownerName={card.decision_owner.display_name}
       screenshot={card.runtime_permission.screenshot}
     />
   ) : null;
 
   return (
-    <>
-      <CardBox
-        heading={email ? undefined : decisionCardHeading(card, t)}
-        label={label}
-      >
-        {email ? (
-          <EmailDecisionView account={write?.account ?? ""} message={email} />
-        ) : (
-          <CardRow
-            detail={summary.detail}
-            icon={summary.icon}
-            onToggle={() => setOpen((current) => !current)}
-            open={open}
-            title={summary.title}
+    <CardBox
+      wide={open}
+      context={
+        email && write ? (
+          <MailCardContext
+            app={connectedAppDisplayName(write.app)}
+            appKey={write.app}
+            mode="approval"
+            readOnly
           />
-        )}
-        {/* Why the review stopped the call: what a person weighs before
+        ) : (
+          <CardContext>
+            {summary.icon}
+            <span className="[overflow-wrap:anywhere]">{summary.caption}</span>
+          </CardContext>
+        )
+      }
+      heading={email ? undefined : decisionCardHeading(card, t)}
+      label={label}
+    >
+      {email ? (
+        <EmailDecisionView
+          account={write?.account ?? ""}
+          message={email}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      ) : card.room_creation ? (
+        <RoomCreationDecisionView
+          actorDisplayNames={actorDisplayNames}
+          view={card.room_creation}
+        />
+      ) : null}
+      {/* Why the review stopped the call: what a person weighs before
             allowing it, so it stays in view. */}
-        {computerApp ? (
-          <div className="flex flex-wrap items-center gap-1.5 pb-1.5">
-            <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {t(cardsMessages.windowOnlyCapture)}
-            </span>
-          </div>
-        ) : null}
-        {card.runtime_permission?.rationale?.trim() ? (
-          <p className="pb-1.5 text-xs text-app-muted [overflow-wrap:anywhere]">
-            {card.runtime_permission.rationale}
-          </p>
-        ) : null}
-        <CardRowDetails open={!email && open}>
-          {state === "pending" ? null : screenshot}
-          {card.connector_write ? (
-            <ConnectorWriteDecisionView view={card.connector_write} />
+      {computerApp ? (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {t(cardsMessages.windowOnlyCapture)}
+          </span>
+        </div>
+      ) : null}
+      {card.runtime_permission?.rationale?.trim() ? (
+        <p className="-mt-1.5 text-sm text-app-muted [overflow-wrap:anywhere]">
+          {card.runtime_permission.rationale}
+        </p>
+      ) : null}
+      {!email && !card.room_creation ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          data-voice-close={open ? "" : undefined}
+          onClick={() => setOpen((current) => !current)}
+          className="block w-full rounded-lg text-left text-sm text-app-muted [overflow-wrap:anywhere] hover:text-app-ink"
+        >
+          {summary.detail ? (
+            <span className="block">{summary.detail}</span>
           ) : null}
-          {card.agent_change ? (
-            <AgentChangeDecisionView view={card.agent_change} />
-          ) : null}
-          {card.runtime_permission ? (
-            <RuntimePermissionDecisionView view={card.runtime_permission} />
-          ) : null}
-          {card.room_creation ? (
-            <RoomCreationDecisionView
-              actorDisplayNames={actorDisplayNames}
-              view={card.room_creation}
-            />
-          ) : null}
-        </CardRowDetails>
-        {state === "pending" && screenshot ? (
-          <div className="pb-2">{screenshot}</div>
-        ) : null}
-        {canDecide ? (
-          <CardActions>
-            {email ? (
-              <div
-                aria-label={t(cardsMessages.approvalActions)}
-                className="flex gap-2"
-                role="group"
-              >
-                <Button
-                  data-voice-risk={words.approveRisk}
-                  disabled={submitting}
-                  onClick={() => void decide("approve")}
-                  size="large"
-                  tone="primary"
-                >
-                  {t(words.approve)}
-                </Button>
-                <Button
-                  data-voice-risk={words.denyRisk}
-                  disabled={submitting}
-                  onClick={() => void decide("deny")}
-                  size="large"
-                  tone="ghost"
-                >
-                  {t(words.deny)}
-                </Button>
-              </div>
-            ) : (
-              <DecisionActions
-                allowDenyReason={!computerApp}
-                approveLabel={t(words.approve)}
-                approveRisk={words.approveRisk}
-                denyLabel={t(words.deny)}
-                denyRisk={words.denyRisk}
-                disabled={submitting}
-                onApprove={() =>
-                  void decide(
-                    "approve",
-                    undefined,
-                    computerApp ? { approvalScope: "task" } : undefined,
-                  )
-                }
-                onApproveRemember={
-                  write?.can_remember
-                    ? () =>
-                        void decide("approve", undefined, { remember: true })
-                    : computerApp?.can_remember
-                      ? () =>
-                          void decide("approve", undefined, {
-                            approvalScope: "always",
-                          })
-                      : undefined
-                }
-                onDeny={(reason) => void decide("deny", reason)}
-                reasonRequired={roomCreation}
-                rememberLabel={
-                  write?.can_remember
-                    ? t(cardsMessages.alwaysAllowApp, {
-                        app: connectedAppDisplayName(write.app),
-                      })
-                    : computerApp?.can_remember
-                      ? t(cardsMessages.alwaysAllowApp, {
-                          app: computerApp.app_name || computerApp.bundle_id,
-                        })
-                      : undefined
-                }
-              />
+          {!open ? summary.preview : null}
+          <span
+            className={cn(
+              "flex items-center gap-1 text-xs",
+              Boolean(
+                summary.detail ||
+                summary.preview ||
+                card.runtime_permission?.rationale,
+              ) && "mt-3",
             )}
-          </CardActions>
-        ) : done ? (
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <CardDone icon={done.icon} text={done.text} tone={done.tone} />
-            {card.room_creation?.created_room_id ? (
-              <div className="shrink-0 pr-2 pb-1">
-                <OpenCreatedRoomLink
-                  roomId={card.room_creation.created_room_id}
-                  tenantId={tenantId}
-                />
-              </div>
-            ) : null}
-          </div>
+          >
+            <Icon
+              className={cn("shrink-0", open && "rotate-90")}
+              icon={ArrowRight01Icon}
+              size={14}
+            />
+            {card.runtime_permission?.patch
+              ? t(open ? cardsMessages.hideChanges : cardsMessages.viewChanges)
+              : summary.title}
+          </span>
+        </button>
+      ) : null}
+      <CardRowDetails open={!email && open}>
+        {state === "pending" ? null : screenshot}
+        {card.connector_write ? (
+          <ConnectorWriteDecisionView view={card.connector_write} />
         ) : null}
-        {decisionError ? <CardError>{decisionError}</CardError> : null}
-      </CardBox>
-    </>
+        {card.agent_change ? (
+          <AgentChangeDecisionView view={card.agent_change} />
+        ) : null}
+        {card.runtime_permission ? (
+          <RuntimePermissionDecisionView view={card.runtime_permission} />
+        ) : null}
+      </CardRowDetails>
+      {state === "pending" && screenshot ? (
+        <div className="pb-2">{screenshot}</div>
+      ) : null}
+      {canDecide ? (
+        <CardActions>
+          <DecisionActions
+            reasonMode={
+              roomCreation
+                ? "required"
+                : email || computerApp
+                  ? "none"
+                  : "optional"
+            }
+            remember={remember}
+            approveLabel={t(words.approve)}
+            approveRisk={words.approveRisk}
+            denyLabel={t(words.deny)}
+            denyRisk={words.denyRisk}
+            disabled={submitting}
+            onApprove={() =>
+              void submit({
+                decision: "approve",
+                feedback: undefined,
+                approvalScope: computerApp ? "task" : undefined,
+              })
+            }
+            onDeny={(reason) =>
+              void submit({ decision: "deny", feedback: reason || undefined })
+            }
+          />
+        </CardActions>
+      ) : done ? (
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <CardDone icon={done.icon} text={done.text} tone={done.tone} />
+          {card.room_creation?.created_room_id ? (
+            <div className="shrink-0 pr-2 pb-1">
+              <OpenCreatedRoomLink
+                roomId={card.room_creation.created_room_id}
+                tenantId={tenantId}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {decisionError ? <CardError>{decisionError}</CardError> : null}
+    </CardBox>
   );
 }
 
-function decisionState(card: DecisionMessageCard, now: number): DecisionState {
-  const lapsed =
-    card.expires_at !== undefined && Date.parse(card.expires_at) <= now;
+function decisionState(card: DecisionMessageCard): DecisionState {
   if (card.kind === "runtime_permission") {
     if (card.status === "consumed") return "used";
-    if (card.status === "approved") {
-      if (card.answer?.approval_scope === "always") return "approved";
-      return lapsed ? "expired" : "approved";
-    }
+    if (card.status === "approved") return "approved";
   }
   switch (card.status) {
     case "approved":
@@ -433,7 +353,7 @@ function decisionState(card: DecisionMessageCard, now: number): DecisionState {
     case "expired":
       return card.status;
     default:
-      return lapsed ? "expired" : "pending";
+      return "pending";
   }
 }
 
@@ -492,7 +412,7 @@ function approvalWords(card: DecisionMessageCard): ApprovalWords {
     };
   if (card.connector_write?.kind === "message")
     return {
-      approve: cardsMessages.send,
+      approve: cardsMessages.approveSend,
       approveRisk: "never",
       approved: cardsMessages.sent,
       deny: cardsMessages.dontSend,
@@ -501,7 +421,10 @@ function approvalWords(card: DecisionMessageCard): ApprovalWords {
       running: cardsMessages.sending,
     };
   return {
-    approve: cardsMessages.approve,
+    approve:
+      card.connector_write?.kind === "change"
+        ? cardsMessages.approveChange
+        : cardsMessages.approve,
     approveRisk: "confirm",
     approved: cardsMessages.done,
     deny: cardsMessages.deny,
@@ -517,59 +440,82 @@ const fieldNames: Record<string, Message<string>> = {
   prompt: cardsMessages.agentFieldInstructions,
 };
 
-/** The one row that says what will actually run, as TeamHub froze it. */
 function approvalSummary(
   card: DecisionMessageCard,
-  actorDisplayNames: Readonly<Record<string, string>> = {},
-  prompt: string,
   t: Translate,
-): { detail?: string; icon: ReactNode; title: string } {
+): {
+  caption: string;
+  icon: ReactNode;
+  title: string;
+  detail?: string;
+  preview?: ReactNode;
+} {
   const write = card.connector_write;
   if (write) {
-    const source = [connectedAppDisplayName(write.app), write.account.trim()]
-      .filter(Boolean)
-      .join(" · ");
-    const to = write.message?.to?.join(", ");
+    const app = connectedAppDisplayName(write.app);
+    const operation = write.title?.trim();
+    const recipients = write.message?.to?.join(", ");
     const subject = write.message?.subject?.trim();
-    const title = to ? [to, subject].filter(Boolean).join(" · ") : write.title;
-    // A change titled like the bubble names its app and account instead.
-    return title === prompt.trim()
-      ? {
-          detail: write.tool,
-          icon: <ConnectedAppIcon appKey={write.app} size={16} />,
-          title: source || write.tool,
-        }
-      : {
-          detail: source,
-          icon: <ConnectedAppIcon appKey={write.app} size={16} />,
-          title,
-        };
+    const field = write.fields?.[0];
+    return {
+      caption:
+        operation && operation !== card.title.trim()
+          ? [app, operation].join(" · ")
+          : app,
+      icon: (
+        <ConnectedAppIcon
+          appKey={write.app}
+          size={20}
+          className="size-5 shrink-0 object-contain"
+        />
+      ),
+      detail: [write.account.trim(), recipients, subject]
+        .filter(Boolean)
+        .join(" · "),
+      title:
+        operation === card.title.trim()
+          ? write.tool
+          : t(cardsMessages.operationDetails),
+      preview: field ? (
+        <span className="card-inset mt-3.5 flex items-center gap-3">
+          <span className="min-w-0">{field.label}</span>
+          <Icon icon={ArrowRight01Icon} className="shrink-0" size={15} />
+          <span className="min-w-0 line-clamp-2 font-semibold text-app-ink">
+            {field.value}
+          </span>
+          {write.fields && write.fields.length > 1 ? (
+            <span className="ml-auto shrink-0">+{write.fields.length - 1}</span>
+          ) : null}
+        </span>
+      ) : undefined,
+    };
   }
   const permission = card.runtime_permission;
   if (permission) {
+    const app = permission.computer_app;
     const detail = permissionDetail(permission);
-    const icon = (
-      <Icon
-        icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
-        size={16}
-      />
-    );
-    if (permission.computer_app) {
-      return {
-        detail: permission.computer_app.bundle_id,
-        icon,
-        title:
-          permission.computer_app.app_name || permission.computer_app.bundle_id,
-      };
-    }
-    // Without a reason the bubble already reads the title; name the tool.
-    return permission.title === prompt.trim()
-      ? {
-          detail: detail === permission.tool ? undefined : detail,
-          icon,
-          title: permission.tool,
-        }
-      : { detail, icon, title: permission.title };
+    const title =
+      app?.app_name ||
+      app?.bundle_id ||
+      (permission.title === card.title.trim()
+        ? permission.tool
+        : permission.title);
+    return {
+      caption: t(cardsMessages.runtimeAccess),
+      icon: (
+        <Icon
+          icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
+          size={17}
+        />
+      ),
+      title,
+      detail:
+        app?.bundle_id ??
+        (detail === title || permission.patch ? undefined : detail),
+      preview: permission.patch ? (
+        <DiffBlock patch={permission.patch} compactLabel={title} />
+      ) : undefined,
+    };
   }
   const change = card.agent_change;
   if (change) {
@@ -587,40 +533,32 @@ function approvalSummary(
         : changed.length
           ? capitalize(changed.join(t(cardsMessages.listSeparator)))
           : undefined,
-      icon: <Icon icon={create ? UserAdd01Icon : UserEdit01Icon} size={16} />,
-      title: create
-        ? t(cardsMessages.newAgent, { name: change.agent_name })
-        : t(cardsMessages.changeAgent, { name: change.agent_name }),
-    };
-  }
-  const room = card.room_creation;
-  if (room) {
-    const count = room.member_ids.length;
-    const names = room.member_ids
-      .map((id) => actorDisplayNames[id])
-      .filter(Boolean)
-      .join(t(cardsMessages.listSeparator));
-    return {
-      detail: names
-        ? t(cardsMessages.memberCountWithNames, { count, names })
-        : t(cardsMessages.memberCount, { count }),
-      icon: <Icon icon={UserGroupIcon} size={16} />,
-      title: t(cardsMessages.newRoom, { name: room.name }),
+      icon: <Icon icon={AiBrain01Icon} size={17} />,
+      caption: t(cardsMessages.agentChange),
+      title: t(
+        create ? cardsMessages.agentDetails : cardsMessages.agentChanges,
+      ),
     };
   }
   return {
-    icon: <Icon icon={HelpCircleIcon} size={16} />,
-    title: card.title,
+    icon: (
+      <Icon
+        icon={card.room_creation ? UserGroupIcon : HelpCircleIcon}
+        size={17}
+      />
+    ),
+    caption: t(
+      card.room_creation
+        ? cardsMessages.roomRequest
+        : cardsMessages.labelConfirmationRequest,
+    ),
+    title: t(cardsMessages.operationDetails),
   };
 }
 
 function permissionDetail(
   view: NonNullable<DecisionMessageCard["runtime_permission"]>,
 ) {
-  if (view.patch) {
-    const { added, removed } = diffStats(view.patch);
-    return `+${added} −${removed}`;
-  }
   if (view.script) return view.script.path;
   if (view.page) {
     try {

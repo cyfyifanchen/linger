@@ -1,81 +1,173 @@
-import type { ReactNode } from "react";
+import type {
+  ComponentProps,
+  ComponentPropsWithoutRef,
+  ReactNode,
+} from "react";
 
+import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { cn } from "@/lib/cn";
 
 export type ReceiptTone = "danger" | "muted" | "success" | "warning";
 
 /** The text color of each receipt tone. */
-export const receiptToneClass: Record<ReceiptTone, string> = {
+const receiptToneClass: Record<ReceiptTone, string> = {
   danger: "text-app-danger",
   muted: "text-app-muted",
   success: "text-app-success",
   warning: "text-app-warning",
 };
 
-/**
- * Minimal chat cards: the Agent's words carry the guidance and the card is
- * only the thing to act on. `CardPrompt` shows the card's text as one more
- * bubble from the Agent; `CardBox` holds just the interaction; `CardDone`
- * takes the place of the buttons once the person has acted.
- */
-export function CardPrompt({ children }: { children: ReactNode }) {
-  return (
-    <p className="card-prompt mt-1 [overflow-wrap:anywhere]">{children}</p>
-  );
-}
-
-/**
- * A system-issued card's fixed title heads the box as a quiet label instead
- * of reading as the Agent's words; only text an Agent wrote goes in a
- * `CardPrompt` bubble.
- */
 export function CardBox({
   children,
   heading,
+  context,
   label,
-}: {
-  children: ReactNode;
+  className,
+  wide = false,
+  ...props
+}: ComponentPropsWithoutRef<"section"> & {
+  wide?: boolean;
   heading?: string;
+  context?: ReactNode;
   label: string;
 }) {
   return (
-    <section aria-label={label} className="card-box mt-1.5">
+    <section
+      {...props}
+      aria-label={label}
+      className={cn(
+        "card-surface card-box mt-1.5",
+        wide && "card-wide",
+        className,
+      )}
+    >
+      {context}
       {heading ? <CardHeading>{heading}</CardHeading> : null}
       {children}
     </section>
   );
 }
 
-/** A card's bold heading, for a card that lays its heading out itself. */
+export function CardContext({ children }: { children: ReactNode }) {
+  return (
+    <div className="card-context flex min-w-0 items-center gap-2 text-app-muted">
+      {children}
+    </div>
+  );
+}
+
+export function CardAppHeading({
+  logo,
+  title,
+  description,
+}: {
+  logo: ReactNode;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="flex items-center gap-3.5">
+      {logo}
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <h3 className="card-title">{title}</h3>
+        <p className="mt-1 text-xs text-balance text-app-muted">
+          {description}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function CardHeading({ children }: { children: string }) {
   return (
-    <header className="pb-2">
-      <h3 className="[overflow-wrap:anywhere] text-sm font-semibold text-app-ink">
-        {children}
-      </h3>
-    </header>
+    <h3 className="card-title mb-3 [overflow-wrap:anywhere]">{children}</h3>
   );
 }
 
 export function CardDone({
   icon,
+  inline = false,
   text,
   tone,
 }: {
   icon: IconSvgElement;
+  inline?: boolean;
   text: string;
   tone: ReceiptTone;
 }) {
+  const color = receiptToneClass[tone];
   return (
-    <p className="flex items-center gap-1.5 pt-1 pb-1.5 text-xs text-app-muted">
-      <Icon
-        className={`shrink-0 ${receiptToneClass[tone]}`}
-        icon={icon}
-        size={14}
-      />
-      <span className={tone === "success" ? "text-app-success" : undefined}>
-        {text}
-      </span>
+    <p
+      className={cn(
+        "flex items-center gap-1.5",
+        inline
+          ? "h-9 justify-center text-sm font-medium"
+          : "pt-1 pb-1.5 text-xs",
+        inline || tone === "success" ? color : "text-app-muted",
+      )}
+    >
+      <Icon className={cn("shrink-0", color)} icon={icon} size={14} />
+      {text}
+    </p>
+  );
+}
+
+/** The buttons at the bottom of a card's box. */
+export function CardButton({
+  tone,
+  inline = false,
+  className,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "size" | "tone"> & {
+  tone: "primary" | "subtle";
+  inline?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
+}) {
+  return (
+    <Button
+      {...props}
+      size={inline ? "default" : "large"}
+      tone={tone}
+      className={cn(
+        inline ? "card-inline-action" : "card-action",
+        tone === "primary" ? "card-primary" : "card-secondary",
+        className,
+      )}
+    />
+  );
+}
+
+export function CardIconButton({
+  children,
+  loading,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "className" | "size" | "tone">) {
+  return (
+    <Button
+      {...props}
+      className="card-icon-action"
+      loading={loading}
+      size="icon"
+      tone="ghost"
+    >
+      {loading ? null : children}
+    </Button>
+  );
+}
+
+export function CardActions({ children }: { children: ReactNode }) {
+  return <div className="card-actions">{children}</div>;
+}
+
+/** Why the last action did not go through. */
+export function CardError({ children }: { children: ReactNode }) {
+  return (
+    <p
+      className="pb-2 [overflow-wrap:anywhere] text-xs text-app-danger"
+      role="alert"
+    >
+      {children}
     </p>
   );
 }

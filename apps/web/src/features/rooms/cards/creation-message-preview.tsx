@@ -80,11 +80,11 @@ export function CreationMessagePreview({
     .join("");
 
   return (
-    <div>
-      <p className="font-medium text-app-body">
+    <div className="max-h-60 overflow-y-auto">
+      <p className="mr-2 inline text-app-muted">
         {t(cardsMessages.initialTaskInput)}
       </p>
-      <p className="mt-1 whitespace-pre-wrap border-l-2 border-app-border pl-2.5 [overflow-wrap:anywhere] text-sm leading-5 text-app-body">
+      <p className="inline whitespace-pre-wrap [overflow-wrap:anywhere] text-sm leading-5 text-app-body">
         {visibleContent}
       </p>
       {structuredSegments.length ? (

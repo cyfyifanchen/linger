@@ -113,7 +113,7 @@ describe("Profile card content", () => {
       );
       if (enhanced) {
         expect(
-          await screen.findByRole("link", { name: "Open" }),
+          await screen.findByRole("link", { name: "View profile" }),
         ).toHaveAttribute("href", "/wiki");
         expect(screen.getByText("Role")).toBeVisible();
         expect(screen.getByText("Enhanced summary")).toBeVisible();
@@ -123,7 +123,7 @@ describe("Profile card content", () => {
             client.getQueryState(anotherMeQueryKey("tenant-1"))?.status,
           ).toBe("success"),
         );
-        expect(screen.queryByRole("link", { name: "Open" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "View profile" })).toBeNull();
         expect(screen.queryByRole("img", { name: "Jenny avatar" })).toBeNull();
         expect(getPersonalProfile).not.toHaveBeenCalled();
         expect(screen.getByText("Role — Original summary")).toBeVisible();

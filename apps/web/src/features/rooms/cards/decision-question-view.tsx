@@ -1,13 +1,13 @@
 import {
+  Note01Icon,
+  Clock01Icon,
   ArrowLeft01Icon,
-  ArrowRight01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { translate } from "@/i18n/language";
+import { cn } from "@/lib/cn";
 import { useT, useTranslation } from "@/i18n/use-translation";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -16,19 +16,28 @@ import {
   displayAgentOpeningQuestion,
   openingSubmissionAnswers,
 } from "./agent-opening";
-import { CardBox, CardHeading } from "./card-shell";
-import { cardsMessages } from "./cards.messages";
 
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import { decisionCardHeading } from "./card-prompts";
+import {
+  CardActions,
+  CardBox,
+  CardButton,
+  CardContext,
+  CardDone,
+  CardError,
+  CardHeading,
+} from "./card-shell";
+import { cardsMessages } from "./cards.messages";
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 type InteractionQuestion = NonNullable<
   DecisionMessageCard["question"]
 >["questions"][number];
 type AnswerMap = Record<string, string | string[]>;
-
-/** How long a chosen option stays lit before the card moves on. */
-const choiceBeatMs = 140;
 
 /**
  * A question card for its decision owner: the question as the card's bold
@@ -37,66 +46,25 @@ const choiceBeatMs = 140;
  * instead. Once settled,
  * the chat shows the answers as system lines and the card is gone.
  */
-export function QuestionDecision({
-  card,
-  currentActorId,
-  messageId,
-  onDecision,
-}: {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-}) {
+export function QuestionDecision(props: DecisionProps) {
   const { language, t } = useTranslation();
-  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const {
+    card,
+    canDecide,
+    submitting,
+    error: decisionError,
+    submit,
+  } = useCardDecision(props);
   const [answers, setAnswers] = useState<AnswerMap>({});
   const [stepIndex, setStepIndex] = useState(0);
   // Fade a step in only once the card has moved, not when it first shows.
   const [stepped, setStepped] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const pending = card.status === "pending";
-  const canDecide = pending && currentActorId === card.decision_owner.id;
   const questions: InteractionQuestion[] = card.question?.questions ?? [];
   const question = questions[stepIndex];
   const activeQuestion =
     question && displayAgentOpeningQuestion(card, question, t);
   const isFinalStep = stepIndex >= questions.length - 1;
-
-  async function submit(nextAnswers: AnswerMap = answers) {
-    setDecisionError(null);
-    setSubmitting(true);
-    try {
-      await onDecision({
-        answers: openingSubmissionAnswers(card, nextAnswers, language, t),
-        decision: "submit",
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
-      });
-    } catch (error) {
-      setDecisionError(
-        error instanceof Error
-          ? error.message
-          : translate(cardsMessages.cardDecisionFailed),
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  // The chosen row lights up for a beat before the card moves on.
-  function selectRadio(question: InteractionQuestion, optionId: string) {
-    const nextAnswers = { ...answers, [question.id]: optionId };
-    setAnswers(nextAnswers);
-    window.setTimeout(() => {
-      if (isFinalStep) {
-        void submit(nextAnswers);
-        return;
-      }
-      goToStep(stepIndex + 1);
-    }, choiceBeatMs);
-  }
 
   function goToStep(next: number) {
     setStepped(true);
@@ -131,22 +99,38 @@ export function QuestionDecision({
     });
   }
 
+  if (card.status === "expired")
+    return (
+      <CardBox
+        label={t(cardsMessages.labelHumanInteraction)}
+        heading={activeQuestion?.prompt ?? decisionCardHeading(card, t)}
+      >
+        <CardDone
+          icon={Clock01Icon}
+          text={t(cardsMessages.expired)}
+          tone="muted"
+        />
+      </CardBox>
+    );
   if (!pending || !activeQuestion) return null;
+  const title = decisionCardHeading(card, t);
   const value = answers[activeQuestion.id];
   const checkbox = activeQuestion.input === "checkbox";
-  const written = writtenAnswer(activeQuestion, value).trim() !== "";
 
   return (
     <CardBox label={t(cardsMessages.labelHumanInteraction)}>
       <AutoHeight>
         <div className={stepped ? "card-step-in" : undefined} key={stepIndex}>
+          {title.trim() && title !== activeQuestion.prompt ? (
+            <CardContext>
+              <Icon icon={Note01Icon} size={17} />
+              <span className="[overflow-wrap:anywhere]">{title}</span>
+            </CardContext>
+          ) : null}
           <CardHeading>{activeQuestion.prompt}</CardHeading>
-          <div className="flex flex-col">
+          <div className="flex flex-col gap-1">
             {(activeQuestion.options ?? []).map((option) => (
               <ChoiceRow
-                // A single choice moves on at once, so only multiple choices
-                // keep a check.
-                check={checkbox}
                 disabled={submitting || !canDecide}
                 key={option.id}
                 onSelect={
@@ -154,7 +138,7 @@ export function QuestionDecision({
                     ? () =>
                         checkbox
                           ? toggleCheckbox(activeQuestion, option.id)
-                          : selectRadio(activeQuestion, option.id)
+                          : writeAnswer(activeQuestion, option.id)
                     : undefined
                 }
                 selected={
@@ -177,63 +161,55 @@ export function QuestionDecision({
             ) : null}
           </div>
         </div>
-        {canDecide && (questions.length > 1 || checkbox || written) ? (
-          <div className="flex items-center justify-between gap-2 pt-1 pb-1.5">
-            <div className="flex items-center gap-0.5 text-xs text-app-muted">
-              {questions.length > 1 ? (
-                <>
-                  <button
-                    aria-label={t(cardsMessages.previousQuestion)}
-                    className="inline-flex size-8 items-center justify-center rounded-md hover:bg-muted hover:text-app-ink disabled:opacity-35"
-                    disabled={stepIndex === 0 || submitting}
-                    onClick={() => goToStep(stepIndex - 1)}
-                    type="button"
-                  >
-                    <Icon icon={ArrowLeft01Icon} size={14} />
-                  </button>
-                  <span className="tabular-nums">
-                    {stepIndex + 1} / {questions.length}
-                  </span>
-                  <button
-                    aria-label={t(cardsMessages.nextQuestion)}
-                    className="inline-flex size-8 items-center justify-center rounded-md hover:bg-muted hover:text-app-ink disabled:opacity-35"
-                    disabled={
-                      submitting ||
-                      isFinalStep ||
-                      !hasAnswer(activeQuestion, value)
-                    }
-                    onClick={() => goToStep(stepIndex + 1)}
-                    type="button"
-                  >
-                    <Icon icon={ArrowRight01Icon} size={14} />
-                  </button>
-                </>
-              ) : checkbox ? (
-                <span>{t(cardsMessages.chooseAny)}</span>
-              ) : null}
-            </div>
-            {checkbox || written ? (
-              <Button
-                data-voice-risk={isFinalStep ? "never" : undefined}
-                disabled={submitting || !hasAnswer(activeQuestion, value)}
-                onClick={() => {
-                  if (isFinalStep) {
-                    void submit();
-                    return;
-                  }
-                  goToStep(stepIndex + 1);
-                }}
-                size="large"
-                tone="primary"
-              >
-                {t(isFinalStep ? cardsMessages.send : cardsMessages.next)}
-              </Button>
+        {canDecide ? (
+          <CardActions>
+            {questions.length > 1 || checkbox ? (
+              <div className="flex items-center gap-1 text-xs text-app-muted">
+                {questions.length > 1 ? (
+                  <>
+                    <button
+                      aria-label={t(cardsMessages.previousQuestion)}
+                      className="inline-flex size-8 items-center justify-center rounded-md hover:bg-muted hover:text-app-ink disabled:opacity-35"
+                      disabled={stepIndex === 0 || submitting}
+                      onClick={() => goToStep(stepIndex - 1)}
+                      type="button"
+                    >
+                      <Icon icon={ArrowLeft01Icon} size={14} />
+                    </button>
+                    <span className="tabular-nums">
+                      {stepIndex + 1} / {questions.length}
+                    </span>
+                  </>
+                ) : (
+                  <span>{t(cardsMessages.chooseAny)}</span>
+                )}
+              </div>
             ) : null}
-          </div>
+            <CardButton
+              data-voice-risk={isFinalStep ? "never" : undefined}
+              disabled={submitting || !hasAnswer(activeQuestion, value)}
+              onClick={() => {
+                if (isFinalStep) {
+                  void submit({
+                    decision: "submit",
+                    answers: openingSubmissionAnswers(
+                      card,
+                      answers,
+                      language,
+                      t,
+                    ),
+                  });
+                  return;
+                }
+                goToStep(stepIndex + 1);
+              }}
+              tone="primary"
+            >
+              {t(isFinalStep ? cardsMessages.send : cardsMessages.next)}
+            </CardButton>
+          </CardActions>
         ) : null}
-        {decisionError ? (
-          <p className="pb-1.5 text-xs text-app-danger">{decisionError}</p>
-        ) : null}
+        {decisionError ? <CardError>{decisionError}</CardError> : null}
       </AutoHeight>
     </CardBox>
   );
@@ -269,6 +245,10 @@ function OtherRow({
         type="button"
       >
         {t(cardsMessages.other)}
+        <span
+          aria-hidden="true"
+          className="ml-auto size-4 shrink-0 rounded-full border border-app-border-strong"
+        />
       </button>
     );
   }
@@ -303,30 +283,31 @@ function writtenAnswer(
   return values.find((item) => !isOptionId(question, item)) ?? "";
 }
 
-/**
- * An option is a full-width row that tints under the pointer; on a multiple
- * choice question a check marks it chosen.
- */
 function ChoiceRow({
-  check,
   children,
   disabled,
   onSelect,
   selected,
 }: {
-  /** Mark a chosen row with a check; only multiple-choice picks stay. */
-  check: boolean;
   children: string;
   disabled?: boolean;
   onSelect?: () => void;
   selected: boolean;
 }) {
-  const className = `question-choice ${selected ? "question-choice-selected" : ""}`;
+  const className = cn(
+    "question-choice",
+    selected && "question-choice-selected",
+  );
   const content = (
     <>
       <span className="min-w-0">{children}</span>
-      {check && selected ? (
+      {selected ? (
         <Icon className="question-choice-check" icon={Tick02Icon} size={16} />
+      ) : onSelect ? (
+        <span
+          aria-hidden
+          className="ml-auto size-4 shrink-0 rounded-full border border-app-border-strong"
+        />
       ) : null}
     </>
   );

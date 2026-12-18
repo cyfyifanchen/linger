@@ -7,7 +7,8 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { DecisionCard, type DecisionMessageCard } from "./decision-card";
+import { DecisionCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type ConnectorView = NonNullable<DecisionMessageCard["connector_write"]>;
 type Message = NonNullable<ConnectorView["message"]>;
@@ -190,11 +191,25 @@ describe("DecisionCard", () => {
       }),
     ).toBeVisible();
     expect(screen.getAllByText("Launch date")).toHaveLength(1);
+    expect(within(box).getByText("Gmail · Send approval")).toBeVisible();
+    expect(within(box).getByText("Read only")).toBeVisible();
+    expect(within(box).getByText(/The launch moves to Friday/)).toBeVisible();
     expect(screen.getAllByText(/bob@example.com/)).toHaveLength(1);
     expect(screen.getByText("To bob@example.com")).toBeVisible();
     expect(screen.queryByText(/alice@example.com/)).not.toBeInTheDocument();
     expect(document.querySelector(".card-prompt")).toBeNull();
-    const row = within(box).getByRole("button", { expanded: false });
+    const row = within(box).getByRole("button", {
+      name: "Launch date",
+      expanded: false,
+    });
+    const arrow = row.querySelector("svg");
+    expect(arrow).toBeInTheDocument();
+    expect(
+      within(box).getByRole("button", {
+        name: "To bob@example.com",
+        expanded: false,
+      }),
+    ).toBeVisible();
     expect(row).toHaveAccessibleName("Launch date");
     expect(within(row).getByText("Launch date")).toBeVisible();
     expect(
@@ -209,6 +224,7 @@ describe("DecisionCard", () => {
 
     fireEvent.click(row);
     expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(row.querySelector("svg")).toBe(arrow);
     expect(row).toHaveAccessibleName("Launch date");
     const preview = messagePreview();
     for (const [label, value] of [
@@ -318,14 +334,17 @@ describe("DecisionCard", () => {
     expect(screen.getByText("Notion")).toBeInTheDocument();
     unmount();
     renderCard(connectorCard({ ...changeDetail, account: "me", app: "zoom" }));
-    expect(screen.getByText("zoom · me")).toBeInTheDocument();
+    expect(screen.getByText("zoom")).toBeVisible();
+    expect(screen.getByText("me")).toBeVisible();
   });
 
   it("never repeats the heading's text in the summary row", () => {
     renderCard(connectorCard(changeDetail));
     expect(screen.getAllByText("Update a Notion page")).toHaveLength(1);
     const row = screen.getByRole("button", { expanded: false });
-    expect(row).toHaveTextContent("Notion · ops@example.com");
+    expect(screen.getByText("Notion")).toBeVisible();
+    expect(row).toHaveTextContent("ops@example.com");
+    expect(row).toHaveTextContent("page_123");
     expect(row).toHaveTextContent("NOTION_UPDATE_PAGE");
   });
 
@@ -500,7 +519,8 @@ describe("DecisionCard", () => {
     expect(screen.getAllByText("Create Agent “Researcher”")).toHaveLength(1);
     expect(document.querySelector(".card-prompt")).toBeNull();
     const row = screen.getByRole("button", { expanded: false });
-    expect(row).toHaveTextContent("New Agent Researcher");
+    expect(row).toHaveTextContent("Agent details");
+    expect(row).not.toHaveTextContent("Researcher");
     expect(row).toHaveTextContent("Finds and checks sources.");
     fireEvent.click(row);
     const fields = screen.getByText("Name").closest("dl")!;
@@ -533,7 +553,8 @@ describe("DecisionCard", () => {
     expect(screen.getAllByText("Change Agent “Nova”")).toHaveLength(1);
     expect(document.querySelector(".card-prompt")).toBeNull();
     const row = screen.getByRole("button", { expanded: false });
-    expect(row).toHaveTextContent("Change Nova");
+    expect(row).toHaveTextContent("Proposed changes");
+    expect(row).not.toHaveTextContent("Nova");
     expect(row).toHaveTextContent("Name, description, instructions");
     fireEvent.click(row);
     expect(screen.getByText("Nova").tagName).toBe("DEL");
@@ -785,7 +806,7 @@ describe("DecisionCard", () => {
     );
 
     const actions = screen.getByRole("group", { name: "Approval actions" });
-    expect(actions).toHaveClass("flex", "flex-col", "w-full");
+    expect(actions).toHaveClass("card-decisions");
     expect(actions).not.toHaveClass("grid");
     const approveButton = screen.getByRole("button", { name: "Approve" });
     const alwaysButton = screen.getByRole("button", {
@@ -793,8 +814,17 @@ describe("DecisionCard", () => {
     });
     expect(approveButton).toHaveClass("w-full");
     expect(alwaysButton).toBeVisible();
-    expect(alwaysButton).toHaveClass("w-full");
-    fireEvent.click(alwaysButton);
+    expect(alwaysButton).toHaveClass("card-action-row", "w-full");
+    fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Always allow Linear" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onDecision).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Always allow Linear" }),
+    );
     expect(onDecision).toHaveBeenCalledWith({
       decision: "approve",
       expectedVersion: 1,
@@ -864,7 +894,7 @@ describe("DecisionCard", () => {
     const { onDecision, unmount } = renderCard(appCard());
     expect(screen.getByText("Window-only capture")).toBeVisible();
     const actions = screen.getByRole("group", { name: "Approval actions" });
-    expect(actions).toHaveClass("flex", "flex-col", "w-full");
+    expect(actions).toHaveClass("card-decisions");
     expect(actions).not.toHaveClass("grid");
     const taskButton = screen.getByRole("button", {
       name: "Allow for this task",
@@ -877,7 +907,7 @@ describe("DecisionCard", () => {
     expect(alwaysButton).toBeVisible();
     expect(denyButton).toBeVisible();
     expect(taskButton).toHaveClass("w-full");
-    expect(alwaysButton).toHaveClass("w-full");
+    expect(alwaysButton).toHaveClass("card-action-row", "w-full");
     expect(denyButton).toHaveClass("w-full");
     expect(
       screen.queryByRole("button", { name: "Add a reason" }),

@@ -6,7 +6,7 @@ import { useT } from "@/i18n/use-translation";
 
 import { DetailBlock, FullCallBlock } from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 
 type RuntimePermissionView = NonNullable<
   DecisionMessageCard["runtime_permission"]
@@ -75,23 +75,73 @@ export function PermissionScreenshot({
   );
 }
 
-/** How many lines a patch adds and removes. */
-export function diffStats(patch: string) {
-  const lines = patch.split("\n");
-  return {
-    added: lines.filter(
-      (line) => line.startsWith("+") && !line.startsWith("+++"),
-    ).length,
-    lines,
-    removed: lines.filter(
-      (line) => line.startsWith("-") && !line.startsWith("---"),
-    ).length,
-  };
-}
-
-function DiffBlock({ patch }: { patch: string }) {
+/** Keep a short excerpt with the totals. The full view includes every line. */
+export function DiffBlock({
+  patch,
+  compactLabel,
+}: {
+  patch: string;
+  compactLabel?: string;
+}) {
   const t = useT();
-  const { added, lines, removed } = diffStats(patch);
+  const lines = patch.split("\n");
+  const changes = lines.filter(
+    (line) => /^[+-]/.test(line) && !/^(\+\+\+|---)/.test(line),
+  );
+  const added = changes.filter((line) => line.startsWith("+")).length;
+  const removed = changes.length - added;
+  if (compactLabel !== undefined) {
+    const headers = lines.filter((line) =>
+      /^\*\*\* (Update|Add|Delete) File: /.test(line),
+    );
+    const deletions = new Set(
+      headers.filter((line) => line.startsWith("*** Delete File: ")),
+    );
+    const header =
+      headers.length === 1 && !deletions.size ? headers[0] : undefined;
+    const excerpt = changes.slice(0, 3);
+    const path = header?.slice(header.indexOf(": ") + 2);
+    return (
+      <span className="card-inset mt-3.5 block font-mono">
+        <span className="flex items-center justify-between gap-2">
+          {path ? <span className="truncate text-app-ink">{path}</span> : null}
+          <span className="truncate">{compactLabel}</span>
+          <span className="shrink-0 text-xs">
+            +{added} −{removed}
+          </span>
+        </span>
+        {[...deletions].map((line) => (
+          <span
+            key={line}
+            className="block text-app-danger [overflow-wrap:anywhere]"
+          >
+            {t(cardsMessages.deletedFile, {
+              path: line.slice("*** Delete File: ".length),
+            })}
+          </span>
+        ))}
+        {excerpt.map((line, index) => (
+          <span
+            key={`${index}:${line}`}
+            className={
+              line.startsWith("+")
+                ? "block truncate text-app-success"
+                : "block truncate text-app-danger"
+            }
+          >
+            {line}
+          </span>
+        ))}
+        {changes.length > excerpt.length ? (
+          <span className="mt-1 block font-sans text-xs">
+            {t(cardsMessages.moreChangedLines, {
+              count: changes.length - excerpt.length,
+            })}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <DetailBlock
       // Line counts keep plain digits, as a diff tool writes them.

@@ -1,9 +1,5 @@
 import DOMPurify from "dompurify";
-import {
-  ArrowDown01Icon,
-  Attachment01Icon,
-  Mail01Icon,
-} from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, Attachment01Icon } from "@hugeicons/core-free-icons";
 import { Fragment, useId, useMemo, useState } from "react";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -15,7 +11,7 @@ import { cn } from "@/lib/cn";
 import { MessageMarkdown } from "../chat/message-markdown";
 import { CardRowDetails, FullCallBlock } from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 import { SlackMrkdwn } from "./slack-mrkdwn";
 
 type ConnectorWriteView = NonNullable<DecisionMessageCard["connector_write"]>;
@@ -26,12 +22,15 @@ type ConnectorWriteField = NonNullable<ConnectorWriteView["fields"]>[number];
 export function EmailDecisionView({
   account,
   message,
+  open,
+  onOpenChange,
 }: {
   account: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   message: ConnectorWriteMessage;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const previewId = useId();
   return (
     <>
@@ -39,16 +38,11 @@ export function EmailDecisionView({
         <button
           aria-controls={previewId}
           aria-expanded={open}
-          className="-mx-2 flex min-h-9 w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus motion-reduce:transition-none"
-          onClick={() => setOpen((current) => !current)}
+          className="flex w-full items-center gap-2 rounded-lg text-left"
+          onClick={() => onOpenChange(!open)}
           type="button"
         >
-          <Icon
-            className="shrink-0 text-app-muted"
-            icon={Mail01Icon}
-            size={16}
-          />
-          <span className="min-w-0 flex-1 text-sm font-semibold text-app-ink [overflow-wrap:anywhere]">
+          <span className="card-title min-w-0 flex-1">
             {message.subject?.trim() || t(cardsMessages.noSubject)}
           </span>
           <Icon
@@ -63,12 +57,23 @@ export function EmailDecisionView({
       </h3>
       {message.to?.length ? (
         <AutoHeight open={!open}>
-          <p className="pt-1 text-sm text-app-muted [overflow-wrap:anywhere]">
+          <button
+            type="button"
+            className="mt-2 flex max-w-full items-center gap-2 text-left text-sm text-app-muted [overflow-wrap:anywhere]"
+            aria-controls={previewId}
+            aria-expanded={open}
+            onClick={() => onOpenChange(true)}
+          >
             {t(cardsMessages.emailToLine, {
               recipients: message.to.map(displayEmailAddress).join(", "),
             })}
-          </p>
+          </button>
         </AutoHeight>
+      ) : null}
+      {!open && message.format === "text" && message.body.trim() ? (
+        <p className="mt-4 line-clamp-3 whitespace-pre-wrap border-t border-app-border pt-4 text-app-ink [overflow-wrap:anywhere]">
+          {message.body}
+        </p>
       ) : null}
       <div id={previewId}>
         <CardRowDetails open={open}>

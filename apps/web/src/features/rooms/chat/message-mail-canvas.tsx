@@ -5,7 +5,7 @@ import {
   Cancel01Icon,
   HelpCircleIcon,
   Loading03Icon,
-  Mail01Icon,
+  PencilEdit01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import {
@@ -17,16 +17,20 @@ import {
   type ReactNode,
 } from "react";
 
-import { AutoHeight } from "@/components/ui/auto-height";
-import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useWikiDocumentLinks } from "@/features/wiki/wiki-document-links";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import { CardActions, CardRowDetails } from "../cards/approval-card-parts";
-import { CardBox, CardDone } from "../cards/card-shell";
+import { CardRowDetails, MailCardContext } from "../cards/approval-card-parts";
+import { cardsMessages } from "../cards/cards.messages";
+import {
+  CardActions,
+  CardButton,
+  CardBox,
+  CardDone,
+} from "../cards/card-shell";
 import {
   progressText,
   useMailCanvasSend,
@@ -66,34 +70,59 @@ export function MessageMailCanvas({
   const t = useT();
   if (!mail.mail) return fallback;
   const { subject, to } = mail.mail;
+  const draft =
+    !mail.busy &&
+    mail.status !== "sent" &&
+    mail.status !== "declined" &&
+    mail.status !== "unknown";
   return (
-    <CardBox label={t(chatMessages.email)}>
-      <h3 className="-mx-2 flex min-h-9 w-[calc(100%+1rem)] items-center gap-1 rounded-lg pr-1 transition-colors duration-150 hover:bg-accent motion-reduce:transition-none">
+    <CardBox
+      wide={open}
+      label={t(chatMessages.email)}
+      context={
+        <MailCardContext
+          app={mail.app}
+          appKey={mail.mail.target ?? "gmail"}
+          action={
+            draft && !open ? (
+              <button
+                type="button"
+                className="ml-auto flex items-center gap-1.5 text-xs font-medium text-app-ink hover:underline"
+                aria-controls={editorId}
+                onClick={() => setOpen(true)}
+              >
+                <Icon icon={PencilEdit01Icon} size={14} />
+                {t(cardsMessages.editDraft)}
+              </button>
+            ) : null
+          }
+          mode={draft ? "draft" : undefined}
+          readOnly={!mail.canEdit}
+        />
+      }
+    >
+      <h3>
         <button
           aria-controls={editorId}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pl-2 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-app-focus"
+          className="card-title block w-full rounded-lg text-left"
           onClick={() => setOpen((current) => !current)}
           type="button"
         >
-          <Icon
-            className="shrink-0 text-app-muted"
-            icon={Mail01Icon}
-            size={16}
-          />
-          <span className="min-w-0 flex-1 text-sm font-semibold text-app-ink [overflow-wrap:anywhere]">
-            {subject.trim() || t(chatMessages.emailNoSubject)}
-          </span>
+          {subject.trim() || t(chatMessages.emailNoSubject)}
         </button>
-        <button
-          aria-label={t(chatMessages.openInSidePanel)}
-          className={iconButton}
-          onClick={onOpen}
-          title={t(chatMessages.openInSidePanel)}
-          type="button"
-        >
-          <Icon icon={ArrowExpand01Icon} size={14} />
-        </button>
+      </h3>
+      <div className="mt-1 flex min-w-0 items-center justify-end">
+        {!open ? (
+          <p
+            className="line-clamp-2 min-w-0 text-sm text-app-muted [overflow-wrap:anywhere]"
+            title={to}
+          >
+            {to
+              ? t(chatMessages.emailTo, { recipients: to })
+              : t(chatMessages.emailNoRecipients)}
+          </p>
+        ) : null}
         <button
           aria-controls={editorId}
           aria-expanded={open}
@@ -113,14 +142,16 @@ export function MessageMailCanvas({
             size={14}
           />
         </button>
-      </h3>
-      <AutoHeight open={!open}>
-        <p className="pt-1 text-sm text-app-muted [overflow-wrap:anywhere]">
-          {to
-            ? t(chatMessages.emailTo, { recipients: to })
-            : t(chatMessages.emailNoRecipients)}
-        </p>
-      </AutoHeight>
+        <button
+          aria-label={t(chatMessages.openInSidePanel)}
+          className={cn(iconButton, !open && "ml-auto")}
+          onClick={onOpen}
+          title={t(chatMessages.openInSidePanel)}
+          type="button"
+        >
+          <Icon icon={ArrowExpand01Icon} size={14} />
+        </button>
+      </div>
       <div id={editorId}>
         <CardRowDetails open={open}>
           <MailCanvasEditor
@@ -272,32 +303,6 @@ function MailCardFooter({
     <>
       {receipt}
       <CardActions>
-        <div
-          aria-label={t(chatMessages.approvalActions)}
-          className="flex gap-2"
-          role="group"
-        >
-          <Button
-            data-voice-risk="never"
-            disabled={!mail.canSend || mail.declining}
-            onClick={mail.send}
-            size="large"
-            tone="primary"
-          >
-            {status === "unknown"
-              ? t(chatMessages.emailSendAgain)
-              : t(chatMessages.emailSend)}
-          </Button>
-          <Button
-            data-voice-risk="never"
-            disabled={mail.declining}
-            onClick={mail.decline}
-            size="large"
-            tone="ghost"
-          >
-            {t(chatMessages.emailDontSend)}
-          </Button>
-        </div>
         {mail.accounts.length > 1 && mail.account ? (
           <Select
             aria-label={t(chatMessages.emailSendFrom)}
@@ -313,6 +318,30 @@ function MailCardFooter({
             ))}
           </Select>
         ) : null}
+        <div
+          aria-label={t(chatMessages.approvalActions)}
+          className="card-decisions"
+          role="group"
+        >
+          <CardButton
+            data-voice-risk="never"
+            disabled={mail.declining}
+            onClick={mail.decline}
+            tone="subtle"
+          >
+            {t(chatMessages.emailDontSend)}
+          </CardButton>
+          <CardButton
+            data-voice-risk="never"
+            disabled={!mail.canSend || mail.declining}
+            onClick={mail.send}
+            tone="primary"
+          >
+            {status === "unknown"
+              ? t(chatMessages.emailSendAgain)
+              : t(chatMessages.emailSend)}
+          </CardButton>
+        </div>
         {mail.note ? (
           <span className="text-xs text-app-muted" role="status">
             {mail.note}

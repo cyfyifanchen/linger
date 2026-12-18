@@ -1,0 +1,362 @@
+/* Room cards share a surface across decisions, deliveries and rich embeds.
+   Keep these defaults independent of chat copy and login typography. */
+:root {
+  --chat-card-compact-width: 366px;
+  --chat-card-width: 500px;
+  --chat-card-radius: 26px;
+  --chat-card-padding: 21px clamp(15px, 6%, 22px) 20px;
+  --chat-file-padding: 14px;
+
+  --chat-card-title-size: 19px;
+  --chat-card-text-size: 15px;
+  --chat-card-label-size: 0.875rem;
+  --chat-card-meta-size: 0.75rem;
+
+  --chat-card-bg: hsl(var(--town-muted) / 0.7);
+  --chat-card-border: light-dark(#ffffff60, transparent);
+  --chat-card-row: light-dark(#ffffffab, #ffffff12);
+  --chat-card-line: hsl(var(--town-foreground) / 0.11);
+  --chat-card-shadow: var(--town-shadow-sm);
+
+  --chat-card-button-height: 40px;
+  --chat-card-button-gap: 10px;
+  --chat-card-button-radius: var(--app-pill-radius);
+  --chat-card-primary: var(--color-black);
+  --chat-card-button: light-dark(#ffffffd9, #ffffff19);
+  --chat-card-button-shadow: 0 2px 5px rgb(0 0 0 / 5%);
+}
+
+.card-surface {
+  --text-sm: var(--chat-card-label-size);
+  --text-xs: var(--chat-card-meta-size);
+  --app-field-min-height: 42px;
+  --app-field-radius: 16px;
+  --app-field-surface: var(--chat-card-row);
+  --app-field-border: var(--chat-card-line);
+  --app-field-quiet-border: var(--chat-card-line);
+  --app-muted: hsl(var(--town-foreground) / 0.67);
+  --color-app-muted: var(--app-muted);
+  --app-border: var(--chat-card-line);
+  --app-success: light-dark(#137048, #81d7ad);
+  --color-app-success: var(--app-success);
+  --color-app-border: var(--app-border);
+  width: var(--chat-card-compact-width);
+  font-family: var(--app-room-font);
+  color: var(--app-ink);
+  max-width: 100%;
+  border: 1px solid var(--chat-card-border);
+  border-radius: var(--chat-card-radius);
+  background: var(--chat-card-bg);
+  box-shadow: var(--chat-card-shadow);
+}
+
+.card-wide {
+  width: var(--chat-card-width);
+}
+
+.card-box {
+  font-size: var(--chat-card-text-size);
+  line-height: 1.5;
+  padding: var(--chat-card-padding);
+}
+
+.card-file {
+  overflow: hidden;
+}
+
+.card-file-error {
+  border-color: var(--app-danger-border);
+}
+
+/* A delivery owns one surface. Its content can fill the available width. */
+.card-delivery-content {
+  --chat-card-compact-width: 100%;
+  --chat-card-bg: transparent;
+  --chat-card-border: transparent;
+  --chat-card-shadow: none;
+  --chat-card-radius: 16px;
+  --chat-file-padding: 6px;
+  --chat-card-padding: 0;
+  --folder-deck-inset: 0;
+  --folder-rail-margin: -13px;
+}
+
+/* Adjacent actions keep their full hit areas on touch screens. */
+.ui-button-icon.card-icon-action {
+  margin: 0;
+  border-radius: 50%;
+}
+
+.card-context {
+  margin-bottom: 17px;
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 480;
+}
+
+.card-title {
+  font-size: var(--chat-card-title-size);
+  font-weight: 605;
+  line-height: 1.37;
+  letter-spacing: -0.032em;
+  color: var(--app-ink);
+  overflow-wrap: anywhere;
+}
+
+.card-inset {
+  background: var(--chat-card-row);
+  border-radius: 16px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.card-permission {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 35px;
+  height: 35px;
+  border-radius: 11px;
+  color: white;
+  background: linear-gradient(#797989, #41455d);
+  box-shadow:
+    inset 0 1px 3px #ffffff70,
+    0 2px 4px #23355c12;
+}
+
+.card-permission[data-permission="accessibility"] {
+  background: linear-gradient(#6daff8, #3065d5);
+}
+
+:root[data-theme="dark"] .card-apple {
+  filter: invert(1);
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chat-card-button-gap);
+  padding-top: 19px;
+}
+
+.card-actions > * {
+  flex: 1 1 6rem;
+  min-width: 0;
+}
+
+.card-action,
+.card-inline-action {
+  height: auto;
+  max-width: 100%;
+  min-height: 34px;
+  padding-block: 6px;
+  border-radius: var(--chat-card-button-radius);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.card-action {
+  min-height: var(--chat-card-button-height);
+  padding-inline: 14px;
+  font-size: 14.5px;
+  font-weight: 540;
+}
+
+.card-action:focus-visible,
+.card-inline-action:focus-visible,
+.card-primary:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 2px;
+}
+
+.card-icon-action,
+.card-secondary {
+  color: var(--app-ink);
+  box-shadow: var(--chat-card-button-shadow);
+  background: var(--chat-card-button);
+}
+
+.card-icon-action:hover,
+.card-secondary:hover,
+.folder-fan-trigger:hover .folder-fan-expand-cue {
+  background: var(--app-surface-soft);
+}
+
+.card-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chat-card-button-gap);
+  width: 100%;
+}
+
+.card-decisions > * {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.card-decisions > .card-action-row {
+  flex-basis: 100%;
+}
+
+/* The denial and optional reason share one pill and separate focus targets. */
+.card-deny {
+  display: flex;
+  min-height: var(--chat-card-button-height);
+  border-radius: var(--chat-card-button-radius);
+  background: var(--chat-card-button);
+  box-shadow: var(--chat-card-button-shadow);
+}
+
+.card-deny-action:hover {
+  background: hsl(var(--town-foreground) / 0.065);
+}
+
+/* Keep the primary action black in both themes, with an edge on dark cards. */
+.card-primary {
+  background: var(--chat-card-primary);
+  color: var(--color-white);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%);
+}
+
+.card-primary:hover {
+  background: color-mix(
+    in srgb,
+    var(--chat-card-primary) 85%,
+    var(--color-white)
+  );
+}
+
+.card-primary:disabled:not([aria-busy]) {
+  background: hsl(var(--town-foreground) / 0.065);
+  color: var(--app-muted);
+  box-shadow: none;
+  opacity: 1;
+}
+
+.typed-card-tone {
+  color: hsl(var(--town-muted-foreground));
+}
+
+.typed-card-link {
+  display: inline-flex;
+  height: 2rem;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: transparent;
+  padding: 0 0.75rem;
+  color: var(--app-ink);
+  font-size: 0.75rem;
+  font-weight: 470;
+  letter-spacing: 0.02em;
+  transition:
+    border-color var(--app-micro-duration) ease,
+    background-color var(--app-micro-duration) ease;
+}
+
+.typed-card-link:hover {
+  border-color: hsl(var(--town-foreground) / 0.15);
+  background: hsl(var(--town-accent));
+}
+
+.typed-card-link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--app-ring);
+}
+
+/* A question card's next step fades in while the card eases to its height. */
+@keyframes card-step-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.card-step-in {
+  animation: card-step-in 0.15s var(--ease-town) both;
+}
+
+.question-choice {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  border-radius: 14px;
+  background: var(--chat-card-row);
+  padding: 8px 13px;
+  color: var(--app-ink);
+  font-size: var(--chat-card-text-size);
+  line-height: 22px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: background-color 300ms var(--ease-town);
+}
+
+button.question-choice {
+  cursor: pointer;
+  transition:
+    background-color 300ms var(--ease-town),
+    transform 100ms var(--ease-town);
+}
+
+button.question-choice:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+button.question-choice:hover,
+.question-choice-writing {
+  background: hsl(var(--town-foreground) / 0.065);
+}
+
+button.question-choice:focus-visible {
+  outline: 2px solid var(--app-ring);
+  outline-offset: -2px;
+}
+
+.question-choice-selected,
+.question-choice-writing:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--app-ink);
+  font-weight: 500;
+}
+
+.question-choice-check {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--app-ink);
+  animation: question-choice-check-in 150ms var(--ease-town-out) both;
+}
+
+@keyframes question-choice-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+.question-choice-other {
+  color: var(--app-muted);
+}
+
+.question-choice-readonly {
+  color: var(--app-muted);
+}
+
+/* A settled card keeps the chosen answers in ink on their tint; the rest
+   fade back. */
+.question-choice-readonly.question-choice-selected {
+  color: var(--app-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-step-in,
+  .question-choice-check {
+    animation: none;
+  }
+
+  .question-choice {
+    transition: none;
+  }
+}

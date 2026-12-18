@@ -15,9 +15,11 @@ import { TeamHubError } from "@/features/teamhub/teamhub-client";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessageAttachmentUpload } from "@/features/teamhub/teamhub-types";
 
-import type { DecisionMessageCard } from "./decision-card";
 import { ProfileSetupDecision } from "./decision-profile-setup-view";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import type {
+  DecisionMessageCard,
+  RoomCardDecision,
+} from "./room-message-card-contract";
 
 type Card = DecisionMessageCard;
 interface SetupForm {
@@ -122,16 +124,14 @@ function upload(id: string, filename: string): TeamHubMessageAttachmentUpload {
 }
 
 describe("AnotherMe setup card prompt", () => {
-  const appsPrompt =
-    "Before I help with replies and follow-ups, I'd like to get to know you. The quickest way is to let me see where you talk about work — one account is enough.";
+  const appsPrompt = "Which apps do you use for work?";
+  const sourcesPrompt = "Share a little about yourself";
   const webSearchPrompt =
     "Want faster, cleaner web search? Add a free API key from Exa or Tavily, or skip for now.";
-  const sourcesPrompt =
-    "Do you have a personal website or portfolio? Paste a link, or upload your resume and work samples.";
 
   it.each([
     [appsForm, appsPrompt],
-    [webSearchForm, webSearchPrompt],
+    [webSearchForm, "Web search boost"],
     [sourcesForm, sourcesPrompt],
   ])("shows the %j prompt as the box heading", async (form, prompt) => {
     renderCard(setupCard(form));
@@ -143,6 +143,8 @@ describe("AnotherMe setup card prompt", () => {
       within(card).getByRole("heading", { level: 3, name: prompt }),
     ).toBeVisible();
     expect(screen.getAllByText(prompt)).toHaveLength(1);
+    if (form === webSearchForm)
+      expect(screen.getByText(webSearchPrompt)).toBeVisible();
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(screen.queryByText(/Asks you/)).toBeNull();
   });
@@ -150,9 +152,7 @@ describe("AnotherMe setup card prompt", () => {
   it("shows anyone else no actions or copy", async () => {
     renderCard(setupCard(sourcesForm), { currentActorId: "actor-maya" });
     expect(
-      await screen.findByText(
-        "Do you have a personal website or portfolio? Paste a link, or upload your resume and work samples.",
-      ),
+      await screen.findByText("Share a little about yourself"),
     ).toBeVisible();
     expect(screen.queryByText(/Waiting for Jenny Bin/)).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -658,57 +658,92 @@ describe("AnotherMe sources setup card", () => {
 describe("AnotherMe web search setup card", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("shows Exa and Tavily key inputs, saves a key, and supports Connected or Skip for now", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const saved: { backend: string; body: unknown }[] = [];
-    runtime.server.on(
-      "PUT",
-      "/v0/web-search/backends/{backend}/key",
-      ({ body, params }) => {
-        saved.push({ backend: params.backend!, body });
-        runtime.seed.webSearch = {
-          ...runtime.seed.webSearch,
-          backends: runtime.seed.webSearch.backends.map((entry) =>
-            entry.id === params.backend
-              ? { ...entry, key_state: "verified", status: "ready" }
-              : entry,
-          ),
-        };
-        return runtime.seed.webSearch.backends.find(
-          (entry) => entry.id === params.backend,
-        );
-      },
-    );
-    const { onDecision } = renderCard(setupCard(webSearchForm), { runtime });
-
-    const section = await screen.findByRole("region", {
-      name: "Web search boost",
-    });
-    expect(await within(section).findByText("Exa")).toBeVisible();
-    expect(within(section).getByText("Tavily")).toBeVisible();
-
-    const exaInput = within(section).getByLabelText("Exa API key");
-    fireEvent.change(exaInput, { target: { value: " exa-key-1 " } });
-    const exaForm = exaInput.closest("form")!;
-    fireEvent.click(within(exaForm).getByRole("button", { name: "Save key" }));
-
-    await waitFor(() =>
-      expect(saved).toEqual([
-        { backend: "exa", body: { api_key: "exa-key-1" } },
-      ]),
-    );
-    expect(await within(section).findByText("Connected")).toBeVisible();
-
+  it("keeps skip available without a key and blocks a false confirmation", async () => {
+    const { onDecision } = renderCard(setupCard(webSearchForm));
+    await screen.findByLabelText("Exa API key");
+    expect(screen.getByRole("button", { name: "Connected" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
     await waitFor(() =>
-      expect(onDecision).toHaveBeenCalledWith({
-        decision: "skipped",
-        expectedVersion: 3,
-        messageId: "message-setup",
-        requestId: "decision-setup",
-      }),
+      expect(onDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ decision: "skipped" }),
+      ),
     );
   });
+
+  it("keeps a rejected key replaceable when only an unrelated provider is ready", async () => {
+    const runtime = createTestTeamHubRuntime();
+    for (const backend of runtime.seed.webSearch.backends) {
+      if (backend.id === "exa") {
+        backend.status = "key_rejected";
+        backend.key_state = "rejected";
+      }
+      if (backend.id === "brave") {
+        backend.status = "ready";
+        backend.key_state = "verified";
+      }
+    }
+    renderCard(setupCard(webSearchForm), { runtime });
+    await screen.findByRole("link", { name: /dashboard\.exa\.ai/ });
+    expect(screen.getByLabelText("Exa API key")).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Connected" })).toBeDisabled();
+  });
+
+  it.each(["verified", "unverified"] as const)(
+    "allows confirmation after TeamHub accepts a %s key",
+    async (keyState) => {
+      const runtime = createTestTeamHubRuntime();
+      const saved: { backend: string; body: unknown }[] = [];
+      runtime.server.on(
+        "PUT",
+        "/v0/web-search/backends/{backend}/key",
+        ({ body, params }) => {
+          saved.push({ backend: params.backend!, body });
+          runtime.seed.webSearch = {
+            ...runtime.seed.webSearch,
+            backends: runtime.seed.webSearch.backends.map((entry) =>
+              entry.id === params.backend
+                ? { ...entry, key_state: keyState, status: "ready" }
+                : entry,
+            ),
+          };
+          return runtime.seed.webSearch.backends.find(
+            (entry) => entry.id === params.backend,
+          );
+        },
+      );
+      const { onDecision } = renderCard(setupCard(webSearchForm), { runtime });
+
+      const section = await screen.findByRole("region", {
+        name: "Web search boost",
+      });
+      expect(await within(section).findByText("Exa")).toBeVisible();
+      expect(within(section).getByText("Tavily")).toBeVisible();
+
+      const exaInput = within(section).getByLabelText("Exa API key");
+      fireEvent.change(exaInput, { target: { value: " exa-key-1 " } });
+      const exaForm = exaInput.closest("form")!;
+      fireEvent.click(
+        within(exaForm).getByRole("button", { name: "Save key" }),
+      );
+
+      await waitFor(() =>
+        expect(saved).toEqual([
+          { backend: "exa", body: { api_key: "exa-key-1" } },
+        ]),
+      );
+      expect(await within(section).findByText("Connected")).toBeVisible();
+
+      fireEvent.click(screen.getByRole("button", { name: "Connected" }));
+      await waitFor(() =>
+        expect(onDecision).toHaveBeenCalledWith({
+          decision: "connected",
+          expectedVersion: 3,
+          messageId: "message-setup",
+          requestId: "decision-setup",
+        }),
+      );
+    },
+  );
 
   it("is read-only for anyone other than the assignee", async () => {
     renderCard(setupCard(webSearchForm), { currentActorId: "actor-maya" });
