@@ -212,7 +212,7 @@ export class SetupTelemetryController implements SetupTelemetryHost {
     const currentVersion = await this.#readCurrentVersion();
     if (
       !currentVersion ||
-      compareVersions(currentVersion, baselineVersion) <= 0
+      !(compareVersions(currentVersion, baselineVersion) > 0)
     ) {
       return;
     }

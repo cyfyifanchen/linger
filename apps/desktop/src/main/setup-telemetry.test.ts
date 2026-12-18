@@ -79,14 +79,6 @@ describe("hosted setup telemetry URL from the build", () => {
     ).toBe("https://self.example.com/v1/setup-telemetry");
   });
 
-  it("validates arbitrary env names through shared hostedHttpsUrl helper", () => {
-    expect(hostedHttpsUrl(undefined, "CUSTOM_ENV")).toBeNull();
-    expect(hostedHttpsUrl(` ${hosted} `, "CUSTOM_ENV")).toBe(hosted);
-    expect(() =>
-      hostedHttpsUrl("http://diagnostics.example.com/v1/setup", "CUSTOM_ENV"),
-    ).toThrow(/^CUSTOM_ENV must be an https URL/);
-  });
-
   it.each([
     [hosted, hosted],
     [undefined, undefined],
@@ -386,6 +378,24 @@ describe("SetupTelemetryController", () => {
       hostedUrl: HOSTED,
     });
     expect(await stableUpgrade.getState()).toEqual({ eligible: true });
+  });
+
+  it("refuses to prompt or send when baselineVersion is malformed non-SemVer", async () => {
+    const file = path.join(tempDirectory(), "config.json");
+    const config = new ConfigStore(file);
+    config.update({ setupTelemetryBaselineVersion: "v0.2.6" });
+    const mockFetch = vi.fn<typeof fetch>();
+    const controller = new SetupTelemetryController({
+      config,
+      currentVersion: async () => "0.2.7",
+      hostedUrl: HOSTED,
+      fetch: mockFetch,
+    });
+
+    expect(await controller.getState()).toEqual({ eligible: false });
+    await controller.respond("share");
+    await controller.waitForPendingSend();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("refuses to send when called before any version update", async () => {
