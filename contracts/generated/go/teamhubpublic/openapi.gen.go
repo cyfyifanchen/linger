@@ -9772,8 +9772,11 @@ type LocalModelsView struct {
 	Computer  LocalModelsComputer `json:"computer"`
 
 	// Debug Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
-	Debug  *LocalModelsDebugInfo `json:"debug,omitempty"`
-	Models []LocalModelView      `json:"models"`
+	Debug *LocalModelsDebugInfo `json:"debug,omitempty"`
+
+	// EngineAutoUpdateEnabled True only when automatic engine maintenance is active and supported.
+	EngineAutoUpdateEnabled *bool            `json:"engine_auto_update_enabled,omitempty"`
+	Models                  []LocalModelView `json:"models"`
 
 	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ObservedAt    *Timestamp                        `json:"observed_at,omitempty"`

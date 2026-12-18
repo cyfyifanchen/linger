@@ -3455,6 +3455,8 @@ export interface components {
       /** @description Present only when available is false. */
       reason?: components["schemas"]["LocalModelsUnavailableReason"];
       observed_at: components["schemas"]["Timestamp"];
+      /** @description True only when automatic engine maintenance is active and supported. */
+      engine_auto_update_enabled?: boolean;
       tool_version?: string;
       /** @description Present when available. */
       host?: components["schemas"]["LocalModelHost"];

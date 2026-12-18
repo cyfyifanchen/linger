@@ -485,8 +485,64 @@ export const createTeamHubRuntimeStateClient = (
         raw.removeLocalComputer(body, signal),
         signal,
       ),
-    recordLocalModels: (body, signal) =>
-      request<void>(raw.recordLocalModels(body, signal), signal),
+    recordLocalModels: async (body, signal) => {
+      let snapshot = body.snapshot;
+      let withoutEngine = false;
+      let withoutLegacyAdditions = false;
+      for (;;) {
+        try {
+          await request<void>(
+            raw.recordLocalModels({ ...body, snapshot }, signal),
+            signal,
+          );
+          return;
+        } catch (error) {
+          if (
+            !(error instanceof TeamHubRuntimeStateError) ||
+            error.status !== 400 ||
+            error.code !== "INVALID_REQUEST"
+          ) {
+            throw error;
+          }
+          if (
+            !withoutEngine &&
+            snapshot.engine_auto_update_enabled !== undefined
+          ) {
+            const { engine_auto_update_enabled: _ignored, ...rest } = snapshot;
+            snapshot = rest;
+            withoutEngine = true;
+            continue;
+          }
+          if (!withoutLegacyAdditions) {
+            const legacy: Record<string, unknown> = { ...snapshot };
+            delete legacy.snapshot_id;
+            delete legacy.snapshot_expires_at;
+            const pools = snapshot.pools.map((pool) => {
+              const copy: Record<string, unknown> = { ...pool };
+              delete copy.external_holders;
+              delete copy.snapshot_id;
+              delete copy.snapshot_expires_at;
+              return copy as typeof pool;
+            });
+            const changed =
+              "snapshot_id" in snapshot ||
+              "snapshot_expires_at" in snapshot ||
+              snapshot.pools.some(
+                (pool) =>
+                  "external_holders" in pool ||
+                  "snapshot_id" in pool ||
+                  "snapshot_expires_at" in pool,
+              );
+            if (changed) {
+              snapshot = { ...legacy, pools } as typeof snapshot;
+              withoutLegacyAdditions = true;
+              continue;
+            }
+          }
+          throw error;
+        }
+      }
+    },
     recordLocalModelsKit: (body, signal) =>
       request<void>(raw.recordLocalModelsKit(body, signal), signal),
     recordLocalSpeech: (body, signal) =>

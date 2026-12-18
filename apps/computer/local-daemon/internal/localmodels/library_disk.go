@@ -60,6 +60,7 @@ type diskModelRecord struct {
 	Pool             string
 	SlotsURL         string
 	MetricsURL       string
+	NeedsAuth        bool
 	ContextTokens    uint64
 	Vision           bool
 	ReasoningEfforts []string
@@ -93,6 +94,7 @@ type rawRuntimeIndexModel struct {
 	HealthURL  string  `json:"health_url"`
 	SlotsURL   *string `json:"slots_url"`
 	MetricsURL *string `json:"metrics_url"`
+	NeedsAuth  bool    `json:"metrics_requires_auth"`
 	APIKeyFile string  `json:"api_key_file"`
 	ErrorCode  string  `json:"error_code"`
 	Error      *struct {
@@ -352,6 +354,7 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 		HealthURL:  strings.TrimSpace(doc.HealthURL),
 		SlotsURL:   derefString(doc.SlotsURL),
 		MetricsURL: derefString(doc.MetricsURL),
+		NeedsAuth:  doc.NeedsAuth || strings.TrimSpace(doc.APIKeyFile) != "",
 		PiSpec:     piSpec,
 	}
 	if apiKeyFile := strings.TrimSpace(doc.APIKeyFile); isSafeAbsolutePath(apiKeyFile) {
@@ -802,8 +805,8 @@ func hasAnyDiskJobFiles(stateDir string) bool {
 	return false
 }
 
-// managedPiMatchesLocalSpec performs a lock-free read check of
-// pi-home/.pi/agent/models.json to confirm spec is already materialized.
+// Callers that rely on a match to skip a write must hold piProfileMu
+// so a concurrent replacement cannot invalidate the result.
 func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 	piDir := ManagedPiDir(stateDir)
 	if piDir == "" || spec.Provider == "" || spec.Model == "" {

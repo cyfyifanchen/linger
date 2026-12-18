@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -420,7 +421,7 @@ func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, tar
 	if err != nil {
 		return nil, "unreachable"
 	}
-	request.Header.Set("Accept", "application/json, text/plain")
+	request.Header.Set("Accept", "application/json, text/plain;q=0.9")
 	request.Header.Set("User-Agent", "linger-computer-daemon")
 	if target.apiKey != "" {
 		request.Header.Set("Authorization", "Bearer "+target.apiKey)
@@ -541,7 +542,7 @@ func parseLlamaMetrics(body []byte) (EngineMetricsSnapshot, bool) {
 	found := false
 	for _, line := range strings.Split(text, "\n") {
 		name, value, ok := parsePrometheusSample(line)
-		if !ok {
+		if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
 			continue
 		}
 		if assignLlamaMetric(&metrics, name, value) {
@@ -554,41 +555,31 @@ func parseLlamaMetrics(body []byte) (EngineMetricsSnapshot, bool) {
 	return metrics, true
 }
 
+// Label values may contain braces, spaces, escaped quotes and backslashes.
+// Match the entire sample so a label fragment cannot masquerade as a value.
+const prometheusLabel = `[a-zA-Z_][a-zA-Z0-9_]*[ \t]*=[ \t]*"(?:[^"\\\n]|\\["\\n])*"`
+
+var prometheusSample = regexp.MustCompile(
+	`^([a-zA-Z_:][a-zA-Z0-9_:]*)` +
+		`(?:\{[ \t]*(?:` + prometheusLabel + `(?:[ \t]*,[ \t]*` + prometheusLabel + `)*[ \t]*,?[ \t]*)?\})?` +
+		`[ \t]+((?:[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|NaN|[+-]?Inf)(?:[ \t]+([+-]?[0-9]+))?$`,
+)
+
 func parsePrometheusSample(line string) (string, float64, bool) {
-	line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-	if line == "" || strings.HasPrefix(line, "#") {
+	fields := prometheusSample.FindStringSubmatch(strings.TrimSpace(line))
+	if fields == nil {
 		return "", 0, false
 	}
-	nameEnd := 0
-	for nameEnd < len(line) {
-		c := line[nameEnd]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':' {
-			nameEnd++
-			continue
-		}
-		break
-	}
-	if nameEnd == 0 || line[0] >= '0' && line[0] <= '9' {
-		return "", 0, false
-	}
-	name := line[:nameEnd]
-	rest := strings.TrimSpace(line[nameEnd:])
-	if strings.HasPrefix(rest, "{") {
-		end := strings.IndexByte(rest, '}')
-		if end < 0 {
+	if fields[3] != "" {
+		if _, err := strconv.ParseInt(fields[3], 10, 64); err != nil {
 			return "", 0, false
 		}
-		rest = strings.TrimSpace(rest[end+1:])
 	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
+	value, err := strconv.ParseFloat(fields[2], 64)
+	if err != nil {
 		return "", 0, false
 	}
-	value, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return "", 0, false
-	}
-	return name, value, true
+	return fields[1], value, true
 }
 
 func assignLlamaMetric(metrics *EngineMetricsSnapshot, name string, value float64) bool {

@@ -408,55 +408,25 @@ func TestKitUpdaterApplyUnifiedSmokeFailurePreservesWorkingKitAndRejects(t *test
 func TestLibraryStageDriftedEnginesBackgroundSequentialYieldAndWindowsGuard(t *testing.T) {
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
-	fake.script("upgrade", fakeScript{
+	modelA := modelWithEngineUpdate("model-a", "idle", true, "")
+	modelA["engine"] = "llama-cpp"
+	modelB := modelWithEngineUpdate("model-b", "loaded", true, "")
+	modelC := modelWithEngineUpdate("model-c", "absent", true, "")
+	fake.write("status.json", status(modelA, modelB, modelC))
+	modelAReady := modelWithEngineUpdate("model-a", "idle", true, "")
+	modelAReady["engine"] = "llama-cpp"
+	modelAReady["engine_update"].(map[string]any)["download_bytes"] = 0
+	modelAReady["engine_update"].(map[string]any)["disk_delta_bytes"] = 0
+	afterStage, _ := json.Marshal(status(modelAReady, modelB, modelC))
+	fake.script("upgrade-stage", fakeScript{
 		Lines: []fakeLine{
-			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"done","staged":true}`)},
+			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"stage_done","ok":true}`)},
+			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true}`)},
 		},
+		StatusAfter: afterStage,
 	})
 	record := &recorder{}
 	lib := newLibrary(t, fake, record, 10*time.Millisecond)
-
-	// Seed snapshot with 3 models:
-	//  - model-a: idle, upgradeable -> should stage
-	//  - model-b: loaded polystrata, upgradeable -> skipped on Windows, staged on darwin
-	//  - model-c: absent -> skipped
-	lib.mu.Lock()
-	lib.current = &wire.LocalModelsSnapshot{
-		Available: true,
-		Models: []wire.LocalModel{
-			{
-				ID:     "model-a",
-				State:  "idle",
-				Engine: "llama-cpp",
-				EngineUpdate: &wire.LocalModelEngineUpdate{
-					Available:     true,
-					Upgradeable:   true,
-					TargetVersion: "b5000",
-				},
-			},
-			{
-				ID:     "model-b",
-				State:  "loaded",
-				Engine: "polystrata",
-				EngineUpdate: &wire.LocalModelEngineUpdate{
-					Available:     true,
-					Upgradeable:   true,
-					TargetVersion: "0.9.1",
-				},
-			},
-			{
-				ID:     "model-c",
-				State:  "absent",
-				Engine: "llama-cpp",
-				EngineUpdate: &wire.LocalModelEngineUpdate{
-					Available:     true,
-					Upgradeable:   true,
-					TargetVersion: "b5000",
-				},
-			},
-		},
-	}
-	lib.mu.Unlock()
 
 	// Windows guard skips loaded polystrata while staging idle model-a.
 	winReport := lib.StageDriftedEnginesBackground(context.Background(), "windows", nil)
@@ -696,52 +666,35 @@ func TestVerifyDesktopAppManifestLocalmodelsStrictRules(t *testing.T) {
 	}
 }
 
-func TestShouldSkipBackgroundPrefetchForModelCoversPolyStrataAliases(t *testing.T) {
+func TestWindowsEngineStagingHonorsSharedPolyStrataRuntime(t *testing.T) {
 	for _, engine := range []string{"polystrata", "strata", "strata-poly", "PolyStrata"} {
-		if !shouldSkipBackgroundPrefetchForModel("windows", "loaded", engine) {
-			t.Fatalf("expected windows loaded %q model to skip background prefetch", engine)
+		for _, state := range []string{"idle", "loaded"} {
+			row := wire.LocalModel{State: state, Engine: engine}
+			if !shouldDeferWindowsPolyStrataLiveVenv("windows", row, true, false) {
+				t.Fatalf("shared Windows runtime allowed legacy staging for %s", engine)
+			}
+			if shouldDeferWindowsPolyStrataLiveVenv("windows", row, true, true) || shouldDeferWindowsPolyStrataLiveVenv("darwin", row, true, false) {
+				t.Fatalf("safe staging was deferred for %s", engine)
+			}
 		}
-		if shouldSkipBackgroundPrefetchForModel("darwin", "loaded", engine) {
-			t.Fatalf("expected darwin loaded %q model not to skip background prefetch", engine)
-		}
-		if shouldSkipBackgroundPrefetchForModel("windows", "idle", engine) {
-			t.Fatalf("expected windows idle %q model not to skip background prefetch", engine)
-		}
-	}
-	if shouldSkipBackgroundPrefetchForModel("windows", "loaded", "llama.cpp") {
-		t.Fatalf("expected windows loaded llama.cpp model not to skip background prefetch")
 	}
 }
 
 func TestStageDriftedEnginesBackgroundPreemptedByAcquireUseAndShouldYield(t *testing.T) {
 	fake := newFakeTool(t)
 	writeEngineUpgradeCapableKit(t, fake)
-	fake.script("upgrade", fakeScript{
+	row := modelWithEngineUpdate("qwen-test", "loaded", true, "")
+	row["pi_model"] = "local/qwen-test"
+	row["engine"] = "llama.cpp"
+	fake.write("status.json", status(row))
+	fake.script("upgrade-stage", fakeScript{
 		Lines: []fakeLine{
 			{Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"progress"}`)},
-			{DelayMS: 30000, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"done","staged":true}`)},
+			{DelayMS: 30000, Line: json.RawMessage(`{"schema":"localmodels.library-upgrade-event/v1","event":"result","ok":true}`)},
 		},
 	})
 	record := &recorder{}
 	lib := newLibrary(t, fake, record, 10*time.Millisecond)
-	lib.mu.Lock()
-	lib.current = &wire.LocalModelsSnapshot{
-		Available: true,
-		Models: []wire.LocalModel{
-			{
-				ID:      "qwen-test",
-				PiModel: "local/qwen-test",
-				State:   "loaded",
-				Engine:  "llama.cpp",
-				EngineUpdate: &wire.LocalModelEngineUpdate{
-					Available:     true,
-					Upgradeable:   true,
-					TargetVersion: "b5000",
-				},
-			},
-		},
-	}
-	lib.mu.Unlock()
 
 	// 1. AcquireUse cancels an in-flight --stage-only subprocess immediately.
 	done := make(chan EnginePrefetchReport, 1)
@@ -750,9 +703,9 @@ func TestStageDriftedEnginesBackgroundPreemptedByAcquireUseAndShouldYield(t *tes
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		lib.mu.Lock()
-		active := lib.prefetchActive
-		lib.mu.Unlock()
+		lib.prefetchStage.mu.Lock()
+		active := lib.prefetchStage.activeHandle != nil
+		lib.prefetchStage.mu.Unlock()
 		if active {
 			break
 		}
@@ -783,9 +736,9 @@ func TestStageDriftedEnginesBackgroundPreemptedByAcquireUseAndShouldYield(t *tes
 	}()
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		lib.mu.Lock()
-		active := lib.prefetchActive
-		lib.mu.Unlock()
+		lib.prefetchStage.mu.Lock()
+		active := lib.prefetchStage.activeHandle != nil
+		lib.prefetchStage.mu.Unlock()
 		if active {
 			break
 		}

@@ -1151,6 +1151,9 @@ components:
           description: Present only when available is false.
         observed_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
+        engine_auto_update_enabled:
+          description: True only when automatic engine maintenance is active and supported.
+          type: boolean
         tool_version:
           type: string
           minLength: 1
@@ -1514,6 +1517,9 @@ components:
         observed_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
           description: When the Computer observed the snapshot; absent when it never sent one.
+        engine_auto_update_enabled:
+          description: True only when automatic engine maintenance is active and supported.
+          type: boolean
         tool_version:
           type: string
           minLength: 1

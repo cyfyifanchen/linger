@@ -856,6 +856,11 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := s.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == SpeechActionRefresh {
 		s.Refresh(ctx)
 		return nil, true
@@ -941,6 +946,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	s.setSpeechSupport(toolGen, speechSupportYes, "")
 	if action.Name == SpeechActionUnload {
 		s.mu.Lock()
+		s.mutationSeq++
 		s.sidecarBaseURL = ""
 		s.sidecarKeyFile = ""
 		s.lastLoadedModel = ""
@@ -1140,6 +1146,7 @@ func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	s.mu.Lock()
+	s.mutationSeq++
 	s.sidecarBaseURL = ""
 	s.sidecarKeyFile = ""
 	s.lastLoadedModel = ""
@@ -1197,6 +1204,11 @@ func speechActionArgsForBaseDir(baseDir string, action SpeechAction) []string {
 }
 
 func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechAction, deadline time.Time) (*wire.LocalSpeechActionRefusal, bool) {
+	release, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer release()
 	jobDir := s.jobDirectory
 	if jobDir == "" {
 		jobDir = os.TempDir()
@@ -1256,7 +1268,11 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		s.activeLoad = trackedLoad
 		s.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	s.toolHandle.voice.retainChild()
 	go func() {
+		defer s.toolHandle.voice.release(true)
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			s.mu.Lock()
@@ -1492,6 +1508,11 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := s.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return SpeechTranscribeResult{}, err
+	}
+	defer releaseVoice()
 	audioBytes, err := base64.StdEncoding.DecodeString(req.AudioWavBase64)
 	if err != nil || len(audioBytes) == 0 {
 		return SpeechTranscribeResult{}, &SpeechTranscribeError{
@@ -2168,6 +2189,15 @@ func (s *SpeechLibrary) runTool(ctx context.Context, args []string) (stdout, std
 }
 
 func (s *SpeechLibrary) runToolWith(ctx context.Context, tool *Tool, args []string) (stdout, stderr string, err error) {
+	if tool == nil {
+		return "", "", errors.New("localmodels tool is not installed")
+	}
+	release, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
+	tool = s.currentTool()
 	if tool == nil {
 		return "", "", errors.New("localmodels tool is not installed")
 	}

@@ -161,13 +161,14 @@ var localModelsErrorStatuses = map[httpapi.LocalModelsErrorCode]int{
 // storedLocalModelsSnapshot reads a stored snapshot into the public shapes,
 // which match the internal ones field for field.
 type storedLocalModelsSnapshot struct {
-	Available   bool                                      `json:"available"`
-	Reason      *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
-	ObservedAt  *time.Time                                `json:"observed_at"`
-	ToolVersion *string                                   `json:"tool_version"`
-	Pools       []httpapi.LocalModelPool                  `json:"pools"`
-	Models      []httpapi.LocalModel                      `json:"models"`
-	Debug       *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
+	Available               bool                                      `json:"available"`
+	Reason                  *httpapi.LocalModelsViewUnavailableReason `json:"reason"`
+	ObservedAt              *time.Time                                `json:"observed_at"`
+	ToolVersion             *string                                   `json:"tool_version"`
+	EngineAutoUpdateEnabled *bool                                     `json:"engine_auto_update_enabled,omitempty"`
+	Pools                   []httpapi.LocalModelPool                  `json:"pools"`
+	Models                  []httpapi.LocalModel                      `json:"models"`
+	Debug                   *httpapi.LocalModelsDebugInfo             `json:"debug,omitempty"`
 }
 
 // getLocalComputerModels shows a Computer's last reported model library to
@@ -226,6 +227,7 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		return httpapi.LocalModelsView{}, err
 	}
 	view.Available, view.Reason, view.ObservedAt, view.ToolVersion = snapshot.Available, snapshot.Reason, snapshot.ObservedAt, snapshot.ToolVersion
+	view.EngineAutoUpdateEnabled = snapshot.EngineAutoUpdateEnabled
 	if snapshot.Debug != nil {
 		debugCopy := *snapshot.Debug
 		if !view.ViewerIsOwner {

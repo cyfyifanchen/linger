@@ -181,12 +181,15 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 	slog.Info("runner.model.invoke", "phase", "started", "invoke_id", entry.id)
 	var result provider.ModelInvokeResult
 	wake := request.wakeLocalModel()
+	selector := piLeaseSelector(request.Model)
 	if !wake {
 		// Take the use lease before checking health so an idle sweeper tick
 		// cannot start unloading the model between IsLoadedHealthy and Invoke.
-		releaseLocalModel := d.acquireLocalModelUse(command.RuntimeType, request.Model)
-		if !d.isLocalModelLoadedHealthy(ctx, command.RuntimeType, request.Model) {
-			releaseLocalModel()
+		releaseLocalModel := d.acquireLocalModelUse(command.RuntimeType, selector)
+		if releaseLocalModel == nil || !d.isLocalModelLoadedHealthy(ctx, command.RuntimeType, selector) {
+			if releaseLocalModel != nil {
+				releaseLocalModel()
+			}
 			result = provider.ModelInvokeResult{Outcome: provider.ModelInvokeUnavailable, Reason: "Local model is on standby"}
 		} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 			releaseLocalModel()
@@ -196,10 +199,9 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 		}
 	} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 		result = modelGatewayInvokeFailure(ctx, failureCode, err)
-	} else if failureCode, err := d.ensureLocalModel(ctx, command.RuntimeType, request.Model); err != nil {
+	} else if releaseLocalModel, failureCode, err := d.ensureLocalModelUse(ctx, command.RuntimeType, selector); err != nil {
 		result = localModelInvokeFailure(ctx, failureCode, err)
 	} else {
-		releaseLocalModel := d.acquireLocalModelUse(command.RuntimeType, request.Model)
 		result = d.invokeModelWithLease(ctx, stream, command, request, entry, releaseLocalModel)
 	}
 	entry.cancel()

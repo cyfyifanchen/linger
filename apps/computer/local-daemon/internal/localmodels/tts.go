@@ -868,6 +868,11 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	if t.currentTool() == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == TtsActionRefresh {
 		t.Refresh(ctx)
 		return nil, true
@@ -953,6 +958,7 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	t.setTtsSupport(toolGen, speechSupportYes, "")
 	if action.Name == TtsActionUnload {
 		t.mu.Lock()
+		t.mutationSeq++
 		t.sidecarBaseURL = ""
 		t.sidecarKeyFile = ""
 		t.lastLoadedModel = ""
@@ -1146,6 +1152,7 @@ func (t *TtsLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, s
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	t.mu.Lock()
+	t.mutationSeq++
 	t.sidecarBaseURL = ""
 	t.sidecarKeyFile = ""
 	t.lastLoadedModel = ""
@@ -1212,6 +1219,11 @@ func ttsActionArgsForBaseDir(baseDir string, action TtsAction) []string {
 }
 
 func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
+	release, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer release()
 	jobDir := t.jobDirectory
 	if jobDir == "" {
 		jobDir = os.TempDir()
@@ -1271,7 +1283,11 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 		t.activeLoad = trackedLoad
 		t.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	t.toolHandle.voice.retainChild()
 	go func() {
+		defer t.toolHandle.voice.release(true)
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			t.mu.Lock()
@@ -1503,6 +1519,11 @@ func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return TtsSynthesizeResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsSynthesizeResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
@@ -1561,6 +1582,11 @@ func (t *TtsLibrary) SynthesizeStream(
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsStreamResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
@@ -2565,6 +2591,15 @@ func (t *TtsLibrary) runTool(ctx context.Context, args []string) (stdout, stderr
 }
 
 func (t *TtsLibrary) runToolWith(ctx context.Context, tool *Tool, args []string) (stdout, stderr string, err error) {
+	if tool == nil {
+		return "", "", errors.New("localmodels tool is not installed")
+	}
+	release, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
+	tool = t.currentTool()
 	if tool == nil {
 		return "", "", errors.New("localmodels tool is not installed")
 	}

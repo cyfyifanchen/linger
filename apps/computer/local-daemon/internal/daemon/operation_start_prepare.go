@@ -79,11 +79,11 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			})
 		}
 		localModelStartedAt := time.Now()
-		failureCode, err = d.ensureLocalModel(ctx, spec.Provider, spec.Model)
+		var releaseLocalModel func()
+		releaseLocalModel, failureCode, err = d.ensureLocalModelUse(ctx, spec.Provider, piLeaseSelector(spec.Model))
 		modelLoadFailed = err != nil && failureCode != ""
 		localModelMs = time.Since(localModelStartedAt).Milliseconds()
 		if err == nil {
-			releaseLocalModel := d.acquireLocalModelUse(spec.Provider, spec.Model)
 			d.activeMu.Lock()
 			if active := d.activeOperations[command.OperationID]; active != nil {
 				active.releaseLocalModel = releaseLocalModel

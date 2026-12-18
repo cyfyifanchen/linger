@@ -346,6 +346,11 @@ request. The Live route must not retry it again, with or without tools.
   `set_auto_update` commands (refusing `set_auto_update` with
   `409 LOCAL_MODELS_KIT_UNSUPPORTED` when the connected Daemon did not report
   `auto_update_enabled`).
+- `local_models_engine_auto_update` advertises support for the optional engine
+  maintenance field in `runner.local_models`. On a strict older TeamHub, the
+  snapshot relay retries without the engine field and then without legacy
+  optional snapshot identifiers and pool external holders, preserving models
+  and pool totals.
 - `local_models_engine_upgrade` is advertised in `runner.welcome`'s
   `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
   per-model `engine_update` drift/upgrade metadata and `ENGINE_UPGRADE_UNSUPPORTED`

@@ -6232,6 +6232,8 @@ export interface components {
       reason?: components["schemas"]["LocalModelsViewUnavailableReason"];
       /** @description When the Computer observed the snapshot; absent when it never sent one. */
       observed_at?: components["schemas"]["Timestamp"];
+      /** @description True only when automatic engine maintenance is active and supported. */
+      engine_auto_update_enabled?: boolean;
       tool_version?: string;
       pools: components["schemas"]["LocalModelPool"][];
       models: components["schemas"]["LocalModelView"][];

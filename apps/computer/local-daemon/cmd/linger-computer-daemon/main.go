@@ -756,6 +756,7 @@ func run(args []string) (resultErr error) {
 		resolveLingerAppVersion(environment),
 		resolveKitFeedURL(environment),
 		resolveKitAutoUpdateOverride(environment),
+		localmodels.EngineAutoUpdateEnabledFromEnv(environment),
 		baseProviderEnvironment,
 		localModels,
 		localSpeech,
@@ -822,9 +823,9 @@ func run(args []string) (resultErr error) {
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
 	inventory.start(ctx, localDaemon)
-	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
-	modelSource.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
 	kitUpdater.Start(ctx)
+	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource, KitUpdater: kitUpdater})
+	modelSource.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -1142,12 +1143,13 @@ func buildDaemonKitUpdater(
 	lingerVersion string,
 	feedBaseURL string,
 	autoUpdateOverride *bool,
+	engineAutoEnabled bool,
 	environment map[string]string,
 	library *localmodels.Library,
 	speech *localmodels.SpeechLibrary,
 	tts *localmodels.TtsLibrary,
 ) *localmodels.KitUpdater {
-	return localmodels.NewKitUpdater(buildDaemonKitUpdaterOptions(
+	opts := buildDaemonKitUpdaterOptions(
 		computer,
 		absoluteConfig,
 		toolHandle,
@@ -1160,7 +1162,9 @@ func buildDaemonKitUpdater(
 		library,
 		speech,
 		tts,
-	))
+	)
+	opts.EngineAutoUpdateOverride = &engineAutoEnabled
+	return localmodels.NewKitUpdater(opts)
 }
 
 func buildDaemonKitUpdaterOptions(

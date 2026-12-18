@@ -232,6 +232,201 @@ describe("TeamHubRuntimeStateClient retries", () => {
     expect(JSON.parse(init?.body as string)).toEqual(body);
   });
 
+  it("retries a model snapshot without the new field for older TeamHub", async () => {
+    const fetchRequest = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: "INVALID_REQUEST" } }, 400),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const body = {
+      computer_id: "runner-local",
+      snapshot: {
+        available: true,
+        observed_at: "2026-11-13T10:00:00.000Z",
+        pools: [],
+        models: [],
+        engine_auto_update_enabled: true,
+      },
+    };
+    await runtimeStateClient(fetchRequest).recordLocalModels(body);
+    expect(fetchRequest).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchRequest.mock.calls[0]![1]!.body as string)).toEqual(
+      body,
+    );
+    const retry = JSON.parse(fetchRequest.mock.calls[1]![1]!.body as string);
+    expect(retry.snapshot).not.toHaveProperty("engine_auto_update_enabled");
+    expect(retry.snapshot.available).toBe(true);
+  });
+
+  it.each([
+    {
+      name: "engine only",
+      engine: true,
+      external: false,
+      invalid: false,
+      attempts: 2,
+    },
+    {
+      name: "external only",
+      engine: false,
+      external: true,
+      invalid: false,
+      attempts: 3,
+    },
+    {
+      name: "both fields",
+      engine: true,
+      external: true,
+      invalid: false,
+      attempts: 3,
+    },
+    {
+      name: "external holder with no engine field",
+      engine: false,
+      external: true,
+      omitEngine: true,
+      invalid: false,
+      attempts: 2,
+    },
+    {
+      name: "snapshot identifier only",
+      engine: false,
+      external: false,
+      snapshotID: true,
+      invalid: false,
+      attempts: 3,
+    },
+    {
+      name: "invalid body",
+      engine: false,
+      external: false,
+      invalid: true,
+      attempts: 3,
+    },
+  ])(
+    "uses a bounded legacy snapshot projection for $name",
+    async ({ engine, external, snapshotID, omitEngine, invalid, attempts }) => {
+      const seen: Array<{
+        pools: Array<Record<string, unknown>>;
+        models: unknown[];
+      }> = [];
+      const fetchRequest = vi.fn<typeof fetch>(async (_input, init) => {
+        const body = JSON.parse(init?.body as string);
+        seen.push(body.snapshot);
+        const allowedSnapshot = new Set([
+          "available",
+          "observed_at",
+          "pools",
+          "models",
+        ]);
+        if (!engine) allowedSnapshot.add("engine_auto_update_enabled");
+        if (!snapshotID) {
+          allowedSnapshot.add("snapshot_id");
+          allowedSnapshot.add("snapshot_expires_at");
+        }
+        const allowedPool = new Set([
+          "id",
+          "kind",
+          "total_bytes",
+          "used_bytes",
+          "holders",
+        ]);
+        if (!external) allowedPool.add("external_holders");
+        const unknownSnapshot = Object.keys(body.snapshot).some(
+          (key) => !allowedSnapshot.has(key),
+        );
+        const unknownPool = body.snapshot.pools.some(
+          (pool: Record<string, unknown>) =>
+            Object.keys(pool).some((key) => !allowedPool.has(key)),
+        );
+        if (unknownSnapshot || unknownPool || invalid) {
+          return jsonResponse({ error: { code: "INVALID_REQUEST" } }, 400);
+        }
+        return new Response(null, { status: 204 });
+      });
+      const body = {
+        computer_id: "runner-local",
+        snapshot: {
+          available: true,
+          observed_at: "2026-11-13T10:00:00.000Z",
+          ...(!omitEngine && { engine_auto_update_enabled: true }),
+          snapshot_id: "snapshot-1",
+          snapshot_expires_at: "2026-11-13T10:05:00Z",
+          pools: [
+            {
+              id: "system" as const,
+              kind: "system" as const,
+              total_bytes: 100,
+              used_bytes: 20,
+              holders: [],
+              external_holders: [],
+            },
+          ],
+          models: [
+            {
+              id: "m1",
+              name: "Model",
+              description: "",
+              quant: "Q4",
+              context_tokens: 8192,
+              vision: false,
+              download_bytes: 1,
+              memory_bytes: 2,
+              fit: "gpu" as const,
+              recommended: false,
+              availability: { downloadable: true },
+              state: "idle" as const,
+            },
+          ],
+        },
+      };
+      const result = runtimeStateClient(fetchRequest).recordLocalModels(body);
+      if (invalid)
+        await expect(result).rejects.toMatchObject({
+          status: 400,
+          code: "INVALID_REQUEST",
+        });
+      else await expect(result).resolves.toBeUndefined();
+      expect(fetchRequest).toHaveBeenCalledTimes(attempts);
+      for (const snapshot of seen) {
+        expect(snapshot.pools[0]).toMatchObject({
+          id: "system",
+          total_bytes: 100,
+          used_bytes: 20,
+          holders: [],
+        });
+        expect(snapshot.models).toEqual(body.snapshot.models);
+      }
+      if (external)
+        expect(seen.at(-1)!.pools[0]).not.toHaveProperty("external_holders");
+      if (snapshotID) {
+        expect(seen.at(-1)).not.toHaveProperty("snapshot_id");
+        expect(seen.at(-1)).not.toHaveProperty("snapshot_expires_at");
+      }
+      expect(body.snapshot.pools[0]!.external_holders).toEqual([]);
+    },
+  );
+
+  it("does not retry unrelated model snapshot errors", async () => {
+    const fetchRequest = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ error: { code: "FORBIDDEN" } }, 403),
+    );
+    await expect(
+      runtimeStateClient(fetchRequest).recordLocalModels({
+        computer_id: "runner-local",
+        snapshot: {
+          available: true,
+          observed_at: "2026-11-13T10:00:00.000Z",
+          pools: [],
+          models: [],
+          engine_auto_update_enabled: true,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(fetchRequest).toHaveBeenCalledOnce();
+  });
+
   it("posts a bounded Context reconciliation page", async () => {
     const fetchRequest = vi.fn().mockResolvedValue(
       jsonResponse({

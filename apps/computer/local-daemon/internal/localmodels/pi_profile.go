@@ -59,8 +59,9 @@ func sameLocalPiModel(a, b string) bool {
 
 var (
 	piThinkingLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
-	// piProfileMu serializes read-modify-write updates to the unified managed
-	// Pi models.json and settings.json shared by local models and BYOK.
+	// piProfileMu serializes models.json and settings.json transactions.
+	// Acquire settingsSyncMu first when needed, then piProfileMu, then
+	// Library.mu for in-memory checks only.
 	piProfileMu sync.Mutex
 )
 
@@ -1056,28 +1057,27 @@ func readLocalAPIKey(path string) string {
 // its own provider entry so variants sharing a served model name never collide
 // and can use independent loopback ports, keys, and protocols.
 func SyncLocalPiProfile(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
+	return syncLocalPiProfileWithMode(stateDir, specs, preferredPiModel, allowByokPiDefault(stateDir))
+}
+
+func allowByokPiDefault(stateDir string) bool {
 	overlay := ReadOverlay(stateDir)
-	allowByokDefault := overlay != nil && overlay.Mode == "byok"
-	return syncLocalPiProfileWithMode(stateDir, specs, preferredPiModel, allowByokDefault)
+	return overlay != nil && overlay.Mode == "byok"
 }
 
 func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool) (piDir, defaultPiModel string, err error) {
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, true)
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	return syncLocalPiProfileLocked(stateDir, specs, preferredPiModel, allowByokDefault, true, nil)
 }
 
-func upsertLocalPiModelSpecs(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
-	overlay := ReadOverlay(stateDir)
-	allowByokDefault := overlay != nil && overlay.Mode == "byok"
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, false)
-}
-
-func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool, replaceAllLocalProviders bool) (piDir, defaultPiModel string, err error) {
+// Callers hold piProfileMu from provider selection through both file writes.
+// Library state may be inspected under Library.mu, which must be released before I/O.
+func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault, replaceAllLocalProviders bool, current func() bool) (piDir, defaultPiModel string, err error) {
 	piDir = ManagedPiDir(stateDir)
 	if piDir == "" {
 		return "", "", nil
 	}
-	piProfileMu.Lock()
-	defer piProfileMu.Unlock()
 
 	if err := privatefs.EnsureDir(piDir); err != nil {
 		return "", "", err
@@ -1200,12 +1200,17 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		}
 		doc.rawProviders[spec.Provider] = mergedRaw
 		providers[spec.Provider] = entry
-		if selected == nil || (preferredPiModel != "" && spec.PiModel == preferredPiModel) {
+		if selected == nil || sameLocalPiModel(spec.PiModel, preferredPiModel) {
 			copied := spec
 			selected = &copied
 		}
 	}
 
+	// Recheck after acquiring both profile locks. A newer refresh may
+	// have replaced the catalog while this writer waited for its turn.
+	if current != nil && !current() {
+		return "", "", nil
+	}
 	if err := writeStrictPiModelsDoc(modelsPath, doc); err != nil {
 		return "", "", err
 	}
@@ -1234,7 +1239,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		(allowByokDefault || existingSettings.DefaultProvider != byokPiProviderID)
 	var settingsDoc piSettingsFile
 	switch {
-	case preferredPiModel != "" && selected != nil && selected.PiModel == preferredPiModel:
+	case selected != nil && sameLocalPiModel(selected.PiModel, preferredPiModel):
 		defaultPiModel = selected.PiModel
 		settingsDoc = piSettingsFile{
 			DefaultProvider:      selected.Provider,

@@ -28,6 +28,7 @@ type toolHandleState struct {
 // Daemon.
 type ToolHandle struct {
 	state atomic.Pointer[toolHandleState]
+	voice voiceActivity
 }
 
 // NewToolHandle creates a ToolHandle initialized with tool and KitOriginBundled.

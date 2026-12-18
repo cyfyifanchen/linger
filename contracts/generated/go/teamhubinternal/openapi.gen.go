@@ -5036,6 +5036,9 @@ type LocalModelsSnapshot struct {
 	// Debug Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 	Debug *LocalModelsDebugInfo `json:"debug,omitempty"`
 
+	// EngineAutoUpdateEnabled True only when automatic engine maintenance is active and supported.
+	EngineAutoUpdateEnabled *bool `json:"engine_auto_update_enabled,omitempty"`
+
 	// Host Hardware and software of the Computer as localmodels reports it.
 	Host   *LocalModelHost `json:"host,omitempty"`
 	Models []LocalModel    `json:"models"`
