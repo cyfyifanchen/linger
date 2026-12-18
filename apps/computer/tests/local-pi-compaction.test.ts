@@ -187,7 +187,7 @@ interface PiMcpCompactionExports {
   runGuardedCompaction: (options: {
     preparation: CompactionPreparation;
     fallbackPreparation?: CompactionPreparation;
-    isLocal?: boolean;
+    localRetryInput?: CompactionPreparation;
     contextWindow: number;
     modelMaxTokens?: number;
     customInstructions?: string;
@@ -6458,7 +6458,7 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
   );
 });
 
-it("preserves prior history and split-turn user across 2-part split level-1 selection, 413 retry, and non-split Tier-2 admission clipping", async () => {
+it("preserves history and the active turn across local clipping, retries and reload", async () => {
   const {
     consolidateLocalCompactionPreparation,
     resolveLocalGroupBPreparation,
@@ -6646,11 +6646,12 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
         blocks: [320, 320, 310],
         pairs: 76,
         split: false,
-        retrying: false,
+        start: { role: "user" },
+        wireLimit: undefined,
       };
       const retry = {
         ...direct,
-        retrying: true,
+        wireLimit: 47_000,
         history: priorTurnMedium,
         blocks: [950],
         pairs: 84,
@@ -6662,20 +6663,57 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
         { ...direct, name: "direct", previousSummary: undefined },
         { ...direct, name: "direct-with-summary" },
         { ...direct, name: "direct-split", history: longHistory, split: true },
+        // Adding even the last tool result would exceed the merged budget.
+        // A prior user cannot represent this custom turn.
+        {
+          ...direct,
+          name: "custom-turn",
+          start: {
+            role: "custom",
+            customType: "linger.incomplete_response_retry",
+            display: false,
+          },
+          history: [
+            ...priorTurnShort,
+            ...buildToolPairs([320, 320, 310], 60, "hist", 860),
+            ...buildToolPairs([1050], 3, "extra", 980),
+          ],
+          previousSummary: undefined,
+          pairs: 2,
+          split: true,
+        },
         { ...retry, name: "retry" },
+        // The first clipped request is already below the usual retry target.
+        {
+          ...retry,
+          name: "retry-small",
+          history: priorTurnShort,
+          previousSummary: undefined,
+          blocks: [1050],
+          pairs: 74,
+          wireLimit: 36 * 1024,
+        },
         { ...retry, name: "retry-split", history: retryHistory, split: true },
       ]) {
-        const { history, previousSummary, blocks, pairs, split, retrying } =
-          scenario;
+        const {
+          history,
+          previousSummary,
+          blocks,
+          pairs,
+          split,
+          start,
+          wireLimit,
+        } = scenario;
+        const retrying = wireLimit !== undefined;
         const turn: TestMessage[] = [
           {
-            role: "user",
+            ...start,
             content: [{ type: "text", text: initiatingUserText }],
             timestamp: 1000,
           },
           ...buildToolPairs(blocks, pairs, "turn", 1010),
         ];
-        activeMaxWireBytes = retrying ? 47_000 : undefined;
+        activeMaxWireBytes = wireLimit;
         const failModes = retrying
           ? (["http_413", "length_exhausted"] as const)
           : (["http_413"] as const);
@@ -6715,10 +6753,14 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
             );
             expect(resolved.isSplitTurn, label).toBe(split && !retrying);
             if (resolved.isSplitTurn) {
-              expect(resolved.turnPrefixMessages[0]?.role, label).toBe("user");
-              expect(resolved.turnPrefixMessages.length, label).toBeLessThan(
-                turn.length,
-              );
+              expect(resolved.turnPrefixMessages[0], label).toEqual(turn[0]);
+              if (start.role === "custom") {
+                expect(resolved.turnPrefixMessages, label).toEqual(turn);
+              } else {
+                expect(resolved.turnPrefixMessages.length, label).toBeLessThan(
+                  turn.length,
+                );
+              }
             } else {
               expect(
                 resolved.messagesToSummarize.slice(0, history.length),
@@ -6771,6 +6813,11 @@ it("preserves prior history and split-turn user across 2-part split level-1 sele
             }
             const successful = recordedBodies.slice(retrying ? 1 : 0);
             expect(successful, label).toHaveLength(split ? 2 : 1);
+            if (retrying) {
+              const omitted = `${blocks[0]! - 400} chars omitted for compaction`;
+              expect(recordedBodies[0], label).toContain(omitted);
+              expect(successful.at(-1), label).toContain(omitted);
+            }
             expect(successful[0], label).toContain(priorConstraint);
             expect(successful.at(-1), label).toContain(taskMarker);
             expect(successful.at(-1), label).toContain(turnConstraint);

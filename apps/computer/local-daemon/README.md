@@ -954,11 +954,13 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `pi-local-compaction.mjs` and `pi-local-prefix-compaction.mjs`. Single-turn
   splits take one pass. Two-part splits favor intact inputs over soft clipping
   and retry a size or output-limit failure with the original split if admitted.
-  When stronger clipping is needed, preserve clipped user requests in order.
-  Keep the prior history in the merged request and trim older tool traffic
-  in the current turn. If the combined request cannot fit, budget the two parts
-  separately. If user text alone exceeds a separate budget, retain the opening
-  request and the newest requests that fit. Non-split Tier-2 inputs get a
+  Retry from the original messages so omission counts remain accurate. If
+  level 1 was already applied, target 65% of the first request's estimated
+  size, with a 1,024-token floor. Preserve clipped user requests in order.
+  Keep the prior history and at least one current-turn message in a merged
+  request. If they cannot fit together, budget the two parts separately.
+  If user text alone exceeds a separate budget, retain the opening request
+  and the newest requests that fit. Non-split Tier-2 inputs get a
   clipping attempt before emergency compaction. Tier-1 non-split inputs skip
   directly to emergency compaction. Managed local models disable thinking via explicit
   `thinkingLevelMap.off` / Qwen

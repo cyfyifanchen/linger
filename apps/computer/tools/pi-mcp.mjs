@@ -2438,7 +2438,7 @@ function trimOldestMessagesToTarget(
   // Keep the history of a merged turn fixed so that a budget miss can fall
   // back to separate passes. Otherwise prioritize user requests over tool logs.
   const users = preserveUsers
-    ? messages.filter((msg) => msg.role === "user")
+    ? messages.filter((msg, i) => i >= historyLength && msg.role === "user")
     : [];
   const usersOnly = historyLength === 0 && users.length > 1 && !fits(users);
   const candidate = (start) => {
@@ -2455,7 +2455,7 @@ function trimOldestMessagesToTarget(
   let lo = historyLength;
   let hi = usersOnly ? users.length : messages.length;
   if (users.length === 0) {
-    hi -= 1; // Always leave at least one message for the summarizer.
+    hi -= 1; // Fixed history alone cannot represent the active turn.
   }
   while (lo + 1 < hi) {
     const mid = Math.floor((lo + hi) / 2);
@@ -3007,7 +3007,7 @@ function abortableCompactionSleep(ms, signal) {
 export async function runGuardedCompaction({
   preparation,
   fallbackPreparation,
-  isLocal = false,
+  localRetryInput,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3031,10 +3031,13 @@ export async function runGuardedCompaction({
   }
 
   let currentPrep = admission.preparation;
-  const aggressiveTarget = Math.max(
-    1024,
-    Math.floor(admission.safeLimit * 0.65),
-  );
+  // Level 1 may already be below the usual retry target. Shrink from
+  // what was actually sent, and clip the original text only once per attempt.
+  const retryBudget =
+    localRetryInput && localRetryInput !== preparation
+      ? admission.estimatedTokens
+      : admission.safeLimit;
+  const aggressiveTarget = Math.max(1024, Math.floor(retryBudget * 0.65));
   let lastKind = "fatal";
   let lastDetail = "Pi compaction failed";
 
@@ -3085,9 +3088,9 @@ export async function runGuardedCompaction({
           continue;
         }
       }
-      const clipped = isLocal
+      const clipped = localRetryInput
         ? clipLocalCompactionPreparation(
-            currentPrep,
+            localRetryInput,
             fallbackPreparation,
             aggressiveTarget,
             customInstructions,
@@ -3896,9 +3899,12 @@ export function registerCompactionGuard(
       observer,
     });
 
+    const unclipped = groupBPreparation.isSplitTurn
+      ? preparation
+      : effectivePreparation;
     const result = await runGuardedCompaction({
       preparation: groupBPreparation,
-      isLocal,
+      localRetryInput: isLocal ? unclipped : undefined,
       fallbackPreparation:
         isLocal && preparation.isSplitTurn && !groupBPreparation.isSplitTurn
           ? preparation

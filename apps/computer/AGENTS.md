@@ -662,9 +662,11 @@
   into `registerCompactionGuard`. Prefer intact inputs, then soft clipping.
   Single-turn splits already use one pass. For two-part splits, consolidate
   when possible and prefer an admitted original split on a size or output-cap
-  retry. Level-1 clipping keeps clipped user messages in order and trims older
-  tool and assistant messages. A merged pass reserves its prior history and
-  trims within the active turn. If that cannot fit, clip the original split
+  retry. Rebuild local retries from the original input. After level-1 clipping,
+  scale the retry budget to the first request's estimated size. Level 1 keeps
+  clipped user messages in order and trims older tool and assistant messages.
+  A merged pass must fit both its prior history and at least one active-turn
+  message, even for turns without a user. Otherwise clip the original split
   with separate budgets. If user text alone exceeds a separate budget, keep
   the opening request and the most recent requests that fit.
   Non-split inputs use level 1 after Tier-2 admission fails and keep the
