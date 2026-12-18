@@ -219,6 +219,9 @@ type Daemon struct {
 	// localModelsEngineUpgrade holds whether the current Agent Service declared
 	// serviceFeatureLocalModelsEngineUpgrade in its welcome.
 	localModelsEngineUpgrade atomic.Bool
+	// localModelsBenchmark holds whether the current Agent Service declared
+	// serviceFeatureLocalModelsBenchmark in its welcome.
+	localModelsBenchmark atomic.Bool
 	// localSpeechForwardCompat holds whether the current Agent Service declared
 	// serviceFeatureLocalSpeechForwardCompat in its welcome.
 	localSpeechForwardCompat atomic.Bool
@@ -389,6 +392,11 @@ type Daemon struct {
 	// localModelsKitStream is the live connection when its Agent Service
 	// accepts runner.local_models_kit; nil otherwise.
 	localModelsKitStream transport.Stream
+	// localModelsBenchStream is the live connection when its Agent Service
+	// accepts runner.local_models_bench.event, paired atomically under
+	// connectionMu with localModelsBenchEpoch; nil otherwise.
+	localModelsBenchStream transport.Stream
+	localModelsBenchEpoch  uint64
 	// localSpeechStream is the live connection when its Agent Service
 	// accepts runner.local_speech; nil otherwise.
 	localSpeechStream transport.Stream
@@ -749,6 +757,9 @@ func (d *Daemon) Drain() {
 	d.cancelSessionCompacts(sessionCompactAll, "drain")
 	d.cancelModelInvokes("drain")
 	d.cancelAllTtsStreams()
+	if benchLib, ok := d.localModels.(LocalModelBenchmarkLibrary); ok && benchLib != nil {
+		benchLib.CancelAllBenchmarks()
+	}
 	d.activeMu.Lock()
 	for _, active := range d.activeOperations {
 		if active.reason == "" {

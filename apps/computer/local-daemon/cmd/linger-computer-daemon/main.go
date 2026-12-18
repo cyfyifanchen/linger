@@ -262,7 +262,8 @@ func run(args []string) (resultErr error) {
 		WithPiSettingsSync:  withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
-		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
+		Publish:      func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
+		OnBenchEvent: func(record wire.LocalModelBenchEventRecord) { localDaemon.PublishLocalModelsBenchEvent(record) },
 		BeforeModelTeardown: func() {
 			activeDaemon.Load().InvalidateRoomPrefixWarmups()
 		},

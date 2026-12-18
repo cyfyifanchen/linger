@@ -995,6 +995,14 @@ export class RunnerConnections {
         .receiveModelInvoked(connection.runnerId, envelope);
       return;
     }
+    if (
+      envelope.type === "runner.local_models_bench.event" ||
+      (envelope.type === "executed" && envelope.kind === "local_models_bench")
+    ) {
+      throw new RunnerGatewayProtocolError(
+        `Unexpected unadvertised local_models_bench frame "${envelope.type}"`,
+      );
+    }
     await this.owners.operations().receiveOperation(connection, envelope);
   }
 

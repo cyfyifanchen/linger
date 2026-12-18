@@ -78,6 +78,12 @@ type Options struct {
 	// Publish receives every new snapshot, in order. It is called only from
 	// Act and Refresh and the jobs they start.
 	Publish func(wire.LocalModelsSnapshot)
+	// OnBenchEvent receives every sequenced post-deploy benchmark event as it
+	// streams from localmodels.
+	OnBenchEvent func(wire.LocalModelBenchEventRecord)
+	// BenchConfig optionally overrides post-deploy benchmark timeouts and
+	// retention bounds (primarily for tests).
+	BenchConfig BenchConfig
 	// RuntimeChanged is told that a model was loaded or unloaded, which
 	// changes the model list Pi reports.
 	RuntimeChanged func()
@@ -290,6 +296,7 @@ type Library struct {
 	prefetchActive        bool
 	prefetchUserPreempt   int
 	stagedPrefetchTargets map[string]string
+	bench                 *BenchManager
 }
 
 type cachedHealthEndpoint struct {
@@ -383,9 +390,18 @@ func New(options Options) *Library {
 	if library.actionTimeout <= 0 {
 		library.actionTimeout = defaultActionTimeout
 	}
-	if library.publish == nil {
-		library.publish = func(wire.LocalModelsSnapshot) {}
+	rawPublish := options.Publish
+	if rawPublish == nil {
+		rawPublish = func(wire.LocalModelsSnapshot) {}
 	}
+	library.publish = func(snapshot wire.LocalModelsSnapshot) {
+		if snapshot.Available && snapshot.BenchmarkSupported == nil {
+			supported := library.SupportsBenchmark()
+			snapshot.BenchmarkSupported = &supported
+		}
+		rawPublish(snapshot)
+	}
+	library.bench = newBenchManager(options.BenchConfig, nowFunc, options.OnBenchEvent)
 	if library.runtimeChanged == nil {
 		library.runtimeChanged = func() {}
 	}
@@ -422,7 +438,7 @@ func (l *Library) ActiveJobCount() int {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	count := len(l.jobs) + l.activePreLaunch + len(l.unloading)
+	count := len(l.jobs) + l.activePreLaunch + len(l.unloading) + l.bench.ActiveCount()
 	for id := range l.engineUpgrades {
 		if _, counted := l.jobs[id]; !counted {
 			count++
@@ -2244,6 +2260,7 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		if action.Name == ActionUnload || action.Name == ActionRemove {
 			cancelledProbe = l.cancelProbe(action.Model)
 			l.cancelPrefixWarmup(action.Model)
+			l.CancelBenchmark(action.Model, "")
 			l.mu.Lock()
 			l.evictThinkingControlsForModelLocked(action.Model)
 			l.mu.Unlock()
@@ -2554,14 +2571,22 @@ func (l *Library) launchJob(launchCtx context.Context, action Action, answer *pe
 }
 
 func (l *Library) jobOutput() (*os.File, error) {
-	if err := os.MkdirAll(l.jobDirectory, 0o700); err != nil {
+	return l.jobOutputWithPrefix("")
+}
+
+func (l *Library) jobOutputWithPrefix(prefix string) (*os.File, error) {
+	dir := l.jobDirectory
+	if strings.TrimSpace(dir) == "" {
+		dir = os.TempDir()
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	name := make([]byte, 12)
 	if _, err := rand.Read(name); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(filepath.Join(l.jobDirectory, hex.EncodeToString(name)+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	return os.OpenFile(filepath.Join(dir, prefix+hex.EncodeToString(name)+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
 type jobTailResult struct {

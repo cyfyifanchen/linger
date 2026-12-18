@@ -21,10 +21,11 @@ info:
     prepared (target operation or provider), cancel (target operation,
     model_invoke or local_tts_stream), execute and executed (kind
     session_compact, model_invoke, computer_tool, skills_scan, browser_connect,
-    computer_permission, local_models, local_models_kit, local_speech_action,
+    computer_permission, local_models, local_models_bench, local_models_kit, local_speech_action,
     local_asr_transcribe, local_tts_action, local_tts_synthesize,
     local_tts_stream, model_source, download_source, runtime_setup,
-    debug_history or cli_credential), local_tts.stream_chunk, agent_runner.state
+    debug_history or cli_credential), local_tts.stream_chunk,
+    runner.local_models_bench.event, agent_runner.state
     (state ready, removed or failed) and
     operation.input_result (outcome accepted, rejected or closed); the
     Operation family carries operation.start, operation.input, operation.ack,
@@ -211,6 +212,13 @@ info:
     0.80.0 and later (FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION), because older
     Computers enforce additionalProperties: false and close the connection on
     unknown fields.
+    execute with kind local_models_bench starts, cancels, inspects, or reads
+    rolling local history for post-deploy local model benchmarks and travels
+    only to Computer 0.81.0 and later
+    (FIRST_LOCAL_MODELS_BENCHMARK_COMPUTER_VERSION). LocalModelsSnapshot
+    carries benchmark_supported and the Computer emits ephemeral
+    runner.local_models_bench.event frames only after a runner.welcome whose
+    service_features names local_models_benchmark.
 x-frame-limits:
   maxBytes: 4194304
   maxDepth: 32

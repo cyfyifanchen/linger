@@ -89,6 +89,24 @@
   `localmodels` tool, and is the sole owner of localmodels stop and startup
   restore (`internal/localmodels/lifecycle_stop.go`,
   `internal/localmodels/lifecycle_restore.go`):
+  - Post-deploy local model benchmarks (`internal/localmodels/bench_manager.go`,
+    `internal/localmodels/bench_supervisor.go`,
+    `internal/localmodels/bench_events.go`,
+    `internal/localmodels/bench_history.go`,
+    `internal/daemon/local_models_bench.go`) probe `Tool.SupportsBenchmark()`
+    from `tool.json` / `compatibility.json` without spawning Python, enforce one
+    active benchmark per Computer, supervise `localmodels library bench --jsonl`
+    via file-backed output tailing with immediate start/refusal ack (15 s),
+    240 s inactivity watchdog, and 6 m (`quick`) / 18 m (`thorough`) hard caps,
+    retain a bounded 128-event per-model ring buffer for reconnect replay, read
+    local `library/bench-history/<model>.json` directly in pure Go, cancel via
+    dual-track atomic `.cancel` files plus POSIX process-group `SIGTERM` (5 s
+    grace before forced termination), count active runs in `ActiveJobCount()`,
+    cancel active runs on `StopAll`, `Close`, `unload`, and `remove`, ignore
+    `kind == "bench"` job files in `library_disk.go` fast-path loaded-state
+    checks, and gate `LocalModelsSnapshot.benchmark_supported` and
+    `runner.local_models_bench.event` frames on `runner.welcome`'s
+    `local_models_benchmark` service feature.
   - On stop (`Library.StopAll`, exposed via owner-only `POST /localmodels/stop`,
     optional `{"stop_localmodels": true}` on `POST /shutdown`, and stateless
     `linger-computer-daemon localmodels stop`), the Daemon records active LLM

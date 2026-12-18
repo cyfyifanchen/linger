@@ -15,6 +15,7 @@ export type AgentToDaemonEnvelope =
   | CapabilityBrowserConnect
   | CapabilityComputerPermission
   | CapabilityLocalModelsExecute
+  | CapabilityLocalModelsBenchExecute
   | CapabilityLocalModelsKitExecute
   | CapabilityLocalSpeechActionExecute
   | CapabilityLocalAsrTranscribeExecute
@@ -79,6 +80,7 @@ export type ServiceFeature =
   | "local_models_kit_current_engines"
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
+  | "local_models_benchmark"
   | "byok_concurrency"
   | "model_invoke_delta"
   | "antigravity_model_source"
@@ -191,6 +193,33 @@ export type CapabilityLocalModelsExecute = LocalSkillCommandIdentity & {
  * Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
  */
 export type LocalModelId = string;
+/**
+ * Ask the Computer to start, cancel, inspect, or read rolling local history for a post-deploy local model benchmark. Sent only to Computer 0.81.0 and later.
+ */
+export type CapabilityLocalModelsBenchExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_models_bench";
+  action: LocalModelBenchAction;
+  model_id: LocalModelId;
+  /**
+   * @minItems 1
+   * @maxItems 3
+   */
+  tests?:
+    | [LocalModelBenchPillar]
+    | [LocalModelBenchPillar, LocalModelBenchPillar]
+    | [LocalModelBenchPillar, LocalModelBenchPillar, LocalModelBenchPillar];
+  preset?: LocalModelBenchPreset;
+  no_history?: boolean;
+  run_id?: string;
+  after_seq?: NonNegativeInteger;
+} & {
+  [k: string]: unknown;
+};
+export type LocalModelBenchAction = "start" | "cancel" | "status" | "history";
+export type LocalModelBenchPillar = "throughput" | "accuracy" | "context";
+export type LocalModelBenchPreset = "quick" | "thorough";
+export type NonNegativeInteger = number;
 /**
  * Ask the Computer to check for, apply, roll back, dismiss, or configure automatic localmodels kit updates. The Computer answers at once with accepted or refused; progress and outcomes arrive as runner.local_models_kit status frames.
  */
@@ -410,6 +439,7 @@ export type DaemonToAgentEnvelope =
   | RunnerHeartbeat
   | RunnerRuntimeDiagnostics
   | RunnerLocalModels
+  | RunnerLocalModelsBenchEvent
   | RunnerLocalModelsKit
   | RunnerLocalSpeech
   | RunnerLocalTts
@@ -428,6 +458,7 @@ export type DaemonToAgentEnvelope =
   | CapabilityComputerPermissionFailed
   | CapabilityLocalModelsAccepted
   | CapabilityLocalModelsRefused
+  | CapabilityLocalModelsBenchExecuted
   | CapabilityLocalModelsKitAccepted
   | CapabilityLocalModelsKitRefused
   | CapabilityLocalSpeechActionAccepted
@@ -539,7 +570,6 @@ export type ActiveOperation = OperationScope & {
   last_emitted_seq: NonNegativeInteger;
   last_acked_seq: NonNegativeInteger;
 };
-export type NonNegativeInteger = number;
 /**
  * Why a Computer reports no model library: TOOL_NOT_INSTALLED when the Computer config names no localmodels tool, TOOL_FAILED when the tool did not answer library status.
  */
@@ -627,6 +657,13 @@ export type LocalModelEngineUpgradeState =
   | "restarting"
   | "rolled_back"
   | "failed";
+export type LocalModelBenchEventType =
+  | "start"
+  | "progress"
+  | "pillar_done"
+  | "done"
+  | "cancelled"
+  | "error";
 export type LocalModelsKitUpdateState =
   | "idle"
   | "checking"
@@ -858,6 +895,35 @@ export type LocalModelActionRefusalCode =
   | "TOOL_FAILED"
   | "ENGINE_UPGRADE_UNSUPPORTED"
   | "MODEL_BUSY";
+/**
+ * The Computer's response to execute:local_models_bench (immediate accepted/refused for start, or succeeded/failed for cancel, status, and history).
+ */
+export type CapabilityLocalModelsBenchExecuted = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_models_bench";
+  action: LocalModelBenchAction;
+  model_id: LocalModelId;
+  outcome: "accepted" | "refused" | "succeeded" | "failed";
+  run_id?: string;
+  cancelled?: boolean;
+  refusal?: LocalModelBenchRefusal;
+  status?: LocalModelBenchStatus;
+  history?: LocalModelBenchHistory;
+};
+export type LocalModelBenchRefusalCode =
+  | "BENCH_UNSUPPORTED"
+  | "MODEL_IDLE"
+  | "MODEL_UNKNOWN"
+  | "SLOTS_BUSY"
+  | "JOB_RUNNING"
+  | "BENCH_ALREADY_RUNNING"
+  | "ENDPOINT_UNREACHABLE"
+  | "TOOL_NOT_INSTALLED"
+  | "INVALID_STATE"
+  | "INVALID_ARGUMENT"
+  | "NON_LOOPBACK_REFUSED"
+  | "BENCH_FAILED"
+  | "BENCH_TIMEOUT";
 /**
  * The Computer accepted the localmodels kit update action.
  */
@@ -1985,6 +2051,10 @@ export interface LocalModelsSnapshot {
    */
   models: LocalModel[];
   debug?: LocalModelsDebugInfo;
+  /**
+   * Whether the installed localmodels kit supports post-deploy benchmarks (capability benchmark >= 1.0). Sent only when runner.welcome service_features names local_models_benchmark.
+   */
+  benchmark_supported?: boolean;
 }
 /**
  * Present only when available is false.
@@ -2802,6 +2872,21 @@ export interface LocalModelsDebugInfo {
   config_path?: string;
 }
 /**
+ * One ephemeral post-deploy benchmark event streamed by the Computer while a localmodels library bench job runs. Sent only after a runner.welcome whose service_features names local_models_benchmark.
+ */
+export interface RunnerLocalModelsBenchEvent {
+  type: "runner.local_models_bench.event";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  connection_epoch: PositiveInteger;
+  sent_at: Timestamp;
+  model_id: LocalModelId;
+  run_id: string;
+  seq: PositiveInteger;
+  event_type: LocalModelBenchEventType;
+  event: OpaqueObject;
+}
+/**
  * The Computer's localmodels kit update status. Sent after a runner.welcome whose service_features names local_models_kit_update, immediately on state changes, and throttled while downloading. revision grows within one connection.
  */
 export interface RunnerLocalModelsKit {
@@ -3468,6 +3553,309 @@ export interface LocalModelActionRefusal {
    * With LOAD_NO_ROOM. Sent only when runner.welcome service_features names local_models_admission_v2.
    */
   can_force?: boolean;
+}
+export interface LocalModelBenchRefusal {
+  code: LocalModelBenchRefusalCode;
+  /**
+   * Diagnostic text for display; never matched on.
+   */
+  detail?: string;
+}
+/**
+ * Active or recently retained benchmark run state returned on reconnect hydration.
+ */
+export interface LocalModelBenchStatus {
+  active: boolean;
+  model_id: LocalModelId;
+  run_id?: string;
+  last_seq: NonNegativeInteger;
+  /**
+   * @minItems 0
+   * @maxItems 128
+   */
+  events: LocalModelBenchEventRecord[];
+}
+/**
+ * One sequenced benchmark event retained in Daemon memory for reconnect replay.
+ */
+export interface LocalModelBenchEventRecord {
+  seq: PositiveInteger;
+  run_id: string;
+  model_id: LocalModelId;
+  event_type: LocalModelBenchEventType;
+  observed_at: Timestamp;
+  event: OpaqueObject;
+}
+export interface LocalModelBenchHistory {
+  model_id: LocalModelId;
+  updated_at?: string;
+  /**
+   * @minItems 0
+   * @maxItems 20
+   */
+  entries:
+    | []
+    | [LocalModelBenchHistoryEntry]
+    | [LocalModelBenchHistoryEntry, LocalModelBenchHistoryEntry]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ]
+    | [
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+        LocalModelBenchHistoryEntry,
+      ];
+}
+/**
+ * One empirical summary entry persisted by localmodels under library/bench-history/<model>.json.
+ */
+export interface LocalModelBenchHistoryEntry {
+  prefill_tok_s?: number;
+  decode_tok_s?: number;
+  ttft_ms?: number;
+  ttfo_ms?: number;
+  context_tokens?: NonNegativeInteger;
+  deployed_context_tokens: PositiveInteger;
+  engine: string;
+  engine_version: string;
+  timestamp: string;
+  validity: "valid" | "degraded" | "invalid";
+  confidence: "high" | "medium" | "low";
 }
 export interface LocalModelsKitActionRefusal {
   code: LocalModelsKitActionRefusalCode;

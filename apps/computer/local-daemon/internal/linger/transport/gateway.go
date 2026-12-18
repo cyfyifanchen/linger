@@ -188,6 +188,7 @@ var agentShapes = map[string]func() wire.Shape{
 	"CapabilityBrowserConnect":            func() wire.Shape { return &wire.CapabilityBrowserConnect{} },
 	"CapabilityComputerPermission":        func() wire.Shape { return &wire.CapabilityComputerPermission{} },
 	"CapabilityLocalModelsExecute":        func() wire.Shape { return &wire.CapabilityLocalModelsExecute{} },
+	"CapabilityLocalModelsBenchExecute":   func() wire.Shape { return &wire.CapabilityLocalModelsBenchExecute{} },
 	"CapabilityLocalModelsKitExecute":     func() wire.Shape { return &wire.CapabilityLocalModelsKitExecute{} },
 	"CapabilityLocalSpeechActionExecute":  func() wire.Shape { return &wire.CapabilityLocalSpeechActionExecute{} },
 	"CapabilityLocalAsrTranscribeExecute": func() wire.Shape { return &wire.CapabilityLocalAsrTranscribeExecute{} },
@@ -333,6 +334,7 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		protocol.CommandDebugInspect, protocol.CommandAgentCLICredentialPut,
 		protocol.CommandCapabilitySkillsScan, protocol.CommandCapabilityBrowserConnect,
 		protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels,
+		protocol.CommandCapabilityLocalModelsBench,
 		protocol.CommandCapabilityLocalModelsKit,
 		protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe,
 		protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize,
@@ -518,6 +520,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityBrowserConnected || event.Type == protocol.EventCapabilityBrowserFailed ||
 		event.Type == protocol.EventCapabilityComputerPermissionSucceeded || event.Type == protocol.EventCapabilityComputerPermissionFailed ||
 		event.Type == protocol.EventCapabilityLocalModelsAccepted || event.Type == protocol.EventCapabilityLocalModelsRefused ||
+		event.Type == protocol.EventCapabilityLocalModelsBenchExecuted ||
 		event.Type == protocol.EventCapabilityLocalModelsKitAccepted || event.Type == protocol.EventCapabilityLocalModelsKitRefused ||
 		event.Type == protocol.EventCapabilityLocalSpeechActionAccepted || event.Type == protocol.EventCapabilityLocalSpeechActionRefused ||
 		event.Type == protocol.EventCapabilityLocalAsrTranscribeSucceeded || event.Type == protocol.EventCapabilityLocalAsrTranscribeFailed ||
@@ -527,7 +530,7 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityModelSourceSucceeded || event.Type == protocol.EventCapabilityModelSourceFailed ||
 		event.Type == protocol.EventCapabilityDownloadSourceSucceeded || event.Type == protocol.EventCapabilityDownloadSourceFailed ||
 		event.Type == protocol.EventCapabilityRuntimeSetupSucceeded || event.Type == protocol.EventCapabilityRuntimeSetupFailed ||
-		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalModelsKit || event.Type == protocol.EventLocalSpeech || event.Type == protocol.EventLocalTts ||
+		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalModelsBenchEvent || event.Type == protocol.EventLocalModelsKit || event.Type == protocol.EventLocalSpeech || event.Type == protocol.EventLocalTts ||
 		event.Type == protocol.EventProviderPrepared || event.Type == protocol.EventSessionCompacted ||
 		event.Type == protocol.EventModelInvokeDelta || event.Type == protocol.EventModelInvoked || event.Type == protocol.EventComputerToolResult:
 		// Their handlers already encode the generated wire shape.

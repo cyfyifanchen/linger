@@ -165,6 +165,15 @@ const agentFrames = [
   },
   {
     type: "execute",
+    kind: "local_models_bench",
+    ...localCapability,
+    action: "start",
+    model_id: "qwen3-4b:Q4_K_M",
+    tests: ["throughput", "accuracy", "context"],
+    preset: "quick",
+  },
+  {
+    type: "execute",
     kind: "local_models_kit",
     ...localCapability,
     action: "apply",

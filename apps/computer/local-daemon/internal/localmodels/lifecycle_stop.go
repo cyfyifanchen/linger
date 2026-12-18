@@ -308,6 +308,7 @@ func (l *Library) StopAll(ctx context.Context, opts StopOptions) (StopResult, er
 
 	l.cancelAllProbes()
 	l.cancelAllPrefixWarmups()
+	l.CancelAllBenchmarks()
 
 	tempDir := opts.TempDir
 	if tempDir == "" {

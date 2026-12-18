@@ -36,6 +36,7 @@ const (
 	TypeRunnerHeartbeat             = "runner.heartbeat"
 	TypeRunnerRuntimeDiagnostics    = "runner.runtime_diagnostics"
 	TypeRunnerLocalModels           = "runner.local_models"
+	TypeRunnerLocalModelsBenchEvent = "runner.local_models_bench.event"
 	TypeRunnerLocalModelsKit        = "runner.local_models_kit"
 	TypeRunnerLocalSpeech           = "runner.local_speech"
 	TypeRunnerLocalTts              = "runner.local_tts"
@@ -61,6 +62,7 @@ const (
 	KindBrowserConnect     = "browser_connect"
 	KindComputerPermission = "computer_permission"
 	KindLocalModels        = "local_models"
+	KindLocalModelsBench   = "local_models_bench"
 	KindLocalModelsKit     = "local_models_kit"
 	KindLocalSpeechAction  = "local_speech_action"
 	KindLocalAsrTranscribe = "local_asr_transcribe"
@@ -109,6 +111,7 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityBrowserConnect", Type: "execute", Match: map[string]string{"kind": "browser_connect"}},
 	{Name: "CapabilityComputerPermission", Type: "execute", Match: map[string]string{"kind": "computer_permission"}},
 	{Name: "CapabilityLocalModelsExecute", Type: "execute", Match: map[string]string{"kind": "local_models"}},
+	{Name: "CapabilityLocalModelsBenchExecute", Type: "execute", Match: map[string]string{"kind": "local_models_bench"}},
 	{Name: "CapabilityLocalModelsKitExecute", Type: "execute", Match: map[string]string{"kind": "local_models_kit"}},
 	{Name: "CapabilityLocalSpeechActionExecute", Type: "execute", Match: map[string]string{"kind": "local_speech_action"}},
 	{Name: "CapabilityLocalAsrTranscribeExecute", Type: "execute", Match: map[string]string{"kind": "local_asr_transcribe"}},
@@ -137,6 +140,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "RunnerHeartbeat", Type: "runner.heartbeat", Match: nil},
 	{Name: "RunnerRuntimeDiagnostics", Type: "runner.runtime_diagnostics", Match: nil},
 	{Name: "RunnerLocalModels", Type: "runner.local_models", Match: nil},
+	{Name: "RunnerLocalModelsBenchEvent", Type: "runner.local_models_bench.event", Match: nil},
 	{Name: "RunnerLocalModelsKit", Type: "runner.local_models_kit", Match: nil},
 	{Name: "RunnerLocalSpeech", Type: "runner.local_speech", Match: nil},
 	{Name: "RunnerLocalTts", Type: "runner.local_tts", Match: nil},
@@ -155,6 +159,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityComputerPermissionFailed", Type: "executed", Match: map[string]string{"kind": "computer_permission", "outcome": "failed"}},
 	{Name: "CapabilityLocalModelsAccepted", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "accepted"}},
 	{Name: "CapabilityLocalModelsRefused", Type: "executed", Match: map[string]string{"kind": "local_models", "outcome": "refused"}},
+	{Name: "CapabilityLocalModelsBenchExecuted", Type: "executed", Match: map[string]string{"kind": "local_models_bench"}},
 	{Name: "CapabilityLocalModelsKitAccepted", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "accepted"}},
 	{Name: "CapabilityLocalModelsKitRefused", Type: "executed", Match: map[string]string{"kind": "local_models_kit", "outcome": "refused"}},
 	{Name: "CapabilityLocalSpeechActionAccepted", Type: "executed", Match: map[string]string{"kind": "local_speech_action", "outcome": "accepted"}},
@@ -1845,14 +1850,15 @@ func (LocalModelsUnavailableReason) RequiredFields() []string { return []string{
 
 // LocalModelsSnapshot mirrors the LocalModelsSnapshot schema shape.
 type LocalModelsSnapshot struct {
-	Available   bool                          `json:"available"`
-	Reason      *LocalModelsUnavailableReason `json:"reason,omitempty"`
-	ObservedAt  string                        `json:"observed_at"`
-	ToolVersion string                        `json:"tool_version,omitempty"`
-	Host        *LocalModelHost               `json:"host,omitempty"`
-	Pools       []LocalModelPool              `json:"pools"`
-	Models      []LocalModel                  `json:"models"`
-	Debug       *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	Available          bool                          `json:"available"`
+	Reason             *LocalModelsUnavailableReason `json:"reason,omitempty"`
+	ObservedAt         string                        `json:"observed_at"`
+	ToolVersion        string                        `json:"tool_version,omitempty"`
+	Host               *LocalModelHost               `json:"host,omitempty"`
+	Pools              []LocalModelPool              `json:"pools"`
+	Models             []LocalModel                  `json:"models"`
+	Debug              *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	BenchmarkSupported *bool                         `json:"benchmark_supported,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsSnapshot.
@@ -1980,6 +1986,174 @@ func (RunnerLocalModels) FixedFields() map[string]string {
 // RequiredFields lists the keys a RunnerLocalModels must carry.
 func (RunnerLocalModels) RequiredFields() []string {
 	return []string{"type", "protocol_version", "runner_id", "sent_at", "revision", "local_models"}
+}
+
+// LocalModelBenchRefusal mirrors the LocalModelBenchRefusal schema shape.
+type LocalModelBenchRefusal struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBenchRefusal.
+func (LocalModelBenchRefusal) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBenchRefusal must carry.
+func (LocalModelBenchRefusal) RequiredFields() []string { return []string{"code"} }
+
+// LocalModelBenchHistoryEntry mirrors the LocalModelBenchHistoryEntry schema shape.
+type LocalModelBenchHistoryEntry struct {
+	PrefillTokS           *float64 `json:"prefill_tok_s,omitempty"`
+	DecodeTokS            *float64 `json:"decode_tok_s,omitempty"`
+	TtftMs                *float64 `json:"ttft_ms,omitempty"`
+	TtfoMs                *float64 `json:"ttfo_ms,omitempty"`
+	ContextTokens         *uint64  `json:"context_tokens,omitempty"`
+	DeployedContextTokens uint64   `json:"deployed_context_tokens"`
+	Engine                string   `json:"engine"`
+	EngineVersion         string   `json:"engine_version"`
+	Timestamp             string   `json:"timestamp"`
+	Validity              string   `json:"validity"`
+	Confidence            string   `json:"confidence"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBenchHistoryEntry.
+func (LocalModelBenchHistoryEntry) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBenchHistoryEntry must carry.
+func (LocalModelBenchHistoryEntry) RequiredFields() []string {
+	return []string{"deployed_context_tokens", "engine", "engine_version", "timestamp", "validity", "confidence"}
+}
+
+// LocalModelBenchHistory mirrors the LocalModelBenchHistory schema shape.
+type LocalModelBenchHistory struct {
+	ModelID   string                        `json:"model_id"`
+	UpdatedAt string                        `json:"updated_at,omitempty"`
+	Entries   []LocalModelBenchHistoryEntry `json:"entries"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBenchHistory.
+func (LocalModelBenchHistory) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBenchHistory must carry.
+func (LocalModelBenchHistory) RequiredFields() []string { return []string{"model_id", "entries"} }
+
+// LocalModelBenchEventRecord mirrors the LocalModelBenchEventRecord schema shape.
+type LocalModelBenchEventRecord struct {
+	Seq        uint64          `json:"seq"`
+	RunID      string          `json:"run_id"`
+	ModelID    string          `json:"model_id"`
+	EventType  string          `json:"event_type"`
+	ObservedAt string          `json:"observed_at"`
+	Event      json.RawMessage `json:"event"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBenchEventRecord.
+func (LocalModelBenchEventRecord) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBenchEventRecord must carry.
+func (LocalModelBenchEventRecord) RequiredFields() []string {
+	return []string{"seq", "run_id", "model_id", "event_type", "observed_at", "event"}
+}
+
+// LocalModelBenchStatus mirrors the LocalModelBenchStatus schema shape.
+type LocalModelBenchStatus struct {
+	Active  bool                         `json:"active"`
+	ModelID string                       `json:"model_id"`
+	RunID   string                       `json:"run_id,omitempty"`
+	LastSeq uint64                       `json:"last_seq"`
+	Events  []LocalModelBenchEventRecord `json:"events"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalModelBenchStatus.
+func (LocalModelBenchStatus) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalModelBenchStatus must carry.
+func (LocalModelBenchStatus) RequiredFields() []string {
+	return []string{"active", "model_id", "last_seq", "events"}
+}
+
+// CapabilityLocalModelsBenchExecute mirrors the CapabilityLocalModelsBenchExecute schema shape.
+type CapabilityLocalModelsBenchExecute struct {
+	ProtocolVersion string   `json:"protocol_version"`
+	CommandID       string   `json:"command_id"`
+	RunnerID        string   `json:"runner_id"`
+	TenantID        string   `json:"tenant_id"`
+	OwnerActorID    string   `json:"owner_actor_id"`
+	ConnectionEpoch uint64   `json:"connection_epoch"`
+	ExpiresAt       string   `json:"expires_at"`
+	Type            string   `json:"type"`
+	Kind            string   `json:"kind"`
+	Action          string   `json:"action"`
+	ModelID         string   `json:"model_id"`
+	Tests           []string `json:"tests,omitempty"`
+	Preset          string   `json:"preset,omitempty"`
+	NoHistory       *bool    `json:"no_history,omitempty"`
+	RunID           string   `json:"run_id,omitempty"`
+	AfterSeq        *uint64  `json:"after_seq,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsBenchExecute.
+func (CapabilityLocalModelsBenchExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_models_bench"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsBenchExecute must carry.
+func (CapabilityLocalModelsBenchExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "model_id"}
+}
+
+// CapabilityLocalModelsBenchExecuted mirrors the CapabilityLocalModelsBenchExecuted schema shape.
+type CapabilityLocalModelsBenchExecuted struct {
+	ProtocolVersion string                  `json:"protocol_version"`
+	CommandID       string                  `json:"command_id"`
+	RunnerID        string                  `json:"runner_id"`
+	TenantID        string                  `json:"tenant_id"`
+	OwnerActorID    string                  `json:"owner_actor_id"`
+	ConnectionEpoch uint64                  `json:"connection_epoch"`
+	ExpiresAt       string                  `json:"expires_at"`
+	Type            string                  `json:"type"`
+	Kind            string                  `json:"kind"`
+	Action          string                  `json:"action"`
+	ModelID         string                  `json:"model_id"`
+	Outcome         string                  `json:"outcome"`
+	RunID           string                  `json:"run_id,omitempty"`
+	Cancelled       *bool                   `json:"cancelled,omitempty"`
+	Refusal         *LocalModelBenchRefusal `json:"refusal,omitempty"`
+	Status          *LocalModelBenchStatus  `json:"status,omitempty"`
+	History         *LocalModelBenchHistory `json:"history,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalModelsBenchExecuted.
+func (CapabilityLocalModelsBenchExecuted) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_models_bench"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalModelsBenchExecuted must carry.
+func (CapabilityLocalModelsBenchExecuted) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "model_id", "outcome"}
+}
+
+// RunnerLocalModelsBenchEvent mirrors the RunnerLocalModelsBenchEvent schema shape.
+type RunnerLocalModelsBenchEvent struct {
+	Type            string          `json:"type"`
+	ProtocolVersion string          `json:"protocol_version"`
+	RunnerID        string          `json:"runner_id"`
+	ConnectionEpoch uint64          `json:"connection_epoch"`
+	SentAt          string          `json:"sent_at"`
+	ModelID         string          `json:"model_id"`
+	RunID           string          `json:"run_id"`
+	Seq             uint64          `json:"seq"`
+	EventType       string          `json:"event_type"`
+	Event           json.RawMessage `json:"event"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunnerLocalModelsBenchEvent.
+func (RunnerLocalModelsBenchEvent) FixedFields() map[string]string {
+	return map[string]string{"type": "runner.local_models_bench.event", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a RunnerLocalModelsBenchEvent must carry.
+func (RunnerLocalModelsBenchEvent) RequiredFields() []string {
+	return []string{"type", "protocol_version", "runner_id", "connection_epoch", "sent_at", "model_id", "run_id", "seq", "event_type", "event"}
 }
 
 // LocalModelsKitActionRefusal mirrors the LocalModelsKitActionRefusal schema shape.

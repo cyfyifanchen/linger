@@ -300,6 +300,17 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 				slog.Warn("local_models.outcome_not_sent", "error", err)
 			}
 		}()
+	case protocol.CommandCapabilityLocalModelsBench:
+		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
+			return errors.New("Local models bench command uses a stale connection epoch")
+		}
+		// Benchmark startup waits for the first JSONL start/error event;
+		// Operation commands must not wait behind it.
+		go func() {
+			if err := d.handleLocalModelsBenchCommand(connectionCtx, stream, command); err != nil {
+				slog.Warn("local_models.bench_outcome_not_sent", "error", err)
+			}
+		}()
 	case protocol.CommandCapabilityLocalModelsKit:
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Local models kit command uses a stale connection epoch")
@@ -438,6 +449,8 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsDownloadSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDownloadSource))
 	d.localModelsForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsForwardCompat))
 	d.localModelsEngineUpgrade.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineUpgrade))
+	localModelsBench := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsBenchmark)
+	d.localModelsBenchmark.Store(localModelsBench)
 	d.localSpeechForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalSpeechForwardCompat))
 	d.prestartRuntimeStages.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePrestartRuntimeStages))
 	d.activityProgress.Store(slices.Contains(command.ServiceFeatures, serviceFeatureActivityProgress))
@@ -473,6 +486,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	contentURL := command.ContextContentURL
 	d.contentURL.Store(&contentURL)
 	d.setLocalModelsKitStream(stream, localModelsKit)
+	d.setLocalModelsBenchStream(stream, command.ConnectionEpoch, localModelsBench)
 	d.setLocalSpeechStream(stream, localVoiceAsr)
 	d.setLocalTtsStream(stream, localVoiceTts)
 	go d.heartbeatLoop(connectionCtx, stream, command.HeartbeatIntervalMs)
@@ -709,6 +723,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsDownloadSource.Store(false)
 		d.localModelsForwardCompat.Store(false)
 		d.localModelsEngineUpgrade.Store(false)
+		d.localModelsBenchmark.Store(false)
 		d.localModelUnavailable.Store(false)
 	}
 	if d.localModelsKitStream == stream {
@@ -716,6 +731,11 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsKitUpdate.Store(false)
 		d.localModelsKitCurrentEngines.Store(false)
 		d.localModelsKitAutoUpdate.Store(false)
+	}
+	if d.localModelsBenchStream == stream {
+		d.localModelsBenchStream = nil
+		d.localModelsBenchEpoch = 0
+		d.localModelsBenchmark.Store(false)
 	}
 	if d.localSpeechStream == stream {
 		d.localSpeechStream = nil

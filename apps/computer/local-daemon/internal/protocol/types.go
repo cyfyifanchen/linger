@@ -126,6 +126,7 @@ const (
 	CommandCapabilityBrowserConnect     = wire.TypeExecute + ":" + wire.KindBrowserConnect
 	CommandCapabilityComputerPermission = wire.TypeExecute + ":" + wire.KindComputerPermission
 	CommandCapabilityLocalModels        = wire.TypeExecute + ":" + wire.KindLocalModels
+	CommandCapabilityLocalModelsBench   = wire.TypeExecute + ":" + wire.KindLocalModelsBench
 	CommandCapabilityLocalModelsKit     = wire.TypeExecute + ":" + wire.KindLocalModelsKit
 	CommandCapabilityLocalSpeechAction  = wire.TypeExecute + ":" + wire.KindLocalSpeechAction
 	CommandCapabilityLocalAsrTranscribe = wire.TypeExecute + ":" + wire.KindLocalAsrTranscribe
@@ -155,6 +156,7 @@ const (
 	EventRuntimeObserved                       = wire.TypeRuntimeRegistrationObserved
 	EventRuntimeDiagnostics                    = wire.TypeRunnerRuntimeDiagnostics
 	EventLocalModels                           = wire.TypeRunnerLocalModels
+	EventLocalModelsBenchEvent                 = wire.TypeRunnerLocalModelsBenchEvent
 	EventLocalModelsKit                        = wire.TypeRunnerLocalModelsKit
 	EventLocalSpeech                           = wire.TypeRunnerLocalSpeech
 	EventLocalTts                              = wire.TypeRunnerLocalTts
@@ -172,6 +174,7 @@ const (
 	EventCapabilityComputerPermissionFailed    = wire.TypeExecuted + ":" + wire.KindComputerPermission + ":" + wire.OutcomeFailed
 	EventCapabilityLocalModelsAccepted         = wire.TypeExecuted + ":" + wire.KindLocalModels + ":" + wire.OutcomeAccepted
 	EventCapabilityLocalModelsRefused          = wire.TypeExecuted + ":" + wire.KindLocalModels + ":" + wire.OutcomeRefused
+	EventCapabilityLocalModelsBenchExecuted    = wire.TypeExecuted + ":" + wire.KindLocalModelsBench
 	EventCapabilityLocalModelsKitAccepted      = wire.TypeExecuted + ":" + wire.KindLocalModelsKit + ":" + wire.OutcomeAccepted
 	EventCapabilityLocalModelsKitRefused       = wire.TypeExecuted + ":" + wire.KindLocalModelsKit + ":" + wire.OutcomeRefused
 	EventCapabilityLocalSpeechActionAccepted   = wire.TypeExecuted + ":" + wire.KindLocalSpeechAction + ":" + wire.OutcomeAccepted

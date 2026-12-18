@@ -776,13 +776,34 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 	}, true
 }
 
+// isLifecycleDiskJobFile reports whether jobPath holds an active download/load
+// job lock. Post-deploy benchmarks write kind=="bench" job files to serialize
+// mutating actions without changing model loaded/download state, so fast-path
+// loaded-state readers ignore kind=="bench" files while failing closed on
+// non-regular files, stat errors other than ErrNotExist, or unreadable JSON.
+func isLifecycleDiskJobFile(jobPath string) bool {
+	info, err := os.Lstat(jobPath)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return true
+	}
+	var header struct {
+		Kind string `json:"kind"`
+	}
+	if err := decodeJSONFileRetry(jobPath, maxDiskJobBytes, &header); err != nil {
+		return true
+	}
+	return strings.TrimSpace(header.Kind) != "bench"
+}
+
 func hasDiskJobFile(stateDir, modelID string) bool {
 	if strings.TrimSpace(stateDir) == "" || !ValidModelID(modelID) {
 		return false
 	}
 	jobPath := filepath.Join(filepath.Clean(stateDir), "library", "jobs", sanitizeModelFilename(modelID)+".json")
-	info, err := os.Lstat(jobPath)
-	return err == nil && info.Mode().IsRegular()
+	return isLifecycleDiskJobFile(jobPath)
 }
 
 func hasAnyDiskJobFiles(stateDir string) bool {
@@ -795,7 +816,10 @@ func hasAnyDiskJobFiles(stateDir string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && isSafeJSONEntryName(entry.Name()) {
+		if entry.IsDir() || !isSafeJSONEntryName(entry.Name()) || isDiskIdentityFilename(entry.Name()) {
+			continue
+		}
+		if isLifecycleDiskJobFile(filepath.Join(jobsDir, entry.Name())) {
 			return true
 		}
 	}

@@ -416,6 +416,8 @@ func capabilityAliases(capability string) []string {
 		return []string{"library_unload_all", "library_unload", "stack_down_all", "full_shutdown", "fullShutdown"}
 	case "engine_upgrade":
 		return []string{"engine_upgrade", "engineUpgrade", "library_upgrade", "library_upgrade_v1"}
+	case "benchmark":
+		return []string{"benchmark", "bench"}
 	default:
 		return []string{capability}
 	}
@@ -593,6 +595,49 @@ func (t *Tool) SupportsEngineUpgrade() bool {
 	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
 		upgradePy := filepath.Join(filepath.Clean(modDir), "localmodels", "library_upgrade.py")
 		if info, err := os.Lstat(upgradePy); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// SupportsBenchmark reports whether the installed localmodels kit supports
+// `localmodels library bench <model> --jsonl` without spawning Python.
+// It inspects tool.json capabilities ("benchmark"), modules/localmodels/compatibility.json,
+// and finally the kit asset/module tree for localmodels/bench_cli.py.
+func (t *Tool) SupportsBenchmark() bool {
+	if t == nil {
+		return false
+	}
+	if supported, known := t.HasCapabilityFromDisk("benchmark"); known {
+		return supported
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		compatPath := filepath.Join(filepath.Clean(modDir), "localmodels", "compatibility.json")
+		if doc, ok := readToolManifest(compatPath); ok {
+			if parsed, hasCaps := parseToolCapabilities(doc.Capabilities); hasCaps {
+				if supported, known := parsed.lookup("benchmark"); known {
+					return supported
+				}
+			}
+		}
+	}
+	for _, manifestPath := range t.manifestCandidatePaths() {
+		doc, ok := readToolManifest(manifestPath)
+		if !ok || len(doc.Assets) == 0 {
+			continue
+		}
+		for asset := range doc.Assets {
+			normalized := strings.ReplaceAll(asset, `\`, "/")
+			if normalized == "localmodels/bench_cli.py" || strings.HasSuffix(normalized, "/localmodels/bench_cli.py") {
+				return true
+			}
+		}
+		return false
+	}
+	if modDir := strings.TrimSpace(t.ModuleDirectory); modDir != "" {
+		benchPy := filepath.Join(filepath.Clean(modDir), "localmodels", "bench_cli.py")
+		if info, err := os.Lstat(benchPy); err == nil && info.Mode().IsRegular() {
 			return true
 		}
 	}

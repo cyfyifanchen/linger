@@ -48,6 +48,9 @@
           "$ref": "#/$defs/CapabilityLocalModelsExecute"
         },
         {
+          "$ref": "#/$defs/CapabilityLocalModelsBenchExecute"
+        },
+        {
           "$ref": "#/$defs/CapabilityLocalModelsKitExecute"
         },
         {
@@ -124,6 +127,9 @@
           "$ref": "#/$defs/RunnerLocalModels"
         },
         {
+          "$ref": "#/$defs/RunnerLocalModelsBenchEvent"
+        },
+        {
           "$ref": "#/$defs/RunnerLocalModelsKit"
         },
         {
@@ -176,6 +182,9 @@
         },
         {
           "$ref": "#/$defs/CapabilityLocalModelsRefused"
+        },
+        {
+          "$ref": "#/$defs/CapabilityLocalModelsBenchExecuted"
         },
         {
           "$ref": "#/$defs/CapabilityLocalModelsKitAccepted"
@@ -329,6 +338,7 @@
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_benchmark",
         "byok_concurrency",
         "model_invoke_delta",
         "antigravity_model_source",
@@ -3778,6 +3788,10 @@
         "debug": {
           "description": "Present only when localmodels debug mode is active and the Agent Service declared local_models_diagnostics.",
           "$ref": "#/$defs/LocalModelsDebugInfo"
+        },
+        "benchmark_supported": {
+          "description": "Whether the installed localmodels kit supports post-deploy benchmarks (capability benchmark >= 1.0). Sent only when runner.welcome service_features names local_models_benchmark.",
+          "type": "boolean"
         }
       }
     },
@@ -4037,6 +4051,397 @@
         },
         "local_models": {
           "$ref": "#/$defs/LocalModelsSnapshot"
+        }
+      }
+    },
+    "LocalModelBenchPillar": {
+      "enum": ["throughput", "accuracy", "context"]
+    },
+    "LocalModelBenchPreset": {
+      "enum": ["quick", "thorough"]
+    },
+    "LocalModelBenchAction": {
+      "enum": ["start", "cancel", "status", "history"]
+    },
+    "LocalModelBenchEventType": {
+      "enum": ["start", "progress", "pillar_done", "done", "cancelled", "error"]
+    },
+    "LocalModelBenchRefusalCode": {
+      "enum": [
+        "BENCH_UNSUPPORTED",
+        "MODEL_IDLE",
+        "MODEL_UNKNOWN",
+        "SLOTS_BUSY",
+        "JOB_RUNNING",
+        "BENCH_ALREADY_RUNNING",
+        "ENDPOINT_UNREACHABLE",
+        "TOOL_NOT_INSTALLED",
+        "INVALID_STATE",
+        "INVALID_ARGUMENT",
+        "NON_LOOPBACK_REFUSED",
+        "BENCH_FAILED",
+        "BENCH_TIMEOUT"
+      ]
+    },
+    "LocalModelBenchRefusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/LocalModelBenchRefusalCode"
+        },
+        "detail": {
+          "description": "Diagnostic text for display; never matched on.",
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "LocalModelBenchHistoryEntry": {
+      "description": "One empirical summary entry persisted by localmodels under library/bench-history/<model>.json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deployed_context_tokens",
+        "engine",
+        "engine_version",
+        "timestamp",
+        "validity",
+        "confidence"
+      ],
+      "properties": {
+        "prefill_tok_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "decode_tok_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ttft_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "ttfo_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "context_tokens": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "deployed_context_tokens": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "engine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "engine_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "validity": {
+          "enum": ["valid", "degraded", "invalid"]
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"]
+        }
+      }
+    },
+    "LocalModelBenchHistory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_id", "entries"],
+      "properties": {
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "updated_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/LocalModelBenchHistoryEntry"
+          }
+        }
+      }
+    },
+    "LocalModelBenchEventRecord": {
+      "description": "One sequenced benchmark event retained in Daemon memory for reconnect replay.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "run_id",
+        "model_id",
+        "event_type",
+        "observed_at",
+        "event"
+      ],
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "event_type": {
+          "$ref": "#/$defs/LocalModelBenchEventType"
+        },
+        "observed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "event": {
+          "$ref": "#/$defs/OpaqueObject"
+        }
+      }
+    },
+    "LocalModelBenchStatus": {
+      "description": "Active or recently retained benchmark run state returned on reconnect hydration.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["active", "model_id", "last_seq", "events"],
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "last_seq": {
+          "$ref": "#/$defs/NonNegativeInteger"
+        },
+        "events": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/LocalModelBenchEventRecord"
+          }
+        }
+      }
+    },
+    "CapabilityLocalModelsBenchExecute": {
+      "description": "Ask the Computer to start, cancel, inspect, or read rolling local history for a post-deploy local model benchmark. Sent only to Computer 0.81.0 and later.",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action", "model_id"],
+          "properties": {
+            "type": {
+              "const": "execute"
+            },
+            "kind": {
+              "const": "local_models_bench"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelBenchAction"
+            },
+            "model_id": {
+              "$ref": "#/$defs/LocalModelId"
+            },
+            "tests": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/LocalModelBenchPillar"
+              }
+            },
+            "preset": {
+              "$ref": "#/$defs/LocalModelBenchPreset"
+            },
+            "no_history": {
+              "type": "boolean"
+            },
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "after_seq": {
+              "$ref": "#/$defs/NonNegativeInteger"
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "start"
+              }
+            }
+          },
+          "then": {
+            "required": ["tests", "preset"],
+            "properties": {
+              "run_id": false,
+              "after_seq": false
+            }
+          },
+          "else": {
+            "properties": {
+              "tests": false,
+              "preset": false,
+              "no_history": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "cancel"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "run_id": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "status"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "after_seq": false
+            }
+          }
+        }
+      ]
+    },
+    "CapabilityLocalModelsBenchExecuted": {
+      "description": "The Computer's response to execute:local_models_bench (immediate accepted/refused for start, or succeeded/failed for cancel, status, and history).",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "$ref": "#/$defs/LocalSkillCommandIdentity"
+        },
+        {
+          "type": "object",
+          "required": ["type", "kind", "action", "model_id", "outcome"],
+          "properties": {
+            "type": {
+              "const": "executed"
+            },
+            "kind": {
+              "const": "local_models_bench"
+            },
+            "action": {
+              "$ref": "#/$defs/LocalModelBenchAction"
+            },
+            "model_id": {
+              "$ref": "#/$defs/LocalModelId"
+            },
+            "outcome": {
+              "enum": ["accepted", "refused", "succeeded", "failed"]
+            },
+            "run_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "cancelled": {
+              "type": "boolean"
+            },
+            "refusal": {
+              "$ref": "#/$defs/LocalModelBenchRefusal"
+            },
+            "status": {
+              "$ref": "#/$defs/LocalModelBenchStatus"
+            },
+            "history": {
+              "$ref": "#/$defs/LocalModelBenchHistory"
+            }
+          }
+        }
+      ]
+    },
+    "RunnerLocalModelsBenchEvent": {
+      "description": "One ephemeral post-deploy benchmark event streamed by the Computer while a localmodels library bench job runs. Sent only after a runner.welcome whose service_features names local_models_benchmark.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "connection_epoch",
+        "sent_at",
+        "model_id",
+        "run_id",
+        "seq",
+        "event_type",
+        "event"
+      ],
+      "properties": {
+        "type": {
+          "const": "runner.local_models_bench.event"
+        },
+        "protocol_version": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "runner_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "connection_epoch": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "model_id": {
+          "$ref": "#/$defs/LocalModelId"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "seq": {
+          "$ref": "#/$defs/PositiveInteger"
+        },
+        "event_type": {
+          "$ref": "#/$defs/LocalModelBenchEventType"
+        },
+        "event": {
+          "$ref": "#/$defs/OpaqueObject"
         }
       }
     },
