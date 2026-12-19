@@ -1158,6 +1158,9 @@ describe("Unified Document page", () => {
       "allow-scripts",
     );
     expect(screen.queryByText("Room BlockNote editor")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Comments" }),
+    ).not.toBeInTheDocument();
     // The open Document's collection opens on its own.
     expect(
       screen.getByRole("button", { name: "Collapse Owned by Me" }),

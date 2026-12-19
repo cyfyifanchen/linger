@@ -39,6 +39,12 @@ test("legacy native HTML has no Comments action on desktop or narrow screens", a
   await expect(outline).toBeVisible();
   const comments = page.getByRole("button", { name: "Comments", exact: true });
   await expect(comments).toHaveCount(0);
+  await expect(
+    page.getByTitle("Preview untitled.html", { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("legacy-html-desktop.png"),
+  });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(comments).toHaveCount(0);

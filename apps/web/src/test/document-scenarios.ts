@@ -63,14 +63,6 @@ export function seedNativeDocument(
     title: "untitled",
     updated_at: now,
   };
-  if (input.representation_format === "html") {
-    Object.assign(document, {
-      can_edit_native_content: false,
-      draft_capability: "none",
-      format: "html",
-      title: "untitled.html",
-    });
-  }
   showDocument(runtime, document);
   seedPlacement(runtime, document, input.parent_id);
   return document;
