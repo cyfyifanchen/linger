@@ -288,6 +288,10 @@ function UnifiedDocumentHeader({
       {!sidebar &&
       !isWikiPage &&
       document?.status === "active" &&
+      !(
+        document.format === "blocknote" &&
+        document.representation_format === "html"
+      ) &&
       document.capabilities.read &&
       document.capabilities.comment ? (
         <Button

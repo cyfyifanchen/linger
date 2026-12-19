@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 import {
+  authenticateRoomDocumentContext,
+  blockExternalFonts,
   enterRoomDocumentEditMode,
   enterRoomDocumentReadMode,
   openRoomDocumentEditor,
@@ -9,6 +11,44 @@ import { RoomDocumentE2EHarnessClient } from "./room-document-e2e-harness-client
 
 test.afterEach(async ({ request }) => {
   await new RoomDocumentE2EHarnessClient(request).cleanup();
+});
+
+test("legacy native HTML has no Comments action on desktop or narrow screens", async ({
+  page,
+  request,
+}, testInfo) => {
+  const fixture = await new RoomDocumentE2EHarnessClient(request).reset();
+  await authenticateRoomDocumentContext(page.context());
+  const created = await page.request.post(
+    `/v0/tenants/${fixture.tenant_id}/documents`,
+    { data: { representation_format: "html" } },
+  );
+  expect(created.status()).toBe(201);
+  const document = await created.json();
+  expect(document).toMatchObject({
+    format: "blocknote",
+    representation_format: "html",
+  });
+  await blockExternalFonts(page);
+  await page.goto(`/t/${fixture.tenant_id}/documents/${document.id}`);
+
+  const outline = page.getByRole("button", {
+    name: "Table of contents",
+    exact: true,
+  });
+  await expect(outline).toBeVisible();
+  const comments = page.getByRole("button", { name: "Comments", exact: true });
+  await expect(comments).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(comments).toHaveCount(0);
+  await outline.focus();
+  await page.keyboard.press("Enter");
+  await expect(outline).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".room-document-comments-portal")).toBeHidden();
+  await page.screenshot({
+    path: testInfo.outputPath("legacy-html-narrow.png"),
+  });
 });
 
 test("keeps the empty Comments drawer inside a narrow viewport", async ({
@@ -24,7 +64,7 @@ test("keeps the empty Comments drawer inside a narrow viewport", async ({
     await alice.page.setViewportSize({ height: 844, width: 390 });
     await alice.surface
       .getByRole("button", { name: "Comments", exact: true })
-      .click();
+      .press("Enter");
     const comments = alice.surface.getByRole("complementary", {
       name: "All Document comments",
     });

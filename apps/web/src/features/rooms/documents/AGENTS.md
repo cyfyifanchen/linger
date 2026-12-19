@@ -28,6 +28,7 @@
 - Test state invariants through the collaboration-session interface and test
   the real browser workflow with Playwright. Do not inspect provider or
   IndexedDB internals from component tests.
+- Legacy native Documents rendered as HTML previews omit the Comments action.
 - Gmail, Outlook and Feishu Mail canvases use the Mail sidebar header, an editable 15px semibold Subject above
   the From/To/Cc fields and collaborative body, without the generic Document title or
   author row. The header reads Drafting while an edit is not durable yet,
