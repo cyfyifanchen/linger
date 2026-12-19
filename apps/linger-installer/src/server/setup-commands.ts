@@ -5,6 +5,7 @@
 // on stdin and are never written back.
 import type { spawnDaemonRuntimeLogin } from "@linger/local-installation/daemon-runtime-setup";
 import {
+  hasManagedHarness,
   inspectRuntime,
   inspectRuntimeDescriptors,
   prepareRuntime,
@@ -25,6 +26,7 @@ import {
 import { sleep } from "@linger/service-kit";
 import {
   RuntimeLoginManager,
+  runtimeCheckFailure,
   type LoginMethod,
   type RuntimeLoginInput,
 } from "./runtime-login.js";
@@ -55,6 +57,7 @@ export interface SetupRuntimeRow {
   version?: string;
   // The check itself failed; the row is unknown, not missing.
   unknown?: true;
+  checkMessage?: string;
 }
 /** Each runtime as the computer has it now, through its managed profile. */
 export async function runtimeStatus(
@@ -71,11 +74,14 @@ export async function runtimeStatus(
           signal: AbortSignal.timeout(90_000),
         });
         const version = state.descriptor.version;
+        const failure = runtimeCheckFailure(state.descriptor);
         return {
           runtime,
           installed: state.installed,
-          signedIn: runtime !== "pi" && state.installed && state.ready,
+          signedIn:
+            !failure && runtime !== "pi" && state.installed && state.ready,
           ...(typeof version === "string" && version ? { version } : {}),
+          ...(failure ? { checkMessage: failure.message } : {}),
         };
       } catch {
         return { runtime, installed: false, signedIn: false, unknown: true };
@@ -157,9 +163,15 @@ export async function setupRuntimeLogin(
   // re-probing descriptors on every status poll.
   let environmentPromise: Promise<NodeJS.ProcessEnv> | undefined;
   const environment = () => {
-    environmentPromise ??= (
-      options.inspectDescriptors ?? inspectRuntimeDescriptors
-    )(home, { runtime })
+    environmentPromise ??= hasManagedHarness(home, runtime)
+      .then((managed) =>
+        managed
+          ? (options.inspectDescriptors ?? inspectRuntimeDescriptors)(home, {
+              runtime,
+              env: process.env,
+            })
+          : [],
+      )
       .then((rows) =>
         runtimeEnvironmentFromDescriptors(
           rows.filter((row) => row.runtime === runtime),
@@ -221,7 +233,7 @@ export async function setupRuntimeLogin(
         }
       : {
           state: "failed",
-          reason: "ended",
+          reason: "probe_error",
           message:
             error instanceof Error ? error.message : "Sign-in could not start.",
         };

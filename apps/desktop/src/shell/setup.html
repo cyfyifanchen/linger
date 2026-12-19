@@ -3406,6 +3406,8 @@
       }
       .rt .sub[data-warn="true"] {
         color: var(--error);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       /* Step 2's panel: the source's settings, then the install location
          pinned to the bottom, 12px or more below them. The model card
@@ -9157,7 +9159,13 @@
           const signing = row.state === "signing_in";
           const done = row.signedIn;
           if (pendingAutoConnect.has(runtime)) {
-            if (!onSubSettings || row.failed || done || signing) {
+            if (
+              !onSubSettings ||
+              row.failed ||
+              row.checkMessage ||
+              done ||
+              signing
+            ) {
               pendingAutoConnect.delete(runtime);
             } else if (idle && row.installed && pending === null) {
               pendingAutoConnect.delete(runtime);
@@ -9173,7 +9181,9 @@
             }
           }
           const sub = el.querySelector("[data-runtime-sub]");
-          sub.dataset.warn = String(Boolean(row.failed) && idle);
+          sub.dataset.warn = String(
+            Boolean(row.failed || row.checkMessage) && idle,
+          );
           sub.textContent =
             row.state === "checking"
               ? t("rtChecking")
@@ -9187,9 +9197,8 @@
                       ? SIGN_IN_REASONS[row.reason]
                         ? t(SIGN_IN_REASONS[row.reason])
                         : row.message || t("signInFailed")
-                      : done
-                        ? t("rtConnected")
-                        : t("rtInstalledNotSignedIn");
+                      : row.checkMessage ||
+                        (done ? t("rtConnected") : t("rtInstalledNotSignedIn"));
           sub.title = sub.textContent;
           const install = el.querySelector("[data-runtime-install]");
           install.hidden = !idle || row.installed;

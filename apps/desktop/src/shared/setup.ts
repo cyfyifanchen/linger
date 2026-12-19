@@ -3,6 +3,7 @@
 // this computer and the system permissions it needs.
 
 import type { DesktopSettings } from "./api.js";
+import type { components } from "@linger/wire-contracts/linger-installer/types";
 import {
   NVIDIA_DRIVER_DOWNLOAD_URL,
   NVIDIA_DRIVER_GUIDE_URL,
@@ -190,7 +191,9 @@ export type SetupLocalStep =
   | "connect"
   | "agents";
 
-export type SetupSignInReason = "unavailable" | "timed_out" | "ended";
+export type SetupSignInReason = NonNullable<
+  components["schemas"]["RuntimeLogin"]["reason"]
+>;
 
 // The runtime the installer set up has no sign-in on this computer. The
 // person signs in on the vendor's page (url, entering deviceCode there) or
@@ -207,8 +210,7 @@ export interface SetupRuntimeSignIn {
   readonly url?: string;
   readonly deviceCode?: string;
   readonly acceptsCode?: boolean;
-  // Why it failed, worded by the page: unavailable, timed_out or ended.
-  // message is the installer's English, for anything else.
+  // Why it failed, with an installer diagnostic when available.
   readonly reason?: SetupSignInReason;
   readonly message?: string;
   // No browser opened on url; the page offers it to copy.
@@ -267,6 +269,7 @@ export interface SetupRuntimeRow {
   // Pi has no sign-in of its own and is never signed in.
   readonly signedIn: boolean;
   readonly version?: string;
+  readonly checkMessage?: string;
   readonly state: "checking" | "idle" | "installing" | "signing_in";
   // While installing: the bytes so far and in all.
   readonly install?: { readonly completed: number; readonly total?: number };

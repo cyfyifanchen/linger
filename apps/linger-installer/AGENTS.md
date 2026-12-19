@@ -171,8 +171,11 @@ The desktop setup page's headless commands run before anything is installed
 signed in; `--prepare-runtime <runtime>` installs one into the home's managed
 runtimes with progress lines; `--runtime-login <codex|claude>` (with
 `--device-login` for Codex's device code) runs its sign-in against the
-runtime's own managed profile, taking a pasted code on stdin and stopping on
-SIGTERM; `--download-local-model <id:quant>` downloads the planned model into
+runtime's managed profile when it exists or the inherited terminal environment
+for a host runtime. Sign-in distinguishes a missing executable, incompatible
+runtime, failed probe, or missing Computer daemon from a runtime that lacks
+native sign-in. Pasted codes arrive on stdin and SIGTERM stops sign-in.
+`--download-local-model <id:quant>` downloads the planned model into
 the model library with progress. No secret, sign-in code or password is
 printed or logged. A new installation's owner is `admin@gmail.com`
 (`DEFAULT_OWNER_EMAIL` from `@linger/local-installation/account`) with a

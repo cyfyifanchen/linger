@@ -623,10 +623,17 @@ export interface components {
       browserCaptured?: boolean;
       message?: string;
       /**
-       * @description Why a failed sign-in ended. unavailable - this runtime has no native sign-in; timed_out - nobody finished it in time; ended - the login process stopped without a sign-in.
+       * @description Why sign-in failed. unavailable means the runtime has no native sign-in. The remaining values describe failed discovery, compatibility, health, or login.
        * @enum {string}
        */
-      reason?: "unavailable" | "timed_out" | "ended";
+      reason?:
+        | "unavailable"
+        | "not_installed"
+        | "incompatible"
+        | "probe_error"
+        | "daemon_missing"
+        | "timed_out"
+        | "ended";
     };
     InstallationJob: {
       /** @description Explicit consent to share currently free GPU memory with existing tasks; defaults to false and never stops other processes. */

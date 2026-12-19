@@ -22,6 +22,46 @@ const oauthUrl =
   "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=fixture";
 const defaultEnv = async () => ({});
 
+it.each([
+  ["not_installed", false, "not_installed"],
+  ["incompatible", false, "incompatible"],
+  ["error", true, "probe_error"],
+  ["authentication_required", true, "daemon_missing"],
+] as const)(
+  "reports %s without opening native sign-in",
+  async (status, installed, reason) => {
+    const { inspect, input } = await codex();
+    const observed = await inspect();
+    const spawnDaemonLogin = vi.fn(() => null);
+    const manager = new RuntimeLoginManager(
+      async () => ({
+        ...observed,
+        installed,
+        descriptor: {
+          ...observed.descriptor,
+          installed,
+          status,
+          version: "0.100.0",
+          requiredVersion: "0.166.0",
+        },
+      }),
+      "darwin",
+      undefined,
+      defaultEnv,
+      spawnDaemonLogin,
+    );
+    const snapshot = await manager.start(input);
+    expect(snapshot).toMatchObject({ state: "failed", reason });
+    if (status === "incompatible") {
+      expect(snapshot.message).toContain("0.100.0");
+      expect(snapshot.message).toContain("0.166.0");
+    }
+    expect(spawnDaemonLogin).toHaveBeenCalledTimes(
+      status === "authentication_required" ? 1 : 0,
+    );
+  },
+);
+
 async function codex(script = "") {
   const home = await mkdtemp(path.join(tmpdir(), "runtime-method-"));
   clean.push(() => rm(home, { recursive: true, force: true }));

@@ -66,6 +66,7 @@ export interface RuntimeDescriptor {
   status?: DaemonRuntimeStatus;
   version?: string | null;
   requiredVersion?: string | null;
+  diagnostic?: string;
   loginCommand: {
     executable: string;
     args: string[];
@@ -505,6 +506,7 @@ export function descriptorFromDaemonObservation(
       authenticated: false,
       authMode: null,
       status: "incompatible",
+      ...(obs.error?.message ? { diagnostic: obs.error.message } : {}),
       version: obs.version ?? null,
       requiredVersion: obs.requiredVersion ?? null,
     };
@@ -528,6 +530,7 @@ export function descriptorFromDaemonObservation(
     authenticated: false,
     authMode: null,
     status: "error",
+    ...(obs.error?.message ? { diagnostic: obs.error.message } : {}),
     version: obs.version ?? null,
     requiredVersion: obs.requiredVersion ?? null,
   };
@@ -1106,7 +1109,7 @@ export async function inspectRuntimeWithDaemon(
  * directory (for example switching from managed Claude Code to host Codex)
  * must not force a Python `localmodels harness status` probe.
  */
-async function hasManagedHarness(
+export async function hasManagedHarness(
   home: string,
   runtime: NativeRuntime,
   platform: NodeJS.Platform = process.platform,

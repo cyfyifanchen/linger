@@ -193,6 +193,7 @@ describe("SetupRuntimes", () => {
     const signing = runtimes.signIn("claude");
     const command = await find("--runtime-login");
     expect(command.args).toEqual(["--runtime-login", "claude"]);
+    expect(command.options.inspect).toBe(true);
     command.line({
       state: "waiting_user",
       url: "https://claude.ai/oauth/authorize?code=true",
@@ -476,6 +477,25 @@ describe("SetupRuntimes", () => {
     expect(runtimes.signedIn()).toEqual([]);
     expect(runtimes.busy()).toBe(false);
   });
+});
+
+it("keeps the full probe failure when sign-in cannot start", async () => {
+  const { run, find } = commands();
+  const runtimes = new SetupRuntimes({ run, changed: () => undefined });
+  const signing = runtimes.signIn("codex");
+  const command = await find("--runtime-login");
+  const message =
+    "Runtime probe failed. ".repeat(35) + "Check the runtime and retry.";
+  command.line({ state: "failed", reason: "probe_error", message });
+  command.end();
+  await signing;
+  expect(runtimes.rows()?.find((row) => row.runtime === "codex")).toMatchObject(
+    {
+      failed: "signin",
+      reason: "probe_error",
+      message,
+    },
+  );
 });
 
 describe("BackgroundModel", () => {

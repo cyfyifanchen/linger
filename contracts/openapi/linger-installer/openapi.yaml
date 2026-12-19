@@ -1089,8 +1089,17 @@ components:
           type: string
         reason:
           type: string
-          enum: [unavailable, timed_out, ended]
-          description: Why a failed sign-in ended. unavailable - this runtime has no native sign-in; timed_out - nobody finished it in time; ended - the login process stopped without a sign-in.
+          enum:
+            [
+              unavailable,
+              not_installed,
+              incompatible,
+              probe_error,
+              daemon_missing,
+              timed_out,
+              ended,
+            ]
+          description: Why sign-in failed. unavailable means the runtime has no native sign-in. The remaining values describe failed discovery, compatibility, health, or login.
     InstallationJob:
       type: object
       additionalProperties: false

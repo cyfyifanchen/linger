@@ -412,6 +412,10 @@ Gateway and runs Agents. The daemon exits with the app.
   with a progress bar) and then automatically continues into OAuth
   authorization (`Authorizing…`, with the link, a code to paste or a device
   code, and Cancel) while the user stays on the Subscription settings step.
+  Discovery, preparation, and sign-in use the same login-shell environment.
+  Runtime check and sign-in errors stay readable on the Subscription card,
+  including when an installed runtime reports an incompatible version or a
+  failed health check.
   Pi has no row: the installer installs
   it by itself when a source needs it. Continue is enabled
   only while Claude Code or Codex is connected and no subscription runtime is

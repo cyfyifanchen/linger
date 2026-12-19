@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   inspectRuntime,
   type NativeRuntime,
+  type RuntimeDescriptor,
 } from "@linger/local-installation/managed-runtimes";
 import {
   parseDaemonRuntimeSetupEvent,
@@ -34,6 +35,31 @@ interface Session {
 
 const PROBE_TIMEOUT_MS = 45_000;
 const CANCEL_GRACE_MS = 1_500;
+
+export function runtimeCheckFailure(
+  descriptor: RuntimeDescriptor,
+): { reason: "incompatible" | "probe_error"; message: string } | undefined {
+  if (descriptor.status === "incompatible") {
+    const { version, requiredVersion } = descriptor;
+    return {
+      reason: "incompatible",
+      message:
+        descriptor.diagnostic ||
+        (version && requiredVersion
+          ? `Runtime version ${version} is incompatible. Linger requires a supported build of ${requiredVersion} or newer.`
+          : "The runtime is incompatible. Update it, then retry."),
+    };
+  }
+  if (descriptor.status === "error") {
+    return {
+      reason: "probe_error",
+      message: descriptor.diagnostic
+        ? `${descriptor.diagnostic} Check that the runtime starts, then retry.`
+        : "The runtime check failed. Check that the runtime starts, then retry.",
+    };
+  }
+  return undefined;
+}
 
 function isSafeHttpsAuthUrl(raw: unknown): raw is string {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) {
@@ -176,12 +202,21 @@ export class RuntimeLoginManager {
     )
       return structuredClone(existing.snapshot);
     this.stop(input.instance);
-    if (!state.installed || input.runtime === "pi")
+    if (input.runtime === "pi")
       return {
         state: "failed",
         reason: "unavailable",
         message:
           "Native browser sign-in is unavailable for this runtime. You can sign in later.",
+      };
+    const checkFailure = runtimeCheckFailure(state.descriptor);
+    if (checkFailure) return { state: "failed", ...checkFailure };
+    if (!state.installed)
+      return {
+        state: "failed",
+        reason: "not_installed",
+        message:
+          "The runtime executable was not found. Install it, then retry.",
       };
     const harnessRoot = path.join(
       path.resolve(input.home),
@@ -201,9 +236,9 @@ export class RuntimeLoginManager {
     if (!daemonChild) {
       return {
         state: "failed",
-        reason: "unavailable",
+        reason: "daemon_missing",
         message:
-          "The upstream Runtime does not offer browser sign-in. You can sign in later.",
+          "The Linger Computer executable is missing or cannot run. Reinstall Linger, then retry.",
       };
     }
     const session: Session = {
@@ -279,14 +314,27 @@ export class RuntimeLoginManager {
     });
     const timedOut = () => session.snapshot.reason === "timed_out";
     const failed = () => {
-      if (timedOut() || session.snapshot.state === "ready") return;
+      if (
+        session.snapshot.state === "ready" ||
+        session.snapshot.state === "failed"
+      )
+        return;
       session.snapshot = {
         state: "failed",
         reason: "ended",
         message: "Native sign-in ended. Retry or sign in later.",
       };
     };
-    daemonChild.once("error", failed);
+    daemonChild.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "EACCES") {
+        session.snapshot = {
+          state: "failed",
+          reason: "daemon_missing",
+          message:
+            "The Linger Computer executable is missing or cannot run. Reinstall Linger, then retry.",
+        };
+      } else failed();
+    });
     daemonChild.stdin?.on("error", failed);
     daemonChild.once("close", () => {
       clearTimeout(session.timer);

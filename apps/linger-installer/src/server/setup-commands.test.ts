@@ -1,5 +1,7 @@
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
 import type { inspectRuntime } from "@linger/local-installation/managed-runtimes";
 import { parseInstallerArguments } from "../main.js";
@@ -170,6 +172,24 @@ it("reports each runtime's installed and signed-in state; Pi is never signed in"
   );
 });
 
+it("reports a failed probe for an existing executable", async () => {
+  const inspect: typeof inspectRuntime = async () => ({
+    ...state(true, false),
+    descriptor: {
+      ...state(true, false).descriptor,
+      status: "error",
+      diagnostic: "Runtime version probe failed.",
+    },
+  });
+  const result = await runtimeStatus("/home", { inspect });
+  expect(result.runtimes[0]).toMatchObject({
+    installed: true,
+    signedIn: false,
+    checkMessage:
+      "Runtime version probe failed. Check that the runtime starts, then retry.",
+  });
+});
+
 it("installs a runtime with byte progress and reads its sign-in from the outcome", async () => {
   const lines: Record<string, unknown>[] = [];
   const prepare = vi.fn(
@@ -298,7 +318,7 @@ it("cancels the vendor sign-in when stopped", async () => {
   expect(manager.close).toHaveBeenCalled();
 });
 
-it("caches runtime descriptor inspection across start and status polls", async () => {
+it("only resolves managed login descriptors when the runtime has a private profile", async () => {
   let inspectCalls = 0;
   const inspectDescriptors = vi.fn(async () => [
     {
@@ -308,9 +328,10 @@ it("caches runtime descriptor inspection across start and status polls", async (
       installed: true,
       authenticated: false,
       authMode: null,
+      loginCommand: null,
     },
   ]);
-  const inspect = vi.fn(async () => {
+  const inspect = vi.fn<typeof inspectRuntime>(async () => {
     inspectCalls += 1;
     const ready = inspectCalls >= 3;
     return {
@@ -338,32 +359,50 @@ it("caches runtime descriptor inspection across start and status polls", async (
         },
       },
     };
-  }) as unknown as typeof inspectRuntime;
-  const lines: Record<string, unknown>[] = [];
-  await setupRuntimeLogin("/home", "codex", {
-    signal: new AbortController().signal,
-    write: (line) => lines.push(line),
-    method: "device",
-    pollMs: 5,
-    inspect,
-    inspectDescriptors: inspectDescriptors as never,
-    spawnDaemonLogin: () =>
-      spawn(
-        process.execPath,
-        [
-          "-e",
-          "process.stdin.on('data', () => process.exit(0)); setTimeout(() => {}, 5000);",
-        ],
-        {
-          shell: false,
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      ),
   });
-  expect(inspectDescriptors).toHaveBeenCalledTimes(1);
-  expect(inspect).toHaveBeenCalledTimes(3);
-  expect(lines.at(-1)).toEqual({ state: "ready" });
+  const home = await mkdtemp(path.join(tmpdir(), "setup-login-"));
+  const lines: Record<string, unknown>[] = [];
+  const login = () =>
+    setupRuntimeLogin(home, "codex", {
+      signal: new AbortController().signal,
+      write: (line) => lines.push(line),
+      method: "device",
+      pollMs: 5,
+      inspect,
+      inspectDescriptors,
+      spawnDaemonLogin: () =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            "process.stdin.on('data', () => process.exit(0)); setTimeout(() => {}, 5000);",
+          ],
+          {
+            shell: false,
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        ),
+    });
+  try {
+    await login();
+    expect(inspectDescriptors).not.toHaveBeenCalled();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(lines.at(-1)).toEqual({ state: "ready" });
+
+    await mkdir(path.join(home, "runtime", "harness", "tools", "codex"), {
+      recursive: true,
+    });
+    inspect.mockClear();
+    inspectCalls = 0;
+    lines.length = 0;
+    await login();
+    expect(inspectDescriptors).toHaveBeenCalledTimes(1);
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(lines.at(-1)).toEqual({ state: "ready" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("maps TimeoutError and COMMAND_TIMEOUT failures to reason timed_out with clean copy", async () => {

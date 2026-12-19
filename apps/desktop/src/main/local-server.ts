@@ -192,6 +192,7 @@ import type {
   SetupProfile,
   SetupReason,
   SetupRuntimeRow,
+  SetupSignInReason,
   SetupTransferSubject,
 } from "../shared/setup.js";
 
@@ -414,15 +415,11 @@ export interface RuntimeSignIn {
   readonly acceptsCode?: boolean;
   // Why a failed sign-in ended, which the page words itself; message is the
   // installer's own English for anything else.
-  readonly reason?: RuntimeLoginReason;
+  readonly reason?: SetupSignInReason;
   readonly message?: string;
   // The browser could not be opened on url; the page offers to copy it.
   readonly browserFailed?: boolean;
 }
-
-// unavailable: no native sign-in for this runtime; timed_out: nobody
-// finished it in time; ended: the login stopped without a sign-in.
-export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 
 // Why an installation stopped, for failures the setup page words itself:
 // the runtime lookup outlasted RUNTIME_LOOKUP_LIMIT_MS, the installer
@@ -8307,7 +8304,7 @@ interface RuntimeLogin {
   readonly deviceCode?: string;
   readonly acceptsCode?: boolean;
   readonly browserCaptured?: boolean;
-  readonly reason?: RuntimeLoginReason;
+  readonly reason?: SetupSignInReason;
   readonly message?: string;
 }
 

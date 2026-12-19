@@ -54,7 +54,13 @@ const count = (value: unknown): number | undefined =>
 const text = (value: unknown, max = 600): string | undefined =>
   typeof value === "string" && value ? value.slice(0, max) : undefined;
 const signInReason = (value: unknown): SetupSignInReason | undefined =>
-  value === "timed_out" || value === "ended" || value === "unavailable"
+  value === "timed_out" ||
+  value === "ended" ||
+  value === "unavailable" ||
+  value === "not_installed" ||
+  value === "incompatible" ||
+  value === "probe_error" ||
+  value === "daemon_missing"
     ? value
     : undefined;
 
@@ -164,11 +170,13 @@ export class SetupRuntimes {
         continue;
       const row = found.get(runtime) ?? {};
       const version = text(row.version, 80);
+      const checkMessage = text(row.checkMessage, Infinity);
       this.#rows.set(runtime, {
         runtime,
         installed: row.installed === true,
         signedIn: runtime !== "pi" && row.signedIn === true,
         ...(version ? { version } : {}),
+        ...(checkMessage ? { checkMessage } : {}),
         state: "idle",
         ...(current?.failed
           ? {
@@ -201,6 +209,7 @@ export class SetupRuntimes {
       failed: _f,
       reason: _r,
       message: _m,
+      checkMessage: _c,
       ...current
     } = this.#rows.get(runtime) ??
     ({ runtime, installed: false, signedIn: false, state: "idle" } as const);
@@ -216,6 +225,7 @@ export class SetupRuntimes {
     try {
       child = await this.#run(["--prepare-runtime", runtime], {
         pinnedNode: true,
+        inspect: true,
         onLine: (line) => {
           if (this.#generation !== generation) return;
           if (line.event === "progress") {
@@ -323,6 +333,7 @@ export class SetupRuntimes {
               : []),
         ],
         {
+          inspect: true,
           onLine: (line) => {
             if (stale()) return;
             if (line.state === "ready") {
@@ -331,11 +342,11 @@ export class SetupRuntimes {
             }
             if (line.state === "failed") {
               reason = signInReason(line.reason);
-              failed = text(line.message) ?? text(line.reason) ?? "";
+              failed = text(line.message, Infinity) ?? "";
               return;
             }
             if (line.error) {
-              failed = text(line.error) ?? "";
+              failed = text(line.error, Infinity) ?? "";
               return;
             }
             if (line.state !== "waiting_user" && line.state !== "starting")
@@ -386,11 +397,12 @@ export class SetupRuntimes {
       failed = undefined;
       reason = undefined;
     }
-    const { signIn: _signIn, ...rest } = this.#rows.get(runtime)!;
+    const { signIn: _signIn, checkMessage, ...rest } = this.#rows.get(runtime)!;
     this.#rows.set(runtime, {
       ...rest,
       state: "idle",
       signedIn: ready || rest.signedIn,
+      ...(!ready && checkMessage ? { checkMessage } : {}),
       ...(ready || failed === undefined
         ? {}
         : {
