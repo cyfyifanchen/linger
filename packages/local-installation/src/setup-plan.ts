@@ -13,10 +13,10 @@ import {
   type DaemonRuntimeObservation,
   type DaemonRuntimeStatus,
 } from "./daemon-runtime-probe.js";
+import { confirmedSetupLibraryFit } from "./local-models.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 import {
   isLibraryModel,
-  pickBestFittingSetupModel,
   setupModelsFromDocuments,
   splitLibraryModel,
   type SetupModelOption,
@@ -205,7 +205,7 @@ interface UpstreamPlan {
 interface UpstreamUpgrade {
   plan?: {
     llm?: {
-      model?: { id?: unknown };
+      model?: { id?: unknown; quant?: unknown };
       placement?: { gpus?: { index?: unknown }[] };
     };
     budget?: {
@@ -280,32 +280,6 @@ export function isBlockedOnlyByMemoryOrPlan(
     reasons.length > 0 &&
     reasons.every((reason) => MEMORY_OR_PLAN_BLOCKER_CODES.has(reason.code))
   );
-}
-
-/**
- * Returns library ids whose raw `library-status/v1` row explicitly confirms
- * live fit (`fits_now === true`) or already-running state (`state === "loaded"`),
- * preventing pre-`fits_now` kits from bypassing a real `stack` memory hold.
- */
-function libraryConfirmedFittingIds(
-  library: Record<string, unknown> | undefined,
-): ReadonlySet<string> {
-  const confirmed = new Set<string>();
-  if (
-    library?.schema !== "localmodels.library-status/v1" ||
-    !Array.isArray(library.models)
-  ) {
-    return confirmed;
-  }
-  for (const raw of library.models) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const row = raw as Record<string, unknown>;
-    if (typeof row.id !== "string" || !isLibraryModel(row.id)) continue;
-    if (row.fits_now === true || row.state === "loaded") {
-      confirmed.add(row.id);
-    }
-  }
-  return confirmed;
 }
 
 function libraryPoolGpuIndex(
@@ -431,8 +405,10 @@ function modelsFromInspectPayload(payload: {
 }): SetupModels {
   return setupModelsFromDocuments(payload.library, payload.hardware);
 }
-function planLibraryModel(plan: UpstreamPlan): string | undefined {
-  const { id, quant } = plan.llm.model;
+function planLibraryModel(
+  model: { id?: unknown; quant?: unknown } | undefined,
+): string | undefined {
+  const { id, quant } = model ?? {};
   if (typeof id !== "string" || typeof quant !== "string") return undefined;
   const trimmedId = id.trim();
   const trimmedQuant = quant.trim();
@@ -670,9 +646,8 @@ interface ResolveSetupLocalModelsInput {
 
 /**
  * Resolves `SetupReport["localModels"]` from the upstream `stack` report and
- * optional `library` catalog: promotes a confirmed fitting library model over
- * a memory/plan-selection hold, surfaces model-named RAM requirements when
- * genuinely blocked, and preserves non-memory host blockers untouched.
+ * optional `library` catalog. The direct install default takes precedence
+ * on ready hosts and can clear stack memory and plan-selection holds.
  */
 export function resolveSetupLocalModels({
   facts,
@@ -698,7 +673,7 @@ export function resolveSetupLocalModels({
           ? "ready"
           : "unavailable";
   const upgrade = parseSetupUpgrade(stack.upgrade);
-  const rawLibraryModel = plan ? planLibraryModel(plan) : undefined;
+  const rawLibraryModel = planLibraryModel(plan?.llm.model);
   const rawMemory = stack.memory
     ? sanitizeMemoryCounts(stack.memory)
     : undefined;
@@ -706,19 +681,26 @@ export function resolveSetupLocalModels({
   const blockedOnlyByMemory =
     isBlockedOnlyByMemoryOrPlan(rawReasons) ||
     (rawReasons.length === 0 && capacity);
-  const confirmedFittingIds = libraryConfirmedFittingIds(library);
-  // Align onboarding eligibility with `library` (`prepareLocalModels` installs
-  // via `library download/load`): when legacy `stack` reports a memory or
-  // plan-selection block while `library` explicitly confirms a fitting model
-  // (`fits_now === true` or `state === "loaded"`), promote it directly.
+  const { recommendedId, fittingIds } = confirmedSetupLibraryFit(library);
+  const readyNow = stack.available && rawState === "ready";
+  const libraryDefault = choices.models.find(
+    (option) => option.library === recommendedId && option.fits,
+  );
   const promotedModel =
-    (!stack.available || rawState !== "ready") && blockedOnlyByMemory
-      ? pickBestFittingSetupModel(
-          choices.models.filter((option) =>
-            confirmedFittingIds.has(option.library),
-          ),
-        )
-      : undefined;
+    !readyNow && blockedOnlyByMemory ? libraryDefault : undefined;
+  const selectedLibraryModel =
+    promotedModel ??
+    (readyNow && libraryDefault?.library !== rawLibraryModel
+      ? libraryDefault
+      : undefined);
+  const upgradeId = planLibraryModel(stack.upgrade?.plan?.llm?.model);
+  const upgradeAlreadyFits =
+    upgradeId !== undefined &&
+    fittingIds.has(upgradeId) &&
+    upgrade?.reasons.every(
+      ({ code }) =>
+        code === "free-memory-required" || code === "gpu-memory-required",
+    );
   const capableUnfitting =
     !promotedModel &&
     (!stack.available || rawState !== "ready") &&
@@ -745,22 +727,24 @@ export function resolveSetupLocalModels({
       ? "capacity"
       : undefined;
   let memory = promotedModel ? undefined : rawMemory;
-  let libraryModel = promotedModel ? promotedModel.library : rawLibraryModel;
-  const selectedGpuIndex = promotedModel
-    ? (libraryPoolGpuIndex(library, promotedModel.library) ??
-      (promotedModel.fit === "gpu" ? (facts.gpus[0]?.index ?? null) : null))
+  let libraryModel = selectedLibraryModel?.library ?? rawLibraryModel;
+  const selectedGpuIndex = selectedLibraryModel
+    ? (libraryPoolGpuIndex(library, selectedLibraryModel.library) ??
+      (selectedLibraryModel.fit === "gpu"
+        ? (facts.gpus[0]?.index ?? null)
+        : null))
     : (plan?.llm.placement.gpus[0]?.index ?? null);
-  let estimateResult: SetupEstimate & { model: string } = promotedModel
+  let estimateResult: SetupEstimate & { model: string } = selectedLibraryModel
     ? {
         ...defaultEstimate({
-          downloadBytes: promotedModel.downloadBytes,
-          diskBytes: promotedModel.downloadBytes,
-          memoryBytes: promotedModel.memoryBytes,
+          downloadBytes: selectedLibraryModel.downloadBytes,
+          diskBytes: selectedLibraryModel.downloadBytes,
+          memoryBytes: selectedLibraryModel.memoryBytes,
           durationSeconds: null,
           assumption:
             "Resource estimates supplied by localmodels library; duration is unknown.",
         }),
-        model: promotedModel.displayName ?? promotedModel.name,
+        model: selectedLibraryModel.displayName ?? selectedLibraryModel.name,
       }
     : {
         ...defaultEstimate(
@@ -962,7 +946,7 @@ export function resolveSetupLocalModels({
     selectedGpuIndex,
     estimate: estimateResult,
     ...(libraryModel ? { libraryModel } : {}),
-    ...(upgrade ? { upgrade } : {}),
+    ...(upgrade && !(eligible && upgradeAlreadyFits) ? { upgrade } : {}),
     ...(choices.models.length ? { models: choices.models } : {}),
     ...(choices.totalMemoryBytes !== undefined
       ? { totalMemoryBytes: choices.totalMemoryBytes }

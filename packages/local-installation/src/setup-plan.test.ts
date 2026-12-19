@@ -6,6 +6,7 @@ import {
   resolveSetupLocalModels,
   type SetupOptions,
 } from "./setup-plan.js";
+import { setupModelsFromDocuments } from "./setup-models.js";
 import { WINDOWS_PRIVATE_PATH_UNSAFE } from "./windows-private.js";
 
 const noDaemon = async () => null;
@@ -1147,6 +1148,191 @@ it("preserves upstream stack.upgrade guidance when freeing memory unlocks a stro
     gpuApps: [{ name: "chrome.exe", pids: [101, 202], bytes: 1_500_000_000 }],
   });
 });
+
+it.each([
+  {
+    freeVram: 11,
+    freeRam: 15_000_000_000,
+    stackPick: "spark",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 11,
+    freeRam: 15_300_000_000,
+    stackPick: "spark",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 11,
+    freeRam: 15 * 1024 ** 3,
+    stackPick: "inkling",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 11,
+    freeRam: Math.round(15.3 * 1024 ** 3),
+    stackPick: "inkling",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 16,
+    freeRam: 15_000_000_000,
+    stackPick: "inkling",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 16,
+    freeRam: Math.round(15.3 * 1024 ** 3),
+    stackPick: "inkling",
+    upgradeFits: true,
+  },
+  {
+    freeVram: 11,
+    freeRam: 15_000_000_000,
+    stackPick: "spark",
+    upgradeFits: false,
+  },
+  {
+    freeVram: 11,
+    freeRam: 15_000_000_000,
+    stackPick: "spark",
+    upgradeFits: undefined,
+  },
+  {
+    freeVram: 11,
+    freeRam: 15_000_000_000,
+    stackPick: "spark",
+    upgradeFits: true,
+    upgradeQuant: "unknown",
+  },
+])(
+  "uses the fitting library default and keeps actual holds ($freeVram GiB VRAM, $freeRam B RAM, stack $stackPick, fit $upgradeFits, quant $upgradeQuant)",
+  async ({ freeVram, freeRam, stackPick, upgradeFits, upgradeQuant }) => {
+    const gib = 1024 ** 3;
+    const base = upstream();
+    const spark = { id: "spark-x2.6-4b-q4km", quant: "Q8_0" };
+    const inkling = { id: "inkling-2-mini-iq3xxs", quant: "GSQ-RCO-IQ3_S" };
+    const recommended = freeVram === 16 ? inkling : spark;
+    const makePlan = (model: typeof spark) => ({
+      llm: { model, placement: { gpus: [{ index: 4 }] } },
+      budget: {
+        download_bytes: 7_000_000_000,
+        disk_needed_bytes: 8_000_000_000,
+        ram_needed_bytes: 15_818_817_536,
+      },
+    });
+    const report = await inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          forks: 1,
+          include_models: true,
+          report: {
+            ...base,
+            facts: {
+              ...base.facts,
+              platform: "win32",
+              ram: { total_bytes: 32 * gib },
+              gpus: [{ ...base.facts.gpus[0], free_bytes: freeVram * gib }],
+            },
+            stack: {
+              ...base.stack,
+              state: "ready",
+              plan: makePlan(stackPick === "spark" ? spark : inkling),
+              ...(stackPick === "spark"
+                ? {
+                    upgrade: {
+                      plan: makePlan({
+                        ...inkling,
+                        quant: upgradeQuant ?? inkling.quant,
+                      }),
+                      reasons: [
+                        {
+                          code: "free-memory-required",
+                          message: "Close other apps.",
+                          freeBytes: freeRam,
+                          requiredBytes: 15_818_817_536,
+                        },
+                      ],
+                    },
+                  }
+                : {}),
+            },
+          },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: { ram_available_bytes: freeRam },
+            models: [spark, inkling].map((model) => ({
+              id: `${model.id}:${model.quant}`,
+              display_name: model === spark ? "Spark" : "Inkling",
+              fit: "gpu",
+              pool: "gpu:4",
+              fits_now: model === spark ? true : upgradeFits,
+              download_bytes: 3_000_000_000,
+              memory_bytes: 4_000_000_000,
+              recommended: model === recommended,
+            })),
+          },
+        }),
+        stderr: "",
+      })),
+    });
+    expect(report.localModels).toMatchObject({
+      eligible: true,
+      state: "ready",
+      selectedGpuIndex: 4,
+      libraryModel: `${recommended.id}:${recommended.quant}`,
+    });
+    if (stackPick === "spark" && (upgradeFits !== true || upgradeQuant)) {
+      expect(report.localModels.upgrade?.reasons[0]?.requiredBytes).toBe(
+        15_818_817_536,
+      );
+    } else {
+      expect(report.localModels).not.toHaveProperty("upgrade");
+    }
+    if (stackPick === "inkling" && recommended === spark) {
+      expect(report.localModels.estimate).toMatchObject({
+        model: "Spark",
+        downloadBytes: 3_000_000_000,
+        memoryBytes: 4_000_000_000,
+      });
+    }
+  },
+);
+
+it.each([undefined, false])(
+  "retains the stack plan when a catalog row has no confirmed fit (%s)",
+  (fitsNow) => {
+    const { facts, stack } = upstream();
+    const library = {
+      schema: "localmodels.library-status/v1",
+      models: [
+        {
+          id: "spark-x2.6-4b-q4km:Q8_0",
+          fit: "gpu",
+          download_bytes: 5,
+          recommended: true,
+          fits_now: fitsNow,
+        },
+        { id: "unknown-format", fits_now: true },
+      ],
+    };
+    expect(
+      resolveSetupLocalModels({
+        facts,
+        stack,
+        choices: setupModelsFromDocuments(library, undefined),
+        library,
+      }),
+    ).toMatchObject({
+      eligible: true,
+      selectedGpuIndex: 4,
+      estimate: { model: "upstream-model", diskBytes: 13 },
+    });
+  },
+);
 
 it("drops malformed or incomplete stack.upgrade hints without failing inspection", async () => {
   const base = upstream();

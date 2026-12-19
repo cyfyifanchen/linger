@@ -458,7 +458,9 @@ export function setupModelsFromDocuments(
     const fit = parseSetupModelEnum(model.fit, SETUP_FITS);
     const loaded = model.state === "loaded";
     const tooLarge =
-      !loaded && (fit === "none" || availability?.downloadable === false);
+      !loaded &&
+      (fit === "none" ||
+        (model.state !== "idle" && availability?.downloadable === false));
     const fits = loaded || (!tooLarge && model.fits_now !== false);
     const unavailableCode = !fits
       ? parseSetupModelEnum(reason?.code, SETUP_UNAVAILABLE_CODES)

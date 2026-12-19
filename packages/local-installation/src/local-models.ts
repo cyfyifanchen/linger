@@ -540,22 +540,53 @@ function observeLibraryStatus(
   };
 }
 
+function isUsableLibraryModel(model: ObservedLibraryModel): boolean {
+  return (
+    model.state === "loaded" ||
+    (!model.fitNone && (model.state === "idle" || model.downloadable))
+  );
+}
+
+function confirmedFittingLibraryModels(library: ObservedLibraryState) {
+  return library.allModels
+    .filter(
+      (model) =>
+        isUsableLibraryModel(model) &&
+        (model.fitsNow === true || model.state === "loaded"),
+    )
+    .map((model) => ({ ...model, fits: true }));
+}
+
+/** The live-fit candidates and default also used to start a fresh install. */
+export function confirmedSetupLibraryFit(
+  document: Record<string, unknown> | undefined,
+) {
+  const library =
+    document?.schema === "localmodels.library-status/v1"
+      ? observeLibraryStatus(document)
+      : undefined;
+  const candidates = library ? confirmedFittingLibraryModels(library) : [];
+  const recommended = pickBestFittingSetupModel(candidates);
+  return {
+    recommendedId: recommended?.id,
+    fittingIds: new Set(candidates.map((model) => model.id)),
+  };
+}
+
 function buildPlanFromLibrary(
   library: ObservedLibraryState,
   shareGpu: boolean,
   preferExisting: boolean,
   localModel?: string,
 ): SavedLocalModelPlan | undefined {
-  const usable = (m: ObservedLibraryModel): boolean =>
-    m.state === "loaded" ||
-    (!m.fitNone && (m.state === "idle" || m.downloadable));
-  const confirmedFitting = library.allModels
-    .filter((m) => usable(m) && (m.fitsNow === true || m.state === "loaded"))
-    .map((m) => ({ ...m, fits: true }));
+  const confirmedFitting = confirmedFittingLibraryModels(library);
   // Pre-fits_now kits omit `fits_now`; accept usable recommended rows while
   // skipping rows that explicitly report `fits_now: false`.
   const legacyRecommended = library.allModels
-    .filter((m) => usable(m) && m.fitsNow === undefined && m.recommended)
+    .filter(
+      (m) =>
+        isUsableLibraryModel(m) && m.fitsNow === undefined && m.recommended,
+    )
     .map((m) => ({ ...m, fits: true }));
   const picked = localModel
     ? isLibraryModel(localModel)

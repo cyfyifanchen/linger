@@ -452,14 +452,14 @@ carries it as `bestForTier` and the setup page lists it first among the builds
 that fit, while `recommended` stays the model the page offers to install.
 A failing library report leaves the list empty (the page keeps the planned model
 alone) and a failing hardware report leaves it without estimates; neither fails
-the inspection. When `report.stack` reports a memory or plan-selection hold while
-`payload.library` explicitly confirms a fitting model (`fits_now: true` or
-`state: "loaded"`), `resolveSetupLocalModels` (in `setup-plan.ts`) promotes the
-best fitting library model (`pickBestFittingSetupModel`) to `state: "ready"`
-(`eligible: true`) to stay aligned with `prepareLocalModels` (which reuses the
-same ranking in `buildPlanFromLibrary`); pre-`fits_now` kits that omit `fits_now`
-are not promoted over a `stack` hold unless already `loaded`. When zero models
-fit on capable hardware, it preserves `state: "blocked-now"` with the target
+the inspection. Setup uses the same confirmed-fitting library candidates and
+ranking as `prepareLocalModels` for the default on a fresh install. A different
+library default carries its own model and resource estimates, even if
+`report.stack` already has a ready plan. The same live fit can clear a memory
+or plan-selection hold. Older kits that omit `fits_now` still use the stack
+plan unless a library model is already loaded. A stack memory upgrade is
+omitted when its exact catalog ID and quantization already fit for a direct
+library install. When zero models fit on capable hardware, it preserves `state: "blocked-now"` with the target
 model name and memory counts. For unfitting hardware-capable rows,
 `setupModelsFromDocuments` derives the live OS available RAM unlock threshold
 (`ramUnlockBytes`) from `minimum_unlock_bytes` when present, else (only when
