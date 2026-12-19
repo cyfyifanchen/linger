@@ -43,14 +43,14 @@ import { connectorMessages as m } from "./connectors.messages";
 export function WebSearchSection({
   backends,
   className,
-  clearFilter,
+  emptyState,
   heading,
   list,
 }: {
   /** The backends to show, narrowed by Connected only. */
   backends: readonly ShownWebSearchBackend[];
   className?: string;
-  clearFilter?: ReactNode;
+  emptyState?: ReactNode;
   heading: boolean;
   list: UseQueryResult<TeamHubWebSearchBackendList>;
 }) {
@@ -95,10 +95,11 @@ export function WebSearchSection({
           ))}
         </div>
       ) : (
-        <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
-          <p>{t(clearFilter ? m.noConnectedApps : m.noWebSearchProviders)}</p>
-          {clearFilter}
-        </div>
+        (emptyState ?? (
+          <p className="py-12 text-center text-sm text-muted-foreground">
+            {t(m.noWebSearchProviders)}
+          </p>
+        ))
       )}
       {opened && list.data ? (
         <WebSearchBackendDialog

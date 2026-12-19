@@ -1,14 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubWebSearchBackend } from "@/features/teamhub/teamhub-types";
+import { webSearchBackendsQueryOptions } from "@/features/web-search/web-search-backends";
 import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
 } from "@/test/teamhub-test-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { ConnectedAppsPage } from "./connected-apps-page";
 
@@ -260,7 +262,9 @@ describe("Web search connectors", () => {
       ).getByRole("button", { name: "Web search" }),
     );
     const section = screen.getByRole("region", { name: "Web search" });
-    expect(within(section).getByText("No connected apps yet.")).toBeVisible();
+    expect(
+      within(section).getByText("No connected apps in this category."),
+    ).toBeVisible();
     expect(within(section).queryByText("Local search")).toBeNull();
     expect(
       within(section).queryByText("Authorized signed-in sites"),
@@ -274,6 +278,66 @@ describe("Web search connectors", () => {
     expect(
       within(section).getByRole("button", { name: "Tavily" }),
     ).toBeVisible();
+  });
+
+  it("recognizes connections in other categories when only Web search is connected", async () => {
+    const runtime = createTestTeamHubRuntime();
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [],
+    });
+    setBackends(runtime, { tavily: saved() });
+    renderPage(runtime);
+
+    const search = await screen.findByRole("region", { name: "Web search" });
+    fireEvent.click(screen.getByRole("switch", { name: "Connected only" }));
+    expect(cardNames(search)).toEqual(["Tavily"]);
+    expect(screen.getByText("1 connector shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+
+    const messaging = screen.getByRole("button", { name: "Messaging" });
+    fireEvent.click(messaging);
+    expect(
+      screen.getByText("No connected apps in this category."),
+    ).toBeVisible();
+    expect(screen.getByText("0 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(messaging).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("2 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
+  it("announces only visible connectors when Web search refetch fails with cached data", async () => {
+    const runtime = createTestTeamHubRuntime();
+    setBackends(runtime, { tavily: saved() });
+    const { queryClient } = renderPage(runtime);
+    const search = await screen.findByRole("region", { name: "Web search" });
+    fireEvent.click(screen.getByRole("switch", { name: "Connected only" }));
+    expect(cardNames(search)).toEqual(["Tavily"]);
+    expect(screen.getByText("2 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+
+    runtime.server.on("GET", "/v0/web-search/backends", () =>
+      teamHubErrorResponse(503, "WEB_SEARCH_UNAVAILABLE"),
+    );
+    const { queryKey } = webSearchBackendsQueryOptions(runtime.client);
+    await act(() => queryClient.refetchQueries({ queryKey }));
+    expect(queryClient.getQueryData(queryKey)).toBeDefined();
+    expect(await within(search).findByRole("alert")).toBeVisible();
+    expect(within(search).queryByRole("article")).toBeNull();
+    expect(screen.getByRole("button", { name: "Gmail" })).toBeVisible();
+    expect(screen.getByText("1 connector shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {
@@ -341,17 +405,19 @@ function card(region: HTMLElement, name: string) {
 }
 
 function renderPage(runtime: TestTeamHubRuntime, initialEntry = "/apps") {
-  return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
-        <TeamHubRuntimeProvider runtime={runtime}>
-          <ConnectedAppsPage />
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>
-    </MemoryRouter>,
-  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return {
+    queryClient,
+    ...render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <ConnectedAppsPage />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ),
+  };
 }

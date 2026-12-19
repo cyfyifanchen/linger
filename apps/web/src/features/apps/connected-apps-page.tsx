@@ -123,8 +123,9 @@ export function ConnectedAppsPage() {
       ? connectedApps
       : undefined;
   const allSearchBackends = webSearch.data?.backends ?? [];
+  const connectedSearch = connectedWebSearchBackends(allSearchBackends);
   const searchBackends = connectedOnly
-    ? connectedWebSearchBackends(allSearchBackends)
+    ? connectedSearch
     : shownWebSearchBackends(allSearchBackends);
   const showSearch =
     searchFilter ||
@@ -141,18 +142,24 @@ export function ConnectedAppsPage() {
       !showSearch);
   const shownCount =
     (showApps ? (filteredApps ?? catalogApps).length : 0) +
-    (showSearch ? searchBackends.length : 0);
-  const clearConnectedOnly = (
-    <Button
-      onClick={() => {
-        setConnectedOnly(false);
-        connectedSwitch.current?.focus();
-      }}
-      size="compact"
-      tone="secondary"
-    >
-      {t(m.clearFilter)}
-    </Button>
+    (showSearch && webSearch.isSuccess ? searchBackends.length : 0);
+  const hasConnections = connectedApps.length > 0 || connectedSearch.length > 0;
+  const connectedEmpty = (
+    <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
+      <p>
+        {t(hasConnections ? m.noConnectedAppsInCategory : m.noConnectedApps)}
+      </p>
+      <Button
+        onClick={() => {
+          setConnectedOnly(false);
+          connectedSwitch.current?.focus();
+        }}
+        size="compact"
+        tone="secondary"
+      >
+        {t(m.clearFilter)}
+      </Button>
+    </div>
   );
 
   function renderApp(app: TeamHubExternalApp) {
@@ -260,9 +267,7 @@ export function ConnectedAppsPage() {
               </label>
             </div>
             <p className="sr-only" role="status">
-              {!showSearch || webSearch.data
-                ? t(m.connectorsShown, { count: shownCount })
-                : null}
+              {t(m.connectorsShown, { count: shownCount })}
             </p>
             {!showApps ? null : filteredApps ? (
               filteredApps.length ? (
@@ -273,16 +278,7 @@ export function ConnectedAppsPage() {
                   {filteredApps.map(renderApp)}
                 </section>
               ) : (
-                <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
-                  <p>
-                    {t(
-                      connectedApps.length
-                        ? m.noConnectedAppsInCategory
-                        : m.noConnectedApps,
-                    )}
-                  </p>
-                  {clearConnectedOnly}
-                </div>
+                connectedEmpty
               )
             ) : (
               <div aria-label={t(m.applicationConnections)} role="region">
@@ -309,7 +305,7 @@ export function ConnectedAppsPage() {
               <WebSearchSection
                 backends={searchBackends}
                 className={showApps ? "mt-7" : undefined}
-                clearFilter={connectedOnly ? clearConnectedOnly : undefined}
+                emptyState={connectedOnly ? connectedEmpty : undefined}
                 heading={!searchFilter}
                 list={webSearch}
               />

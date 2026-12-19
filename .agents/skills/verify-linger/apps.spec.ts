@@ -36,7 +36,10 @@ test("apps: recover from an empty connected-only category with the keyboard", as
   await expect(
     page.getByText("No connected apps yet.", { exact: true }),
   ).toBeVisible();
-  await page.screenshot({ path: info.outputPath("connected-only-empty.png") });
+  await page.screenshot({
+    animations: "disabled",
+    path: info.outputPath("connected-only-empty.png"),
+  });
   await expect(connectedOnly).toBeChecked();
   await page.keyboard.press("Tab");
   await expect(
@@ -54,10 +57,11 @@ test("apps: recover from an empty connected-only category with the keyboard", as
     page.getByRole("button", { name: "Gmail", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("status").filter({ hasText: /^\d+ connectors? shown$/ }),
+    page.getByRole("status").filter({ hasText: /^3 connectors shown$/ }),
   ).toHaveCount(1);
   await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 390);
   await page.screenshot({
+    animations: "disabled",
     path: info.outputPath("connected-only-cleared.png"),
   });
 });
@@ -154,6 +158,36 @@ test("apps: browse connectors, authorize, reopen and disconnect", async ({
       ).toBeVisible({ timeout: 5000 });
     }).toPass({ timeout: 90_000, intervals: [2000] });
     await page.screenshot({ path: info.outputPath("connected.png") });
+  });
+  await test.step("Distinguish an empty search category from an empty account", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(tenantAppsUrl(page, "?category=web-search"));
+    const search = page.getByRole("region", { name: "Web search" });
+    await expect(
+      search.getByRole("button", { name: "Tavily", exact: true }),
+    ).toBeVisible();
+    const connectedOnly = page.getByRole("switch", { name: "Connected only" });
+    await connectedOnly.focus();
+    await page.keyboard.press("Space");
+    await expect(
+      search.getByText("No connected apps in this category."),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("status").filter({ hasText: "0 connectors shown" }),
+    ).toHaveCount(1);
+    await page.screenshot({
+      animations: "disabled",
+      path: info.outputPath("connected-only-other-category.png"),
+    });
+    await page.keyboard.press("Tab");
+    await expect(
+      search.getByRole("button", { name: "Clear filter" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?category=web-search$/);
+    await expect(
+      search.getByRole("button", { name: "Tavily", exact: true }),
+    ).toBeVisible();
   });
   await test.step("Read persisted connection in a new session and disconnect", async () => {
     const context = await browser.newContext({ baseURL });
