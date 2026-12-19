@@ -4,7 +4,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -43,12 +43,14 @@ import { connectorMessages as m } from "./connectors.messages";
 export function WebSearchSection({
   backends,
   className,
+  clearFilter,
   heading,
   list,
 }: {
   /** The backends to show, narrowed by Connected only. */
   backends: readonly ShownWebSearchBackend[];
   className?: string;
+  clearFilter?: ReactNode;
   heading: boolean;
   list: UseQueryResult<TeamHubWebSearchBackendList>;
 }) {
@@ -93,12 +95,10 @@ export function WebSearchSection({
           ))}
         </div>
       ) : (
-        <p
-          className="py-8 text-center text-sm text-muted-foreground"
-          role="status"
-        >
-          {t(m.noConnectedApps)}
-        </p>
+        <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
+          <p>{t(clearFilter ? m.noConnectedApps : m.noWebSearchProviders)}</p>
+          {clearFilter}
+        </div>
       )}
       {opened && list.data ? (
         <WebSearchBackendDialog

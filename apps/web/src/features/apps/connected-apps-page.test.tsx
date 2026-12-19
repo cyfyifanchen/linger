@@ -301,7 +301,22 @@ describe("Connected apps", () => {
     expect(connectedSwitch).not.toBeChecked();
     fireEvent.click(connectedSwitch);
     expect(connectedSwitch).toBeChecked();
-    expect(screen.getByText("No connected apps yet.")).toBeVisible();
+    expect(
+      screen.getByText("No connected apps in this category."),
+    ).toBeVisible();
+    expect(screen.getByText("0 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    expect(connectedSwitch).not.toBeChecked();
+    expect(connectedSwitch).toHaveFocus();
+    expect(pill("Messaging")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("2 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    fireEvent.click(connectedSwitch);
     fireEvent.click(pill("All"));
     expect(
       within(screen.getByRole("region", { name: "Application connections" }))

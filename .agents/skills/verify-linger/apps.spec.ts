@@ -18,6 +18,50 @@ function tenantAppsUrl(page: Page, query = "") {
   return `${match[1]}/apps${query}`;
 }
 
+test("apps: recover from an empty connected-only category with the keyboard", async ({
+  page,
+  request,
+}, info) => {
+  await new RoomDocumentE2EHarnessClient(request).reset();
+  await login(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(tenantAppsUrl(page, "?category=productivity"));
+  const productivity = page.getByRole("button", { name: "Productivity" });
+  const connectedOnly = page.getByRole("switch", { name: "Connected only" });
+  await expect(
+    page.getByRole("button", { name: "Linear", exact: true }),
+  ).toBeVisible();
+  await connectedOnly.focus();
+  await page.keyboard.press("Space");
+  await expect(
+    page.getByText("No connected apps yet.", { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: info.outputPath("connected-only-empty.png") });
+  await expect(connectedOnly).toBeChecked();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Clear filter" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(connectedOnly).not.toBeChecked();
+  await expect(connectedOnly).toBeFocused();
+  await expect(productivity).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/\?category=productivity$/);
+  await expect(
+    page.getByRole("button", { name: "Linear", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Gmail", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: /^\d+ connectors? shown$/ }),
+  ).toHaveCount(1);
+  await expect(page.locator("body")).toHaveJSProperty("scrollWidth", 390);
+  await page.screenshot({
+    path: info.outputPath("connected-only-cleared.png"),
+  });
+});
+
 test("apps: browse connectors, authorize, reopen and disconnect", async ({
   page,
   browser,

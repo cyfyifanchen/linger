@@ -2534,6 +2534,12 @@
     "connectedOnly": "只看已连接",
     "applicationConnections": "应用连接",
     "noConnectedApps": "还没有已连接的应用。",
+    "noConnectedAppsInCategory": "此分类中没有已连接的应用。",
+    "noWebSearchProviders": "没有可用的网页搜索服务。",
+    "clearFilter": "清除筛选",
+    "connectorsShown": {
+      "other": "{count} 个连接器"
+    },
     "groupMailCalendar": "邮件与日历",
     "groupMeetings": "会议",
     "groupProductivity": "效率工具",

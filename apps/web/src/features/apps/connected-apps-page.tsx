@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { DesktopBarTitle } from "@/app/desktop-frame";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import { ActionMenu } from "@/components/ui/action-menu";
@@ -63,6 +63,7 @@ export function ConnectedAppsPage() {
   const webSearch = useQuery(webSearchBackendsQueryOptions(client));
   const filter = requestedCategory ?? "all";
   const [connectedOnly, setConnectedOnly] = useState(false);
+  const connectedSwitch = useRef<HTMLInputElement>(null);
 
   function selectFilter(nextFilter: string) {
     setSearchParams(
@@ -138,6 +139,21 @@ export function ConnectedAppsPage() {
       !filteredApps ||
       filteredApps.length > 0 ||
       !showSearch);
+  const shownCount =
+    (showApps ? (filteredApps ?? catalogApps).length : 0) +
+    (showSearch ? searchBackends.length : 0);
+  const clearConnectedOnly = (
+    <Button
+      onClick={() => {
+        setConnectedOnly(false);
+        connectedSwitch.current?.focus();
+      }}
+      size="compact"
+      tone="secondary"
+    >
+      {t(m.clearFilter)}
+    </Button>
+  );
 
   function renderApp(app: TeamHubExternalApp) {
     return (
@@ -237,11 +253,17 @@ export function ConnectedAppsPage() {
                   checked={connectedOnly}
                   className="agent-connector-switch"
                   onChange={(event) => setConnectedOnly(event.target.checked)}
+                  ref={connectedSwitch}
                   role="switch"
                   type="checkbox"
                 />
               </label>
             </div>
+            <p className="sr-only" role="status">
+              {!showSearch || webSearch.data
+                ? t(m.connectorsShown, { count: shownCount })
+                : null}
+            </p>
             {!showApps ? null : filteredApps ? (
               filteredApps.length ? (
                 <section
@@ -251,7 +273,16 @@ export function ConnectedAppsPage() {
                   {filteredApps.map(renderApp)}
                 </section>
               ) : (
-                <PageMessage>{t(m.noConnectedApps)}</PageMessage>
+                <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
+                  <p>
+                    {t(
+                      connectedApps.length
+                        ? m.noConnectedAppsInCategory
+                        : m.noConnectedApps,
+                    )}
+                  </p>
+                  {clearConnectedOnly}
+                </div>
               )
             ) : (
               <div aria-label={t(m.applicationConnections)} role="region">
@@ -278,6 +309,7 @@ export function ConnectedAppsPage() {
               <WebSearchSection
                 backends={searchBackends}
                 className={showApps ? "mt-7" : undefined}
+                clearFilter={connectedOnly ? clearConnectedOnly : undefined}
                 heading={!searchFilter}
                 list={webSearch}
               />

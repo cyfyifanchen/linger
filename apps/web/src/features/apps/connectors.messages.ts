@@ -16,6 +16,13 @@ export const connectorMessages = defineMessages("connectors", {
   connectedOnly: "Connected only",
   applicationConnections: "Application connections",
   noConnectedApps: "No connected apps yet.",
+  noConnectedAppsInCategory: "No connected apps in this category.",
+  noWebSearchProviders: "No web search providers are available.",
+  clearFilter: "Clear filter",
+  connectorsShown: {
+    one: "{count} connector shown",
+    other: "{count} connectors shown",
+  },
 
   // Groups of the catalog
   groupMailCalendar: "Mail & Calendar",

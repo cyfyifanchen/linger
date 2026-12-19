@@ -35,6 +35,8 @@ tool completions and the next call, until a narrative beat or Run stop.
 - Connector authorization uses the Web completion route or, when the desktop
   bridge is available, its one-time browser callback. The signed-in desktop
   page asks TeamHub to verify the return and refreshes its connector queries.
+  Connectors announces the visible result count. When Connected only leaves
+  a category empty, Clear filter turns that switch off and returns focus to it.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
 - Settings › General › Preferences offers Light (default) and Black. The Web

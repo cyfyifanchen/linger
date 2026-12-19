@@ -265,6 +265,15 @@ describe("Web search connectors", () => {
     expect(
       within(section).queryByText("Authorized signed-in sites"),
     ).toBeNull();
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Clear filter" }),
+    );
+    expect(
+      screen.getByRole("switch", { name: "Connected only" }),
+    ).not.toBeChecked();
+    expect(
+      within(section).getByRole("button", { name: "Tavily" }),
+    ).toBeVisible();
   });
 
   it("explains a server that cannot store keys instead of showing a field", async () => {
