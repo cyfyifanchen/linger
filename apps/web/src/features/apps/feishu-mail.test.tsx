@@ -24,6 +24,42 @@ describe("Feishu Mail", () => {
     vi.restoreAllMocks();
   });
 
+  it("starts Feishu Mail authorization from its link without a Composio key", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const base = await runtime.client.listExternalApps();
+    vi.spyOn(runtime.client, "listExternalApps").mockResolvedValue({
+      ...catalog(base),
+      provider_configured: false,
+      provider_key: { source: "none", can_save: true },
+    });
+    runtime.server.on(
+      "GET",
+      "/v0/external-apps/feishu-mail/setup",
+      () => new Response(null, { status: 204 }),
+    );
+    runtime.server.on("POST", "/v0/external-connections", () =>
+      teamHubErrorResponse(409, "FEISHU_COMPUTER_OFFLINE"),
+    );
+    renderPage(runtime, "/apps?app=feishu_mail");
+
+    const dialog = await screen.findByRole("dialog", { name: "Feishu Mail" });
+    const connect = within(dialog).getByRole("button", {
+      name: "Connect Feishu Mail",
+    });
+    await waitFor(() => expect(connect).toBeEnabled());
+    fireEvent.click(connect);
+
+    expect(
+      await within(dialog).findByText(
+        "The Computer that runs your Another Me is offline",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Composio API key")).toBeNull();
+    expect(
+      runtime.server.requestsTo("POST", "/v0/external-connections"),
+    ).toHaveLength(1);
+  });
+
   it("is not offered on the Apps page; Agents ask for it in chat", async () => {
     const runtime = createTestTeamHubRuntime();
     const base = await runtime.client.listExternalApps();

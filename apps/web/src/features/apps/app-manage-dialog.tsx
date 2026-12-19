@@ -52,7 +52,6 @@ export function AppManageDialog({
   const t = useT();
   const [disconnecting, setDisconnecting] =
     useState<TeamHubExternalConnection | null>(null);
-  // Without a Composio key, Connect opens the key dialog on top of this one.
   const connectFlow = useConnectAppFlow();
   const established = establishedExternalConnections(connections);
   // Accounts that need reconnecting or confirming stay listed so the Human

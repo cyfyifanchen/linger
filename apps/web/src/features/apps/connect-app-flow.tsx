@@ -33,10 +33,8 @@ const CODE_TAGS = {
 };
 
 /**
- * The one way to connect an app. With a connection provider it creates the
- * connection and opens OAuth; without one, or when Composio rejects the key,
- * Connect asks for the Composio key (render `ConnectAppStatus` to show that
- * dialog).
+ * Connects the app and opens OAuth. Composio-backed apps ask for a key
+ * when it is missing or rejected (render `ConnectAppStatus` for the dialog).
  */
 export function useConnectAppFlow() {
   const { client } = useTeamHubRuntime();
@@ -60,11 +58,12 @@ export function useConnectAppFlow() {
     /** Composio refused the current key; the dialog asks for a new one. */
     keyRejected,
     setupApp,
-    /** Whether Connect is offered: always while the key is missing. */
+    /** Composio-backed apps can offer key setup even when unavailable. */
     canStart(app: TeamHubExternalApp) {
       return (
         Boolean(catalog.data) &&
-        (!configured || app.availability === "available")
+        (app.availability === "available" ||
+          (app.key !== "feishu_mail" && !configured))
       );
     },
     closeSetup() {
@@ -75,7 +74,7 @@ export function useConnectAppFlow() {
       setKeyRejected(false);
     },
     start(app: TeamHubExternalApp, pending?: TeamHubExternalConnection) {
-      if (!configured) {
+      if (app.key !== "feishu_mail" && !configured) {
         setSetupApp(app);
         return;
       }
