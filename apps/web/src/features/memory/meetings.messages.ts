@@ -36,9 +36,8 @@ export const meetingsMessages = defineMessages("meetings", {
   noneThisWeek: "No meetings in the past 7 days.",
   noneYet: "No meetings yet.",
 
-  // Deleting a meeting from the reader's own Meetings.
   deleteBody:
-    "<strong>{name}</strong> will no longer show in your Meetings. Others who can see it keep it.",
+    "<strong>{name}</strong> will be hidden from Meetings for everyone in this Space. The recording and transcript will be kept.",
   couldNotDelete: "Couldn’t delete the meeting. Try again.",
 
   // The page of one meeting.

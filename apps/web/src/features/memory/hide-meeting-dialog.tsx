@@ -6,7 +6,6 @@ import { RichMessage, useT } from "@/i18n/use-translation";
 import { meetingsMessages as m } from "./meetings.messages";
 import { useHideMeeting } from "./memory-queries";
 
-/** Confirms deleting a meeting from the caller's own Meetings. */
 export function HideMeetingDialog({
   captureId,
   name,

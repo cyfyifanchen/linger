@@ -234,6 +234,9 @@ describe("Meetings panel", () => {
       await screen.findByRole("menuitem", { name: "Delete meeting" }),
     );
     const dialog = screen.getByRole("dialog", { name: "Delete meeting" });
+    expect(dialog).toHaveTextContent(
+      "will be hidden from Meetings for everyone in this Space",
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() =>

@@ -97,7 +97,7 @@ func (a *App) listPersonalMemoryEntries(c *gin.Context) {
 	c.JSON(http.StatusOK, personalMemoryEntryPageModel(page))
 }
 
-// hideMeeting removes a meeting from the caller's own Meetings only. The
+// hideMeeting hides a meeting from Meetings for everyone in the Space. The
 // Capture, its Documents and what Memory already took in are kept.
 func (a *App) hideMeeting(c *gin.Context) {
 	captureSessionID := c.Param("captureSessionId")

@@ -34,8 +34,7 @@ export function useMeetings(
 }
 
 /**
- * Hides a meeting from the caller's own Meetings; others who can read it
- * still see it, and what Memory already took in stays.
+ * Hides a meeting from Meetings for everyone in the Space.
  */
 export function useHideMeeting(tenantId: string) {
   const { client } = useTeamHubRuntime();

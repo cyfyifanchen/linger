@@ -3,12 +3,15 @@ package integration_test
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
-func TestHidingAMeetingIsPerHumanAndKeepsTheCapture(t *testing.T) {
+func TestHidingAMeetingIsSpaceScopedAndKeepsTheCapture(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRoomMembershipEnv(t)
 	alice := env.login("alice", alicePassword)
+	bob := seedPeerHuman(t, env)
+	carol := seedOtherTenantHuman(t, env)
 	direct := requestDirectRoom(alice, env.server.URL, "actor_acme_official")
 	if direct.err != nil || (direct.status != http.StatusCreated && direct.status != http.StatusOK) {
 		t.Fatalf("direct Room=%d %v", direct.status, direct.err)
@@ -31,15 +34,26 @@ func TestHidingAMeetingIsPerHumanAndKeepsTheCapture(t *testing.T) {
 	}
 	path := "/v0/tenants/" + acmeTenant + "/me/meetings/"
 
-	// Hiding twice succeeds and keeps the first hide time.
-	for range 2 {
-		if status, _, body := env.request(alice, http.MethodDelete, path+"hidden_meeting_capture", nil, ""); status != http.StatusNoContent {
+	if status, _, body := env.request(carol, http.MethodDelete,
+		"/v0/tenants/tenant_conversation_other/me/meetings/hidden_meeting_capture", nil, ""); status != http.StatusNotFound {
+		t.Fatalf("hide meeting from another Space status=%d body=%s", status, body)
+	}
+
+	// Two members of the Space share the same hide time.
+	var firstHide time.Time
+	for _, client := range []*http.Client{alice, bob} {
+		if status, _, body := env.request(client, http.MethodDelete, path+"hidden_meeting_capture", nil, ""); status != http.StatusNoContent {
 			t.Fatalf("hide meeting status=%d body=%s", status, body)
 		}
-	}
-	var hidden bool
-	if err := env.pool.QueryRow(t.Context(), `SELECT hidden_at IS NOT NULL FROM capture_sessions WHERE id='hidden_meeting_capture'`).Scan(&hidden); err != nil || !hidden {
-		t.Fatalf("hidden=%t err=%v", hidden, err)
+		var hiddenAt time.Time
+		if err := env.pool.QueryRow(t.Context(), `SELECT hidden_at FROM capture_sessions WHERE id='hidden_meeting_capture'`).Scan(&hiddenAt); err != nil {
+			t.Fatalf("read hide time: %v", err)
+		}
+		if firstHide.IsZero() {
+			firstHide = hiddenAt
+		} else if !hiddenAt.Equal(firstHide) {
+			t.Fatalf("second hide changed the hide time from %v to %v", firstHide, hiddenAt)
+		}
 	}
 	var captureKept bool
 	if err := env.pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM capture_sessions WHERE id='hidden_meeting_capture')`).Scan(&captureKept); err != nil || !captureKept {

@@ -3145,7 +3145,7 @@
     "noneToday": "今天没有会议。",
     "noneThisWeek": "过去 7 天没有会议。",
     "noneYet": "还没有会议。",
-    "deleteBody": "<strong>{name}</strong>将不再显示在你的会议中。其他能看到它的人仍会保留。",
+    "deleteBody": "<strong>{name}</strong>将对当前空间中的所有人隐藏。录音和转录将保留。",
     "couldNotDelete": "无法删除会议，请重试。",
     "pageTitle": "会议",
     "openOwnedByMe": "打开我的页面",
