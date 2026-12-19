@@ -211,6 +211,26 @@ describe("AnotherMe apps setup card", () => {
     expect(within(list).getByText("GitHub")).toBeVisible();
   });
 
+  it("enables completion when TeamHub verifies a pending account", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const { connections } = await runtime.client.listExternalConnections();
+    const pending = {
+      ...connections[0]!,
+      created_at: new Date().toISOString(),
+      status: "pending" as const,
+    };
+    const list = vi
+      .spyOn(runtime.client, "listExternalConnections")
+      .mockResolvedValue({ connections })
+      .mockResolvedValueOnce({ connections: [pending] });
+    renderCard(setupCard(appsForm), { runtime });
+
+    const connected = screen.getByRole("button", { name: "Connected" });
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    expect(connected).toBeDisabled();
+    await waitFor(() => expect(connected).toBeEnabled(), { timeout: 7_000 });
+  }, 8_000);
+
   it("connects an app through the shared Connectors flow", async () => {
     const runtime = createTestTeamHubRuntime();
     const pending = {
