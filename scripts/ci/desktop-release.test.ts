@@ -110,6 +110,55 @@ describe("desktop-release.sh checksums", () => {
     expect(readFileSync(join(dir, "SHA256SUMS.txt"), "utf8")).toBe(expected);
   });
 
+  it("records a reproducible CI build identity with source, assets, and dependency override", () => {
+    const dir = folder();
+    for (const name of required) writeFileSync(join(dir, name), name);
+    const source = { repository: "example/linger", commit: "a".repeat(40) };
+    const localmodelsOverride = {
+      version: "1.2.3",
+      manifestSha256: "b".repeat(64),
+    };
+    const env = {
+      GITHUB_REPOSITORY: source.repository,
+      GITHUB_SHA: source.commit,
+      LOCALMODELS_VERSION: localmodelsOverride.version,
+      LOCALMODELS_MANIFEST_SHA256: localmodelsOverride.manifestSha256,
+    };
+
+    const result = run(["checksums", dir, version], env);
+    expect(result.status, result.stderr).toBe(0);
+    const identity = readFileSync(join(dir, "build-identity.json"), "utf8");
+    expect(JSON.parse(identity)).toEqual({
+      schema: 1,
+      version,
+      source,
+      localmodelsOverride,
+      assets: Object.fromEntries(
+        required.map((name) => [
+          name,
+          { sha256: createHash("sha256").update(name).digest("hex") },
+        ]),
+      ),
+    });
+    expect(result.stdout).toContain(
+      `${createHash("sha256").update(identity).digest("hex")}  build-identity.json\n`,
+    );
+    expect(run(["checksums", dir, version], env)).toEqual(result);
+  });
+
+  it("refuses to record a dependency override without its manifest digest", () => {
+    const dir = folder();
+    for (const name of required) writeFileSync(join(dir, name), name);
+    const result = run(["checksums", dir, version], {
+      GITHUB_REPOSITORY: "example/linger",
+      GITHUB_SHA: "a".repeat(40),
+      LOCALMODELS_VERSION: "1.2.3",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("verified localmodels override");
+    expect(existsSync(join(dir, "SHA256SUMS.txt"))).toBe(false);
+  });
+
   it("refuses a release without one of the installers", () => {
     const dir = folder();
     for (const name of required.slice(0, 2))
@@ -1021,6 +1070,62 @@ describe("desktop-release.sh github-release", () => {
     expect(calls).not.toContain("--latest");
     expect(calls).not.toContain("--prerelease");
     expect(result.stdout).toContain("publish desktop-v1.0.0 --notes-file");
+  });
+
+  it.each([
+    "same",
+    "changed",
+    "missing digest",
+    "missing asset",
+    "extra asset",
+  ])("handles a stable release retry with %s", (scenario) => {
+    const dir = folder();
+    const bin = folder();
+    const log = join(bin, "gh.log");
+    const version = "1.0.0";
+    const tag = `desktop-v${version}`;
+    const packageName = `Linger-${version}-macos-arm64.dmg`;
+    const digest = (content: string) =>
+      `sha256:${createHash("sha256").update(content).digest("hex")}`;
+    writeFileSync(join(dir, packageName), "candidate package");
+    const checksums = `${digest("candidate package").slice(7)}  ${packageName}\n`;
+    writeFileSync(join(dir, "SHA256SUMS.txt"), checksums);
+    const assets: Array<{ name: string; digest?: string }> = [
+      {
+        name: packageName,
+        digest: digest(
+          scenario === "changed" ? "published package" : "candidate package",
+        ),
+      },
+      { name: "SHA256SUMS.txt", digest: digest(checksums) },
+    ];
+    if (scenario === "missing digest") delete assets[0]!.digest;
+    if (scenario === "missing asset") assets.pop();
+    if (scenario === "extra asset")
+      assets.push({ name: "unrelated.txt", digest: digest("") });
+    writeFileSync(join(bin, "release.json"), JSON.stringify({ assets }));
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+echo "$*" >>"${log}"
+if [ "$1 $2" = "release view" ]; then
+  cat "${join(bin, "release.json")}"
+fi
+`,
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+
+    const result = run(["github-release", dir, tag, version], {
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+      GH_TOKEN: "token",
+    });
+
+    expect(result.status).toBe(scenario === "same" ? 0 : 1);
+    if (scenario === "same") expect(result.stdout).toContain("already matches");
+    else expect(result.stderr).toContain("new version");
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+      expect.stringMatching(/^release view /),
+    ]);
   });
 
   it("needs LINGER_RELEASE_TOKEN to publish from another repository", () => {

@@ -189,11 +189,15 @@ all three handoff digest files with `sha256sum -c` before removing them, signs
 both the legacy Schema 2 `manifest.json` and the unified Schema 3
 `app-manifest.json` (with embedded `shell.packages` and changed `2+1`
 `.tar.zst` bundles; skipped cleanly on forks without `DESKTOP_UPDATE_KEY_PEM`),
-writes `SHA256SUMS.txt`, and creates ONE unified GitHub Release (as a draft for
-stable tags or published prerelease for hyphenated tags; reruns upload files to
-an existing release with `--clobber`). A manual run creates a release only with
-`publish` set, and a `publish=false` run skips `2+1` bundle jobs while still
-executing all three smoke jobs.
+writes `build-identity.json` and `SHA256SUMS.txt`, and creates ONE unified GitHub
+Release as a draft for stable tags or a published prerelease for hyphenated
+tags. A stable tag retry checks the exact asset set against GitHub's recorded
+SHA-256 digests, including the checksum file and build identity. A byte-for-byte
+match succeeds without uploading. A missing asset, missing digest, or different
+digest fails and calls for a new version. This also protects draft assets if
+publication starts during a retry. Prereleases can still replace assets.
+A manual run creates a release only with `publish` set, and a `publish=false`
+run skips `2+1` bundle jobs while still executing all three smoke jobs.
 
 The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
 
@@ -420,7 +424,13 @@ linked; verify the file bytes and Agent logs separately with
 | `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
 | `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
 | `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `build-identity.json`                                              | CI source repository and commit, asset SHA-256 digests, and the verified localmodels manifest identity when a build-time override was used                                                         |
 | `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
+
+For support or acceptance records, look up the platform's exact package filename
+and archive digest in `build-identity.json`. The source commit identifies the
+checked-in dependency pins and the lockfile. The optional localmodels override
+records the dependency version and signed manifest digest used for that build.
 
 Each package bundles the source package, PostgreSQL, voice tools, TeamHub and
 the Native services as described in

@@ -952,7 +952,11 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP/v2-signing"
-      - run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
+      - name: Record build identity and checksums
+        env:
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
+        run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
       # GITHUB_TOKEN can write only this repository; a release in another one
       # takes LINGER_RELEASE_TOKEN, which prepare checked.
       - name: Create or update the unified GitHub Release

@@ -18,7 +18,7 @@ set -euo pipefail
 #   desktop-release.sh build <target>             fetch-native, fetch-kit, compile and package
 #   desktop-release.sh manifest <dir> <version>   write the signed update manifest
 #                                                 (manifest.json and .sig) into <dir>
-#   desktop-release.sh checksums <dir> <version>  write <dir>/SHA256SUMS.txt
+#   desktop-release.sh checksums <dir> <version>  write <dir>/SHA256SUMS.txt and CI build identity
 #   desktop-release.sh gitlab-upload <dir> <version>
 #                                                 upload <dir>'s files to a GitLab generic
 #                                                 package from a GitLab CI job (test builds only)
@@ -80,6 +80,8 @@ set -euo pipefail
 #   GITHUB_REPOSITORY, GITHUB_SHA, GH_TOKEN
 #                                the workflow's repository and commit, and the token gh
 #                                publishes with
+#   LOCALMODELS_VERSION, LOCALMODELS_MANIFEST_SHA256
+#                                verified localmodels override for the CI build identity
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 desktop="$repo_root/apps/desktop"
@@ -625,6 +627,39 @@ NODE
     die "could not write the update manifest"
 }
 
+write_build_identity() {
+  node --input-type=module - "$1" "$2" <<'NODE'
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const [dir, version] = process.argv.slice(2);
+const {
+  GITHUB_REPOSITORY: repository,
+  GITHUB_SHA: commit,
+  LOCALMODELS_VERSION: localmodelsVersion,
+  LOCALMODELS_MANIFEST_SHA256: manifestSha256,
+} = process.env;
+if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || !/^[0-9a-f]{40}$/.test(commit)) {
+  throw new Error("CI build identity requires the source repository and full commit SHA.");
+}
+if ((localmodelsVersion || manifestSha256) && (!localmodelsVersion || !/^[0-9a-f]{64}$/.test(manifestSha256 ?? ""))) {
+  throw new Error("CI build identity requires the version and digest of the verified localmodels override.");
+}
+const assets = Object.fromEntries(
+  readFileSync(path.join(dir, "SHA256SUMS.txt.part"), "utf8").trimEnd().split("\n")
+    .map((line) => [line.slice(66), { sha256: line.slice(0, 64) }]),
+);
+const identity = {
+  schema: 1,
+  version,
+  source: { repository, commit },
+  ...(localmodelsVersion ? { localmodelsOverride: { version: localmodelsVersion, manifestSha256 } } : {}),
+  assets,
+};
+writeFileSync(path.join(dir, "build-identity.json"), JSON.stringify(identity, null, 2) + "\n");
+NODE
+}
+
 # Every release ships the three installers; SHA256SUMS.txt covers each file
 # of the version, extra ones such as the portable zip and the app archive,
 # 2+1 incremental .tar.zst bundles, and the update manifests, signatures,
@@ -643,6 +678,12 @@ cmd_checksums() {
   for file in "${files[@]}"; do
     printf '%s  %s\n' "$(sha256_of "$dir/$file")" "$file" >>"$dir/SHA256SUMS.txt.part"
   done
+  if [[ -n "${GITHUB_SHA:-}" ]]; then
+    write_build_identity "$dir" "$version"
+  fi
+  if [[ -f "$dir/build-identity.json" ]]; then
+    printf '%s  %s\n' "$(sha256_of "$dir/build-identity.json")" build-identity.json >>"$dir/SHA256SUMS.txt.part"
+  fi
   mv "$dir/SHA256SUMS.txt.part" "$dir/SHA256SUMS.txt"
   cat "$dir/SHA256SUMS.txt"
 }
@@ -673,6 +714,33 @@ cmd_gitlab_upload() {
   done
 }
 
+verify_stable_assets() {
+  node --input-type=module - "$@" <<'NODE'
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import path from "node:path";
+
+const [release, ...files] = process.argv.slice(2);
+const { assets } = JSON.parse(release);
+const digests = new Map(assets.map(({ name, digest }) => [name, digest]));
+if (files.length !== assets.length || files.length !== digests.size) {
+  throw new Error("The local and GitHub release asset sets differ.");
+}
+for (const file of files) {
+  const name = path.basename(file);
+  const digest = digests.get(name);
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest ?? "")) {
+    throw new Error(`GitHub has no verified SHA-256 for ${name}.`);
+  }
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  if (`sha256:${hash.digest("hex")}` !== digest) {
+    throw new Error(`Published asset SHA-256 differs for ${name}.`);
+  }
+}
+NODE
+}
+
 # RELEASE_REPO defaults to the public simplexai-labs/linger. In that
 # repository the workflow's own GITHUB_TOKEN publishes; from any other one,
 # GH_TOKEN must be LINGER_RELEASE_TOKEN with contents write
@@ -680,7 +748,7 @@ cmd_gitlab_upload() {
 # only a release in the workflow's own repository is tied to GITHUB_SHA; in
 # another one gh creates the tag at that repository's default branch.
 cmd_github_release() {
-  local dir="${1:-}" tag="${2:-}" version="${3:-}" repo notes flags=()
+  local dir="${1:-}" tag="${2:-}" version="${3:-}" repo notes release flags=()
   [[ -d "$dir" && "$tag" == "desktop-v$version" && "$version" =~ $version_pattern ]] ||
     die "github-release needs the folder of release files, a desktop-v<version> tag and its version"
   [[ -f "$dir/SHA256SUMS.txt" ]] || die "run '$0 checksums $dir $version' first"
@@ -706,9 +774,15 @@ cmd_github_release() {
     # see placeholder notes; `publish` attaches the release notes and marks latest.
     flags+=(--draft)
   fi
-  if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-    gh release upload "$tag" "$dir"/* --repo "$repo" --clobber
-    echo "desktop-release: updated the $tag release of $repo"
+  if release="$(gh release view "$tag" --repo "$repo" --json assets 2>/dev/null)"; then
+    if [[ "$version" == *-* ]]; then
+      gh release upload "$tag" "$dir"/* --repo "$repo" --clobber
+      echo "desktop-release: updated the $tag prerelease of $repo"
+    else
+      verify_stable_assets "$release" "$dir"/* ||
+        die "refusing to replace stable assets in $tag; use a new version for different files"
+      echo "desktop-release: $tag already matches every candidate asset"
+    fi
   else
     gh release create "$tag" "$dir"/* --repo "$repo" --title "Linger Desktop $version (Beta)" --notes "$notes" "${flags[@]}"
     if [[ "$version" == *-* ]]; then
