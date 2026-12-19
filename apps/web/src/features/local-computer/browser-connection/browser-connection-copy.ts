@@ -70,14 +70,19 @@ export function browserConnectionErrorMessage(
   error: unknown,
   t: Translate,
 ): string {
-  const code = error instanceof TeamHubError ? error.code : undefined;
-  switch (code) {
+  if (!(error instanceof TeamHubError))
+    return t(computersMessages.browserConnectUnavailable);
+  switch (error.code) {
     case "LOCAL_COMPUTER_OFFLINE":
       return t(computersMessages.browserComputerOffline);
     case "LOCAL_COMPUTER_NOT_FOUND":
       return t(computersMessages.browserComputerNotFound);
     case "BROWSER_CONNECTION_UNSUPPORTED":
-      return t(computersMessages.browserOutdated);
+      return t(
+        error.status === 409
+          ? computersMessages.browserOutdated
+          : computersMessages.unsupportedLabel,
+      );
     case "BROWSER_CONNECTION_TIMEOUT":
       return t(computersMessages.browserTimeout);
     case "BROWSER_EXTENSION_UNAVAILABLE":

@@ -43,6 +43,9 @@
 - It consumes generated Runner Gateway contracts and shared Runtime packages.
   It must not import another `apps/*` source tree or own TeamHub records, Agent
   orchestration, model selection, or Room callback behavior.
+  The Daemon advertises browser connection status on every platform. Where
+  everyday Chrome is unavailable, status reports `unsupported` and actions
+  return a structured error.
 - Provider activity Input publishes up to three display steps. Each structured
   `status_actions` entry identifies the action and optionally names a redacted
   target or a count. The Daemon also publishes the English `status_steps`

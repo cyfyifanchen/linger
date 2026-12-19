@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 type browserEventStream struct{ events []protocol.Event }
@@ -20,6 +23,38 @@ func (s *browserEventStream) Send(_ context.Context, event protocol.Event) error
 	return nil
 }
 func (s *browserEventStream) Close() error { return nil }
+
+func TestBrowserStatusOnComputerWithoutEverydayChrome(t *testing.T) {
+	d := &Daemon{computerID: "computer", owners: []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}}}
+	payload, err := json.Marshal(map[string]any{
+		"runner_id": "computer", "tenant_id": "tenant", "owner_actor_id": "owner",
+		"expires_at": time.Now().Add(time.Minute), "action": "status",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := &browserEventStream{}
+	if err := d.handleBrowserCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityBrowserConnect, RunnerID: "computer", Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stream.events) != 1 || stream.events[0].Type != protocol.EventCapabilityBrowserConnected {
+		t.Fatalf("expected successful browser status, got %+v", stream.events)
+	}
+	var envelope struct {
+		Status localtools.BrowserStatus `json:"status"`
+	}
+	if err := json.Unmarshal(stream.events[0].Payload, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if status := envelope.Status; status.Mode != "isolated" || status.State != "unsupported" || status.Platform != runtime.GOOS {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+	if !slices.Contains(d.capabilities(), wire.CapabilityBrowserConnection) {
+		t.Fatal("Gateway cannot request the browser status")
+	}
+}
 
 type deadlineBrowserConnections struct{ deadline time.Time }
 

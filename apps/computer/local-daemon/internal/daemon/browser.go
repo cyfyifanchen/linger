@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"runtime"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
@@ -57,6 +58,9 @@ func (d *Daemon) handleBrowserCommand(ctx context.Context, stream transport.Stre
 		fail("BROWSER_CONNECTION_FORBIDDEN", "this Computer does not belong to the owner", false)
 	case !request.ExpiresAt.After(time.Now()):
 		fail("BROWSER_CONNECTION_EXPIRED", "the browser connection request expired; try again", true)
+	case d.browserConnections == nil && request.Action == "status":
+		result["outcome"] = wire.OutcomeSucceeded
+		result["status"] = localtools.BrowserStatus{Mode: "isolated", State: "unsupported", Platform: runtime.GOOS}
 	case d.browserConnections == nil:
 		fail("BROWSER_CONNECTION_UNSUPPORTED", "this Computer cannot connect an everyday browser", false)
 	default:

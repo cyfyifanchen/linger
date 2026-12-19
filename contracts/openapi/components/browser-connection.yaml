@@ -150,6 +150,9 @@ components:
         Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not
         found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the
         Computer must be upgraded before browser connection management works.
+        A Computer that supports this status check but cannot connect an
+        everyday browser reports state unsupported. If it rejects a connection
+        action for that reason, the response is BROWSER_CONNECTION_UNSUPPORTED (502).
         BROWSER_CONNECTION_FAILED (502): the Computer could not complete or
         save the browser preference; known Computer failure codes
         (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE,

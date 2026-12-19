@@ -117,17 +117,13 @@ func TestComputerPermissionCommandEchoesIdentityAndOutcome(t *testing.T) {
 }
 
 func TestComputerPermissionsCapabilityIsAlwaysAdvertised(t *testing.T) {
-	if got := (&Daemon{}).capabilities(); len(got) != 1 || got[0] != "computer_permissions" {
-		t.Fatalf("capabilities = %v", got)
-	}
-	d := &Daemon{browserConnections: &deadlineBrowserConnections{}}
-	if got := d.capabilities(); len(got) != 2 || got[0] != "computer_permissions" || got[1] != "browser_connection" {
+	if got := (&Daemon{}).capabilities(); len(got) != 2 || got[0] != "computer_permissions" || got[1] != "browser_connection" {
 		t.Fatalf("capabilities = %v", got)
 	}
 	// runner.hello.capabilities stays restricted to the closed legacy enum so
 	// older Agent Services never disconnect on an unknown capability.
 	enabled := true
-	dBash := &Daemon{browserConnections: &deadlineBrowserConnections{}, windowsGitBash: &enabled}
+	dBash := &Daemon{windowsGitBash: &enabled}
 	if got := dBash.capabilities(); len(got) != 2 || got[0] != "computer_permissions" || got[1] != "browser_connection" {
 		t.Fatalf("capabilities with windowsGitBash = %v, want legacy capability set only", got)
 	}

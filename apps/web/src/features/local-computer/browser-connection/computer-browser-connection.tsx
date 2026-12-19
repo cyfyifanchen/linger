@@ -69,7 +69,7 @@ export function ComputerBrowserConnection({
       {hideRow ? null : (
         <ComputerRow
           action={
-            online ? (
+            online && !status.isPending ? (
               <Button
                 onClick={() => setOpen(true)}
                 size="compact"

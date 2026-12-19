@@ -110,7 +110,7 @@ func (e *BrowserCommandError) Error() string     { return e.Code + ": " + e.Mess
 func (e *BrowserCommandError) ErrorCode() string { return e.Code }
 
 // ConnectsEverydayBrowser reports whether this Computer can attach the
-// user's everyday Chrome. Linux cannot, so it does not declare the capability.
+// user's everyday Chrome. Linux uses a separate browser for Agents.
 func (m *Manager) ConnectsEverydayBrowser() bool { return m.userChromeSupported() }
 
 func (m *Manager) userChromeSupported() bool {

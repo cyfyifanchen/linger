@@ -115,6 +115,18 @@ afterEach(() => {
 });
 
 describe("ComputerBrowserConnection", () => {
+  it("offers Connect only after the initial browser status is known", async () => {
+    const request = createDeferred<TeamHubBrowserConnectionStatus>();
+    setup(() => request.promise);
+
+    expect(await screen.findByText("Checking browser status…")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    request.resolve(isolatedPairingReady);
+    expect(
+      await screen.findByRole("button", { name: "Connect" }),
+    ).toBeEnabled();
+  });
+
   it("opens the dialog from the Access row and allows replacing a damaged saved connection without looping", async () => {
     const requests: Deferred<TeamHubBrowserConnectionStatus>[] = [];
     const invalidError = () =>
@@ -190,54 +202,53 @@ describe("ComputerBrowserConnection", () => {
     );
   });
 
-  it("hides the browser row when unsupported and keeps its dialog open on status errors", async () => {
-    const { container, unmount } = setup(async () => ({
+  it("hides the browser row when the Computer reports unsupported", async () => {
+    const { container } = setup(async () => ({
       ...isolatedPairingReady,
       pairing_supported: false,
       state: "unsupported",
     }));
 
     await waitFor(() => expect(container).toBeEmptyDOMElement());
-    unmount();
-
-    const requests: Deferred<TeamHubBrowserConnectionStatus>[] = [];
-    const unsupportedError = () =>
-      new TeamHubError({
-        code: "BROWSER_CONNECTION_UNSUPPORTED",
-        message: "Upgrade the Local Computer before connecting your browser",
-        status: 409,
-      });
-    const { statusCalls } = setup(() => {
-      const request = createDeferred<TeamHubBrowserConnectionStatus>();
-      requests.push(request);
-      return request.promise;
-    });
-
-    await waitFor(() => expect(requests).toHaveLength(1));
-    rejectRequest(requests, 0, unsupportedError());
-
-    expect(
-      await screen.findByText(
-        /Linger Computer on this Computer is out of date/,
-      ),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    const dialog = await screen.findByRole("dialog", {
-      name: "Connect Chrome",
-    });
-    await waitFor(() => expect(requests).toHaveLength(2));
-    expect(
-      await within(dialog).findByText("Checking browser status…"),
-    ).toBeVisible();
-
-    rejectRequest(requests, 1, unsupportedError());
-    expect(
-      await within(dialog).findByText(
-        /Linger Computer on this Computer is out of date/,
-      ),
-    ).toBeVisible();
-    await sleep(0);
-    expect(statusCalls).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    [409, /Linger Computer on this Computer is out of date/],
+    [502, /This Computer can't use your browser/],
+  ])(
+    "shows the matching browser guidance for status %i and keeps the dialog open",
+    async (status, guidance) => {
+      const requests: Deferred<TeamHubBrowserConnectionStatus>[] = [];
+      const unsupportedError = () =>
+        new TeamHubError({
+          code: "BROWSER_CONNECTION_UNSUPPORTED",
+          message: "Upgrade the Local Computer before connecting your browser",
+          status,
+        });
+      const { statusCalls } = setup(() => {
+        const request = createDeferred<TeamHubBrowserConnectionStatus>();
+        requests.push(request);
+        return request.promise;
+      });
+
+      await waitFor(() => expect(requests).toHaveLength(1));
+      rejectRequest(requests, 0, unsupportedError());
+
+      expect(await screen.findByText(guidance)).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Connect Chrome",
+      });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      expect(
+        await within(dialog).findByText("Checking browser status…"),
+      ).toBeVisible();
+
+      rejectRequest(requests, 1, unsupportedError());
+      expect(await within(dialog).findByText(guidance)).toBeVisible();
+      await sleep(0);
+      expect(statusCalls).toHaveBeenCalledTimes(2);
+    },
+  );
 });

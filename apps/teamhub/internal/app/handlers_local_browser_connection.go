@@ -293,16 +293,17 @@ func (a *App) writeLocalBrowserConnectionError(c *gin.Context, action roomagent.
 
 // browserConnectionFailures are the Computer failure codes a Human can act on.
 var browserConnectionFailures = map[string]string{
-	"BROWSER_TOKEN_REJECTED":        "The browser extension did not accept this authorization",
-	"BROWSER_EXTENSION_UNAVAILABLE": "The browser extension is not installed in Chrome",
-	"BROWSER_UNAVAILABLE":           "Google Chrome is not installed on the Local Computer",
-	"BROWSER_BUSY":                  "An Agent task is using this Chrome",
-	"BROWSER_CONNECTION_INVALID":    "The saved browser connection is invalid; connect the browser again",
-	"INVALID_BROWSER_TOKEN":         "Paste the token shown by the Playwright Extension",
-	"BROWSER_PAIRING_EXPIRED":       "The Chrome pairing request expired; start pairing again",
-	"BROWSER_PAIRING_UNSUPPORTED":   "Upgrade the Local Computer before pairing the Linger browser extension",
-	"BROWSER_DISCONNECTED":          "Chrome was disconnected; reconnect to continue",
-	"BROWSER_PROFILE_MISMATCH":      "The Chrome profile did not match the authorized extension",
+	"BROWSER_CONNECTION_UNSUPPORTED": "This Local Computer cannot connect an everyday browser",
+	"BROWSER_TOKEN_REJECTED":         "The browser extension did not accept this authorization",
+	"BROWSER_EXTENSION_UNAVAILABLE":  "The browser extension is not installed in Chrome",
+	"BROWSER_UNAVAILABLE":            "Google Chrome is not installed on the Local Computer",
+	"BROWSER_BUSY":                   "An Agent task is using this Chrome",
+	"BROWSER_CONNECTION_INVALID":     "The saved browser connection is invalid; connect the browser again",
+	"INVALID_BROWSER_TOKEN":          "Paste the token shown by the Playwright Extension",
+	"BROWSER_PAIRING_EXPIRED":        "The Chrome pairing request expired; start pairing again",
+	"BROWSER_PAIRING_UNSUPPORTED":    "Upgrade the Local Computer before pairing the Linger browser extension",
+	"BROWSER_DISCONNECTED":           "Chrome was disconnected; reconnect to continue",
+	"BROWSER_PROFILE_MISMATCH":       "The Chrome profile did not match the authorized extension",
 }
 
 // normalizeBrowserExtensionToken treats pasted text strictly as data. It
