@@ -80,7 +80,7 @@ test("models-setup: verify Web Settings Models routes, API contracts, voice gati
       "Phones",
       "Models",
       "Voice",
-      "Services",
+      "Third party",
     ]) {
       await expect(
         settingsNav.getByRole("link", { name: label, exact: true }),
