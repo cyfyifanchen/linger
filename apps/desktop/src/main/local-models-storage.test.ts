@@ -162,7 +162,7 @@ describe.skipIf(process.platform !== "win32")(
       );
     });
 
-    it("reveals an extended-length path with a lowercase drive letter", async () => {
+    it("reveals an extended-length path with the opposite drive-letter case", async () => {
       const baseDir = await makeTempDir();
       const folder = path.join(
         baseDir,
@@ -181,7 +181,14 @@ describe.skipIf(process.platform !== "win32")(
         openPath,
         showItemInFolder,
       });
-      const differentDriveCase = file[0]!.toLowerCase() + file.slice(1);
+      const driveLetter = file.charAt(0);
+      const uppercaseDriveLetter = driveLetter.toUpperCase();
+      const otherCase =
+        driveLetter === uppercaseDriveLetter
+          ? driveLetter.toLowerCase()
+          : uppercaseDriveLetter;
+      const differentDriveCase = otherCase + file.slice(1);
+      expect(differentDriveCase).not.toBe(file);
 
       expect(
         await storage.revealPath(path.toNamespacedPath(differentDriveCase)),

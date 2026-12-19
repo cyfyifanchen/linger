@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Keep the shebang LF-terminated so Vitest can import this script on Windows.
 // Zero-dependency local/LAN test feed server for Linger V2 signed per-service
 // upgrade packs. Serves the exact CI-signed `app-manifest.json` + `.sig` bytes
 // without modification so Ed25519 signature verification stays 100% intact,
