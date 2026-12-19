@@ -825,6 +825,10 @@
   align-self: center;
 }
 
+body:has(.room-document-pending-comment) .bn-formatting-toolbar {
+  display: none;
+}
+
 @media (max-width: 63.999rem) {
   body:has(.room-document-comments-portal:not(.hidden)) .bn-formatting-toolbar {
     display: none;

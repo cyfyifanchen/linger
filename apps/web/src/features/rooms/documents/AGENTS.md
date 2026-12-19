@@ -28,6 +28,9 @@
 - Test state invariants through the collaboration-session interface and test
   the real browser workflow with Playwright. Do not inspect provider or
   IndexedDB internals from component tests.
+- Keep the selected range while composing a comment so the Thread can be
+  anchored. Hide the formatting toolbar while the comment is being composed,
+  then collapse the editor selection once the Thread has been saved.
 - Gmail, Outlook and Feishu Mail canvases use the Mail sidebar header, an editable 15px semibold Subject above
   the From/To/Cc fields and collaborative body, without the generic Document title or
   author row. The header reads Drafting while an edit is not durable yet,

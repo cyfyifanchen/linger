@@ -15,7 +15,12 @@ const blockNote = vi.hoisted(() => ({
 }));
 
 vi.mock("@blocknote/react", () => ({
-  useBlockNoteEditor: () => ({ focus: blockNote.focus }),
+  useBlockNoteEditor: () => ({
+    focus: blockNote.focus,
+    transact: (
+      apply: (transaction: { selection: { empty: boolean } }) => void,
+    ) => apply({ selection: { empty: true } }),
+  }),
   useExtension: () => ({
     createThread: blockNote.createThread,
     stopPendingComment: blockNote.stopPendingComment,

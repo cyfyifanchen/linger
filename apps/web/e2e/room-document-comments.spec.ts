@@ -264,6 +264,8 @@ test("keeps the document position when focusing selection comments", async ({
         .click();
       const composer = panel.getByLabel(/^New (Document|selection) comment$/);
       await expect(composer).toBeFocused();
+      const formattingToolbar = alice.page.locator(".bn-formatting-toolbar");
+      await expect(formattingToolbar).not.toBeVisible();
       await expect
         .poll(() => scroll.evaluate((node) => node.scrollTop))
         .toBe(top);
@@ -273,6 +275,7 @@ test("keeps the document position when focusing selection comments", async ({
         .locator(".room-document-comment-thread")
         .filter({ hasText: `${mode} comment without jumping` });
       await expect(thread).toBeVisible();
+      await expect(formattingToolbar).not.toBeVisible();
       await alice.waitForSaveStatus("Saved", { timeout: 30_000 });
       await expect
         .poll(() => scroll.evaluate((node) => node.scrollTop))

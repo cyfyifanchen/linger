@@ -1,5 +1,6 @@
 import { CommentsExtension } from "@blocknote/core/comments";
 import { useBlockNoteEditor, useExtension } from "@blocknote/react";
+import { Selection } from "@tiptap/pm/state";
 import { useEffect, useRef } from "react";
 
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
@@ -43,6 +44,12 @@ export function RoomDocumentCommentComposer(
           },
         });
         comments.stopPendingComment();
+        editor.transact((transaction) => {
+          const { selection } = transaction;
+          if (!selection.empty) {
+            transaction.setSelection(Selection.near(selection.$to, -1));
+          }
+        });
       }}
       onSubmitted={() => editor.focus()}
     />
