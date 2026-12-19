@@ -35,6 +35,9 @@ tool completions and the next call, until a narrative beat or Run stop.
 - Connector authorization uses the Web completion route or, when the desktop
   bridge is available, its one-time browser callback. The signed-in desktop
   page asks TeamHub to verify the return and refreshes its connector queries.
+  Another Me setup enables Connected once an offered account is active, and
+  enables That's all once there is a source to submit. Each step has a
+  separate skip action.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
 - Settings › General › Preferences offers Light (default) and Black. The Web

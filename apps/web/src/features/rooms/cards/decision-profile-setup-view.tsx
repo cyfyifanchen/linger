@@ -331,6 +331,11 @@ function ProfileSetupApps(props: Props) {
   const decision = useSetupDecision(props);
   const apps = card.profile_setup?.apps ?? [];
   const moreApps = card.profile_setup?.more_apps ?? [];
+  const connected = activeExternalConnections(
+    connections.data?.connections ?? [],
+  ).some(
+    ({ provider }) => apps.includes(provider) || moreApps.includes(provider),
+  );
   const catalogApp = (key: string) =>
     catalog.data?.apps.find((app) => app.key === key);
 
@@ -343,6 +348,7 @@ function ProfileSetupApps(props: Props) {
             replies={[
               {
                 decision: "connected",
+                disabled: !connected,
                 label: t(cardsMessages.replyConnected),
               },
               { decision: "skipped", label: t(cardsMessages.skipForNow) },
@@ -506,6 +512,7 @@ function ProfileSetupSources(props: Props) {
   const files = items.filter((item) => item.kind === "file");
   const uploading = files.some((item) => !item.upload && !item.error);
   const failedUpload = files.some((item) => item.error);
+  const hasSources = items.length > 0 || draft.trim().length > 0;
 
   function updateFile(id: string, change: Partial<SourceItem>) {
     setItems((current) =>
@@ -604,7 +611,6 @@ function ProfileSetupSources(props: Props) {
         canDecide ? (
           <SetupReplies
             decision={decision}
-            doneDisabled={uploading || failedUpload}
             onDone={() => {
               const pendingLink = draft.trim();
               const error = pendingLink ? validateLink(pendingLink) : null;
@@ -620,7 +626,11 @@ function ProfileSetupSources(props: Props) {
               });
             }}
             replies={[
-              { decision: "done", label: t(cardsMessages.thatsAll) },
+              {
+                decision: "done",
+                disabled: !hasSources || uploading || failedUpload,
+                label: t(cardsMessages.thatsAll),
+              },
               { decision: "skipped", label: t(cardsMessages.skip) },
             ]}
           />
@@ -798,20 +808,16 @@ function SourceRow({
 /** The replies of a pending setup card; the first one is the main answer. */
 function SetupReplies({
   decision,
-  doneDisabled = false,
   onDone,
   replies,
 }: {
   decision: ReturnType<typeof useSetupDecision>;
-  doneDisabled?: boolean;
   onDone?: () => void;
-  replies: { decision: SetupDecision; label: string }[];
+  replies: { decision: SetupDecision; disabled?: boolean; label: string }[];
 }) {
   return replies.map((reply, index) => (
     <Button
-      disabled={
-        decision.submitting || (reply.decision === "done" && doneDisabled)
-      }
+      disabled={decision.submitting || reply.disabled}
       key={reply.decision}
       onClick={() =>
         reply.decision === "done" && onDone
