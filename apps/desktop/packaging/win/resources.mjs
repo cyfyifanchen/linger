@@ -1,5 +1,5 @@
-// Writes the icon and version information into Linger.exe (Electron ships
-// its own). Run in the wintool image: node resources.mjs EXE ICO VERSION.
+// Sets Linger.exe's icon, version, and long-path support in the wintool image.
+// Run: node resources.mjs EXE ICO VERSION.
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,27 @@ const image = ResEdit.NtExecutable.from(readFileSync(exe), {
   ignoreCert: true,
 });
 const resources = ResEdit.NtExecutableResource.from(image);
+const manifests = resources.entries.filter(
+  (entry) => entry.type === 24 && entry.id === 1,
+);
+if (!manifests.length) {
+  throw new Error("Electron is missing its application manifest");
+}
+const longPaths =
+  '<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>';
+for (const manifest of manifests) {
+  const xml = Buffer.from(manifest.bin).toString("utf8");
+  if (xml.includes(longPaths)) continue;
+  const end = xml.indexOf("</asmv3:windowsSettings>");
+  if (end < 0 || xml.includes("longPathAware")) {
+    throw new Error(
+      "Electron application manifest has unexpected Windows settings",
+    );
+  }
+  manifest.bin = new TextEncoder().encode(
+    xml.slice(0, end) + longPaths + xml.slice(end),
+  ).buffer;
+}
 const icon = ResEdit.Data.IconFile.from(readFileSync(ico));
 for (const group of ResEdit.Resource.IconGroupEntry.fromEntries(
   resources.entries,

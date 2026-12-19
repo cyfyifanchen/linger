@@ -49,7 +49,8 @@ Gateway and runs Agents. The daemon exits with the app.
   with `AspectFitHeight` scaling, and English / `src/i18n/locales/win-installer-zh-CN.nsh`
   bilingual `LangString`s), which `SkipWhenUpdating` skips on `/update /relaunch`
   and NSIS skips on `/S`. Needs the
-  `wintool` image from `packaging/win/Dockerfile`. Neither is
+  `wintool` image from `packaging/win/Dockerfile`. The resource step opts
+  `Linger.exe` into long-path support through its application manifest. Neither is
   Authenticode-signed. Installed Windows builds prefer the signed
   `win32-x64-archive` portable zip for background pre-staged self-updates (via
   `apply-windows-update`) and fall back to running the `win32-x64` setup
