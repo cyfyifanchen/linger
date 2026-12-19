@@ -271,11 +271,13 @@ describe("v2-db-backup helpers", () => {
       "components",
       "b".repeat(64),
     );
+    const exe = (tool: string) =>
+      process.platform === "win32" ? `${tool}.exe` : tool;
     await mkdir(path.join(pgRoot, "bin"), { recursive: true });
     await mkdir(path.join(pgRoot, "lib"), { recursive: true });
-    await writeFile(path.join(pgRoot, "bin", "pg_dump"), "", "utf8");
-    await writeFile(path.join(pgRoot, "bin", "pg_restore"), "", "utf8");
-    await writeFile(path.join(pgRoot, "bin", "psql"), "", "utf8");
+    await writeFile(path.join(pgRoot, "bin", exe("pg_dump")), "", "utf8");
+    await writeFile(path.join(pgRoot, "bin", exe("pg_restore")), "", "utf8");
+    await writeFile(path.join(pgRoot, "bin", exe("psql")), "", "utf8");
 
     let activeHome = defaultHome;
     const { entries, logger } = makeTestLog();
@@ -317,7 +319,7 @@ describe("v2-db-backup helpers", () => {
       "instances/desktop/backups/pre-0.1.11-v2test.3.dump",
     );
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.file).toBe(path.join(pgRoot, "bin", "pg_dump"));
+    expect(calls[0]?.file).toBe(path.join(pgRoot, "bin", exe("pg_dump")));
     expect(calls[0]?.args).toEqual([
       "--format=custom",
       "--file",
@@ -363,11 +365,11 @@ describe("v2-db-backup helpers", () => {
     );
     expect(calls).toHaveLength(4);
     // 1. Validate archive BEFORE touching DB.
-    expect(calls[1]?.file).toBe(path.join(pgRoot, "bin", "pg_restore"));
+    expect(calls[1]?.file).toBe(path.join(pgRoot, "bin", exe("pg_restore")));
     expect(calls[1]?.args).toEqual(["--list", dumpAbsPath]);
     expect(calls[1]?.env.LC_MESSAGES).toBe("C");
     // 2. Render archive SQL to stdout.
-    expect(calls[2]?.file).toBe(path.join(pgRoot, "bin", "pg_restore"));
+    expect(calls[2]?.file).toBe(path.join(pgRoot, "bin", exe("pg_restore")));
     expect(calls[2]?.args).toEqual([
       "--no-owner",
       "--no-privileges",
@@ -376,7 +378,7 @@ describe("v2-db-backup helpers", () => {
       dumpAbsPath,
     ]);
     // 3. Apply schema reset + SQL restore in ONE atomic psql transaction.
-    expect(calls[3]?.file).toBe(path.join(pgRoot, "bin", "psql"));
+    expect(calls[3]?.file).toBe(path.join(pgRoot, "bin", exe("psql")));
     expect(calls[3]?.args).toEqual([
       "--single-transaction",
       "--set=ON_ERROR_STOP=1",

@@ -35,7 +35,9 @@ it("resolves the bundled Linger purple cursor theme only when present inside res
     );
     const resolved = resolveBundledCursorTheme(resources);
     expect(resolved).toEqual({
-      themeDir: expect.stringContaining("cli/computer-tools/cua/cursor-themes"),
+      themeDir: expect.stringContaining(
+        path.join("cli", "computer-tools", "cua", "cursor-themes"),
+      ),
       themeId: LINGER_CURSOR_THEME_ID,
     });
   } finally {

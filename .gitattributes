@@ -2,6 +2,7 @@ patches/*.patch -whitespace
 
 # The test runner must be able to strip the hashbang when importing this script.
 scripts/local-computer-node-distributions.mjs text eol=lf
+apps/desktop/scripts/serve-v2-test-feed.mjs text eol=lf
 # dev-windows.ts imports localEnvironment from this script in tests, so the
 # hashbang strip needs LF here too.
 scripts/with-local-env.mjs text eol=lf

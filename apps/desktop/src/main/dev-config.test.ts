@@ -111,8 +111,8 @@ describe("resolveLocalmodelsPython", () => {
 
 describe("resolveDevSession", () => {
   it("isolates userData and home under .linger-runtime/desktop-dev/<profile> and wires localmodels", () => {
-    const repoRoot = "/work/linger";
-    const labDir = "/work/llm-inference-lab";
+    const repoRoot = path.resolve("/work/linger");
+    const labDir = path.resolve("/work/llm-inference-lab");
     const labPython = path.join(labDir, ".venv", "bin", "python");
     const session = resolveDevSession(
       parseDevArgs([
@@ -148,7 +148,7 @@ describe("resolveDevSession", () => {
   });
 
   it("sets LINGER_CHECKOUT to repoRoot and clears ambient LINGER_SERVER_URL in --quick-install mode", () => {
-    const repoRoot = "/work/linger";
+    const repoRoot = path.resolve("/work/linger");
     const session = resolveDevSession(parseDevArgs(["--quick-install"]), {
       repoRoot,
       env: { LINGER_SERVER_URL: "http://127.0.0.1:3000" },

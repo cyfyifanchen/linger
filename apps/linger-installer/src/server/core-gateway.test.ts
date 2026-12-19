@@ -1,4 +1,13 @@
+import path from "node:path";
+
 import { beforeEach, expect, it, vi } from "vitest";
+
+const EXPECTED_LOCALMODELS_STATE = path.resolve(
+  "/test",
+  "runtime",
+  "localmodels",
+  "state",
+);
 
 const mocks = vi.hoisted(() => ({
   instance: { root: "/test/instances/default", mode: "source-native" },
@@ -157,7 +166,7 @@ it("reports the selected runtime's paths for an external Computer, never other v
     environment: {
       LINGER_CODEX_PATH: "/home/me/.linger/runtime/harness/tools/codex",
       CODEX_HOME: "/home/me/.linger/runtime/harness/codex-home",
-      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
+      LINGER_LOCALMODELS_STATE: EXPECTED_LOCALMODELS_STATE,
     },
   });
 });
@@ -175,7 +184,7 @@ it("reports the local model's Pi for local models", async () => {
   ).resolves.toEqual({
     setupChoice: "local-models",
     environment: {
-      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
+      LINGER_LOCALMODELS_STATE: EXPECTED_LOCALMODELS_STATE,
       LINGER_PI_PATH: "/test/runtime/localmodels/pi",
       PI_CODING_AGENT_DIR: "/test/runtime/localmodels/pi-agent",
     },
@@ -238,7 +247,7 @@ it("answers runtime lookups from the install's descriptors, one probe at a time"
   await expect(first).resolves.toEqual({
     setupChoice: "pi",
     environment: {
-      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
+      LINGER_LOCALMODELS_STATE: EXPECTED_LOCALMODELS_STATE,
       LINGER_PI_PATH: "/test/runtime/pi",
       PI_CODING_AGENT_DIR: "/test/runtime/pi-agent",
     },
@@ -269,7 +278,7 @@ it("probes the runtime again once another install starts", async () => {
   await expect(adapter.runtime("default")).resolves.toEqual({
     setupChoice: "pi",
     environment: {
-      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
+      LINGER_LOCALMODELS_STATE: EXPECTED_LOCALMODELS_STATE,
       LINGER_PI_PATH: "/test/probed/pi",
     },
   });

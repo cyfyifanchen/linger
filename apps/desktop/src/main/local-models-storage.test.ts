@@ -121,6 +121,81 @@ describe("path helpers", () => {
   });
 });
 
+describe.skipIf(process.platform !== "win32")(
+  "LocalModelsStorage (real filesystem NTFS)",
+  () => {
+    it("reveals an in-root junction and rejects an escaping junction", async () => {
+      const baseDir = await makeTempDir();
+      const outsideDir = await makeTempDir();
+      const root = path.join(baseDir, "models");
+      const insideDir = path.join(root, "weights");
+      await fs.mkdir(insideDir, { recursive: true });
+      const file = path.join(insideDir, "model.gguf");
+      await fs.writeFile(file, "weights");
+      await fs.writeFile(path.join(outsideDir, "model.gguf"), "outside");
+      const alias = path.join(root, "alias");
+      const escape = path.join(root, "escape");
+      await fs.symlink(insideDir, alias, "junction");
+      await fs.symlink(outsideDir, escape, "junction");
+
+      const openPath = vi.fn(async () => "");
+      const showItemInFolder = vi.fn();
+      const storage = new LocalModelsStorage({
+        resolveBaseDir: () => baseDir,
+        openPath,
+        showItemInFolder,
+      });
+
+      expect(await storage.openFolder()).toEqual({ ok: true });
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(await fs.realpath(root));
+      expect(await storage.revealPath(path.join(alias, "model.gguf"))).toEqual({
+        ok: true,
+      });
+      expect(await storage.revealPath(path.join(escape, "model.gguf"))).toEqual(
+        {
+          ok: false,
+          code: "OUTSIDE_ROOT",
+        },
+      );
+      expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        await fs.realpath(file),
+      );
+    });
+
+    it("reveals an extended-length path with a lowercase drive letter", async () => {
+      const baseDir = await makeTempDir();
+      const folder = path.join(
+        baseDir,
+        "models",
+        "a".repeat(120),
+        "b".repeat(120),
+      );
+      const file = path.join(folder, "weight.gguf");
+      expect(file.length).toBeGreaterThan(260);
+      await fs.mkdir(path.toNamespacedPath(folder), { recursive: true });
+      await fs.writeFile(path.toNamespacedPath(file), "weights");
+      const openPath = vi.fn(async () => "");
+      const showItemInFolder = vi.fn();
+      const storage = new LocalModelsStorage({
+        resolveBaseDir: () => baseDir,
+        openPath,
+        showItemInFolder,
+      });
+      const differentDriveCase = file[0]!.toLowerCase() + file.slice(1);
+
+      expect(
+        await storage.revealPath(path.toNamespacedPath(differentDriveCase)),
+      ).toEqual({ ok: true });
+      expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        stripWindowsExtendedPrefix(
+          await fs.realpath(path.toNamespacedPath(file)),
+        ),
+      );
+      expect(openPath).not.toHaveBeenCalled();
+    });
+  },
+);
+
 describe.skipIf(process.platform === "win32")(
   "LocalModelsStorage (real filesystem POSIX)",
   () => {
