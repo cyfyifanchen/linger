@@ -59,7 +59,7 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   authorizationInProgress: "Authorization in progress",
   continueAppAuthorization: "Continue {app} authorization",
   continue: "Continue",
-  openApps: "Open Apps",
+  openApps: "Open Connectors",
   needsAttentionAccount: "Needs attention in Apps: {account}",
 
   // Content picker of one connected account

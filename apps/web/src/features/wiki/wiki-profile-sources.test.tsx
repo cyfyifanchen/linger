@@ -104,6 +104,10 @@ describe("Wiki Profile sources", () => {
     expect(
       within(dialog).getByRole("tab", { name: "Another AI" }),
     ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Accounts" }));
+    expect(
+      within(dialog).getByRole("link", { name: "Open Connectors" }),
+    ).toHaveAttribute("href", "/t/tenant-northstar/apps");
   });
 
   it("does not prompt for a first source when a source is connected", async () => {
@@ -509,7 +513,7 @@ describe("Wiki Profile sources", () => {
     expect(
       await within(dialog).findByRole("button", { name: "Add Gmail" }),
     ).toBeVisible();
-    expect(within(dialog).queryByText("Open Apps")).toBeNull();
+    expect(within(dialog).queryByText("Open Connectors")).toBeNull();
   });
 
   it("waits for an explicit GitHub content choice after a new connection", async () => {
@@ -737,7 +741,7 @@ describe("Wiki Profile sources", () => {
       name: "Add to your profile",
     });
     expect(
-      await within(dialog).findByRole("link", { name: "Open Apps" }),
+      await within(dialog).findByRole("link", { name: "Open Connectors" }),
     ).toHaveAttribute("href", "/t/tenant-northstar/apps?app=slack");
     expect(create).not.toHaveBeenCalled();
   });

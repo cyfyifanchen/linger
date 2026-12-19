@@ -232,7 +232,7 @@ export function AccountMoreDialog({
   }, [flowConnection, generateSources, pendingAuthError]);
 
   // Starting an app connects it only when its row would offer Add or Choose;
-  // a pending or expired connection stays on its row's Continue or Open Apps.
+  // A pending or expired connection stays on its row's authorization action.
   // Desktop loopback callbacks are single-use, so a stale pending connection
   // does not block starting a fresh authorization.
   useEffect(() => {
@@ -494,7 +494,13 @@ function AccountMoreAccountsPane({
           </p>
         ) : profileApps.length === 0 ? (
           <p className="py-3 text-sm text-muted-foreground">
-            {t(accountSettingsMessages.profileAppsUnavailable)}
+            {t(accountSettingsMessages.profileAppsUnavailable)}{" "}
+            <Link
+              className="font-medium text-app-link hover:underline"
+              to={`/t/${tenantId}/apps`}
+            >
+              {t(accountSettingsMessages.openApps)}
+            </Link>
           </p>
         ) : (
           profileApps.map((app) => (

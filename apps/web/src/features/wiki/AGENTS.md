@@ -13,6 +13,8 @@
 - A Wiki page is a read-only Markdown file Document: open it with the file preview and the knowledge presentation, never a collaboration session.
 - Knowledge reading presentation (`knowledge-reading-extension.ts`, `knowledge-document.css`, `read-only-markdown-presentation.ts`, and `room-document-knowledge-presentation.ts`) shares the Profile typography scale (`28px` title, `18px` H2 and Open/Closed item tabs, `14px` body, subheadings, attributes, relations, items, and dates) in unified dark body ink with compact refined bullet lists and no section divider rules: `Change Log` and empty entity sections (`None observed.`) are hidden from readers without mutating stored Markdown or collaborative Y.Docs; `Project Directions` strips the raw `Direction:` prefix and aligns `Last updated` on the heading row; non-empty `Open Items` + `Closed Items` combine into a text-only tab switcher ordered newest first and showing the newest five entries until View more (matching `Interaction History`); and fixed English entity section headings, `Basic Info` template keys, and `Owner:` / `Outcome:` / `Current goal:` labels localize to the active UI language (`knowledge-reading.messages.ts`) on display only without changing stored Markdown.
 - Web observes generation state. It does not call LLM Wiki directly or orchestrate compilation.
+- When no profile-capable accounts are available, the Accounts pane links to
+  Connectors to manage provider setup.
 
 - Wiki navigation owns Profile, Timeline, Projects, Topics, People, and Companies. Timeline, People
   and Companies are the display labels for the existing `graph`, `contacts` and
