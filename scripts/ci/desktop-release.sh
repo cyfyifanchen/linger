@@ -999,7 +999,7 @@ NODE
 )
 
 cmd_publish() {
-  local tag="${1:-}" notes_file="" staged_checksums="" sync_channel_stable=false version repo release assets required missing=() rc_jq rc_tags rc_tag
+  local tag="${1:-}" notes_file="" staged_checksums="" sync_channel_stable=false version repo release assets required missing=() rc_jq rc_tags rc_tag latest
   shift || true
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1073,6 +1073,14 @@ cmd_publish() {
 
   if node -e 'process.exit(JSON.parse(process.argv[1]).isDraft === false ? 0 : 1)' "$release"; then
     echo "desktop-release: $tag is already public and matches the staged release"
+    if [[ "$sync_channel_stable" == true ]]; then
+      if ! latest="$(gh api "repos/$repo/releases/latest" --jq .tag_name)" || [[ -z "$latest" ]]; then
+        die "could not verify the latest stable release in $repo; retry --sync-channel-stable when GitHub release metadata is available"
+      fi
+      [[ "$latest" == "$tag" ]] ||
+        die "latest stable release is $latest, not $tag; sync $latest with its original CI staged checksums"
+      sync_legacy_channel_stable "$repo" "$tag" "$version" "$assets"
+    fi
     return
   fi
   gh release edit "$tag" --repo "$repo" --notes-file "$notes_file" --draft=false --latest

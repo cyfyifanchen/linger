@@ -1247,6 +1247,11 @@ if (limit < files.length) process.exit(1);
         "#!/bin/sh",
         `printf '%s\\n' "$*" | tr '\\n' ' ' | sed 's/ $//' >>"${log}"`,
         `printf '\\n' >>"${log}"`,
+        'if [ "$1" = api ] && [ "$2" = repos/simplexai-labs/linger/releases/latest ] && [ "$4" = .tag_name ]; then',
+        '  [ -n "${GH_FIXTURE_LATEST_TAG:-}" ] || exit 1',
+        '  printf "%s\\n" "$GH_FIXTURE_LATEST_TAG"',
+        "  exit 0",
+        "fi",
         'if [ "$2" = view ] && [ "$3" != channel-stable ]; then',
         `  cat "${assetsFile}"`,
         "  exit $?",
@@ -1724,6 +1729,50 @@ if (limit < files.length) process.exit(1);
     expect(uploadIdx).toBeGreaterThan(downloadIdx);
     expect(editChannelIdx).toBeGreaterThan(uploadIdx);
   });
+
+  it("retries legacy pointer sync for an already public release when it is latest", () => {
+    const { log, notes, uploaded, publish } = setupPublish(
+      stageRelease("1.0.0"),
+    );
+    const tag = "desktop-v1.0.0";
+    uploaded(undefined, {}, false);
+    const result = publish(
+      tag,
+      ["--notes-file", notes, "--sync-channel-stable"],
+      { GH_FIXTURE_LATEST_TAG: tag },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(log, "utf8");
+    expect(calls).toContain(
+      "api repos/simplexai-labs/linger/releases/latest --jq .tag_name",
+    );
+    expect(calls).toContain("release upload channel-stable");
+    expect(calls).not.toContain(`release edit ${tag}`);
+  });
+
+  it.each(["desktop-v1.0.1", ""])(
+    "refuses to sync an already public release when latest is %j",
+    (latest) => {
+      const { log, notes, uploaded, publish } = setupPublish(
+        stageRelease("1.0.0"),
+      );
+      uploaded(undefined, {}, false);
+      const result = publish(
+        "desktop-v1.0.0",
+        ["--notes-file", notes, "--sync-channel-stable"],
+        { GH_FIXTURE_LATEST_TAG: latest },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(
+        latest
+          ? "latest stable release is desktop-v1.0.1"
+          : "could not verify the latest stable release",
+      );
+      expect(readFileSync(log, "utf8")).not.toMatch(
+        /release (create|edit|upload)/,
+      );
+    },
+  );
 });
 
 describe("desktop-release.sh package Docker images", () => {

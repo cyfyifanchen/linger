@@ -72,6 +72,9 @@ monotonic sequence:
   `releases/latest/download/app-manifest.json`, pass `--sync-channel-stable` to
   `scripts/ci/desktop-release.sh publish` so the temporary
   `channel-stable` pointer is refreshed after the draft release goes live.
+  If that step fails after the stable draft goes live, rerun the same command
+  with its original checksum receipt. The explicit sync can repair the
+  pointer while that version is GitHub's latest stable release.
 - **Never tag or publish QA builds**: Private test packages must use
   `workflow_dispatch` on `desktop-release.yml` with `publish=false` (artifacts
   only; no Git tag, no GitHub Release, and no `2+1` bundle publish).
