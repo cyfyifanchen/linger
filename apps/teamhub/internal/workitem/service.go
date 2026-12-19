@@ -31,6 +31,7 @@ func New(pool *pgxpool.Pool) *Service {
 
 func (s *Service) ListForHuman(ctx context.Context, accountID, tenantID string, filter ListFilter) (Page, error) {
 	if filter.Limit < 1 || filter.Limit > 200 || len(filter.Cursor) > 512 ||
+		!validOptional(filter.Scope, "tenant", "personal") ||
 		!validOptional(filter.Kind, "issue", "task") ||
 		!validOptional(filter.State, "open", "in_progress", "resolved") ||
 		!validOptional(filter.Priority, "low", "medium", "high", "urgent") ||

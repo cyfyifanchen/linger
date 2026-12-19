@@ -661,9 +661,10 @@ WHERE wi.tenant_id=$1::text
                   AND direct_assignment.actor_id=caller.id
             )
             OR EXISTS (
-                SELECT 1 FROM message_cards card
-                WHERE card.work_item_id=wi.id
-                  AND card.decision_owner_actor_id=caller.id
+                SELECT 1 FROM decisions decision
+                WHERE decision.tenant_id=wi.tenant_id
+                  AND decision.alter_ego_task_id=wi.id
+                  AND decision.decider_actor_id=caller.id
             )
             OR EXISTS (
                 SELECT 1

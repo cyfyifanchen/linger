@@ -118,8 +118,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 - The Human Work Item list defaults to Tenant scope. `scope=personal` returns
   items the Human created, items assigned to the Human or an Agent they
-  sponsor, and items with a decision the Human owns. TeamHub applies the scope
-  before cursor pagination within the requested Tenant.
+  sponsor, and Tasks with a decision naming the Human as decider. TeamHub
+  rejects unrecognized scopes and applies the scope before cursor pagination
+  within the requested Tenant.
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,

@@ -298,8 +298,38 @@ func TestHumanWorkItemListScope(t *testing.T) {
 	assigned := create(bob, acmeItems, "Assigned to Alice", "actor_acme_alice")
 	unrelated := create(bob, acmeItems, "Bob created")
 	other := create(carol, otherItems, "Carol created")
+	seedPeerAgent(t, env, "actor_scope_sponsored")
+	roomID := createPrivateRoom(t, env, alice, "Scope decisions", "scope-decisions-room")
+	const sponsored = "work_item_scope_sponsored"
+	const decisionTask = "work_item_scope_decision"
+	for _, fixture := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO work_items(id,tenant_id,number,kind,title,created_by_actor_id,updated_by_actor_id)
+		  VALUES($1,'tenant_acme',4,'issue','Sponsored Agent issue','actor_acme_official','actor_acme_official'),
+		        ($2,'tenant_acme',5,'task','Task with a decision','actor_acme_official','actor_acme_official')`,
+			[]any{sponsored, decisionTask}},
+		{`INSERT INTO work_item_assignments(work_item_id,tenant_id,actor_id,assigned_by_actor_id)
+		  VALUES($1,'tenant_acme','actor_scope_sponsored','actor_acme_official')`, []any{sponsored}},
+		{`INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments)
+		  VALUES('message_scope_decision','tenant_acme',$1,'actor_acme_official','Approve?',
+		         '[{"type":"text","content":"Approve?"}]')`, []any{roomID}},
+		{`INSERT INTO message_cards(message_id,tenant_id,room_id,decision_owner_actor_id,card_type,intent)
+		  VALUES('message_scope_decision','tenant_acme',$1,'actor_acme_alice','personal_notice','decision_requested')`, []any{roomID}},
+		{`INSERT INTO decisions(id,tenant_id,room_id,message_id,kind,requested_by_actor_id,decider_actor_id,alter_ego_task_id,request,view,expires_at)
+		  VALUES('decision_scope','tenant_acme',$1,'message_scope_decision','runtime_permission',
+		         'actor_acme_official','actor_acme_alice',$2,
+		         jsonb_build_object('context_key','scope-decision','action_digest','sha256:'||repeat('a',64),'runtime','{}'::jsonb),
+		         '{"kind":"code","title":"Approve the task","rationale":"The task is waiting"}',now()+interval '10 minutes')`,
+			[]any{roomID, decisionTask}},
+	} {
+		if _, err := env.pool.Exec(t.Context(), fixture.query, fixture.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	list := func(client *http.Client, path string) httpapi.WorkItemPage {
+	list := func(t *testing.T, client *http.Client, path string) httpapi.WorkItemPage {
 		t.Helper()
 		status, _, body := env.request(client, http.MethodGet, path, nil, "")
 		if status != http.StatusOK {
@@ -309,7 +339,7 @@ func TestHumanWorkItemListScope(t *testing.T) {
 		decode(t, body, &page)
 		return page
 	}
-	assertItems := func(page httpapi.WorkItemPage, want ...string) {
+	assertItems := func(t *testing.T, page httpapi.WorkItemPage, want ...string) {
 		t.Helper()
 		var got []string
 		for _, item := range page.Items {
@@ -321,22 +351,54 @@ func TestHumanWorkItemListScope(t *testing.T) {
 			t.Fatalf("listed IDs=%v want=%v", got, want)
 		}
 	}
-	assertItems(list(alice, acmeItems), owned, assigned, unrelated)
-	assertItems(list(alice, acmeItems+"?scope=tenant"), owned, assigned, unrelated)
-	assertItems(list(alice, acmeItems+"?scope=personal"), owned, assigned)
-	assertItems(list(bob, acmeItems+"?scope=personal"), assigned, unrelated)
-	assertItems(list(carol, otherItems+"?scope=personal"), other)
+	all := []string{owned, assigned, unrelated, sponsored, decisionTask}
+	for _, query := range []string{"", "?scope=tenant", "?scope="} {
+		assertItems(t, list(t, alice, acmeItems+query), all...)
+	}
+	t.Run("sponsored Agent assignment", func(t *testing.T) {
+		query := "?scope=personal&assignee_actor_id=actor_scope_sponsored"
+		assertItems(t, list(t, alice, acmeItems+query), sponsored)
+		assertItems(t, list(t, bob, acmeItems+query))
+	})
+	t.Run("Task decision", func(t *testing.T) {
+		query := "?scope=personal&kind=task"
+		assertItems(t, list(t, alice, acmeItems+query), decisionTask)
+		assertItems(t, list(t, bob, acmeItems+query))
+	})
+	assertItems(t, list(t, bob, acmeItems+"?scope=personal"), assigned, unrelated)
+	assertItems(t, list(t, carol, otherItems+"?scope=personal"), other)
 
-	personalPage := acmeItems + "?scope=personal&limit=1"
-	first := list(alice, personalPage)
-	if len(first.Items) != 1 || !first.Page.HasMore || first.Page.NextCursor == nil {
-		t.Fatalf("expected a cursor after the first personal item, got %+v", first)
-	}
-	second := list(alice, personalPage+"&cursor="+url.QueryEscape(*first.Page.NextCursor))
-	if len(second.Items) != 1 || second.Page.HasMore || second.Page.NextCursor != nil {
-		t.Fatalf("expected one final personal item, got %+v", second)
-	}
-	assertItems(httpapi.WorkItemPage{Items: append(first.Items, second.Items...)}, owned, assigned)
+	t.Run("personal pagination", func(t *testing.T) {
+		personalPage := acmeItems + "?scope=personal&limit=2"
+		first := list(t, alice, personalPage)
+		if len(first.Items) != 2 || !first.Page.HasMore || first.Page.NextCursor == nil {
+			t.Fatalf("expected two personal items followed by a cursor, got %+v", first)
+		}
+		second := list(t, alice, personalPage+"&cursor="+url.QueryEscape(*first.Page.NextCursor))
+		if len(second.Items) != 2 || second.Page.HasMore || second.Page.NextCursor != nil {
+			t.Fatalf("expected the final two personal items, got %+v", second)
+		}
+		assertItems(t, httpapi.WorkItemPage{Items: append(first.Items, second.Items...)}, owned, assigned, sponsored, decisionTask)
+	})
+
+	t.Run("invalid scopes", func(t *testing.T) {
+		for _, scope := range []string{"invalid", "Personal"} {
+			status, _, body := env.request(alice, http.MethodGet, acmeItems+"?scope="+scope+"&limit=1", nil, "")
+			if status != http.StatusBadRequest {
+				t.Errorf("scope %q status=%d want=%d body=%s", scope, status, http.StatusBadRequest, body)
+				continue
+			}
+			var response struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			decode(t, body, &response)
+			if response.Error.Code != "INVALID_REQUEST" {
+				t.Errorf("scope %q error code=%s want=INVALID_REQUEST", scope, response.Error.Code)
+			}
+		}
+	})
 
 	for _, tc := range []struct {
 		client *http.Client
