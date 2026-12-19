@@ -80,7 +80,9 @@ describe("Room Document presence", () => {
     );
 
     expect(
-      screen.queryByRole("status", { name: /people in this document/i }),
+      screen.queryByRole("status", {
+        name: /(?:person|people) in this document/i,
+      }),
     ).not.toBeInTheDocument();
   });
 
@@ -94,8 +96,26 @@ describe("Room Document presence", () => {
     );
 
     expect(
-      screen.queryByRole("status", { name: /people in this document/i }),
+      screen.queryByRole("status", {
+        name: /(?:person|people) in this document/i,
+      }),
     ).not.toBeInTheDocument();
+  });
+
+  it("uses singular presence text and an accessible name for a lone viewer", () => {
+    render(
+      <RoomDocumentPresence
+        awareness={null}
+        currentActor={currentActor}
+        members={members}
+        showSelf
+      />,
+    );
+
+    const presence = screen.getByRole("status", {
+      name: "1 person in this document: Alice Chen",
+    });
+    expect(presence).toHaveTextContent("1 person viewing");
   });
 
   it("falls back to trusted Actor IDs and caps the visible avatar stack", () => {
@@ -155,7 +175,9 @@ describe("Room Document presence", () => {
 
     await waitFor(() =>
       expect(
-        screen.queryByRole("status", { name: /people in this document/i }),
+        screen.queryByRole("status", {
+          name: /(?:person|people) in this document/i,
+        }),
       ).not.toBeInTheDocument(),
     );
   });

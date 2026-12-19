@@ -3801,7 +3801,9 @@
     "metadataUnavailable": "文档元数据不可用。",
     "documentUnavailable": "文档不可用。",
     "collaborationOpenFailed": "无法打开文档协作。",
-    "peopleInDocument": "{count} 人在这个文档中：{names}",
+    "peopleInDocument": {
+      "other": "{count} 人在这个文档中：{names}"
+    },
     "peopleViewing": {
       "other": "{count} 人正在查看"
     },

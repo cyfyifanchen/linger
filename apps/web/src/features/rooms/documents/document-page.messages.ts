@@ -81,7 +81,10 @@ export const documentPageMessages = defineMessages("documentPage", {
   collaborationOpenFailed: "Document collaboration could not be opened.",
 
   // {names} is the list of people, joined with listSeparator.
-  peopleInDocument: "{count} people in this document: {names}",
+  peopleInDocument: {
+    one: "{count} person in this document: {names}",
+    other: "{count} people in this document: {names}",
+  },
   peopleViewing: {
     one: "{count} person viewing",
     other: "{count} people viewing",
