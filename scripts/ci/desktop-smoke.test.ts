@@ -725,7 +725,7 @@ describe("desktop release workflow and action YAML sanity", () => {
     expect(workflow.jobs["macos-smoke"]?.["runs-on"]).toBe("macos-15");
     expect(workflow.jobs["linux-smoke"]?.["runs-on"]).toBe("ubuntu-24.04");
     expect(workflow.jobs["windows-smoke"]?.["runs-on"]).toBe("windows-2022");
-    expect(workflow.jobs.release?.needs).toEqual([
+    expect(workflow.jobs["stage-release"]?.needs).toEqual([
       "prepare",
       "build",
       "build-win32",
@@ -737,6 +737,7 @@ describe("desktop release workflow and action YAML sanity", () => {
       "build-bundle-backend",
       "build-bundle-node-native-deps",
     ]);
+    expect(workflow.jobs.release?.needs).toEqual(["prepare", "stage-release"]);
 
     const stepRuns = (jobName: string) =>
       (workflow.jobs[jobName]?.steps ?? []).map((step) => step.run ?? "");
@@ -766,10 +767,7 @@ describe("desktop release workflow and action YAML sanity", () => {
       expect(joinedRuns).not.toContain("verify-network-faults.mjs");
     }
 
-    const releaseRuns = (workflow.jobs.release?.steps ?? [])
-      .map((step) => step.run ?? "")
-      .join("\n");
-    expect(releaseRuns).toContain(
+    expect(stepRuns("stage-release").join("\n")).toContain(
       "sha256sum -c macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256",
     );
 
