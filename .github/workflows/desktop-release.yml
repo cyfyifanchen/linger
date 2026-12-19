@@ -788,6 +788,8 @@ jobs:
           apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
 
   stage-release:
+    outputs:
+      staged_artifact_id: ${{ steps.staged-release.outputs.artifact-id }}
     needs:
       - prepare
       - build
@@ -956,12 +958,19 @@ jobs:
           LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
         run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
       - name: Upload the assembled release once
+        id: staged-release
         uses: actions/upload-artifact@v7
         with:
-          name: staged-desktop-release
+          name: staged-desktop-release-${{ github.run_attempt }}
           path: release/
           compression-level: 0
-          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Save checksums for stable release promotion
+        uses: actions/upload-artifact@v7
+        with:
+          name: staged-desktop-release-checksums-${{ github.run_attempt }}
+          path: release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
       - name: Write staged release summary
@@ -1006,7 +1015,7 @@ jobs:
           go: "false"
       - uses: actions/download-artifact@v8
         with:
-          name: staged-desktop-release
+          artifact-ids: ${{ needs.stage-release.outputs.staged_artifact_id }}
           path: release
       # Rerunning this job uses the same assembled assets, including the signed manifests.
       - name: Create or update the unified GitHub Release

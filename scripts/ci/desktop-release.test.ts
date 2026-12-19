@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -1069,7 +1069,9 @@ describe("desktop-release.sh github-release", () => {
     expect(calls).toContain("--draft");
     expect(calls).not.toContain("--latest");
     expect(calls).not.toContain("--prerelease");
-    expect(result.stdout).toContain("publish desktop-v1.0.0 --notes-file");
+    expect(result.stdout).toContain(
+      "publish desktop-v1.0.0 --staged-checksums",
+    );
   });
 
   it.each([
@@ -1167,6 +1169,25 @@ describe("desktop-release.sh publish", () => {
     ]) {
       writeFileSync(join(staged, name), name);
     }
+    if (manifests.includes("manifest.json")) {
+      const file = `Linger-${version}-macos-arm64.app.tar.gz`;
+      writeFileSync(join(staged, file), "macOS update");
+      const digest = createHash("sha256").update("macOS update").digest("hex");
+      const packages = { "darwin-arm64": { file, sha256: digest, size: 12 } };
+      writeFileSync(
+        join(staged, "manifest.json"),
+        JSON.stringify({ schema: 2, version, packages }),
+      );
+      writeFileSync(
+        join(staged, "app-manifest.json"),
+        JSON.stringify({
+          schema: 3,
+          appVersion: version,
+          shell: { packages },
+          bundles: {},
+        }),
+      );
+    }
     recordChecksums(staged, version);
     return staged;
   }
@@ -1186,6 +1207,9 @@ describe("desktop-release.sh publish", () => {
     const assetsFile = join(dir, "assets.json");
     const rcFile = join(dir, "rc-tags.txt");
     const notes = join(dir, "notes.md");
+    const checksums = join(dir, "CI-SHA256SUMS.txt");
+    const uploadFixture = join(bin, "upload-fixture.mjs");
+    copyFileSync(join(staged, "SHA256SUMS.txt"), checksums);
     const releaseEnv = {
       PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
       GH_TOKEN: "fixture-token",
@@ -1193,13 +1217,44 @@ describe("desktop-release.sh publish", () => {
     writeFileSync(rcFile, rcTags.length ? `${rcTags.join("\n")}\n` : "");
     writeFileSync(notes, "Linger Desktop 1.0.0\n\n## Highlights\n\n- Works.\n");
     writeFileSync(
+      uploadFixture,
+      `
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const [verb, ...args] = process.argv.slice(2);
+const files = args.slice(0, args.indexOf("--repo"));
+const release = verb === "create"
+  ? { assets: [], isDraft: args.includes("--draft"), body: args[args.indexOf("--notes") + 1] }
+  : JSON.parse(readFileSync(${JSON.stringify(assetsFile)}, "utf8"));
+if (!release.isDraft || args.includes("--clobber")) process.exit(1);
+const limit = Number(process.env.GH_FIXTURE_UPLOAD_LIMIT ?? files.length);
+for (const file of files.slice(0, limit)) {
+  const name = path.basename(file);
+  if (release.assets.some((asset) => asset.name === name)) process.exit(1);
+  release.assets.push({
+    name,
+    digest: "sha256:" + createHash("sha256").update(readFileSync(file)).digest("hex"),
+  });
+}
+writeFileSync(${JSON.stringify(assetsFile)}, JSON.stringify(release));
+if (limit < files.length) process.exit(1);
+`,
+    );
+    writeFileSync(
       join(bin, "gh"),
       [
         "#!/bin/sh",
-        `echo "$*" >>"${log}"`,
+        `printf '%s\\n' "$*" | tr '\\n' ' ' | sed 's/ $//' >>"${log}"`,
+        `printf '\\n' >>"${log}"`,
         'if [ "$2" = view ] && [ "$3" != channel-stable ]; then',
         `  cat "${assetsFile}"`,
         "  exit $?",
+        "fi",
+        'if { [ "$2" = create ] || [ "$2" = upload ]; } && [ "$3" != channel-stable ]; then',
+        "  verb=$2",
+        "  shift 3",
+        `  exec node "${uploadFixture}" "$verb" "$@"`,
         "fi",
         'if [ "$2" = download ]; then',
         '  dest=""',
@@ -1225,10 +1280,12 @@ describe("desktop-release.sh publish", () => {
     function uploaded(
       names = readdirSync(staged),
       digestOverrides: Record<string, string | null> = {},
+      isDraft = true,
     ) {
       writeFileSync(
         assetsFile,
         JSON.stringify({
+          isDraft,
           assets: names.map((name) => ({
             name,
             digest: Object.hasOwn(digestOverrides, name)
@@ -1242,27 +1299,34 @@ describe("desktop-release.sh publish", () => {
     }
 
     uploaded();
-    return { releaseEnv, log, notes, uploaded, assetsFile };
+    function publish(
+      tag: string,
+      args: string[] = [],
+      env: Record<string, string> = {},
+    ) {
+      return run(["publish", tag, "--staged-checksums", checksums, ...args], {
+        ...releaseEnv,
+        ...env,
+      });
+    }
+    return { releaseEnv, log, notes, uploaded, assetsFile, publish };
   }
 
   it("publishes a complete stable draft and removes matching RC prereleases", () => {
-    const { releaseEnv, log, notes } = setupPublish(stageRelease("1.0.0"), [
+    const { log, notes, publish } = setupPublish(stageRelease("1.0.0"), [
       "desktop-v1.0.0-rc.0",
       "desktop-v1.0.0-rc.1",
     ]);
 
-    const result = run(
-      ["publish", "desktop-v1.0.0", "--notes-file", notes],
-      releaseEnv,
-    );
+    const result = publish("desktop-v1.0.0", ["--notes-file", notes]);
 
     expect(result.status, result.stderr).toBe(0);
     const calls = readFileSync(log, "utf8").trim().split("\n");
     expect(calls[0]).toBe(
-      "release view desktop-v1.0.0 --repo simplexai-labs/linger --json assets",
+      "release view desktop-v1.0.0 --repo simplexai-labs/linger --json assets,isDraft",
     );
     expect(calls[1]).toMatch(
-      /^release download .* -p SHA256SUMS.txt -p build-identity.json -D /,
+      /^release download .* -p build-identity.json -p manifest.json -p app-manifest.json -D /,
     );
     expect(calls[2]).toBe(
       `release edit desktop-v1.0.0 --repo simplexai-labs/linger --notes-file ${notes} --draft=false --latest`,
@@ -1281,13 +1345,10 @@ describe("desktop-release.sh publish", () => {
     ...officialMetadata,
   ])("refuses a partial official upload missing %s", (missing) => {
     const staged = stageRelease("1.0.0");
-    const { releaseEnv, log, notes, uploaded } = setupPublish(staged);
+    const { log, notes, uploaded, publish } = setupPublish(staged);
     uploaded(readdirSync(staged).filter((name) => name !== missing));
 
-    const result = run(
-      ["publish", "desktop-v1.0.0", "--notes-file", notes],
-      releaseEnv,
-    );
+    const result = publish("desktop-v1.0.0", ["--notes-file", notes]);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(missing);
@@ -1306,7 +1367,7 @@ describe("desktop-release.sh publish", () => {
     const bundle = "backend-linux-x64-a.tar.zst";
     writeFileSync(join(staged, bundle), "bundle");
     recordChecksums(staged, version);
-    const { releaseEnv, log, notes, uploaded } = setupPublish(staged);
+    const { log, notes, uploaded, publish } = setupPublish(staged);
     const wrongDigest = `sha256:${"b".repeat(64)}`;
     if (scenario === "missing incremental bundle") {
       uploaded(readdirSync(staged).filter((name) => name !== bundle));
@@ -1320,24 +1381,69 @@ describe("desktop-release.sh publish", () => {
     if (scenario === "identity file changed")
       writeFileSync(join(staged, "build-identity.json"), "{}");
 
-    const result = run(
-      ["publish", "desktop-v1.0.0", "--notes-file", notes],
-      releaseEnv,
-    );
+    const result = publish("desktop-v1.0.0", ["--notes-file", notes]);
 
     expect(result.status).toBe(1);
     expect(readFileSync(log, "utf8")).not.toContain("release edit");
   });
 
   it("allows a complete unsigned fork release", () => {
-    const { releaseEnv, log, notes } = setupPublish(stageRelease("1.0.0", []));
-    const result = run(["publish", "desktop-v1.0.0", "--notes-file", notes], {
-      ...releaseEnv,
+    const { log, notes, publish } = setupPublish(stageRelease("1.0.0", []));
+    const result = publish("desktop-v1.0.0", ["--notes-file", notes], {
       RELEASE_REPO: "example/linger",
     });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(log, "utf8")).toContain("release edit");
   });
+
+  it.each(["replaced DMG", "removed update archives"])(
+    "refuses a draft whose inventory was regenerated after %s",
+    (scenario) => {
+      const version = "1.0.0";
+      const staged = stageRelease(version);
+      const bundle = "backend-linux-x64-fixture.tar.zst";
+      const archive = `Linger-${version}-macos-arm64.app.tar.gz`;
+      writeFileSync(join(staged, bundle), "backend package");
+      const appManifest = join(staged, "app-manifest.json");
+      const app = JSON.parse(readFileSync(appManifest, "utf8"));
+      app.bundles.backend = {
+        targets: {
+          "linux-x64": {
+            url: `https://github.com/simplexai-labs/linger/releases/download/desktop-v${version}/${bundle}`,
+            sha256: createHash("sha256")
+              .update("backend package")
+              .digest("hex"),
+          },
+        },
+      };
+      const key = generateKeyPairSync("ed25519").privateKey;
+      const body = JSON.stringify(app);
+      writeFileSync(appManifest, body);
+      writeFileSync(
+        join(staged, "app-manifest.json.sig"),
+        sign(null, Buffer.from(body), key).toString("base64"),
+      );
+      recordChecksums(staged, version);
+      const { log, notes, uploaded, publish } = setupPublish(staged);
+      if (scenario === "replaced DMG")
+        writeFileSync(
+          join(staged, `Linger-${version}-macos-arm64.dmg`),
+          "different DMG",
+        );
+      else {
+        rmSync(join(staged, bundle));
+        rmSync(join(staged, archive));
+      }
+      recordChecksums(staged, version);
+      uploaded();
+
+      const result = publish(`desktop-v${version}`, ["--notes-file", notes]);
+      expect(result.stderr).toContain("SHA-256");
+
+      expect(result.status, result.stdout).toBe(1);
+      expect(readFileSync(log, "utf8")).not.toContain("release edit");
+    },
+  );
 
   it("retries a draft upload using the same assembled artifacts", () => {
     const version = "1.0.0";
@@ -1385,7 +1491,7 @@ describe("desktop-release.sh publish", () => {
     for (const file of readdirSync(staged)) {
       copyFileSync(join(staged, file), join(snapshot, file));
     }
-    const { releaseEnv, log, notes, uploaded, assetsFile } =
+    const { releaseEnv, log, notes, uploaded, assetsFile, publish } =
       setupPublish(staged);
     rmSync(assetsFile);
     const first = run(["github-release", staged, tag, version], releaseEnv);
@@ -1407,7 +1513,7 @@ describe("desktop-release.sh publish", () => {
     );
     expect(different.status).toBe(1);
     expect(different.stderr).toContain("new version");
-    const promoted = run(["publish", tag, "--notes-file", notes], releaseEnv);
+    const promoted = publish(tag, ["--notes-file", notes]);
     expect(promoted.status, promoted.stderr).toBe(0);
     const calls = readFileSync(log, "utf8").trim().split("\n");
     expect(
@@ -1419,6 +1525,114 @@ describe("desktop-release.sh publish", () => {
     expect(calls.some((line) => line.startsWith("release upload "))).toBe(
       false,
     );
+  });
+
+  it("fills a matching interrupted draft before promoting it", () => {
+    const version = "1.0.0";
+    const tag = `desktop-v${version}`;
+    const staged = stageRelease(version);
+    const { releaseEnv, assetsFile, log, notes, publish } =
+      setupPublish(staged);
+    rmSync(assetsFile);
+    const interrupted = run(["github-release", staged, tag, version], {
+      ...releaseEnv,
+      GH_FIXTURE_UPLOAD_LIMIT: "3",
+    });
+    expect(interrupted.status).toBe(1);
+    const partial = JSON.parse(readFileSync(assetsFile, "utf8"));
+    expect(partial.assets).toHaveLength(3);
+    expect(publish(tag, ["--notes-file", notes]).status).toBe(1);
+
+    const withDifferentAsset = {
+      ...partial,
+      assets: partial.assets.map(
+        (asset: { name: string; digest: string }, index: number) =>
+          index === 0
+            ? { ...asset, digest: `sha256:${"b".repeat(64)}` }
+            : asset,
+      ),
+    };
+    for (const invalid of [
+      withDifferentAsset,
+      { ...partial, body: "" },
+      { ...partial, isDraft: false },
+    ]) {
+      writeFileSync(assetsFile, JSON.stringify(invalid));
+      expect(
+        run(["github-release", staged, tag, version], releaseEnv).status,
+      ).toBe(1);
+    }
+    expect(readFileSync(log, "utf8")).not.toContain("release upload");
+
+    writeFileSync(assetsFile, JSON.stringify(partial));
+    const result = run(["github-release", staged, tag, version], releaseEnv);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("completed the interrupted upload");
+    const complete = JSON.parse(readFileSync(assetsFile, "utf8"));
+    expect(complete.assets).toHaveLength(readdirSync(staged).length);
+    const upload = readFileSync(log, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("release upload "));
+    expect(upload).toBeDefined();
+    expect(upload).not.toContain("--clobber");
+    for (const asset of partial.assets)
+      expect(upload).not.toContain(`/${asset.name} `);
+    const promoted = publish(tag, ["--notes-file", notes]);
+    expect(promoted.status, promoted.stderr).toBe(0);
+  });
+
+  it("requires original staging checksums and leaves an already public release untouched", () => {
+    const { releaseEnv, log, notes, uploaded, publish } = setupPublish(
+      stageRelease("1.0.0"),
+    );
+    const tag = "desktop-v1.0.0";
+    const unanchored = run(["publish", tag, "--notes-file", notes], releaseEnv);
+    expect(unanchored.status).toBe(1);
+    expect(unanchored.stderr).toContain("original CI staging run");
+    expect(existsSync(log)).toBe(false);
+
+    uploaded(undefined, {}, false);
+    const result = publish(tag, ["--notes-file", notes]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(log, "utf8")).not.toMatch(
+      /release (edit|upload|create)/,
+    );
+  });
+
+  it("checks current manifest references and preserves inherited bundle URLs", () => {
+    const version = "1.0.0";
+    const staged = stageRelease(version);
+    const appManifest = join(staged, "app-manifest.json");
+    const app = JSON.parse(readFileSync(appManifest, "utf8"));
+    const name = "backend-linux-x64-fixture.tar.zst";
+    const url = "https://github.com/simplexai-labs/linger/releases/download";
+    const artifact = {
+      url: `${url}/desktop-v0.9.9/${name}`,
+      sha256: "b".repeat(64),
+    };
+    app.bundles.backend = { targets: { "linux-x64": artifact } };
+    writeFileSync(appManifest, JSON.stringify(app));
+    recordChecksums(staged, version);
+    const inherited = setupPublish(staged);
+    const result = inherited.publish(`desktop-v${version}`, [
+      "--notes-file",
+      inherited.notes,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+
+    artifact.url = `${url}/desktop-v${version}/${name}`;
+    writeFileSync(appManifest, JSON.stringify(app));
+    recordChecksums(staged, version);
+    const current = setupPublish(staged);
+    const missing = current.publish(`desktop-v${version}`, [
+      "--notes-file",
+      current.notes,
+    ]);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(
+      `Manifest reference is missing or its SHA-256 differs for ${name}`,
+    );
+    expect(readFileSync(current.log, "utf8")).not.toContain("release edit");
   });
 
   it("refuses prerelease tags and empty notes files", () => {
@@ -1448,11 +1662,8 @@ describe("desktop-release.sh publish", () => {
     const latestStableVersion = changelog.releases.find(
       (entry) => !entry.version.includes("-"),
     )!.version;
-    const { releaseEnv, log } = setupPublish(stageRelease(latestStableVersion));
-    const result = run(
-      ["publish", `desktop-v${latestStableVersion}`],
-      releaseEnv,
-    );
+    const { log, publish } = setupPublish(stageRelease(latestStableVersion));
+    const result = publish(`desktop-v${latestStableVersion}`);
 
     expect(result.status).toBe(0);
     const calls = readFileSync(log, "utf8");
@@ -1461,23 +1672,18 @@ describe("desktop-release.sh publish", () => {
     );
     expect(calls).toContain(" --draft=false --latest");
 
-    const missing = run(["publish", "desktop-v9.9.9"], releaseEnv);
+    const missing = publish("desktop-v9.9.9");
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("version 9.9.9 is missing");
   });
 
   it("refuses --sync-channel-stable on an unsigned fork release", () => {
-    const { releaseEnv, log, notes } = setupPublish(stageRelease("1.0.0", []));
+    const { log, notes, publish } = setupPublish(stageRelease("1.0.0", []));
 
-    const result = run(
-      [
-        "publish",
-        "desktop-v1.0.0",
-        "--notes-file",
-        notes,
-        "--sync-channel-stable",
-      ],
-      { ...releaseEnv, RELEASE_REPO: "example/linger" },
+    const result = publish(
+      "desktop-v1.0.0",
+      ["--notes-file", notes, "--sync-channel-stable"],
+      { RELEASE_REPO: "example/linger" },
     );
 
     expect(result.status).toBe(1);
@@ -1486,18 +1692,13 @@ describe("desktop-release.sh publish", () => {
   });
 
   it("syncs legacy channel-stable pointer AFTER publishing desktop-v* as latest when --sync-channel-stable is passed", () => {
-    const { releaseEnv, log, notes } = setupPublish(stageRelease("1.0.0"));
+    const { log, notes, publish } = setupPublish(stageRelease("1.0.0"));
 
-    const result = run(
-      [
-        "publish",
-        "desktop-v1.0.0",
-        "--notes-file",
-        notes,
-        "--sync-channel-stable",
-      ],
-      releaseEnv,
-    );
+    const result = publish("desktop-v1.0.0", [
+      "--notes-file",
+      notes,
+      "--sync-channel-stable",
+    ]);
 
     expect(result.status).toBe(0);
     const calls = readFileSync(log, "utf8").trim().split("\n");
@@ -1509,7 +1710,7 @@ describe("desktop-release.sh publish", () => {
     const downloadIdx = calls.findIndex(
       (c) =>
         c.includes("release download desktop-v1.0.0") &&
-        c.includes("-p app-manifest.json"),
+        c.includes("-p app-manifest.json.sig"),
     );
     const uploadIdx = calls.findIndex((c) =>
       c.includes("release upload channel-stable"),

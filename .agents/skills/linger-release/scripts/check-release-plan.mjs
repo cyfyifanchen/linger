@@ -842,7 +842,7 @@ export function formatReleasePlan(result) {
       `     git tag desktop-v${result.recommendedVersion} && git push origin desktop-v${result.recommendedVersion}`,
       `     (Or use 'gh workflow run desktop-release.yml -f version=${result.recommendedVersion} -f publish=true' if overriding min_shell_version / rollback_safe / rollout_percent / urgent.)`,
       `  3. After Draft Release passes 3-OS smoke & upgrade verification:`,
-      `     scripts/ci/desktop-release.sh publish desktop-v${result.recommendedVersion}`,
+      `     scripts/ci/desktop-release.sh publish desktop-v${result.recommendedVersion} --staged-checksums /path/to/ci-receipt/SHA256SUMS.txt`,
       `     (During legacy 0.2.4 cutover, append --sync-channel-stable to refresh the temporary channel-stable pointer.)`,
     );
   } else if (result.delivery === "prerelease-app-bundle") {

@@ -26,7 +26,7 @@ set -euo pipefail
 #                                                 create or update the GitHub Release of <tag>
 #                                                 in RELEASE_REPO with <dir>'s files (gh);
 #                                                 stable releases are created as drafts
-#   desktop-release.sh publish <tag> [--notes-file <file>] [--sync-channel-stable]
+#   desktop-release.sh publish <tag> --staged-checksums <file> [--notes-file <file>] [--sync-channel-stable]
 #                                                 attach release notes (auto-rendered from
 #                                                 docs/changelog/releases.json when --notes-file
 #                                                 is omitted), publish a stable draft release as
@@ -98,7 +98,7 @@ die() {
 usage() {
   echo "Usage: $0 version <tag> | fetch-native|fetch-kit|compile|package|build <target>" \
     "| manifest|checksums <dir> <version> | github-release <dir> <tag> <version>" \
-    "| publish <tag> [--notes-file <file>] [--sync-channel-stable] | gitlab-upload <dir> <version>" >&2
+    "| publish <tag> --staged-checksums <file> [--notes-file <file>] [--sync-channel-stable] | gitlab-upload <dir> <version>" >&2
   exit 2
 }
 
@@ -725,27 +725,51 @@ cmd_gitlab_upload() {
 verify_stable_assets() {
   node --input-type=module - "$@" <<'NODE'
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import path from "node:path";
 
-const [release, ...files] = process.argv.slice(2);
-const { assets } = JSON.parse(release);
+const [release, receipt, ...files] = process.argv.slice(2);
+const { assets, isDraft, body } = JSON.parse(release);
 const digests = new Map(assets.map(({ name, digest }) => [name, digest]));
-if (files.length !== assets.length || files.length !== digests.size) {
+const names = new Set(files.map((file) => path.basename(file)));
+if (assets.length !== digests.size || [...digests.keys()].some((name) => !names.has(name))) {
   throw new Error("The local and GitHub release asset sets differ.");
+}
+const missing = [...names].filter((name) => !digests.has(name));
+if (missing.length && (!isDraft || !receipt || !body?.split(/\r?\n/).includes(receipt))) {
+  throw new Error("A partial draft can only be resumed with its original staged build.");
+}
+const staged = new Map();
+if (missing.length) {
+  const sumsFile = files.find((file) => path.basename(file) === "SHA256SUMS.txt");
+  const sums = readFileSync(sumsFile);
+  for (const line of sums.toString("utf8").trimEnd().split("\n")) {
+    const match = /^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(line);
+    if (!match || staged.has(match[2]) || match[2] === "SHA256SUMS.txt") {
+      throw new Error("Invalid staged checksum list.");
+    }
+    staged.set(match[2], `sha256:${match[1]}`);
+  }
+  staged.set("SHA256SUMS.txt", `sha256:${createHash("sha256").update(sums).digest("hex")}`);
+  if (staged.size !== names.size) throw new Error("The staged and local asset sets differ.");
 }
 for (const file of files) {
   const name = path.basename(file);
   const digest = digests.get(name);
-  if (!/^sha256:[0-9a-f]{64}$/.test(digest ?? "")) {
+  if (digests.has(name) && !/^sha256:[0-9a-f]{64}$/.test(digest ?? "")) {
     throw new Error(`GitHub has no verified SHA-256 for ${name}.`);
   }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) hash.update(chunk);
-  if (`sha256:${hash.digest("hex")}` !== digest) {
+  const actual = `sha256:${hash.digest("hex")}`;
+  if (missing.length && actual !== staged.get(name)) {
+    throw new Error(`Local asset SHA-256 differs from the staged build for ${name}.`);
+  }
+  if (digest && actual !== digest) {
     throw new Error(`Published asset SHA-256 differs for ${name}.`);
   }
 }
+for (const name of missing) console.log(name);
 NODE
 }
 
@@ -756,7 +780,7 @@ NODE
 # only a release in the workflow's own repository is tied to GITHUB_SHA; in
 # another one gh creates the tag at that repository's default branch.
 cmd_github_release() {
-  local dir="${1:-}" tag="${2:-}" version="${3:-}" repo notes release flags=()
+  local dir="${1:-}" tag="${2:-}" version="${3:-}" repo notes release receipt="" missing name flags=() files=()
   [[ -d "$dir" && "$tag" == "desktop-v$version" && "$version" =~ $version_pattern ]] ||
     die "github-release needs the folder of release files, a desktop-v<version> tag and its version"
   [[ -f "$dir/SHA256SUMS.txt" ]] || die "run '$0 checksums $dir $version' first"
@@ -781,22 +805,36 @@ cmd_github_release() {
     # Stable releases start as drafts so subscribers and auto-updaters never
     # see placeholder notes; `publish` attaches the release notes and marks latest.
     flags+=(--draft)
+    receipt="Staged SHA256SUMS.txt: $(sha256_of "$dir/SHA256SUMS.txt")"
+    notes+=$'\n\n'"$receipt"
   fi
-  if release="$(gh release view "$tag" --repo "$repo" --json assets 2>/dev/null)"; then
+  if release="$(gh release view "$tag" --repo "$repo" --json assets,isDraft,body 2>/dev/null)"; then
     if [[ "$version" == *-* ]]; then
       gh release upload "$tag" "$dir"/* --repo "$repo" --clobber
       echo "desktop-release: updated the $tag prerelease of $repo"
     else
-      verify_stable_assets "$release" "$dir"/* ||
+      missing="$(verify_stable_assets "$release" "$receipt" "$dir"/*)" ||
         die "refusing to replace stable assets in $tag; use a new version for different files"
-      echo "desktop-release: $tag already matches every candidate asset"
+      if [[ -z "$missing" ]]; then
+        echo "desktop-release: $tag already matches every candidate asset"
+      else
+        while IFS= read -r name; do
+          files+=("$dir/$name")
+        done <<<"$missing"
+        gh release upload "$tag" "${files[@]}" --repo "$repo" ||
+          die "could not upload the missing assets to $tag; retry with the same staged build"
+        release="$(gh release view "$tag" --repo "$repo" --json assets,isDraft,body)"
+        verify_stable_assets "$release" "" "$dir"/* ||
+          die "the retry did not complete $tag with the original staged assets"
+        echo "desktop-release: completed the interrupted upload of $tag"
+      fi
     fi
   else
     gh release create "$tag" "$dir"/* --repo "$repo" --title "Linger Desktop $version (Beta)" --notes "$notes" "${flags[@]}"
     if [[ "$version" == *-* ]]; then
       echo "desktop-release: created the $tag prerelease of $repo"
     else
-      echo "desktop-release: created draft release $tag of $repo (publish with: $0 publish $tag --notes-file <file>)"
+      echo "desktop-release: created draft release $tag of $repo (publish with: $0 publish $tag --staged-checksums <CI SHA256SUMS.txt> [--notes-file <file>])"
     fi
   fi
   echo "desktop-release: https://github.com/$repo/releases/tag/$tag"
@@ -865,20 +903,26 @@ EOF
 }
 
 verify_staged_release_assets() (
-  local repo="$1" tag="$2" version="$3" release="$4" dir
+  local repo="$1" tag="$2" version="$3" release="$4" checksums="$5" assets="$6" dir manifest
+  local patterns=(-p build-identity.json)
+  for manifest in manifest.json app-manifest.json; do
+    if grep -qxF "$manifest" <<<"$assets"; then
+      patterns+=(-p "$manifest")
+    fi
+  done
   dir="$(mktemp -d)" || return 1
   trap 'rm -rf "$dir"' EXIT
-  gh release download "$tag" --repo "$repo" -p SHA256SUMS.txt -p build-identity.json -D "$dir" ||
-    die "could not read the staged checksums and build identity for $tag"
-  node --input-type=module - "$dir" "$version" "$release" <<'NODE'
+  gh release download "$tag" --repo "$repo" "${patterns[@]}" -D "$dir" ||
+    die "could not read the uploaded build identity and manifests for $tag"
+  node --input-type=module - "$dir" "$version" "$release" "$checksums" "$repo" "$tag" <<'NODE'
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-const [dir, version, release] = process.argv.slice(2);
+const [dir, version, release, checksums, repo, tag] = process.argv.slice(2);
 const { assets } = JSON.parse(release);
 const remote = new Map(assets.map(({ name, digest }) => [name, digest]));
-const sums = readFileSync(path.join(dir, "SHA256SUMS.txt"));
+const sums = readFileSync(checksums);
 const identityBytes = readFileSync(path.join(dir, "build-identity.json"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const expected = new Map();
@@ -913,17 +957,60 @@ for (const [name, digest] of expected) {
     throw new Error(`Uploaded asset is missing or its SHA-256 differs for ${name}.`);
   }
 }
+
+function readManifest(name) {
+  const file = path.join(dir, name);
+  if (!existsSync(file)) return undefined;
+  const bytes = readFileSync(file);
+  if (sha256(bytes) !== expected.get(name)) {
+    throw new Error(`Uploaded manifest SHA-256 differs for ${name}.`);
+  }
+  return JSON.parse(bytes);
+}
+function verifyReference(name, digest) {
+  if (!expected.has(name) || expected.get(name) !== digest) {
+    throw new Error(`Manifest reference is missing or its SHA-256 differs for ${name}.`);
+  }
+}
+const base = new URL(`https://github.com/${repo}/releases/download/${tag}/`);
+function verifyBundle(artifact) {
+  const url = new URL(artifact.url, base);
+  if (url.origin === base.origin &&
+      url.pathname.slice(0, base.pathname.length).toLowerCase() === base.pathname.toLowerCase()) {
+    verifyReference(decodeURIComponent(url.pathname.slice(base.pathname.length)), artifact.sha256);
+  }
+  for (const delta of artifact.deltas ?? []) verifyBundle(delta);
+}
+const shell = readManifest("manifest.json");
+if (shell) {
+  if (shell.schema !== 2 || shell.version !== version) throw new Error("Invalid staged shell manifest.");
+  for (const { file, sha256 } of Object.values(shell.packages)) verifyReference(file, sha256);
+}
+const app = readManifest("app-manifest.json");
+if (app) {
+  if (app.schema !== 3 || app.appVersion !== version) throw new Error("Invalid staged app manifest.");
+  for (const { file, sha256 } of Object.values(app.shell?.packages ?? {})) verifyReference(file, sha256);
+  for (const bundle of Object.values(app.bundles)) {
+    if (bundle.artifact) verifyBundle(bundle.artifact);
+    for (const artifact of Object.values(bundle.targets ?? {})) verifyBundle(artifact);
+  }
+}
 NODE
 )
 
 cmd_publish() {
-  local tag="${1:-}" notes_file="" sync_channel_stable=false version repo release assets required missing=() rc_jq rc_tags rc_tag
+  local tag="${1:-}" notes_file="" staged_checksums="" sync_channel_stable=false version repo release assets required missing=() rc_jq rc_tags rc_tag
   shift || true
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --notes-file)
         [[ $# -ge 2 ]] || die "publish --notes-file needs a file path"
         notes_file="$2"
+        shift 2
+        ;;
+      --staged-checksums)
+        [[ $# -ge 2 ]] || die "publish --staged-checksums needs a file path"
+        staged_checksums="$2"
         shift 2
         ;;
       --sync-channel-stable)
@@ -956,10 +1043,12 @@ cmd_publish() {
     die "publish needs an existing --notes-file <file>"
   grep -q '[^[:space:]]' "$notes_file" ||
     die "release notes file is empty: $notes_file"
+  [[ -s "$staged_checksums" ]] ||
+    die "publish needs --staged-checksums from the original CI staging run"
   repo="${RELEASE_REPO:-$default_release_repo}"
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "RELEASE_REPO must be owner/name, not $repo"
   command -v gh >/dev/null || die "publish needs the GitHub CLI (gh)"
-  release="$(gh release view "$tag" --repo "$repo" --json assets)" ||
+  release="$(gh release view "$tag" --repo "$repo" --json assets,isDraft)" ||
     die "could not read release $tag in $repo"
   assets="$(node -e 'for (const asset of JSON.parse(process.argv[1]).assets) process.stdout.write(asset.name + "\n")' "$release")" ||
     die "could not read release assets for $tag"
@@ -979,9 +1068,13 @@ cmd_publish() {
   if [[ ${#missing[@]} -gt 0 ]]; then
     die "refusing to publish $tag: missing required assets: ${missing[*]}"
   fi
-  verify_staged_release_assets "$repo" "$tag" "$version" "$release" ||
+  verify_staged_release_assets "$repo" "$tag" "$version" "$release" "$staged_checksums" "$assets" ||
     die "refusing to publish $tag: uploaded assets must match the full staged release"
 
+  if node -e 'process.exit(JSON.parse(process.argv[1]).isDraft === false ? 0 : 1)' "$release"; then
+    echo "desktop-release: $tag is already public and matches the staged release"
+    return
+  fi
   gh release edit "$tag" --repo "$repo" --notes-file "$notes_file" --draft=false --latest
   echo "desktop-release: published $tag as latest in $repo"
   echo "desktop-release: https://github.com/$repo/releases/tag/$tag"

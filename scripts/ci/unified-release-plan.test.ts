@@ -923,10 +923,23 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
     );
     expect(wf.jobs["stage-release"].steps).toContainEqual(
       expect.objectContaining({
+        id: "staged-release",
         uses: expect.stringMatching(/^actions\/upload-artifact@/),
         with: expect.objectContaining({
-          name: "staged-desktop-release",
+          name: "staged-desktop-release-${{ github.run_attempt }}",
           path: "release/",
+        }),
+      }),
+    );
+    expect(wf.jobs["stage-release"].outputs.staged_artifact_id).toBe(
+      "${{ steps.staged-release.outputs.artifact-id }}",
+    );
+    expect(wf.jobs["stage-release"].steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/upload-artifact@/),
+        with: expect.objectContaining({
+          name: "staged-desktop-release-checksums-${{ github.run_attempt }}",
+          path: "release/SHA256SUMS.txt",
         }),
       }),
     );
@@ -935,7 +948,8 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
       expect.objectContaining({
         uses: expect.stringMatching(/^actions\/download-artifact@/),
         with: expect.objectContaining({
-          name: "staged-desktop-release",
+          "artifact-ids":
+            "${{ needs.stage-release.outputs.staged_artifact_id }}",
           path: "release",
         }),
       }),

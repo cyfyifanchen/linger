@@ -94,9 +94,10 @@ git tag desktop-v<X.Y.Z>
 git push origin desktop-v<X.Y.Z>
 
 # 3. After Draft Release passes 3-OS smoke & upgrade verification, publish as latest
-scripts/ci/desktop-release.sh publish desktop-v<X.Y.Z>
+# Download SHA256SUMS.txt from the staging attempt that created the draft.
+scripts/ci/desktop-release.sh publish desktop-v<X.Y.Z> --staged-checksums /path/to/ci-receipt/SHA256SUMS.txt
 # Optional during legacy 0.2.4 cutover (1-2 releases):
-# scripts/ci/desktop-release.sh publish desktop-v<X.Y.Z> --sync-channel-stable
+# Append --sync-channel-stable to the publish command above.
 ```
 
 Manual dispatch (when overriding `min_shell_version`, `rollback_safe=false`, `rollout_percent < 100`, or `urgent=true`):
