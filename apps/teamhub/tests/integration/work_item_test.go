@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 type workItemActor struct {
@@ -263,6 +266,90 @@ func TestHumanWorkItemCore(t *testing.T) {
 	}
 	if activityCount != 12 {
 		t.Fatalf("activity_count=%d want=12", activityCount)
+	}
+}
+
+func TestHumanWorkItemListScope(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newWorkItemEnv(t)
+	bob := seedPeerHuman(t, env)
+	carol := seedOtherTenantHuman(t, env)
+	const otherTenant = "tenant_conversation_other"
+	const workItemsPath = "/v0/tenants/"
+	acmeItems := workItemsPath + acmeTenant + "/work-items"
+	otherItems := workItemsPath + otherTenant + "/work-items"
+
+	create := func(client *http.Client, path, title string, assignees ...string) string {
+		t.Helper()
+		body := map[string]any{"kind": "issue", "title": title}
+		if len(assignees) > 0 {
+			body["assignee_actor_ids"] = assignees
+		}
+		key := "work-item-scope-" + strings.ReplaceAll(title, " ", "-")
+		status, _, response := env.request(client, http.MethodPost, path, body, key)
+		if status != http.StatusCreated {
+			t.Fatalf("create %q status=%d body=%s", title, status, response)
+		}
+		var item workItemResponse
+		decode(t, response, &item)
+		return item.ID
+	}
+	owned := create(alice, acmeItems, "Alice created")
+	assigned := create(bob, acmeItems, "Assigned to Alice", "actor_acme_alice")
+	unrelated := create(bob, acmeItems, "Bob created")
+	other := create(carol, otherItems, "Carol created")
+
+	list := func(client *http.Client, path string) httpapi.WorkItemPage {
+		t.Helper()
+		status, _, body := env.request(client, http.MethodGet, path, nil, "")
+		if status != http.StatusOK {
+			t.Fatalf("list %s status=%d body=%s", path, status, body)
+		}
+		var page httpapi.WorkItemPage
+		decode(t, body, &page)
+		return page
+	}
+	assertItems := func(page httpapi.WorkItemPage, want ...string) {
+		t.Helper()
+		var got []string
+		for _, item := range page.Items {
+			got = append(got, item.Id)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("listed IDs=%v want=%v", got, want)
+		}
+	}
+	assertItems(list(alice, acmeItems), owned, assigned, unrelated)
+	assertItems(list(alice, acmeItems+"?scope=tenant"), owned, assigned, unrelated)
+	assertItems(list(alice, acmeItems+"?scope=personal"), owned, assigned)
+	assertItems(list(bob, acmeItems+"?scope=personal"), assigned, unrelated)
+	assertItems(list(carol, otherItems+"?scope=personal"), other)
+
+	personalPage := acmeItems + "?scope=personal&limit=1"
+	first := list(alice, personalPage)
+	if len(first.Items) != 1 || !first.Page.HasMore || first.Page.NextCursor == nil {
+		t.Fatalf("expected a cursor after the first personal item, got %+v", first)
+	}
+	second := list(alice, personalPage+"&cursor="+url.QueryEscape(*first.Page.NextCursor))
+	if len(second.Items) != 1 || second.Page.HasMore || second.Page.NextCursor != nil {
+		t.Fatalf("expected one final personal item, got %+v", second)
+	}
+	assertItems(httpapi.WorkItemPage{Items: append(first.Items, second.Items...)}, owned, assigned)
+
+	for _, tc := range []struct {
+		client *http.Client
+		path   string
+		status int
+	}{
+		{alice, otherItems + "?scope=personal", http.StatusNotFound},
+		{carol, acmeItems + "?scope=personal", http.StatusNotFound},
+		{alice, acmeItems + "?scope=personal&cursor=invalid", http.StatusBadRequest},
+	} {
+		if status, _, body := env.request(tc.client, http.MethodGet, tc.path, nil, ""); status != tc.status {
+			t.Errorf("list %s status=%d want=%d body=%s", tc.path, status, tc.status, body)
+		}
 	}
 }
 

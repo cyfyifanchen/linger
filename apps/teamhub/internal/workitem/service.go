@@ -47,7 +47,7 @@ func (s *Service) ListForHuman(ctx context.Context, accountID, tenantID string, 
 	}
 	records, err := queries.ListWorkItemsForHuman(ctx, store.ListWorkItemsForHumanParams{
 		TenantID: tenantID, AccountID: accountID, KindFilter: filter.Kind,
-		StateFilter: filter.State, PriorityFilter: filter.Priority,
+		ScopeFilter: filter.Scope, StateFilter: filter.State, PriorityFilter: filter.Priority,
 		ExecutionStatusFilter:   filter.ExecutionStatus,
 		HasPendingControlFilter: filter.PendingControl != nil,
 		PendingControlFilter:    filter.PendingControl != nil && *filter.PendingControl,
