@@ -19,7 +19,82 @@ import (
 	artifactstore "github.com/simplexai-labs/linger/apps/teamhub/internal/artifact"
 	documentservice "github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 )
+
+func TestStandaloneDocumentRunHasNoRoomStatus(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newRoomDocumentRealtimeEnvWithRuntimeOptions(t, 0, 0, 0, roomDocumentRuntimeTestOptions{
+		revisionExport: true, jobPollInterval: 10 * time.Millisecond,
+	})
+	status, _, body := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/documents", map[string]any{}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create Library Document: %d %s", status, body)
+	}
+	var doc roomDocumentResponse
+	decode(t, body, &doc)
+	head := loadRoomDocumentDurableHeadForCommentRefs(t, env, alice, doc.ID)
+	status, _, body = env.request(alice, http.MethodPost, "/v0/documents/"+doc.ID+"/comment-threads", map[string]any{
+		"anchor": map[string]any{"quoted_text": "selected text", "block_id": "block_status"},
+		"initial_comment": map[string]any{"segments": []map[string]any{
+			{"type": "reference", "content": "@official", "actor_id": "actor_acme_official"},
+		}},
+		"durable_head": durableHeadPayload(head.PersistedSeq, head.StateHash, head.StateHashVersion),
+	}, "standalone-status-thread")
+	if status != http.StatusCreated {
+		t.Fatalf("create Agent-mentioned Comment: %d %s", status, body)
+	}
+	var thread roomDocumentCommentThreadResponse
+	decode(t, body, &thread)
+	runID := waitForDocumentCommentRun(t, env, thread.Comments[0].ID)
+	attachDocumentAgentThread(t, env, alice, doc.ID, thread.ID, "standalone-status")
+	waitForDocumentCommentRunQueued(t, env, runID, "active")
+	var contextKey string
+	if err := env.pool.QueryRow(t.Context(), "SELECT context_key FROM agent_local_runs WHERE run_id=$1", runID).Scan(&contextKey); err != nil {
+		t.Fatal(err)
+	}
+	const epoch = "standalone-status-epoch"
+	post := func(path string, payload any) (int, []byte) {
+		t.Helper()
+		status, _, body := agentWorkItemRequest(t, env, http.MethodPost, "/v0/agent-runtime/"+path, teamHubInternalToken, "", payload)
+		return status, body
+	}
+	if status, body := post("epochs", map[string]any{"epoch": epoch}); status != http.StatusOK {
+		t.Fatalf("start Agent epoch: %d %s", status, body)
+	}
+	open := func(sources ...string) (int, []byte) {
+		return post("statuses/open", teamhubinternal.OpenAgentRuntimeStatusRequest{
+			ContextKey: contextKey, Epoch: epoch, LocalRunId: runID, InitialSourceIds: sources,
+		})
+	}
+	checkClosed := func(phase string) {
+		t.Helper()
+		status, body := open("document:" + doc.ID)
+		if status != http.StatusOK {
+			t.Fatalf("open %s Document status: %d %s", phase, status, body)
+		}
+		var result teamhubinternal.OpenAgentRuntimeStatusResult
+		decode(t, body, &result)
+		if result.Opened || result.RoomId != nil {
+			t.Fatalf("%s Document Run projected a Room status: %s", phase, body)
+		}
+	}
+	checkClosed("queued")
+	status, body = post("runs/claim", map[string]any{
+		"context_key": contextKey, "epoch": epoch, "claim_id": "standalone-status-claim",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("claim Document Run: %d %s", status, body)
+	}
+	var claim teamhubinternal.ClaimAgentLocalRunResult
+	decode(t, body, &claim)
+	if !claim.Claimed || claim.Run == nil || claim.Run.RunId != runID {
+		t.Fatalf("unexpected Document Run claim: %s", body)
+	}
+	checkClosed("running")
+	status, body = open("document:unrelated")
+	assertAgentRuntimeHTTPError(t, status, body, http.StatusConflict, "AGENT_RUNTIME_CONFLICT")
+}
 
 // TestStandaloneDocumentCommentMentionStartsRun covers Library comments without a Room binding.
 func TestStandaloneDocumentCommentMentionStartsRun(t *testing.T) {

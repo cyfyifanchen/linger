@@ -345,6 +345,9 @@ func resolveRuntimeStatusRoom(
 	contextRow contextRecord,
 	sourceInboxIDs []string,
 ) (string, string, bool, error) {
+	if contextRow.ContextKind == "document" {
+		return "", "", false, nil
+	}
 	if len(sourceInboxIDs) == 0 {
 		if contextRow.ContextKind == "meta" && contextRow.RoomID.Valid {
 			return contextRow.RoomID.String, contextRow.RoomID.String, true, nil

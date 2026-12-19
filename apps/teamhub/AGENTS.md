@@ -116,6 +116,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 
 ## Important Conventions
 
+- A valid Runtime status open for a Document Run returns `opened: false`.
+  Document Run progress belongs to the comment thread, so the status open
+  does not create a Room status projection.
 - `another_me_background_failures` counts an Another Me's background model
   calls that failed in a row, as the Agent Service reports them; a completed
   call, a change to the Another Me's Computer, workspace grant, Runtime, model,
