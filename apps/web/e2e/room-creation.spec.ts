@@ -28,22 +28,20 @@ test("creates the Room before optional membership and persists the second step",
       .click();
     await alice.page
       .getByRole("menuitem", { name: "Create Room", exact: true })
-      .click();
-    const create = alice.page.getByRole("dialog", {
-      name: "Create Room",
-      exact: true,
-    });
-    await expect(create.getByRole("textbox")).toHaveCount(1);
-    await create.getByLabel("Room name").fill("Two step durable proof");
-    await create
-      .getByRole("button", { name: "Create Room", exact: true })
-      .click();
+      .press("Enter");
     const members = alice.page.getByRole("dialog", {
       name: "Add Room members",
     });
     await expect(members).toBeVisible();
     await expect(alice.page).toHaveURL(/\/rooms\/[^/]+\/chat$/);
     const roomId = new URL(alice.page.url()).pathname.split("/").at(-2)!;
+    expect(roomId).not.toBe(fixture.room_id);
+    const heading = alice.page.getByRole("heading", {
+      level: 1,
+      name: /^New Room(?: \d+)?$/,
+    });
+    await expect(heading).toBeVisible();
+    const name = await heading.innerText();
     const getMembers = () =>
       alice.context.request
         .get(new URL(`/v0/rooms/${roomId}/members`, alice.page.url()).href)
@@ -79,7 +77,7 @@ test("creates the Room before optional membership and persists the second step",
     await alice.page.reload();
     await expect(
       alice.page.getByRole("heading", {
-        name: "Two step durable proof",
+        name,
         exact: true,
       }),
     ).toBeVisible();
@@ -107,13 +105,13 @@ test("creates the Room before optional membership and persists the second step",
       );
       await expect(
         page.getByRole("heading", {
-          name: "Two step durable proof",
+          name,
           exact: true,
         }),
       ).toBeVisible();
       await page
         .getByRole("button", {
-          name: "Open Two step durable proof settings from avatar",
+          name: `Open ${name} settings from avatar`,
         })
         .click();
       const roster = page.getByRole("region", { name: "Room members" });
@@ -143,7 +141,7 @@ test("leaves and rejoins through Room settings while preserving role on every se
   try {
     const room = alice.page.locator(".app-room-surface");
     const timeline = room.getByLabel("Room timeline", { exact: true });
-    const name = await room.getByRole("heading").first().textContent();
+    const name = await room.getByRole("heading", { level: 1 }).innerText();
     await alice.page
       .getByLabel("Message Room", { exact: true })
       .fill("Before leaving proof");
@@ -161,7 +159,7 @@ test("leaves and rejoins through Room settings while preserving role on every se
     ).toHaveCount(0);
     // The owner's edit control is what shows the panel rendered.
     await expect(
-      panel.getByRole("button", { name: "Edit Room details" }),
+      panel.getByRole("button", { name: `Rename ${name}`, exact: true }),
     ).toBeVisible();
     await panel
       .getByRole("button", { name: "Leave Room", exact: true })
@@ -189,8 +187,13 @@ test("leaves and rejoins through Room settings while preserving role on every se
       .getByRole("button", { name: "Leave", exact: true })
       .click();
     await expect(confirmation).toHaveCount(0);
+    const join = panel.getByRole("button", {
+      name: `Join ${name}`,
+      exact: true,
+    });
+    await expect(join).toBeVisible();
     await expect(
-      room.getByRole("button", { name: `Join ${name}` }),
+      room.getByRole("status").filter({ hasText: "You left this room." }),
     ).toBeVisible();
     await expect(room.getByLabel("Message Room", { exact: true })).toHaveCount(
       0,
@@ -198,28 +201,32 @@ test("leaves and rejoins through Room settings while preserving role on every se
     await expect(
       otherAlice.page
         .locator(".app-room-surface")
-        .getByRole("button", { name: `Join ${name}` }),
+        .getByRole("status")
+        .filter({ hasText: "You left this room." }),
     ).toBeVisible();
+    await alice.page
+      .getByRole("button", { name: "Close Room settings", exact: true })
+      .click();
     await alice.page.reload();
     await expect(
-      room.getByRole("button", { name: `Join ${name}` }),
+      room.getByRole("status").filter({ hasText: "You left this room." }),
     ).toBeVisible();
     await expect(
       timeline.getByText("Before leaving proof", { exact: true }),
     ).toBeVisible();
     await alice.page.screenshot({ path: testInfo.outputPath("left-room.png") });
-    await room.getByRole("button", { name: `Join ${name}` }).click();
+    await alice.page
+      .getByRole("button", { name: /settings from avatar$/ })
+      .click();
+    await join.click();
     await expect(
       room.getByLabel("Message Room", { exact: true }),
     ).toBeVisible();
     await expect(
       otherAlice.page.getByLabel("Message Room", { exact: true }),
     ).toBeVisible();
-    await alice.page
-      .getByRole("button", { name: /settings from avatar$/ })
-      .click();
     await expect(
-      panel.getByRole("button", { name: "Edit Room details" }),
+      panel.getByRole("button", { name: `Rename ${name}`, exact: true }),
     ).toBeVisible();
     await alice.page.screenshot({
       path: testInfo.outputPath("rejoined-owner.png"),
@@ -238,9 +245,9 @@ test("leaves and rejoins through Room settings while preserving role on every se
       }),
     ).toBeVisible();
     await expect(
-      otherAlice.page.getByText(
-        /ask the person who shared this link to invite you/i,
-      ),
+      otherAlice.page.getByText("You may not have access, or it was deleted.", {
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(
       otherAlice.page.getByText("resource was not found", { exact: true }),
@@ -285,12 +292,15 @@ test("shares a frozen Room conversation with an anonymous reader and revokes acc
       .filter({ hasText: "Shared snapshot proof" });
     await expect(sharedMessage).toHaveCount(1);
     await expect(sharedMessage).toBeVisible();
+    await alice.page.setViewportSize({ width: 390, height: 844 });
     await alice.page
       .getByRole("button", { name: /settings from avatar$/ })
-      .click();
-    await alice.page
-      .getByRole("button", { name: "Share conversation", exact: true })
-      .click();
+      .press("Enter");
+    const share = alice.page
+      .getByTestId("panel-room-settings")
+      .getByRole("button", { name: "Share", exact: true });
+    await expect(share).toBeVisible();
+    await share.press("Enter");
     const dialog = alice.page.getByRole("dialog", {
       name: "Share conversation",
       exact: true,
@@ -304,6 +314,7 @@ test("shares a frozen Room conversation with an anonymous reader and revokes acc
     await expect(link).toHaveValue(/#room_share_/);
     const url = await link.inputValue();
     await alice.page.screenshot({
+      mask: [link],
       path: testInfo.outputPath("share-created.png"),
     });
     const viewer = await guest.newPage();
@@ -333,6 +344,7 @@ test("shares a frozen Room conversation with an anonymous reader and revokes acc
       fullPage: true,
     });
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await alice.page.setViewportSize({ width: 1280, height: 720 });
     await composer.fill("After snapshot should remain private");
     await alice.page
       .getByRole("button", { name: "Send message", exact: true })
@@ -349,9 +361,7 @@ test("shares a frozen Room conversation with an anonymous reader and revokes acc
     await expect(
       viewer.getByText("After snapshot should remain private"),
     ).toHaveCount(0);
-    await alice.page
-      .getByRole("button", { name: "Share conversation", exact: true })
-      .click();
+    await share.click();
     await dialog.getByRole("button", { name: "Revoke", exact: true }).click();
     await expect(dialog.getByText("Revoked", { exact: true })).toBeVisible();
     await viewer.reload();
@@ -385,14 +395,6 @@ test("deletes a Room through Room settings after a single confirmation dialog", 
     await alice.page
       .getByRole("menuitem", { name: "Create Room", exact: true })
       .click();
-    const create = alice.page.getByRole("dialog", {
-      name: "Create Room",
-      exact: true,
-    });
-    await create.getByLabel("Room name").fill("Delete confirmation proof");
-    await create
-      .getByRole("button", { name: "Create Room", exact: true })
-      .click();
 
     const members = alice.page.getByRole("dialog", {
       name: "Add Room members",
@@ -408,10 +410,16 @@ test("deletes a Room through Room settings after a single confirmation dialog", 
     const deletedRoomUrl = alice.page.url();
     const deletedRoomId = new URL(deletedRoomUrl).pathname.split("/").at(-2)!;
     expect(deletedRoomId).not.toBe(fixture.room_id);
+    const heading = alice.page.getByRole("heading", {
+      level: 1,
+      name: /^New Room(?: \d+)?$/,
+    });
+    await expect(heading).toBeVisible();
+    const name = await heading.innerText();
 
     await alice.page
       .getByRole("button", {
-        name: "Open Delete confirmation proof settings from avatar",
+        name: `Open ${name} settings from avatar`,
       })
       .click();
     const panel = alice.page.getByTestId("panel-room-settings");
@@ -426,7 +434,7 @@ test("deletes a Room through Room settings after a single confirmation dialog", 
     });
     await expect(confirmation).toBeVisible();
     await expect(confirmation).toContainText(
-      "Delete confirmation proof will be deleted. Every member will lose access to this Room. Its messages, files, and history will no longer be available.",
+      `${name} will be deleted. Every member will lose access to this Room. Its messages, files, and history will no longer be available.`,
     );
     await expect(confirmation.getByRole("textbox")).toHaveCount(0);
     const confirmDelete = confirmation.getByRole("button", {
@@ -442,7 +450,7 @@ test("deletes a Room through Room settings after a single confirmation dialog", 
     await expect(confirmation).toHaveCount(0);
     await expect(alice.page).not.toHaveURL(new RegExp(deletedRoomId));
     await expect(
-      navigation.getByRole("link", { name: /Delete confirmation proof/ }),
+      navigation.getByRole("link", { name, exact: true }),
     ).toHaveCount(0);
 
     // A fresh session visiting the deleted Room URL confirms server persistence.

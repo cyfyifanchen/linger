@@ -202,19 +202,11 @@ test("Room startup keeps chat usable while auxiliary services load", async ({
     await page
       .getByRole("menuitem", { name: "Create Room", exact: true })
       .click();
-    const dialog = page.getByRole("dialog", {
-      name: "Create Room",
-      exact: true,
-    });
-    const name = "Startup second Room";
-    await dialog.getByLabel("Room name").fill(name);
-    await dialog
-      .getByRole("button", { name: "Create Room", exact: true })
-      .click();
     const addMembers = page.getByRole("dialog", {
       name: "Add Room members",
       exact: true,
     });
+    await expect(addMembers).toBeVisible();
     await addMembers
       .getByRole("button", { name: "Close", exact: true })
       .click();
@@ -225,6 +217,13 @@ test("Room startup keeps chat usable while auxiliary services load", async ({
       page.getByRole("textbox", { name: "Message Room", exact: true }),
     ).toBeVisible();
     const secondUrl = new URL(page.url()).pathname;
+    expect(secondUrl).not.toBe(roomUrl);
+    const heading = page.getByRole("heading", {
+      level: 1,
+      name: /^New Room(?: \d+)?$/,
+    });
+    await expect(heading).toBeVisible();
+    const name = await heading.innerText();
     await page.goto(roomUrl);
     await expect(
       page.getByRole("textbox", { name: "Message Room", exact: true }),
