@@ -266,7 +266,9 @@ export class TeamHubExecutionContextStore implements ExecutionContextStore {
       const bind =
         this.#held.has(contextKey) ||
         mode !== "changed" ||
-        isUnusedRoomContext(context);
+        isUnusedRoomContext(context) ||
+        (context.ref.kind === "document" &&
+          context.target_residency === "active");
       if (context.terminal_reason !== undefined || !bind) {
         this.#remember(context, false, observation);
         return null;

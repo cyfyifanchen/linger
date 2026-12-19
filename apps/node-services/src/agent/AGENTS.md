@@ -519,6 +519,9 @@ request. The Live route must not retry it again, with or without tools.
   (`FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION`), because Computers
   on 0.65.0 and earlier reject `"antigravity"` in `SessionCompact.runtime_type`
   and close the connection.
+- A `context.changed` hint binds an active Document Context even before its
+  first Run or after idle release. TeamHub sets active residency when the
+  comment Run becomes claimable, so it can run without the waiting-Run sweep.
 - `context-restart` durable compaction lifecycle: `succeeded_runs`,
   `period_started_at_ms`, `last_run_at_ms`, `notice_pending`, and
   `notice_message_id` persist on TeamHub `agent_execution_contexts.compaction_state`

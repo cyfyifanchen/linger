@@ -140,6 +140,86 @@ describe("TeamHub Execution Context store", () => {
     }
   });
 
+  it("publishes a Document on its first activation and again after idle release", async () => {
+    const ref = {
+      kind: "document" as const,
+      agentId: "agent-reviewer",
+      documentId: "document-review",
+    };
+    let context: RuntimeContext = {
+      context_key: '["document","agent-reviewer","document-review"]',
+      ref: {
+        kind: "document",
+        agent_id: ref.agentId,
+        document_id: ref.documentId,
+      },
+      tenant_id: "tenant-acme",
+      agent_actor_id: "actor-reviewer",
+      target_residency: "suspended",
+      state_revision: "1",
+      next_input_sequence: "1",
+    };
+    const store = await startedStore({ getContext: async () => context });
+    const published = vi.fn<(record: ExecutionContextRecord) => void>();
+    store.subscribe(published);
+    const refresh = () =>
+      store.claimByKey(
+        context.context_key,
+        true,
+        "changed",
+        context.state_revision,
+      );
+    try {
+      expect(await refresh()).toBeNull();
+      expect(published).not.toHaveBeenCalled();
+      context = { ...context, target_residency: "active", state_revision: "2" };
+      const active = { ref, targetResidency: "active" };
+      expect(await Promise.all([refresh(), refresh()])).toEqual([
+        active,
+        active,
+      ]);
+      expect(published.mock.calls).toEqual([[active]]);
+
+      context = {
+        ...context,
+        target_residency: "suspended",
+        state_revision: "3",
+      };
+      await refresh();
+      expect(await store.releaseIfIdle(ref)).toBe(true);
+      expect(await refresh()).toBeNull();
+      published.mockClear();
+
+      context = {
+        ...context,
+        target_residency: "active",
+        state_revision: "4",
+        next_input_sequence: "2",
+      };
+      expect(await Promise.all([refresh(), refresh()])).toEqual([
+        active,
+        active,
+      ]);
+      expect(await refresh()).toEqual(active);
+      expect(published.mock.calls).toEqual([[active]]);
+
+      context = {
+        ...context,
+        state_revision: "5",
+        terminal_reason: "context_deleted",
+      };
+      expect(await refresh()).toBeNull();
+      expect(await refresh()).toBeNull();
+      expect(await store.list()).toEqual([]);
+      expect(published.mock.calls).toEqual([
+        [active],
+        [{ ...active, terminalReason: "context_deleted" }],
+      ]);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("refreshes a held record only for a revision it has not seen", async () => {
     let context = runtimeContext("active");
     const getContext = vi.fn(async () => context);
