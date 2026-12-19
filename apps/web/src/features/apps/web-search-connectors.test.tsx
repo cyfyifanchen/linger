@@ -340,6 +340,42 @@ describe("Web search connectors", () => {
     );
   });
 
+  it("waits for Web search before announcing the combined result count", async () => {
+    const runtime = createTestTeamHubRuntime();
+    setBackends(runtime, { tavily: saved() });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runtime.server.on("GET", "/v0/web-search/backends", async () => {
+      await pending;
+      return runtime.seed.webSearch;
+    });
+    renderPage(runtime);
+
+    expect(await screen.findByText("Loading web search...")).toBeVisible();
+    fireEvent.click(screen.getByRole("switch", { name: "Connected only" }));
+    expect(screen.getByRole("button", { name: "Gmail" })).toBeVisible();
+    expect(screen.queryByText(/connectors? shown/)).toBeNull();
+
+    release();
+    expect(await screen.findByText("2 connectors shown")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
+  it("does not announce an empty result when Web search alone cannot load", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/web-search/backends", () =>
+      teamHubErrorResponse(503, "WEB_SEARCH_UNAVAILABLE"),
+    );
+    renderPage(runtime, "/apps?category=web-search");
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByText(/connectors? shown/)).toBeNull();
+  });
+
   it("explains a server that cannot store keys instead of showing a field", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.seed.webSearch = {

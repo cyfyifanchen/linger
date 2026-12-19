@@ -143,6 +143,10 @@ export function ConnectedAppsPage() {
   const shownCount =
     (showApps ? (filteredApps ?? catalogApps).length : 0) +
     (showSearch && webSearch.isSuccess ? searchBackends.length : 0);
+  const announceCount =
+    !showSearch ||
+    webSearch.isSuccess ||
+    (showApps && Boolean(webSearch.error));
   const hasConnections = connectedApps.length > 0 || connectedSearch.length > 0;
   const connectedEmpty = (
     <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
@@ -267,7 +271,9 @@ export function ConnectedAppsPage() {
               </label>
             </div>
             <p className="sr-only" role="status">
-              {t(m.connectorsShown, { count: shownCount })}
+              {announceCount
+                ? t(m.connectorsShown, { count: shownCount })
+                : null}
             </p>
             {!showApps ? null : filteredApps ? (
               filteredApps.length ? (
