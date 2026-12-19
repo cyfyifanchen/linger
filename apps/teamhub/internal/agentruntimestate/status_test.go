@@ -103,3 +103,22 @@ func TestOpenRuntimeStatusInitialSourcesMatchRollingDeployCompat(t *testing.T) {
 		t.Fatal("attempt 2 must reject unrelated inbox IDs")
 	}
 }
+
+func TestResolveRuntimeStatusRoomForDocumentInbox(t *testing.T) {
+	for _, tc := range []struct {
+		contextKind string
+		wantErr     error
+	}{
+		{contextKind: "document"},
+		{contextKind: "room", wantErr: ErrInvalid},
+	} {
+		t.Run(tc.contextKind, func(t *testing.T) {
+			roomID, memberRoomID, publishable, err := resolveRuntimeStatusRoom(
+				t.Context(), nil, contextRecord{ContextKind: tc.contextKind}, []string{"document:doc_1"},
+			)
+			if roomID != "" || memberRoomID != "" || publishable || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("resolved (%q, %q, %t, %v), want empty IDs, false, %v", roomID, memberRoomID, publishable, err, tc.wantErr)
+			}
+		})
+	}
+}
