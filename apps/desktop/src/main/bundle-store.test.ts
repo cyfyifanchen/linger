@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -256,6 +258,71 @@ describe("BundleStoreModule", () => {
       true,
     );
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "reports stale bundles only after Windows releases their open files",
+    async () => {
+      const home = await makeTempDir("linger-store-locked-");
+      const { store } = await startStore(home);
+      const files = [
+        "releases/0.1.9/release.json",
+        "store/web/web-deadbeef0000/payload",
+        "infra/node-deps/nd-deadbeef00000000/verified.json",
+      ].map((relative) => path.join(home, relative));
+      for (const file of files) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, "locked");
+      }
+
+      const locker = spawn(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$ErrorActionPreference = 'Stop'
+          $handles = foreach ($file in (ConvertFrom-Json $env:LINGER_GC_TEST_FILES)) {
+            [IO.File]::Open($file, 'Open', 'Read', 'Read')
+          }
+          try {
+            [Console]::WriteLine('locked')
+            [void][Console]::ReadLine()
+          } finally {
+            $handles | ForEach-Object { $_.Dispose() }
+          }`,
+        ],
+        {
+          env: { ...process.env, LINGER_GC_TEST_FILES: JSON.stringify(files) },
+          stdio: ["pipe", "pipe", "inherit"],
+        },
+      );
+      const closed = once(locker, "close");
+      const collectImmediately = { minAgeMs: 0 };
+      try {
+        await Promise.race([
+          once(locker.stdout, "data"),
+          closed.then(() => {
+            throw new Error("The file locker exited before opening the files");
+          }),
+        ]);
+        expect(await store.gc(collectImmediately)).toEqual({
+          removedReleases: [],
+          removedModules: [],
+          removedNodeDeps: [],
+        });
+        expect(files.every(existsSync)).toBe(true);
+      } finally {
+        locker.stdin.end();
+        await closed;
+      }
+      expect(await store.gc(collectImmediately)).toEqual({
+        removedReleases: ["0.1.9"],
+        removedModules: ["web/web-deadbeef0000"],
+        removedNodeDeps: ["nd-deadbeef00000000"],
+      });
+      expect(files.some(existsSync)).toBe(false);
+    },
+  );
 
   it("cleans up corrupted pending.json on startup and rejects tar.zst path traversal entries", async () => {
     const home = await makeTempDir("linger-corrupt-home-");

@@ -860,10 +860,12 @@ export class BundleStoreModule implements Module {
       }
     }
 
-    const isOldEnough = async (dirPath: string): Promise<boolean> => {
+    const removeIfOldEnough = async (dirPath: string): Promise<boolean> => {
       try {
         const info = await stat(dirPath);
-        return nowMs - info.mtimeMs >= minAgeMs;
+        if (nowMs - info.mtimeMs < minAgeMs) return false;
+        await rm(dirPath, { recursive: true, force: true });
+        return true;
       } catch {
         return false;
       }
@@ -873,9 +875,7 @@ export class BundleStoreModule implements Module {
     for (const version of await readdir(this.releasesDir).catch(() => [])) {
       if (pinnedReleases.has(version)) continue;
       const full = path.join(this.releasesDir, version);
-      if (!(await isOldEnough(full))) continue;
-      await rm(full, { recursive: true, force: true }).catch(() => undefined);
-      removedReleases.push(version);
+      if (await removeIfOldEnough(full)) removedReleases.push(version);
     }
 
     const removedModules: string[] = [];
@@ -885,9 +885,7 @@ export class BundleStoreModule implements Module {
         const key = `${modId}/${artifactId}`;
         if (pinnedModules.has(key)) continue;
         const full = path.join(modRoot, artifactId);
-        if (!(await isOldEnough(full))) continue;
-        await rm(full, { recursive: true, force: true }).catch(() => undefined);
-        removedModules.push(key);
+        if (await removeIfOldEnough(full)) removedModules.push(key);
       }
     }
 
@@ -896,9 +894,7 @@ export class BundleStoreModule implements Module {
     for (const shortId of await readdir(nodeDepsRoot).catch(() => [])) {
       if (pinnedNodeDeps.has(shortId)) continue;
       const full = path.join(nodeDepsRoot, shortId);
-      if (!(await isOldEnough(full))) continue;
-      await rm(full, { recursive: true, force: true }).catch(() => undefined);
-      removedNodeDeps.push(shortId);
+      if (await removeIfOldEnough(full)) removedNodeDeps.push(shortId);
     }
 
     return { removedReleases, removedModules, removedNodeDeps };

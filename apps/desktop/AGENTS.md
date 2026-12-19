@@ -1610,7 +1610,9 @@ building a package.
   with path-traversal and symlink/hardlink escape checks) and `renameRetrying`,
   crash-safe pointers (`current.json`, `pending.json`, `previous.json`,
   `denylist.json`), shell-baseline cold-start seeding (`ensureSeeded`), and
-  reference-counted GC. On startup, `BundleStore.start()` preserves both
+  reference-counted GC. GC reports directories only after removal succeeds.
+  In-use directories remain eligible for a later pass. On startup,
+  `BundleStore.start()` preserves both
   `state/pending.json` and `state/upgrade-write-fence` whenever a valid pending
   pointer exists; `ReleaseOrchestrator.recoverInterruptedPending()` runs via
   `LocalServer.beforeResume` before local services resume to stop fenced
