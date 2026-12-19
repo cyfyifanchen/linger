@@ -26,9 +26,14 @@ test("creates the Room before optional membership and persists the second step",
     await navigation
       .getByRole("button", { name: "Create chat", exact: true })
       .click();
-    await alice.page
-      .getByRole("menuitem", { name: "Create Room", exact: true })
-      .press("Enter");
+    await expect(
+      alice.page.getByRole("menuitem", { name: "Create Agent", exact: true }),
+    ).toBeFocused();
+    await alice.page.keyboard.press("ArrowDown");
+    await expect(
+      alice.page.getByRole("menuitem", { name: "Create Room", exact: true }),
+    ).toBeFocused();
+    await alice.page.keyboard.press("Enter");
     const members = alice.page.getByRole("dialog", {
       name: "Add Room members",
     });

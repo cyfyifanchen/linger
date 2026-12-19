@@ -7,7 +7,7 @@ Resolve IDs from the owned environment rather than copying sample IDs.
 
 ## Room collaboration
 
-**Reuse:** `room-login-chain.spec.ts`, `room-creation.spec.ts` and `room-startup.spec.ts` (note: check current UI flows when running `room-creation.spec.ts` and `room-startup.spec.ts`, because clicking `Create Room` now creates `"New Room"` directly and opens `Add Room members`, Room Settings uses in-place `Rename {name}`, the share button's accessible name is `Share`, and deleted-Room access renders `"You may not have access, or it was deleted."`).
+**Reuse:** `room-login-chain.spec.ts`, `room-creation.spec.ts` and `room-startup.spec.ts`.
 Real-service tests cover login, membership, messages, single-confirm Room deletion, and sharing; Room layout, the v2 `UnreachableSurface` (`/readyz` → `/v0/me` backoff probe, pause/resume, diagnostics modal), custom avatar upload/recolor + 81 curated music avatars, `ComposerAgentPeek`, message forwarding, code-block copy fallback, and image lightbox are covered by Web unit tests (`route-error-surfaces.test.tsx`, `message-markdown.test.tsx`, `agent-avatar-picker.test.tsx`).
 
 **Journey:** Sign in through the form, create a Room (`Create chat` → `Create Room` opens `"New Room"` with `Add Room members`; rename in place via Room Settings `Rename {name}`), and complete or skip the optional member dialog.
