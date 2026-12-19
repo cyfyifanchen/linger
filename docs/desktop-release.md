@@ -95,9 +95,11 @@ scripts/ci/desktop-release.sh publish desktop-v0.16.36 --notes-file notes.md
   as `-rc.1`, beside the `cli-v<version>` tags of the CLI. A version with a
   hyphen is published immediately as a GitHub prerelease whose notes start with
   **Prerelease**; a stable version is created as a draft release until
-  `scripts/ci/desktop-release.sh publish` validates the uploaded assets,
-  attaches the release notes, marks it as the latest release, and cleans up
-  matching `desktop-v<version>-rc.*` prereleases and tags.
+  `scripts/ci/desktop-release.sh publish` checks the staged asset set and every
+  SHA-256 against GitHub's uploaded assets before attaching the release notes,
+  marking it latest, and cleaning up matching `desktop-v<version>-rc.*`
+  prereleases and tags. Official releases also need both signed update
+  manifests. This command requires a staged build identity and checksums.
 - While the desktop app is in Beta, GitHub Releases carry `(Beta)` in the title
   (`Linger Desktop <version> (Beta)`) and `notes.md` should open with a short
   Beta notice to set expectations for new users. Keep stable releases
@@ -132,11 +134,10 @@ before building the DMG and then sign, notarize, and staple the DMG in a second
 Apple submission (overlapping `.app.tar.gz` creation with DMG packaging so both
 the DMG and the nested app work offline without CloudKit lookup), record
 per-target SHA-256 handoff files (`macos-arm64.sha256`, `linux-x64.sha256`, and
-`windows-setup.sha256`), and upload each release file once as an uncompressed
-workflow artifact for 14 days (under its exact filename, such as the `.dmg`,
-the `-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
-directly and the smoke jobs and `release` consume the same artifact without
-duplicate uploads.
+`windows-setup.sha256`), and upload each platform output as an uncompressed
+workflow artifact for 14 days under its exact filename (such as the `.dmg`,
+the `-setup.exe`, or the Linux `.tar.gz`). Testers can download an installer
+directly. The smoke jobs and `stage-release` consume those same outputs.
 
 Before `release` publishes anything, three deterministic, credential-free
 packaged smoke jobs verify every target (and also run on `publish=false` manual
@@ -188,10 +189,14 @@ bundle build to pass, downloads every `Linger-<version>-*` artifact plus
 all three handoff digest files with `sha256sum -c` before removing them, signs
 both the legacy Schema 2 `manifest.json` and the unified Schema 3
 `app-manifest.json` (with embedded `shell.packages` and changed `2+1`
-`.tar.zst` bundles; skipped cleanly on forks without `DESKTOP_UPDATE_KEY_PEM`),
-writes `build-identity.json` and `SHA256SUMS.txt`, and creates ONE unified GitHub
-Release as a draft for stable tags or a published prerelease for hyphenated
-tags. A stable tag retry checks the exact asset set against GitHub's recorded
+`.tar.zst` bundles; skipped cleanly on forks without `DESKTOP_UPDATE_KEY_PEM`).
+`stage-release` records `build-identity.json` and `SHA256SUMS.txt` and saves
+the assembled files to the run's `staged-desktop-release` artifact. The
+`release` job downloads that artifact and creates a unified GitHub Release as
+a draft for stable tags or a published prerelease for hyphenated tags.
+To retry the upload, rerun the `release` job or its failed attempt while the
+artifact is retained. An independent build can generate different bytes.
+A stable tag retry checks the exact asset set against GitHub's recorded
 SHA-256 digests, including the checksum file and build identity. A byte-for-byte
 match succeeds without uploading. A missing asset, missing digest, or different
 digest fails and calls for a new version. This also protects draft assets if
@@ -424,6 +429,7 @@ linked; verify the file bytes and Agent logs separately with
 | `app-manifest.json`, `app-manifest.json.sig`                       | unified Schema 3 manifest (with embedded `shell.packages`, `2+1` bundle digests, and optional externally hosted `localmodels` / `localmodels-python` pins from `apps/desktop/distribution/*.json`) |
 | `web-*.tar.zst`, `backend-*.tar.zst`, `node-native-deps-*.tar.zst` | changed `2+1` incremental update bundles for compatible existing clients                                                                                                                           |
 | `manifest-summary.json`, `changelog.json`                          | release bundle summary and structured bilingual in-app changelog feed                                                                                                                              |
+| `Linger-<version>-macos-packaging-image.json`                      | Exact Docker image ID used to assemble the macOS DMG, registry digests when available, and the pinned libdmg-hfsplus source revision                                                               |
 | `build-identity.json`                                              | CI source repository and commit, asset SHA-256 digests, and the verified localmodels manifest identity when a build-time override was used                                                         |
 | `SHA256SUMS.txt`                                                   | SHA-256 of every file above                                                                                                                                                                        |
 

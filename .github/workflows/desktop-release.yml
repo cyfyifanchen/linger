@@ -787,7 +787,7 @@ jobs:
           apple-codesign-version: ${{ env.APPLE_CODESIGN_VERSION }}
           apple-codesign-sha256: ${{ env.APPLE_CODESIGN_SHA256 }}
 
-  release:
+  stage-release:
     needs:
       - prepare
       - build
@@ -814,8 +814,6 @@ jobs:
       && (needs.build-bundle-node-native-deps.result == 'success' || needs.build-bundle-node-native-deps.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -957,15 +955,16 @@ jobs:
           LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
           LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
         run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
-      # GITHUB_TOKEN can write only this repository; a release in another one
-      # takes LINGER_RELEASE_TOKEN, which prepare checked.
-      - name: Create or update the unified GitHub Release
-        env:
-          GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
-        run: >-
-          scripts/ci/desktop-release.sh github-release release
-          "${{ needs.prepare.outputs.tag }}" "${{ needs.prepare.outputs.version }}"
-      - name: Write unified release summary
+      - name: Upload the assembled release once
+        uses: actions/upload-artifact@v7
+        with:
+          name: staged-desktop-release
+          path: release/
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Write staged release summary
         shell: bash
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -991,3 +990,28 @@ jobs:
               echo "- Signed \`manifest.json\` SHA-256: \`${LOCALMODELS_MANIFEST_SHA256}\`"
             } >>"$GITHUB_STEP_SUMMARY"
           fi
+
+  release:
+    needs: [prepare, stage-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "false"
+          go: "false"
+      - uses: actions/download-artifact@v8
+        with:
+          name: staged-desktop-release
+          path: release
+      # Rerunning this job uses the same assembled assets, including the signed manifests.
+      - name: Create or update the unified GitHub Release
+        env:
+          GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
+        run: >-
+          scripts/ci/desktop-release.sh github-release release
+          "${{ needs.prepare.outputs.tag }}" "${{ needs.prepare.outputs.version }}"

@@ -137,8 +137,8 @@ def run_capture(*args, merge_stderr=False, stream=False):
     return output
 
 
-def dmgtool(workdir, *args):
-    run("docker", "run", "--rm", "-v", f"{workdir}:/w", "-w", "/w", "dmgtool", *args)
+def dmgtool(workdir, image, *args):
+    run("docker", "run", "--rm", "-v", f"{workdir}:/w", "-w", "/w", image, *args)
 
 
 def electron_zip(version, arch, cache):
@@ -619,7 +619,7 @@ class Signing:
                 time.sleep(delay_seconds)
 
 
-def build_dmg(stage, workdir, output, volume_name):
+def build_dmg(stage, workdir, output, volume_name, dmgtool_image):
     size = sum(os.path.getsize(os.path.join(root, f)) for root, _, files in os.walk(stage)
                for f in files if not os.path.islink(os.path.join(root, f)))
     volume = os.path.join(workdir, "vol.hfs")
@@ -641,7 +641,7 @@ def build_dmg(stage, workdir, output, volume_name):
         'hfsplus vol.hfs add DS_Store /.DS_Store && '
         'dmg dmg vol.hfs out.dmg'
     )
-    dmgtool(workdir, "sh", "-ec", script, "_", volume_name)
+    dmgtool(workdir, dmgtool_image, "sh", "-ec", script, "_", volume_name)
     # The container writes out.dmg as root; a copy is this user's to sign.
     shutil.copyfile(os.path.join(workdir, "out.dmg"), output)
     os.remove(os.path.join(workdir, "out.dmg"))
@@ -653,7 +653,8 @@ def update_archive(app, output):
     print(f"{output} {os.path.getsize(output)} sha256={sha256(output)}", flush=True)
 
 
-def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_update_archive):
+def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_update_archive,
+                 dmgtool_image="dmgtool"):
     """Produces the signed/notarized DMG and optional update archive.
 
     When --notary-key is set, notarizes and staples Linger.app before
@@ -688,7 +689,7 @@ def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_u
     output = os.path.join(out_dir, f"Linger-{version}-{arch}.dmg")
 
     def make_dmg():
-        build_dmg(stage, workdir, output, f"Linger {version}")
+        build_dmg(stage, workdir, output, f"Linger {version}", dmgtool_image)
         signing.sign_dmg(output)
         signing.notarize(output)
         print(f"{output} {os.path.getsize(output)} sha256={sha256(output)}", flush=True)
@@ -713,6 +714,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--arch", action="append", choices=["arm64", "x64"])
     parser.add_argument("--rcodesign", default=shutil.which("rcodesign") or "rcodesign")
+    parser.add_argument("--dmgtool-image", default="dmgtool")
     parser.add_argument("--out", default=os.path.join(DESKTOP, "out"))
     parser.add_argument("--cache", default=os.path.expanduser("~/.cache/linger-desktop"))
     parser.add_argument("--update-archive", action="store_true",
@@ -751,7 +753,8 @@ def main():
                 check_bundled_archives(app)
             signing.sign_app(app, f"darwin-{arch}")
             computer_tools.check(os.path.join(app, RESOURCES), f"darwin-{arch}")
-            emit_outputs(stage, app, workdir, args.out, version, arch, signing, args.update_archive)
+            emit_outputs(stage, app, workdir, args.out, version, arch, signing,
+                         args.update_archive, args.dmgtool_image)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

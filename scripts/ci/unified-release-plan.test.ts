@@ -907,7 +907,7 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
         ),
       ).toBe(true);
     }
-    expect(wf.jobs.release.needs).toEqual(
+    expect(wf.jobs["stage-release"].needs).toEqual(
       expect.arrayContaining([
         "prepare",
         "build",
@@ -920,6 +920,28 @@ describe("GitHub Actions workflow invariants for unified single release", () => 
         "build-bundle-backend",
         "build-bundle-node-native-deps",
       ]),
+    );
+    expect(wf.jobs["stage-release"].steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/upload-artifact@/),
+        with: expect.objectContaining({
+          name: "staged-desktop-release",
+          path: "release/",
+        }),
+      }),
+    );
+    expect(wf.jobs.release.needs).toContain("stage-release");
+    expect(wf.jobs.release.steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/download-artifact@/),
+        with: expect.objectContaining({
+          name: "staged-desktop-release",
+          path: "release",
+        }),
+      }),
+    );
+    expect(JSON.stringify(wf.jobs.release.steps)).not.toContain(
+      "assemble-manifest",
     );
   });
 

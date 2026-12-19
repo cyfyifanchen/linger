@@ -671,7 +671,8 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
                     with open(ticket, "wb") as out:
                         out.write(b"ticket")
 
-        def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name):
+        def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name, dmgtool_image):
+            self.assertEqual(dmgtool_image, "sha256:fixture")
             self.assertEqual(dmg_stage, stage)
             self.assertEqual(dmg_workdir, root)
             self.assertTrue(os.path.isfile(ticket))
@@ -697,7 +698,8 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
 
         self._stub_emit_tools(fake_build_dmg, fake_update_archive, fake_check_archive)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.mac.emit_outputs(stage, app, root, out_dir, "1.2.3", "arm64", FakeSigning(), True)
+            self.mac.emit_outputs(stage, app, root, out_dir, "1.2.3", "arm64", FakeSigning(), True,
+                                  "sha256:fixture")
 
         notarize_app = events.index(("notarize", "Linger.app"))
         build_dmg = events.index(("build_dmg", "Linger-1.2.3-arm64.dmg"))
@@ -734,7 +736,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
                             with open(ticket, "wb") as out:
                                 out.write(ticket_bytes)
 
-                def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name):
+                def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name, dmgtool_image):
                     events.append(("build_dmg", os.path.basename(output)))
 
                 def fake_update_archive(target_app, output):
@@ -755,7 +757,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
         root, stage, app, out_dir = self._emit_fixture()
         events = []
 
-        def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name):
+        def fake_build_dmg(dmg_stage, dmg_workdir, output, volume_name, dmgtool_image):
             events.append(("build_dmg", os.path.basename(output)))
             with open(output, "wb") as out:
                 out.write(b"dmg")
@@ -792,7 +794,7 @@ exit(runLidHold(path: "lock", restoreOnly: mode.hasPrefix("restore"), docked: { 
                     with open(ticket, "wb") as out:
                         out.write(b"ticket")
 
-        def fake_notarized_build_dmg(dmg_stage, dmg_workdir, output, volume_name):
+        def fake_notarized_build_dmg(dmg_stage, dmg_workdir, output, volume_name, dmgtool_image):
             self.assertTrue(os.path.isfile(ticket))
             self.assertGreater(os.path.getsize(ticket), 0)
             events.append(("build_dmg", os.path.basename(output)))

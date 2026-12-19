@@ -454,13 +454,20 @@ ensure_docker_image() {
 }
 
 package_darwin() {
-  local version="$1" pkg="$2" assets="$3" args=()
+  local version="$1" pkg="$2" assets="$3" args=() image provenance
   if [[ "${DESKTOP_REQUIRE_MACOS_SIGNING:-}" == true ]]; then
     [[ -n "${MACOS_DEVELOPER_ID_P12:-}" && -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -n "${MACOS_NOTARY_KEY:-}" ]] ||
       die "MACOS_DEVELOPER_ID_P12, MACOS_DEVELOPER_ID_PASSWORD_FILE, and MACOS_NOTARY_KEY are required when DESKTOP_REQUIRE_MACOS_SIGNING=true (docs/desktop-release.md)"
   fi
   ensure_docker_image dmgtool "$desktop/packaging/mac"
+  provenance="$(docker image inspect --format '{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"libdmgHfsplusCommit":{{json (index .Config.Labels "linger.libdmg-hfsplus.commit")}}}' dmgtool)"
+  image="$(node -e '
+    const { id, libdmgHfsplusCommit } = JSON.parse(process.argv[1]);
+    if (!/^sha256:[0-9a-f]{64}$/.test(id) || !/^[0-9a-f]{40}$/.test(libdmgHfsplusCommit)) process.exit(1);
+    process.stdout.write(id);
+  ' "$provenance")" || die "dmgtool image ID or libdmg-hfsplus revision is missing"
   args+=(--arch arm64 --rcodesign "${RCODESIGN:-rcodesign}" --out "$pkg")
+  args+=(--dmgtool-image "$image")
   if [[ -n "${MACOS_DEVELOPER_ID_P12:-}" ]]; then
     args+=(--developer-id "$MACOS_DEVELOPER_ID_P12" --developer-id-password "${MACOS_DEVELOPER_ID_PASSWORD_FILE:?MACOS_DEVELOPER_ID_PASSWORD_FILE is required with MACOS_DEVELOPER_ID_P12}")
     [[ -n "${MACOS_NOTARY_KEY:-}" ]] && args+=(--notary-key "$MACOS_NOTARY_KEY")
@@ -472,6 +479,7 @@ package_darwin() {
   mv "$pkg/Linger-$version-arm64.dmg" "$assets/Linger-$version-macos-arm64.dmg"
   # The installed app replaces itself with this archive (updater.ts).
   mv "$pkg/Linger-$version-arm64.app.tar.gz" "$assets/Linger-$version-macos-arm64.app.tar.gz"
+  printf '%s\n' "$provenance" >"$assets/Linger-$version-macos-packaging-image.json"
 }
 
 package_linux() {
@@ -856,8 +864,60 @@ EOF
   echo "desktop-release: synced legacy channel-stable pointer from $tag (temporary transition switch)"
 }
 
+verify_staged_release_assets() (
+  local repo="$1" tag="$2" version="$3" release="$4" dir
+  dir="$(mktemp -d)" || return 1
+  trap 'rm -rf "$dir"' EXIT
+  gh release download "$tag" --repo "$repo" -p SHA256SUMS.txt -p build-identity.json -D "$dir" ||
+    die "could not read the staged checksums and build identity for $tag"
+  node --input-type=module - "$dir" "$version" "$release" <<'NODE'
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+const [dir, version, release] = process.argv.slice(2);
+const { assets } = JSON.parse(release);
+const remote = new Map(assets.map(({ name, digest }) => [name, digest]));
+const sums = readFileSync(path.join(dir, "SHA256SUMS.txt"));
+const identityBytes = readFileSync(path.join(dir, "build-identity.json"));
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const expected = new Map();
+for (const line of sums.toString("utf8").trimEnd().split("\n")) {
+  const match = /^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)$/.exec(line);
+  if (!match || expected.has(match[2]) || match[2] === "SHA256SUMS.txt") {
+    throw new Error("Invalid staged checksum list.");
+  }
+  expected.set(match[2], match[1]);
+}
+if (expected.get("build-identity.json") !== sha256(identityBytes)) {
+  throw new Error("Staged build identity SHA-256 differs.");
+}
+const identity = JSON.parse(identityBytes);
+if (identity.schema !== 1 || identity.version !== version ||
+    !/^[0-9a-f]{40}$/.test(identity.source?.commit ?? "") ||
+    !/^[\w.-]+\/[\w.-]+$/.test(identity.source?.repository ?? "") ||
+    Object.keys(identity.assets ?? {}).length !== expected.size - 1) {
+  throw new Error("Invalid staged build identity.");
+}
+for (const [name, digest] of expected) {
+  if (name !== "build-identity.json" && identity.assets?.[name]?.sha256 !== digest) {
+    throw new Error(`Staged build identity differs for ${name}.`);
+  }
+}
+expected.set("SHA256SUMS.txt", sha256(sums));
+if (assets.length !== remote.size || remote.size !== expected.size) {
+  throw new Error("The staged and uploaded release asset sets differ.");
+}
+for (const [name, digest] of expected) {
+  if (remote.get(name) !== `sha256:${digest}`) {
+    throw new Error(`Uploaded asset is missing or its SHA-256 differs for ${name}.`);
+  }
+}
+NODE
+)
+
 cmd_publish() {
-  local tag="${1:-}" notes_file="" sync_channel_stable=false version repo assets required missing=() rc_jq rc_tags rc_tag
+  local tag="${1:-}" notes_file="" sync_channel_stable=false version repo release assets required missing=() rc_jq rc_tags rc_tag
   shift || true
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -899,20 +959,28 @@ cmd_publish() {
   repo="${RELEASE_REPO:-$default_release_repo}"
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "RELEASE_REPO must be owner/name, not $repo"
   command -v gh >/dev/null || die "publish needs the GitHub CLI (gh)"
-
-  assets="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')" ||
+  release="$(gh release view "$tag" --repo "$repo" --json assets)" ||
     die "could not read release $tag in $repo"
+  assets="$(node -e 'for (const asset of JSON.parse(process.argv[1]).assets) process.stdout.write(asset.name + "\n")' "$release")" ||
+    die "could not read release assets for $tag"
   for required in $required_installers; do
     grep -qxF "Linger-$version-$required" <<<"$assets" || missing+=("Linger-$version-$required")
   done
-  grep -qxF "SHA256SUMS.txt" <<<"$assets" || missing+=("SHA256SUMS.txt")
-  if [[ "$sync_channel_stable" == true ]]; then
-    grep -qxF "app-manifest.json" <<<"$assets" || missing+=("app-manifest.json")
-    grep -qxF "app-manifest.json.sig" <<<"$assets" || missing+=("app-manifest.json.sig")
+  local required_assets=(SHA256SUMS.txt build-identity.json changelog.json)
+  if [[ "$repo" == "$default_release_repo" ]]; then
+    required_assets+=(manifest.json manifest.json.sig manifest-summary.json)
   fi
+  if [[ "$repo" == "$default_release_repo" || "$sync_channel_stable" == true ]]; then
+    required_assets+=(app-manifest.json app-manifest.json.sig)
+  fi
+  for required in "${required_assets[@]}"; do
+    grep -qxF "$required" <<<"$assets" || missing+=("$required")
+  done
   if [[ ${#missing[@]} -gt 0 ]]; then
     die "refusing to publish $tag: missing required assets: ${missing[*]}"
   fi
+  verify_staged_release_assets "$repo" "$tag" "$version" "$release" ||
+    die "refusing to publish $tag: uploaded assets must match the full staged release"
 
   gh release edit "$tag" --repo "$repo" --notes-file "$notes_file" --draft=false --latest
   echo "desktop-release: published $tag as latest in $repo"
