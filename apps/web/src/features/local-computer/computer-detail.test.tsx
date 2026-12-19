@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubLocalComputerPage } from "@/features/teamhub/teamhub-types";
@@ -286,7 +286,7 @@ it("prioritizes active and installed harnesses above available ones and lists th
   expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
 });
 
-it("lights an installed Pi without a model source and reports its other failures", () => {
+it("opens Models for an online installed Pi that needs a model source", () => {
   const computer: TeamHubLocalComputerPage["items"][number] = {
     computer_id: "desktop",
     display_name: "Desktop Mac",
@@ -298,16 +298,24 @@ it("lights an installed Pi without a model source and reports its other failures
   };
   const props = {
     agents: [],
-    localModelsHref: "/t/tenant-1/settings/models",
+    localModelsHref: "/t/tenant-1/settings/models?computer=desktop",
     onRemove: vi.fn(),
     tenantId: "tenant-1",
   };
+  function Location() {
+    const { pathname, search } = useLocation();
+    return <output aria-label="Current route">{pathname + search}</output>;
+  }
   const { rerender } = render(
-    <ComputerDetail {...props} computer={computer} />,
+    <>
+      <ComputerDetail {...props} computer={computer} />
+      <Location />
+    </>,
   );
-  expect(
-    screen.queryByRole("button", { name: "Set up" }),
-  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Set up Pi" }));
+  expect(screen.getByLabelText("Current route")).toHaveTextContent(
+    props.localModelsHref,
+  );
   expect(screen.queryByText("Couldn't check")).not.toBeInTheDocument();
 
   rerender(
@@ -320,7 +328,7 @@ it("lights an installed Pi without a model source and reports its other failures
     />,
   );
   expect(
-    screen.queryByRole("button", { name: "Set up" }),
+    screen.queryByRole("button", { name: "Set up Pi" }),
   ).not.toBeInTheDocument();
   expect(screen.getAllByText("Couldn't check")[0]).toBeVisible();
 });

@@ -569,10 +569,12 @@ function HarnessTile({
   const runtime = computer.runtimes.find((item) => item.type === app);
   const supported = appSupported(computer, app);
   const rawStatus = runtime?.status ?? "not_installed";
-  // Pi ships with Linger: once installed it is lit, and a missing model source
-  // shows where a model is chosen, not here. Not installed, it is set up from
-  // Settings › Models; its other failures show the runtime check like any app.
+  // Pi ships with Linger. Its badge reflects whether the harness is installed,
+  // while its model source is set up in Settings › Models.
   const isPi = app === "pi";
+  const needsPiSetup =
+    isPi &&
+    (rawStatus === "not_installed" || rawStatus === "authentication_required");
   const installed = supported && rawStatus !== "not_installed";
   const isReady =
     installed &&
@@ -594,9 +596,10 @@ function HarnessTile({
       })
     : [name, runtime?.version].filter(Boolean).join(" ") + ` · ${description}`;
 
-  const topRight = !supported ? null : !installed && isPi ? (
+  const topRight = !supported ? null : needsPiSetup ? (
     online && modelsHref ? (
       <Button
+        aria-label={t(computersMessages.setUpApp, { app: name })}
         onClick={() => void navigate(modelsHref)}
         size="compact"
         tone="subtle"

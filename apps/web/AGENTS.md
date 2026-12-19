@@ -141,6 +141,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
+  An online Computer's Pi tile links here from Set up when Pi needs a model
+  source. Room Runtime settings also links here for the selected Computer.
   Its tabs read and switch the Computer's model source (Local model, BYOK);
   Voice models live only in Settings › Voice, and service API keys live on
   Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
