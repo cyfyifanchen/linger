@@ -272,6 +272,7 @@ export const setupMessages = defineMessages("setup", {
   stepGateway: "Downloading the model gateway",
   stepKit: "Downloading the model tools",
   stepDependency: "Downloading components",
+  stepNode: "Downloading Node.js",
   stepRuntime: "Downloading the AI runtime",
   stepRuntimeNamed: "Downloading the {runtime} runtime",
   stepWorkspace: "Initializing local data",

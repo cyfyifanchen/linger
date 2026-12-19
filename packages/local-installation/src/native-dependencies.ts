@@ -933,6 +933,52 @@ const npmSources = {
       "wiCZpv/41bIobCoJ31NStIWKfAxxYyD1iYnWCtiyns8s5v3+l8y0HCP/sScuH6B5+GhIfda4HQKiqeGZwJWhFw==",
   },
 } as const;
+
+// Sample the module ZIP itself so the probe includes the proxy's file
+// delivery path. The sample is discarded; Go verifies module downloads.
+const GO_PROXY_SAMPLE = "/golang.org/x/text/@v/v0.42.0.zip";
+const GO_PROXY_SAMPLE_BYTES = 256 * 1024;
+
+export async function pickGoModuleProxies(
+  proxies: readonly string[],
+  signal: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<readonly string[]> {
+  const sampleSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+  const rates = await Promise.all(
+    proxies.map(async (proxy) => {
+      const started = performance.now();
+      try {
+        const response = await fetcher(proxy + GO_PROXY_SAMPLE, {
+          signal: sampleSignal,
+        });
+        if (!response.ok || !response.body) {
+          await response.body?.cancel();
+          return 0;
+        }
+        const reader = response.body.getReader();
+        try {
+          let bytes = 0;
+          while (bytes < GO_PROXY_SAMPLE_BYTES) {
+            const chunk = await reader.read();
+            if (chunk.done) return 0;
+            bytes += chunk.value.byteLength;
+          }
+          return (
+            GO_PROXY_SAMPLE_BYTES / Math.max(1, performance.now() - started)
+          );
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      } catch {
+        return 0;
+      }
+    }),
+  );
+  signal.throwIfAborted();
+  return rates[1]! > 2 * rates[0]! ? [proxies[1]!, proxies[0]!] : proxies;
+}
+
 function shellQuote(value: string) {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -1108,18 +1154,35 @@ export async function prepareNativeDependencies(options: {
       stage: "release",
       message: `Using package registry ${new URL(registries[0]).host}.\n`,
     });
-  const pg = await component(
-    `PostgreSQL ${postgres.postgresVersion} / pgvector ${postgres.pgvectorVersion}`,
-    {
-      ...(postgres.file !== undefined
-        ? { file: postgres.file }
-        : { url: postgres.url!, mirrors: postgres.mirrors }),
-      algorithm: "sha256",
-      digest: postgres.sha256,
-      windowsPostgres: windows,
-      maxBytes: postgres.bytes,
-    },
-  );
+  const preferredGoProxies =
+    withGo && !process.env.GOPROXY
+      ? orderByRegion(region!, [
+          "https://proxy.golang.org",
+          "https://goproxy.cn",
+        ])
+      : undefined;
+  const [pg, goProxies] = await Promise.all([
+    component(
+      `PostgreSQL ${postgres.postgresVersion} / pgvector ${postgres.pgvectorVersion}`,
+      {
+        ...(postgres.file !== undefined
+          ? { file: postgres.file }
+          : { url: postgres.url!, mirrors: postgres.mirrors }),
+        algorithm: "sha256",
+        digest: postgres.sha256,
+        windowsPostgres: windows,
+        maxBytes: postgres.bytes,
+      },
+    ),
+    preferredGoProxies &&
+      pickGoModuleProxies(preferredGoProxies, options.signal, options.fetcher),
+  ]);
+  if (goProxies && goProxies[0] !== preferredGoProxies?.[0])
+    options.onEvent?.({
+      kind: "log",
+      stage: "release",
+      message: `Go module proxy ${new URL(preferredGoProxies![0]!).host} was slow or unavailable; switching to ${new URL(goProxies[0]!).host}.\n`,
+    });
   const bin = path.join(toolchainRoot, "bin");
   await privateDirectory(bin);
   const launchers: Record<string, string[]> = {
@@ -1184,15 +1247,7 @@ export async function prepareNativeDependencies(options: {
       // Module downloads fall through to the other region's proxy on any
       // error, including a timeout; go.sum and the checksum database
       // (reached through the proxy) still verify every module.
-      GOPROXY:
-        process.env.GOPROXY ||
-        [
-          ...orderByRegion(region!, [
-            "https://proxy.golang.org",
-            "https://goproxy.cn",
-          ]),
-          "direct",
-        ].join("|"),
+      GOPROXY: process.env.GOPROXY || [...goProxies!, "direct"].join("|"),
     }),
     // No service needs cgo. Without it Go never calls a C compiler, which
     // on a Mac without Xcode Command Line Tools opens Apple's installer.

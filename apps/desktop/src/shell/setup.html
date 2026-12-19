@@ -3763,20 +3763,17 @@
       }
       .sc-line {
         position: relative;
-        height: 22px;
-        width: min(340px, calc(100% - 48px));
+        min-height: 22px;
+        width: min(480px, calc(100% - 48px));
         margin: 16px 0 0;
         font-size: 14px;
         color: var(--body);
         font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
       }
-      .sc-line > span:not(.sr-only) {
+      .sc-line > .line-out {
         position: absolute;
-        left: 0;
-        right: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        inset: 0;
       }
       .sc-meanwhile {
         margin: 18px 0 0;
@@ -9284,7 +9281,7 @@
       // The line under the bar while bytes move says what they are, from
       // the installer's own tag: files Linger carries are copied, not
       // downloaded, so they keep the step's words; anything fetched names
-      // what it is. The bar shows how far; the line carries no file sizes.
+      // what it is.
       const transferLine = (local, transfer, step) => {
         switch (transfer.subject) {
           case "model":
@@ -9302,6 +9299,25 @@
             return t("stepKit");
           case "dependency":
             return t("stepDependency");
+          case "node": {
+            const bytes = (value) =>
+              value < 1024 ** 2
+                ? Math.floor(value / 1024) + " KB"
+                : size(value);
+            const count =
+              bytes(transfer.completed) +
+              (transfer.total ? " / " + bytes(transfer.total) : "");
+            return [
+              t("stepNode"),
+              count,
+              transfer.bytesPerSecond
+                ? bytes(transfer.bytesPerSecond) + "/s"
+                : undefined,
+              transfer.name,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          }
           case "harness":
             return RUNTIMES[transfer.name]
               ? t("stepRuntimeNamed", { runtime: RUNTIMES[transfer.name] })
@@ -9388,7 +9404,7 @@
                 ? transferLine(local, transfer, steps[at])
                 : waiting
                   ? t("waitingRuntime")
-                  : steps[at][1](),
+                  : local.installDetail || steps[at][1](),
         );
         $("installing-count").textContent =
           starting || failed ? "" : percent + "%";

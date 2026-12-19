@@ -45,7 +45,6 @@ export interface NpmRegistryProbe {
 // host, and avoids tying when both registries finish the full 4.5 MiB tarball.
 const PROBE_TARGET_BYTES = 1024 * 1024;
 const DECISIVE_RATIO = 2;
-const DECISIVE_LOW_RATE_RATIO = 4;
 // 160 KiB/s (640 KiB in the 4 s default window) sits below the 256 KiB/s
 // timeout ceiling (1 MiB / 4 s) while staying safely above cold-proxy trickles.
 const DECISIVE_MIN_BYTES_PER_SECOND = 160 * 1024;
@@ -72,12 +71,9 @@ function decisiveFirstRound(
   first: NpmRegistryProbe,
   second: NpmRegistryProbe,
 ): boolean {
-  const ratio = roundRatio(first, second);
-  if (second.bytes <= 0) return ratio >= DECISIVE_RATIO;
   return (
-    ratio >= DECISIVE_LOW_RATE_RATIO ||
-    (ratio >= DECISIVE_RATIO &&
-      probeBytesPerSecond(first) >= DECISIVE_MIN_BYTES_PER_SECOND)
+    probeBytesPerSecond(first) >= DECISIVE_MIN_BYTES_PER_SECOND &&
+    roundRatio(first, second) >= DECISIVE_RATIO
   );
 }
 
@@ -175,9 +171,7 @@ export async function probeNpmRegistries(
     }
     lastAnswered = results;
     wins.set(first.registry, (wins.get(first.registry) ?? 0) + 1);
-    // A full-window probe short-circuits on a 4x margin, when the other host
-    // sent nothing, or on a 2x margin at >= 160 KiB/s sustained throughput.
-    // Slow cold-start trickles on both hosts still run confirmation rounds.
+    // A weak sample needs confirmation even if the other host sent nothing.
     if (
       attempt === 0 &&
       timedOut &&

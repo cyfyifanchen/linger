@@ -342,6 +342,33 @@ it("tries the region's source first and keeps the others", async () => {
   }
 });
 
+it("records a network fallback even when a preferred-region mirror lacked the file", async () => {
+  const directory = await home();
+  await saved(directory, { region: "global" });
+  const result = await download(
+    directory,
+    async (input) => {
+      switch (new URL(requestUrlText(input)).hostname) {
+        case "nodejs.org":
+          throw new TypeError("fetch failed");
+        case "registry.npmjs.org":
+          return new Response(null, { status: 404 });
+        default:
+          return new Response(body);
+      }
+    },
+    {
+      url: sources.url,
+      mirrors: ["https://registry.npmjs.org/node.tgz", ...sources.mirrors],
+    },
+  );
+  expect(result).toContain("cdn.npmmirror.com");
+  expect(await read(directory)).toMatchObject({
+    region: "cn",
+    method: "fallback",
+  });
+});
+
 it("does not resolve a region for a download offered by one region only", async () => {
   const directory = await home();
   const { hosts, fetcher } = server();

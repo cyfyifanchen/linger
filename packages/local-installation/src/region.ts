@@ -585,13 +585,6 @@ function shouldRecordRegionFallback(
       .map((source) => new URL(source).hostname),
   );
   const left = events.filter((event) => preferred.has(event.fromHost));
-  // A missing package is not evidence the region is wrong.
-  if (
-    left.some(
-      (event) => event.kind === "host_switch" && event.reason === "HTTP 404",
-    )
-  )
-    return false;
   if (
     left.some(
       (event) =>
@@ -600,6 +593,7 @@ function shouldRecordRegionFallback(
     )
   )
     return true;
+  // A missing package alone is not evidence the region is wrong.
   if (
     left.some(
       (event) =>

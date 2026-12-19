@@ -1054,6 +1054,40 @@ const WAIT_HEALTHY_POLL_MS = [
   100, 150, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 500,
 ] as const;
 
+function goDependencyCount(text: string): number {
+  return new Set(
+    [...text.matchAll(/^go: downloading (\S+ \S+)\r?$/gm)].map(
+      (match) => match[1],
+    ),
+  ).size;
+}
+
+export function nativeReadinessProgress(
+  waiting: readonly string[],
+  total: number,
+  teamHubLog: string,
+): InstallerEvent {
+  const modules = goDependencyCount(teamHubLog);
+  const parts = [`Waiting for ${waiting.join(", ")}`];
+  if (teamHubLog.split(/\r?\n/).includes("building..."))
+    parts.push("Building TeamHub");
+  if (modules)
+    parts.push(
+      `${modules} Go module download${modules === 1 ? "" : "s"} started`,
+    );
+  return {
+    kind: "stage",
+    stage: "services",
+    state: "running",
+    message: parts.join(" · "),
+    progress: {
+      completed: total - waiting.length,
+      total,
+      unit: "services",
+    },
+  };
+}
+
 async function waitHealthy(
   instance: Instance,
   signal: AbortSignal,
@@ -1068,6 +1102,7 @@ async function waitHealthy(
   const startedAt = Date.now();
   const deadline = startedAt + 20 * 60_000;
   let last = 0;
+  let lastProgress = "";
   let lastSnapshotAt = startedAt;
   let pollAttempt = 0;
   const occupied = new Map<string, number>();
@@ -1219,11 +1254,17 @@ async function waitHealthy(
     }
     if (Date.now() - last >= 10_000) {
       last = Date.now();
-      onEvent({
-        kind: "log",
-        stage: "services",
-        message: `Waiting for native compilation and readiness (${checks.filter((row) => row.ready).length}/4 ready).\n`,
-      });
+      const waiting = checks
+        .filter((row) => !row.ready)
+        .map((row) => row.service);
+      const teamHub = waiting.includes("teamhub")
+        ? await logSince(instance, "teamhub", ends.get("teamhub") ?? 0)
+        : "";
+      const progress = nativeReadinessProgress(waiting, checks.length, teamHub);
+      if (progress.message !== lastProgress) {
+        lastProgress = progress.message;
+        onEvent(progress);
+      }
     }
     const interval =
       WAIT_HEALTHY_POLL_MS[
@@ -2116,17 +2157,35 @@ async function runNativeSource(
                 emit({ kind: "log", stage: commandStage, message }),
               );
           const activeSink = sink ?? ownedSink!;
-          const heartbeat = setInterval(
-            () =>
-              emit({
-                kind: "log",
-                stage: commandStage,
-                message: `Native ${operation} is running (${Math.floor((Date.now() - startedAt) / 1000)}s elapsed).\n`,
-              }),
-            10_000,
-          );
           // The end of the output, to tell a missing compiler from other failures.
           let tail = "";
+          let reportedDownloads: number | undefined;
+          const heartbeat = setInterval(() => {
+            if (operation === "migrate") {
+              const completed = goDependencyCount(tail);
+              if (
+                (completed || tail.split(/\r?\n/).includes("building...")) &&
+                completed !== reportedDownloads
+              ) {
+                reportedDownloads = completed;
+                emit({
+                  kind: "stage",
+                  stage: commandStage,
+                  state: "running",
+                  message: completed
+                    ? `Building database migrations · ${completed} Go module download${completed === 1 ? "" : "s"} started`
+                    : "Building database migrations",
+                  progress: { completed, unit: "go-modules" },
+                });
+                return;
+              }
+            }
+            emit({
+              kind: "log",
+              stage: commandStage,
+              message: `Native ${operation} is running (${Math.floor((Date.now() - startedAt) / 1000)}s elapsed).\n`,
+            });
+          }, 10_000);
           let code: number;
           try {
             ({ code } = await runProcess(

@@ -68,9 +68,9 @@ it("puts the registry that delivers more of the probe first", async () => {
           ? slow(4096)
           : slow(16);
       },
-      50,
+      20,
     );
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(20);
     const order = await probe;
     expect(order).toMatchObject([
       { registry: "https://registry.npmmirror.com/", bytes: 4096 },
@@ -160,7 +160,7 @@ it("recovers from a single-round hiccup through best-of-three confirmation", asy
   }
 });
 
-it("confirms across rounds when a slow cold-start first round has only a modest lead under the default 4s window", async () => {
+it("confirms across rounds when both registries are slow despite a large first-round lead", async () => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "performance"],
   });
@@ -172,22 +172,20 @@ it("confirms across rounds when a slow cold-start first round has only a modest 
       async (url) => {
         if ((url as URL | string).toString().includes("npmmirror")) {
           mirrorCalls += 1;
-          // ~110 KiB/s across the default 4_000 ms window (below 160 KiB/s).
-          return slow(440 * 1024);
+          return mirrorCalls === 1
+            ? slow(68 * 1024)
+            : new Response(new Uint8Array(1024 * 1024));
         }
         npmCalls += 1;
-        // Cold-start round 0 gets ~50 KiB/s (ratio 2.2, below 4x and 160 KiB/s);
-        // warmed rounds deliver the full 1 MiB target immediately.
-        return npmCalls === 1
-          ? slow(200 * 1024)
-          : new Response(new Uint8Array(1024 * 1024));
+        // A first-round 140 KiB/s beats 17 KiB/s but both are slow.
+        return slow(560 * 1024);
       },
     );
     await vi.advanceTimersByTimeAsync(4_000);
     const order = await probe;
     expect(npmCalls).toBe(3);
     expect(mirrorCalls).toBe(3);
-    expect(order[0]?.registry).toBe("https://registry.npmjs.org/");
+    expect(order[0]?.registry).toBe("https://registry.npmmirror.com/");
   } finally {
     vi.useRealTimers();
   }

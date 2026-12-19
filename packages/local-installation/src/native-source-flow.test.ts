@@ -2193,23 +2193,26 @@ test("post-snapshot HTTP confirmation prevents an exiting foreign listener from 
       return new Response("{}", { status: round === 2 ? 503 : 200 });
     }),
   );
-  const logs: string[] = [];
+  const events: InstallerEvent[] = [];
   const result = await installNativeSource({
     ...f,
     name: "native-flow",
     setupChoice: "pi",
     externalComputer: true,
     signal: new AbortController().signal,
-    onEvent: (event) => {
-      if (event.kind === "log") logs.push(event.message);
-    },
+    onEvent: (event) => events.push(event),
   });
   expect(result.code).toBe(0);
   expect(healthCalls).toBe(16);
   expect(inspectNativeListeners).toHaveBeenCalledTimes(2);
   expect(inspectNativeProcess).not.toHaveBeenCalled();
-  expect(logs.join("")).toContain(
-    "Waiting for native compilation and readiness (0/4 ready).",
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      kind: "stage",
+      stage: "services",
+      state: "running",
+      progress: { completed: 0, total: 4, unit: "services" },
+    }),
   );
 });
 

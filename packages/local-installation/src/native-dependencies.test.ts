@@ -21,6 +21,7 @@ import {
   readPublishedNativeSources,
   readNativeToolVersions,
   prepareNativeDependencies,
+  pickGoModuleProxies,
   prepareNativeSearchTools,
   prepareNativeVoiceTools,
   readPublishedVoiceTools,
@@ -52,6 +53,47 @@ const source = {
   postgresVersion: "17.10",
   pgvectorVersion: "0.8.6",
 };
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
+describe("automatic Go module proxy selection", () => {
+  const proxies = ["https://proxy.golang.org", "https://goproxy.cn"];
+  it("chooses a working module proxy independently of the npm region", async () => {
+    const payload = new Uint8Array(256 * 1024);
+    const signal = new AbortController().signal;
+    const fetcher: typeof fetch = async (url) =>
+      requestUrl(url).startsWith(proxies[0]!)
+        ? new Response("unavailable", { status: 503 })
+        : new Response(payload);
+    expect(await pickGoModuleProxies(proxies, signal, fetcher)).toEqual(
+      [...proxies].reverse(),
+    );
+    expect(
+      await pickGoModuleProxies(
+        proxies,
+        signal,
+        async () => new Response(null, { status: 503 }),
+      ),
+    ).toEqual(proxies);
+  });
+
+  it("stops proxy selection when the installation is cancelled", async () => {
+    const cancelled = new AbortController();
+    const fetcher: typeof fetch = async (_url, init) =>
+      await new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener(
+          "abort",
+          () => reject(init!.signal!.reason),
+          { once: true },
+        );
+      });
+    const result = pickGoModuleProxies(proxies, cancelled.signal, fetcher);
+    cancelled.abort();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
 describe("trusted native dependency inputs", () => {
   it("rejects credentials, unsupported targets and unpinned versions", () => {
     for (const value of [
@@ -810,13 +852,14 @@ it("prepares real executable launchers and reuses verified warm dependencies ent
     path.join(result.toolchainRoot, "bin"),
   );
   expect(download).toHaveBeenCalledTimes(4);
-  // Only the registry probe touches the network; it fails here, so the
-  // public registry stays first.
-  expect(
-    fetcher.mock.calls.every(([url]) =>
-      (url as URL | string).toString().includes("/pnpm-11.7.0.tgz"),
-    ),
-  ).toBe(true);
+  // Unanswered registry and module proxy probes retain their original order.
+  expect(fetcher.mock.calls.map(([url]) => requestUrl(url))).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("/pnpm-11.7.0.tgz"),
+      expect.stringMatching(/https:\/\/proxy\.golang\.org\/.+\.zip$/),
+      expect.stringMatching(/https:\/\/goproxy\.cn\/.+\.zip$/),
+    ]),
+  );
   expect(result.registries[0]).toBe("https://registry.npmjs.org/");
   expect(download.mock.calls[1]![0].mirrors).toEqual([
     "https://cdn.npmmirror.com/packages/pnpm/11.7.0/pnpm-11.7.0.tgz",

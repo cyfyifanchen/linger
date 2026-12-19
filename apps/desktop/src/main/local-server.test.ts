@@ -2748,6 +2748,72 @@ describe("LocalServerModule", () => {
     }
   });
 
+  it("replays bytes and the mirror to an install joining the Node.js prewarm", async () => {
+    const consoleLog = vi.spyOn(silentLog, "info");
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const downloads: string[] = [];
+    const f = fixture(
+      {
+        checkout: "/src",
+        fetch: async (url) => {
+          const host = new URL(String(url)).hostname;
+          if (!String(url).includes("node-v"))
+            return new Response(null, { status: 404 });
+          downloads.push(host);
+          if (host === "nodejs.org") return new Response(null, { status: 404 });
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                stream = controller;
+                stream.enqueue(new Uint8Array([1, 2, 3, 4]));
+              },
+            }),
+            { headers: { "content-length": "8" } },
+          );
+        },
+      },
+      {},
+      (home) =>
+        rmSync(path.join(home, "desktop", "node"), {
+          recursive: true,
+          force: true,
+        }),
+    );
+    const partial = path.join(
+      f.home,
+      "desktop",
+      "downloads",
+      `node-v${NODE_RUNTIME_VERSION}-linux-x64.tar.gz.part`,
+    );
+    vi.stubEnv("SIMPLEX_REGION", "global");
+    await f.host.start();
+    try {
+      f.module.inspect();
+      await vi.waitFor(() => expect(readFileSync(partial).length).toBe(4));
+      const install = f.module.begin();
+      const ended = expect(install).rejects.toThrow(/checksum/i);
+      await vi.waitFor(() =>
+        expect(f.module.status().transfer).toMatchObject({
+          completed: 4,
+          total: 8,
+          subject: "node",
+          name: "cdn.npmmirror.com",
+        }),
+      );
+      expect(downloads).toEqual(["nodejs.org", "cdn.npmmirror.com"]);
+      expect(consoleLog).toHaveBeenCalledWith("local_server.node_download", {
+        line: "Download failed on nodejs.org (HTTP 404); switching to cdn.npmmirror.com.",
+      });
+      stream.enqueue(new Uint8Array([5, 6, 7, 8]));
+      stream.close();
+      await ended;
+    } finally {
+      await f.host.stop("quit");
+      vi.unstubAllEnvs();
+      consoleLog.mockRestore();
+    }
+  });
+
   it("checks once whether this computer can serve a local model", async () => {
     const info = vi.spyOn(silentLog, "info");
     const f = fixture({ checkout: "/src" });

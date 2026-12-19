@@ -816,9 +816,13 @@ download when the publication lock reports `INSTANCE_BUSY` (bounded by
 `lockWaitMs` and cancellable via `signal`), logs region/mirror events and kit
 preparation timings (`download`, `unpack`, `verify`); `runLocalmodels` logs sub-phase
 breakdowns (`download`, retries/switches, `extract`, `verify`, `install`,
-`post-download`) alongside its `tool checked in / ran in` line; `waitHealthy`
-logs per-service readiness times and a summary across `web`, `teamhub`,
-`node-services`, and `document-runtime`; `stopNativeSource` and
+`post-download`) alongside its `tool checked in / ran in` line. When compiling
+from source, the installer checks Go module proxy delivery independently of
+the npm region and keeps a configured `GOPROXY`. `waitHealthy` reports the
+services still waiting and the active TeamHub build with the count of Go module
+downloads started. The migrate command reports its Go dependency count while
+it runs. Readiness timings cover `web`, `teamhub`, `node-services`, and
+`document-runtime`. `stopNativeSource` and
 `stopLocalmodels` log per-step stop durations and `Native stop timings (s)` (on
 Windows, native service entries report cumulative elapsed time from the start
 of the batched stop rather than isolated per-service wall-clock time).

@@ -156,7 +156,9 @@ The Linger installer resolves its region once per process, in this order:
 3. A probe: up to three rounds racing the first 1 MiB of the pinned pnpm
    tarball from `registry.npmjs.org` and `cdn.npmmirror.com` (4 seconds per
    round), stopping once one registry wins two rounds or leads clearly over a
-   full window; `cn` when the China mirror wins. A probe that reaches neither
+   full window with a sustained rate of at least 160 KiB/s. Weak first-round
+   samples need confirmation. The result is `cn` when the China mirror wins.
+   A probe that reaches neither
    uses `global` and is not saved.
 
 ```json
@@ -174,7 +176,7 @@ and the installer keeps its own downloads off OS/env proxies). `user` is not rep
 a fallback. When the preferred region fails to connect, times out, or downloads
 slowly with substantial work left and a source in the other region proves faster
 and finishes the download, `<LINGER_HOME>/installer/region.json` is rewritten
-with that region and `fallback`. An HTTP status such as 404 does not rewrite it.
+with that region and `fallback`. A missing file alone does not rewrite it.
 A later download starts from a fresh fallback unless `SIMPLEX_REGION` forces a
 region or a `user` record is saved.
 
@@ -187,7 +189,9 @@ region or a `user` record is saved.
 | localmodels kit                      | releases.heylinger.com (R2), then npm | `cdn.npmmirror.com` where it has the kit |
 | Voice model packages (node-services) | `registry.npmjs.org`                  | `registry.npmmirror.com`                 |
 
-A registry or `GOPROXY` the person configured still wins. Across the
+A registry or `GOPROXY` the person configured still wins. Native Go builds
+sample module ZIP delivery on the automatic proxies so a slow first choice
+can yield to the other proxy without changing the npm region. Across the
 `linger <-> localmodels` process boundary, only `SIMPLEX_REGION` crosses: an
 explicit `SIMPLEX_REGION` env or a saved `method: "user"` preference is passed
 as `SIMPLEX_REGION=cn|global`, and everything else passes `SIMPLEX_REGION=auto`.

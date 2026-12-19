@@ -20,6 +20,7 @@ import { saveSourceBinding } from "./source-checkout.js";
 import { freePort } from "./ports.js";
 import {
   checkNativeSourceEnvironment,
+  nativeReadinessProgress,
   nativeSourceInstanceName,
   prepareNativeConfiguration,
   startNativeDatabaseOnly,
@@ -28,6 +29,30 @@ import {
 } from "./native-source.js";
 
 const roots: string[] = [];
+test("reports unready services and unique module downloads during TeamHub compilation", () => {
+  const event = nativeReadinessProgress(
+    ["teamhub", "node-services", "document-runtime"],
+    4,
+    [
+      "building...",
+      "go: downloading golang.org/x/text v0.42.0",
+      "go: downloading golang.org/x/text v0.42.0",
+      "go: downloading github.com/pgvector/pgvector-go v0.4.0",
+      "unrelated log line",
+    ].join("\r\n"),
+  );
+  expect(event).toEqual({
+    kind: "stage",
+    stage: "services",
+    state: "running",
+    message:
+      "Waiting for teamhub, node-services, document-runtime · Building TeamHub · 2 Go module downloads started",
+    progress: { completed: 1, total: 4, unit: "services" },
+  });
+  expect(nativeReadinessProgress(["web"], 4, "").message).toBe(
+    "Waiting for web",
+  );
+});
 const listeners: (() => Promise<void>)[] = [];
 afterEach(async () => {
   await Promise.all(listeners.splice(0).map((close) => close()));

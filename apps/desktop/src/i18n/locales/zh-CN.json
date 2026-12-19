@@ -379,6 +379,7 @@
     "stepGateway": "正在下载模型网关",
     "stepKit": "正在下载模型工具",
     "stepDependency": "正在下载运行组件",
+    "stepNode": "正在下载 Node.js",
     "stepRuntime": "正在下载 AI 运行时",
     "stepRuntimeNamed": "正在下载 {runtime} 运行时",
     "lineAlmost": "马上就好",

@@ -43,6 +43,7 @@ export interface SetupLocalServer {
   readonly available: boolean;
   readonly phase: "idle" | "preparing" | "installing" | "ready" | "failed";
   readonly message: string;
+  readonly installDetail?: string;
   // While preparing: a restart on a new version or a plain start; the page
   // words it in its own language.
   readonly preparing?: "updating" | "starting";
@@ -226,6 +227,7 @@ export type SetupTransferSubject =
   | "gateway"
   | "model"
   | "engine"
+  | "node"
   | "source";
 
 export interface SetupTransfer {

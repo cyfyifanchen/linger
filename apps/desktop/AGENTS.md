@@ -150,7 +150,9 @@ Gateway and runs Agents. The daemon exits with the app.
   tools (`resources/runtime/bin/node(.exe)` via `bundledNodePath`, copied and
   SHA-256 verified into `<home>/desktop/node/v<version>/`, falling back to
   legacy bundled manifests or downloading in the download region's order,
-  `scripts/installs/README.md`) and unpacks the linger source package
+  `scripts/installs/README.md`). Setup displays downloaded Node.js bytes and
+  speed even when it joins an in-flight prewarm, and logs mirror switches.
+  It unpacks the linger source package
   into the install location (the default home, or a folder picked in
   setup, which shows the location only when the default one has a problem
   or too little free space). The selected folder's disk must have enough

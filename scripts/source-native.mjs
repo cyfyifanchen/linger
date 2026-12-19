@@ -301,5 +301,9 @@ if (
       process.exit(1);
     }
     replaceProcess(plan.run, [], env, plan.cwd);
-  } else replaceProcess(plan.command, plan.args, env, plan.cwd);
+  } else {
+    if (operation === "migrate" && plan.command === "go")
+      console.log("building...");
+    replaceProcess(plan.command, plan.args, env, plan.cwd);
+  }
 }

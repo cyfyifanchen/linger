@@ -2320,6 +2320,30 @@ describe("setup page installing", () => {
       }),
     );
     expect($("installing-step").textContent).toBe("Starting local services");
+    push(
+      withLocal("installing", {
+        step: "prepare",
+        transfer: {
+          completed: 512 * 1024,
+          total: 64 * 1024 ** 2,
+          label: "Downloading Node.js…",
+          name: "mirror.example",
+          bytesPerSecond: 128 * 1024,
+          subject: "node",
+        },
+      }),
+    );
+    expect($("installing-step").textContent).toBe(
+      "Downloading Node.js · 512 KB / 64 MB · 128 KB/s · mirror.example",
+    );
+    push(
+      withLocal("installing", {
+        step: "services",
+        installDetail:
+          "Waiting for teamhub · Building TeamHub · 40 Go module downloads started",
+      }),
+    );
+    expect($("installing-step").textContent).toContain("Building TeamHub");
     const fetched = (
       subject: string,
       name?: string,
