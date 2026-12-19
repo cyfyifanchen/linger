@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,6 @@ import {
 } from "../room-queries";
 import { roomSettingsMessages as m } from "../room-settings.messages";
 import { RoomCreateMembers } from "./room-create-members";
-import { RoomMemberAvatars } from "./room-member-avatars";
 
 export function RoomAddMembersDialog({
   onClose,
@@ -32,7 +31,6 @@ export function RoomAddMembersDialog({
   // Closing without adding anyone confirms first, so the Room owner learns where
   // members can be added later instead of losing the step silently.
   const [confirmSkip, setConfirmSkip] = useState(false);
-  const members = useQuery(roomMembersQueryOptions(client, tenantId, roomId));
   const submit = useMutation({
     // Each member is independent: whatever succeeds stays applied and only the
     // failures remain queued for a retry.
@@ -135,22 +133,7 @@ export function RoomAddMembersDialog({
             <p className="text-sm leading-6 text-app-body">
               <RichMessage
                 message={m.skipPrompt}
-                tags={{
-                  strong: (text) => <strong>{text}</strong>,
-                  avatars: (label) => (
-                    <span
-                      aria-label={label}
-                      className="room-members-trigger mx-1 inline-flex items-center rounded-full border border-border p-1 align-middle"
-                    >
-                      <RoomMemberAvatars
-                        actors={
-                          members.data?.items.map((member) => member.actor) ??
-                          []
-                        }
-                      />
-                    </span>
-                  ),
-                }}
+                tags={{ strong: (text) => <strong>{text}</strong> }}
               />
             </p>
           </section>

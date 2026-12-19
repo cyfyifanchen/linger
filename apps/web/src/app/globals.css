@@ -2565,23 +2565,6 @@ a[href][aria-disabled="true"],
   background: var(--app-work-surface);
 }
 
-.room-members-trigger {
-  height: 22px;
-  min-height: 22px;
-  gap: 0;
-  border-radius: 999px;
-  background: hsl(var(--town-foreground) / 0.05);
-  padding: 2px;
-}
-
-.room-members-trigger:hover {
-  background: hsl(var(--town-foreground) / 0.1);
-}
-
-.room-member-avatar[data-actor-kind="agent"] > [role="img"] {
-  border-radius: 20%;
-}
-
 .room-readable {
   width: 100%;
   max-width: var(--room-readable-width);
@@ -4807,33 +4790,6 @@ button.question-choice:focus-visible {
   .room-message-content {
     display: flex;
     flex-direction: column;
-  }
-
-  .room-members-trigger {
-    position: relative;
-    height: 44px;
-    min-height: 44px;
-    margin-block: -11px;
-    background: transparent;
-  }
-
-  .room-members-trigger::before {
-    position: absolute;
-    top: 11px;
-    right: 0;
-    bottom: 11px;
-    left: 0;
-    border-radius: 999px;
-    background: hsl(var(--town-foreground) / 0.05);
-    content: "";
-  }
-
-  .room-members-trigger:hover {
-    background: transparent;
-  }
-
-  .room-members-trigger:hover::before {
-    background: hsl(var(--town-foreground) / 0.1);
   }
 
   .message-row > div > div:first-child {

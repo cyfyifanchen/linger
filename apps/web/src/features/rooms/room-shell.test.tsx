@@ -140,6 +140,9 @@ describe("Room shell Account menu", () => {
       runtime.server.requestsTo("POST", "/v0/tenants/{tenantId}/rooms"),
     ).toHaveLength(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      within(dialog).getByRole("region", { name: "Skip adding members" }),
+    ).toHaveTextContent("Members in Room settings");
     fireEvent.click(
       await screen.findByRole("button", { name: "Skip for now" }),
     );

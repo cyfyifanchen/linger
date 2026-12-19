@@ -3031,7 +3031,7 @@
     "addMembers": "添加成员",
     "addFailed": "无法添加 {names}。请重试这些成员；已成功添加的成员已保存。",
     "skipAdding": "跳过添加成员",
-    "skipPrompt": "<strong>跳过添加成员？</strong>之后可以通过这个 Room 右上角的成员头像列表 <avatars>Room 成员头像列表</avatars> 添加成员和 Agent。",
+    "skipPrompt": "<strong>跳过添加成员？</strong>之后可以在 Room 设置的成员部分添加成员和 Agent。",
     "chooseExisting": "选择已有成员",
     "roomOwner": "Room 所有者",
     "youOwner": "（你，所有者）",
