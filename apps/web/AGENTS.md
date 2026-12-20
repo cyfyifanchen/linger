@@ -35,8 +35,6 @@ tool completions and the next call, until a narrative beat or Run stop.
 - Connector authorization uses the Web completion route or, when the desktop
   bridge is available, its one-time browser callback. The signed-in desktop
   page asks TeamHub to verify the return and refreshes its connector queries.
-  Feishu Mail deep links check the owner's Computer setup and connect through
-  its lark-cli independently of the Composio key used by the other connectors.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
 - Settings › General › Preferences offers Light (default) and Black. The Web
@@ -656,6 +654,8 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Feishu Mail setup in the connection card and app management dialog reads the
   same account-scoped status. Rechecking does not create a connection or
   open OAuth. The connect action starts authorization after setup is ready.
+  Feishu Mail deep links check the owner's Computer setup and connect through
+  its lark-cli independently of the Composio key used by the other connectors.
 - A mail canvas (`gmail` or `feishu_mail` target) message segment renders as its email card
   (`rooms/chat/message-mail-canvas.tsx`), laid out like a message approval:
   subject row with open-in-panel and expand controls, recipient line, then
