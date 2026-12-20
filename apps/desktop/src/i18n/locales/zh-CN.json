@@ -444,7 +444,10 @@
     "enrollFailed": "无法连接这台电脑",
     "computerUse": "桌面操作",
     "stopUsingApp": "停止操作 {app}",
-    "stopAllComputerUse": "停止全部桌面操作"
+    "stopAllComputerUse": "停止全部桌面操作",
+    "openSkydive": "打开 Skydive",
+    "hideSkydive": "隐藏 Skydive",
+    "stopSkydive": "停止 Skydive"
   },
   "dialogs": {
     "quitConfirm": "退出 Linger 并停止正在运行的任务？",

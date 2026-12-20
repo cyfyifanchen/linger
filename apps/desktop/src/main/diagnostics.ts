@@ -55,10 +55,12 @@ const EXCLUDED_NAMES = new Set([
   "gateway.json",
   "caller.key",
   "control.key",
+  "control.token",
   "credential.json",
   "launch.html",
   "local-account.json",
   "postgres-password",
+  "skydive-secrets.enc",
   "auth.json",
   ".credentials.json",
   "cookies",
@@ -74,7 +76,7 @@ export const excludedFromDiagnostics = (file: string): boolean => {
     name.endsWith(".env") ||
     // Installer job inputs carry model API keys.
     name.endsWith(".input.json") ||
-    /\.(key|pem|p12|sqlite|sqlite-wal|sqlite-shm|db|dump)$/.test(name) ||
+    /\.(key|pem|p12|token|sqlite|sqlite-wal|sqlite-shm|db|dump)$/.test(name) ||
     name.includes("credential") ||
     name.includes("secret")
   );
@@ -560,6 +562,9 @@ export interface DiagnosticsOptions {
   readonly now?: Date;
   // The person's home folder, replaced with ~ everywhere.
   readonly userHome?: string;
+  // Additional in-memory secret values (such as Skydive provider API keys) to
+  // scrub `[REDACTED]` across every bundled file (`P2-01`, `A20`).
+  readonly extraSecrets?: readonly string[];
 }
 
 // Writes linger-diagnostics-<time>.zip with every text redacted and
@@ -577,6 +582,9 @@ export const collectDiagnostics = async (
       ...(
         await Promise.all(homes.map((home) => localmodelsSecretValues(home)))
       ).flat(),
+      ...(options.extraSecrets ?? [])
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 4),
     ]),
   ];
   const withoutHome = homeRedactor(options.userHome ?? os.homedir());
@@ -700,6 +708,7 @@ export interface DiagnosticsModuleOptions {
   readonly showFile: (file: string) => void;
   // Where a bundle waits for consent; deleted once sent or declined.
   readonly outbox: string;
+  readonly extraSecrets?: () => readonly string[];
 }
 
 // "Show Logs", "Save Diagnostics" and "Send Diagnostics" for the setup
@@ -789,6 +798,7 @@ export class DiagnosticsModule implements Module {
       userData: this.#options.userData,
       homes: [this.#options.home, ...(local ? [local.location.path] : [])],
       output,
+      extraSecrets: this.#options.extraSecrets?.(),
       summary: {
         version: this.#options.version,
         platform: `${process.platform}-${process.arch}`,

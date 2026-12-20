@@ -28,6 +28,7 @@ import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupWindowModule } from "./setup-window.js";
+import type { SkydiveModule } from "./skydive.js";
 import type { StatusModule, StatusTone } from "./status.js";
 import {
   renderComputerUseBadgeIcon,
@@ -159,6 +160,7 @@ export class TrayModule implements Module {
     this.#unsubscribe.push(
       ctx.bus.on("status.changed", () => this.#refresh()),
       ctx.bus.on("computer_use.changed", () => this.#refresh()),
+      ctx.bus.on("skydive.changed", () => this.#refresh()),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
       ctx.bus.on("bundle.update_changed", () => this.#refresh()),
@@ -294,6 +296,7 @@ export class TrayModule implements Module {
         closedLid: power.closedLid,
         enrolled: !!this.#ctx!.config.get().computerId,
         computerUseApps: this.#computerUseApps(),
+        skydive: this.#optional<SkydiveModule>("Skydive")?.getStatus(),
         update,
         canSendDiagnostics:
           !!this.#ctx!.get<DiagnosticsModule>("Diagnostics").uploadUrl(),
@@ -344,8 +347,41 @@ export class TrayModule implements Module {
             .get<ComputerDaemonModule>("ComputerDaemon")
             .stopComputerUseApp(app);
         break;
-      case "stop-all-computer-use":
+      case "stop-all-computer-use": {
         ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+        const skydive = this.#optional<SkydiveModule>("Skydive");
+        if (skydive) {
+          void skydive
+            .stopSession("user_stop")
+            .then(() => skydive.hide())
+            .catch((error: unknown) =>
+              ctx.log.warn("tray.skydive_stop_failed", {
+                error: String(error),
+              }),
+            );
+        }
+        break;
+      }
+      case "open-skydive":
+        void this.#optional<SkydiveModule>("Skydive")
+          ?.open()
+          .catch((error: unknown) =>
+            ctx.log.warn("tray.skydive_open_failed", { error: String(error) }),
+          );
+        break;
+      case "hide-skydive":
+        void this.#optional<SkydiveModule>("Skydive")
+          ?.hide()
+          .catch((error: unknown) =>
+            ctx.log.warn("tray.skydive_hide_failed", { error: String(error) }),
+          );
+        break;
+      case "stop-skydive":
+        void this.#optional<SkydiveModule>("Skydive")
+          ?.stopSession("user_stop")
+          .catch((error: unknown) =>
+            ctx.log.warn("tray.skydive_stop_failed", { error: String(error) }),
+          );
         break;
       case "install-update": {
         const updater = ctx.get<UpdaterModule>("Updater");

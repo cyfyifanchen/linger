@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  accessSync,
+  constants,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -13,6 +15,7 @@ import { z } from "zod";
 import { LANGUAGES } from "../i18n/language.js";
 import { isUploadUrl } from "./diagnostics-upload.js";
 import type { Logger } from "./log.js";
+import { runtimeSearchPath } from "./shell-env.js";
 
 const workspaceGrant = z.object({
   grantId: z.string().min(1),
@@ -172,6 +175,88 @@ const desktopConfig = z.object({
     })
     .optional()
     .catch(undefined),
+  skydive: z
+    .object({
+      enabled: z.boolean().optional().catch(undefined),
+      mode: z
+        .enum(["dry-run", "background", "drive", "guide"])
+        .optional()
+        .catch(undefined),
+      provider: z
+        .enum([
+          "fake",
+          "openai",
+          "anthropic",
+          "gemini",
+          "openai-compatible",
+          "codex-cli",
+        ])
+        .optional()
+        .catch(undefined),
+      modelName: z.string().min(1).optional().catch(undefined),
+      baseUrl: z.string().optional().catch(undefined),
+      supportsVision: z.boolean().optional().catch(undefined),
+      voiceMode: z
+        .enum(["off", "local-live", "xai-live", "push-to-talk"])
+        .optional()
+        .catch(undefined),
+      voiceModeExplicit: z.boolean().optional().catch(undefined),
+      xaiVoice: z.string().min(1).max(64).optional().catch(undefined),
+      voiceSttEnabled: z.boolean().optional().catch(undefined),
+      speculativeVoicePrefetch: z.boolean().optional().catch(undefined),
+      enablePrivateSPI: z.boolean().optional().catch(undefined),
+      launcherShortcut: z.string().min(1).optional().catch(undefined),
+      stopShortcut: z.string().min(1).optional().catch(undefined),
+      opensWithVoice: z.boolean().optional().catch(undefined),
+      spokenRepliesEnabled: z.boolean().optional().catch(undefined),
+      sendSystemAudio: z.boolean().optional().catch(undefined),
+      displayFrameRate: z
+        .number()
+        .int()
+        .min(1)
+        .max(15)
+        .optional()
+        .catch(undefined),
+      singleDisplay: z.boolean().optional().catch(undefined),
+      compositeVideoCursor: z.boolean().optional().catch(undefined),
+      showInputStatusHUD: z.boolean().optional().catch(undefined),
+      clickQuietPeriodMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(1000)
+        .optional()
+        .catch(undefined),
+      keyboardQuietPeriodMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(1000)
+        .optional()
+        .catch(undefined),
+      pointerQuietPeriodMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(1000)
+        .optional()
+        .catch(undefined),
+      pointerSpeedMode: z
+        .enum(["balanced", "deliberate", "fast"])
+        .optional()
+        .catch(undefined),
+      instantCommandsEnabled: z.boolean().optional().catch(undefined),
+      coordinateSpace: z
+        .enum(["auto", "pixels", "norm1000"])
+        .optional()
+        .catch(undefined),
+      systemPrompt: z.string().optional().catch(undefined),
+    })
+    .transform((obj) =>
+      Object.values(obj).some((value) => value !== undefined) ? obj : undefined,
+    )
+    .optional()
+    .catch(undefined),
   window: z
     .object({
       x: z.number().int(),
@@ -205,6 +290,75 @@ export function allowLoopbackUpdateFeed(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return env.LINGER_ALLOW_LOOPBACK_TEST_FEED === "1";
+}
+
+export function skydiveBinaryOverride(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const raw = env.LINGER_SKYDIVE_BIN?.trim();
+  return raw ? path.resolve(raw) : undefined;
+}
+
+// Finder launches have a minimal PATH. Honor the installed runtime and
+// user overrides before falling back to the CLI shipped inside a Mac app.
+export function skydiveCodexBinaryPath(
+  config: Pick<DesktopConfig, "runtimeEnvironment"> = {},
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const candidates = [
+    config.runtimeEnvironment?.LINGER_CODEX_PATH,
+    env.LINGER_CODEX_PATH,
+  ];
+  if (platform === "darwin") {
+    const dirs = runtimeSearchPath(env.PATH, undefined, undefined, {
+      platform,
+    });
+    candidates.push(
+      ...dirs.split(":").map((dir) => path.posix.join(dir, "codex")),
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+      "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+      "/Applications/Codex.app/Contents/Resources/codex",
+    );
+  }
+  return candidates.find((file) => {
+    if (!file || !path.isAbsolute(file)) return false;
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+export interface SkydiveCodexRuntime {
+  readonly binaryPath?: string;
+  readonly codexEnv?: () => NodeJS.ProcessEnv;
+}
+
+export function skydiveCodexRuntime(
+  config: Pick<DesktopConfig, "runtimeEnvironment"> = {},
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): SkydiveCodexRuntime {
+  const binaryPath = skydiveCodexBinaryPath(config, env, platform);
+  const runtime = config.runtimeEnvironment;
+  // A broken installation can fall back to the user's own CLI. Never pair
+  // that executable with a profile belonging to a different installation.
+  const installedHome =
+    !runtime?.LINGER_CODEX_PATH || runtime.LINGER_CODEX_PATH === binaryPath
+      ? runtime?.CODEX_HOME
+      : undefined;
+  const codexHome = [installedHome, env.CODEX_HOME].find(
+    (home) => home && path.isAbsolute(home),
+  );
+  // Resolve child settings on the host. Keep the inherited environment out
+  // of serializable adapter configuration and diagnostics.
+  return {
+    binaryPath,
+    codexEnv: codexHome ? () => ({ ...env, CODEX_HOME: codexHome }) : undefined,
+  };
 }
 
 export function hasSessionBusAddress(

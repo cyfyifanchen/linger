@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Without it the hardened runtime refuses Apple Events before asking. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- Without it the hardened runtime neither asks for the microphone nor
+	     refuses it: Skydive push-to-talk gets a live track of silence. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

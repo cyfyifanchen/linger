@@ -327,6 +327,21 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
+      - name: Compile macOS Skydive companion helper
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/skydive"
+          swiftc -O -target arm64-apple-macos14.0 \
+            apps/desktop/packaging/mac/skydive/*.swift \
+            -o "$RUNNER_TEMP/skydive/linger-skydive"
+          chmod 0755 "$RUNNER_TEMP/skydive/linger-skydive"
+          file "$RUNNER_TEMP/skydive/linger-skydive"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/skydive/linger-skydive
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
 
   build:
     needs: [prepare, build-macos-window-share]
@@ -395,15 +410,24 @@ jobs:
           name: linger-window-share
           path: ${{ runner.temp }}/window-share
           skip-decompress: true
-      - name: Mark macOS window-share helper executable
+      - uses: actions/download-artifact@v8
         if: matrix.target == 'darwin-arm64'
-        run: chmod 0755 "${{ runner.temp }}/window-share/linger-window-share"
+        with:
+          name: linger-skydive
+          path: ${{ runner.temp }}/skydive
+          skip-decompress: true
+      - name: Mark macOS helpers executable
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          chmod 0755 "${{ runner.temp }}/window-share/linger-window-share"
+          chmod 0755 "${{ runner.temp }}/skydive/linger-skydive"
       - uses: ./.github/actions/desktop-build
         with:
           target: ${{ matrix.target }}
           docker-image: ${{ matrix.docker_image }}
           require-macos-signing: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
           macos-window-share-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/window-share/linger-window-share', runner.temp) || '' }}
+          macos-skydive-bin: ${{ matrix.target == 'darwin-arm64' && format('{0}/skydive/linger-skydive', runner.temp) || '' }}
           ghcr-token: ${{ github.token }}
           diagnostics-upload-url: ${{ secrets.LINGER_DIAGNOSTICS_UPLOAD_URL }}
           macos-developer-id-p12-base64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}

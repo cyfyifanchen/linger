@@ -10,6 +10,7 @@ import {
   chmod,
   copyFile,
   mkdir,
+  readdir,
   readFile,
   rm,
   writeFile,
@@ -28,8 +29,16 @@ const windowSharePipSource = path.join(
   "packaging/mac/FloatingPIP.swift",
 );
 const windowShareIcon = path.join(desktop, "resources/linger.icns");
+const skydiveIcon = path.join(desktop, "resources/linger-skydive.icns");
 const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
 const WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
+const skydiveSourceDir = path.join(desktop, "packaging/mac/skydive");
+const skydiveEntitlements = path.join(
+  desktop,
+  "packaging/mac/skydive-entitlements.plist",
+);
+const SKYDIVE_APP_NAME = "LingerSkydive.app";
+const SKYDIVE_EXECUTABLE = "linger-skydive";
 
 // Node platform-arch -> Go GOOS/GOARCH.
 export const DAEMON_TARGETS = {
@@ -75,6 +84,10 @@ export const buildDaemon = async (targets) => {
     recursive: true,
     force: true,
   });
+  await rm(path.join(desktop, "dist/skydive"), {
+    recursive: true,
+    force: true,
+  });
   await Promise.all(
     targets.map(async (target) => {
       const go = DAEMON_TARGETS[target];
@@ -110,6 +123,7 @@ export const buildDaemon = async (targets) => {
         throw new Error(`Go build of the daemon for ${target} failed`);
       });
       await stageWindowShareHelper(target, go, version);
+      await stageSkydiveHelper(target, go);
     }),
   );
 };
@@ -187,6 +201,65 @@ async function stageWindowShareHelper(target, go, version) {
     "utf8",
   );
   await copyFile(windowShareIcon, path.join(resourcesDir, "linger.icns"));
+}
+
+async function stageSkydiveHelper(target, go) {
+  if (go.goos !== "darwin") return;
+  const bundleDir = path.join(
+    desktop,
+    "dist/skydive",
+    target,
+    SKYDIVE_APP_NAME,
+  );
+  const bundleContents = path.join(bundleDir, "Contents");
+  const macosDir = path.join(bundleContents, "MacOS");
+  const resourcesDir = path.join(bundleContents, "Resources");
+  const output = path.join(macosDir, SKYDIVE_EXECUTABLE);
+  const prebuilt = process.env.LINGER_MACOS_SKYDIVE_BIN?.trim();
+
+  if (prebuilt) {
+    await mkdir(macosDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+    await copyFile(prebuilt, output);
+    await chmod(output, 0o755);
+  } else {
+    if (process.platform !== "darwin" || !go.swiftTarget) return;
+    const entries = await readdir(skydiveSourceDir);
+    const swiftSources = entries
+      .filter((name) => name.endsWith(".swift"))
+      .sort()
+      .map((name) => path.join(skydiveSourceDir, name));
+    if (swiftSources.length === 0) return;
+    await mkdir(macosDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+    await run("swiftc", [
+      "-O",
+      "-target",
+      go.swiftTarget,
+      ...swiftSources,
+      "-o",
+      output,
+    ]);
+    await chmod(output, 0o755);
+  }
+
+  await copyFile(
+    path.join(skydiveSourceDir, "Info.plist"),
+    path.join(bundleContents, "Info.plist"),
+  );
+  await copyFile(skydiveIcon, path.join(resourcesDir, "linger-skydive.icns"));
+
+  if (process.platform === "darwin") {
+    await run("codesign", [
+      "--force",
+      "--deep",
+      "--sign",
+      "-",
+      "--entitlements",
+      skydiveEntitlements,
+      bundleDir,
+    ]);
+  }
 }
 
 export async function buildTeamhubLauncher(target, outputPath) {

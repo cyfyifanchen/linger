@@ -13,6 +13,9 @@ import { NavLink, Outlet, useLocation } from "react-router";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
+import { hasSkydiveBridge } from "@/features/skydive/skydive-bridge";
+import { SkydiveBrandIcon } from "@/features/skydive/skydive-brand-icon";
+import { skydiveMessages } from "@/features/skydive/skydive.messages";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -94,6 +97,13 @@ export function SettingsLayout() {
               label={t(settingsMessages.services)}
               to="services"
             />
+            {hasSkydiveBridge() ? (
+              <SettingsLink
+                icon={<SkydiveBrandIcon className="size-4 rounded-[4px]" />}
+                label={t(skydiveMessages.navLabel)}
+                to="skydive"
+              />
+            ) : null}
           </div>
         </nav>
       </aside>

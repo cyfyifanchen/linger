@@ -1,0 +1,152 @@
+import AVFoundation
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+public enum SkydivePermissionKind: String, Codable, Sendable {
+    case screenRecording = "screen_recording"
+    case accessibility
+    case microphone
+}
+
+public enum SkydivePermissionAction: String, Codable, Sendable {
+    case prompt
+    case openSettings = "open_settings"
+    case relaunch
+}
+
+public final class PermissionsManager: @unchecked Sendable {
+    private let initialScreenRecordingGranted: Bool
+
+    public init() {
+        self.initialScreenRecordingGranted = CGPreflightScreenCaptureAccess()
+    }
+
+    public func currentStatus() -> PermissionsSnapshot {
+        let screenOK = CGPreflightScreenCaptureAccess()
+        let axOK = AXIsProcessTrusted()
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+
+        let screenState = screenOK ? "granted" : "denied"
+        let axState = axOK ? "granted" : "denied"
+        let micState: String
+        switch micStatus {
+        case .authorized:
+            micState = "granted"
+        case .notDetermined:
+            micState = "not_determined"
+        case .denied, .restricted:
+            micState = "denied"
+        @unknown default:
+            micState = "denied"
+        }
+
+        // macOS requires an app restart when Screen Recording is granted after launch.
+        let relaunchRequired = (!initialScreenRecordingGranted && screenOK)
+
+        return PermissionsSnapshot(
+            screenRecording: screenState,
+            accessibility: axState,
+            microphone: micState,
+            relaunchRequired: relaunchRequired
+        )
+    }
+
+    /// Returns true when macOS will silently no-op `AVCaptureDevice.requestAccess(for: .audio)`
+    /// because authorization was already denied or restricted, requiring System Settings.
+    public static func shouldOpenSettingsFallback(for micStatus: AVAuthorizationStatus) -> Bool {
+        micStatus == .denied || micStatus == .restricted
+    }
+
+    public func handlePrompt(
+        permission: SkydivePermissionKind,
+        action: SkydivePermissionAction,
+        completion: @escaping @Sendable (PermissionsSnapshot) -> Void
+    ) {
+        switch action {
+        case .openSettings:
+            openSystemSettings(for: permission)
+            completion(currentStatus())
+
+        case .relaunch:
+            completion(currentStatus())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                self.relaunchSelf()
+            }
+
+        case .prompt:
+            switch permission {
+            case .screenRecording:
+                let granted = CGRequestScreenCaptureAccess()
+                if !granted && !CGPreflightScreenCaptureAccess() {
+                    openSystemSettings(for: .screenRecording)
+                }
+                completion(currentStatus())
+            case .accessibility:
+                let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                let opts = [key: true] as CFDictionary
+                let trusted = AXIsProcessTrustedWithOptions(opts)
+                if !trusted && !AXIsProcessTrusted() {
+                    openSystemSettings(for: .accessibility)
+                }
+                completion(currentStatus())
+            case .microphone:
+                let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+                if micStatus == .authorized {
+                    completion(currentStatus())
+                    return
+                }
+                if Self.shouldOpenSettingsFallback(for: micStatus) {
+                    openSystemSettings(for: .microphone)
+                    completion(currentStatus())
+                    return
+                }
+                AVCaptureDevice.requestAccess(for: .audio) { _ in
+                    let updated = self.currentStatus()
+                    completion(updated)
+                }
+            }
+        }
+    }
+
+    public func openSystemSettings(for permission: SkydivePermissionKind) {
+        let urlString: String
+        switch permission {
+        case .screenRecording:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case .accessibility:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        case .microphone:
+            urlString = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        }
+        guard let url = URL(string: urlString) else { return }
+        DispatchQueue.main.async {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func relaunchSelf() {
+        // When launched by a supervising host (e.g., Electron Desktop via --control-socket),
+        // let the parent host relaunch the app cleanly instead of spawning an orphaned
+        // argument-less bundle that exits immediately.
+        let args = CommandLine.arguments
+        let managedByControlSocket = args.contains("--control-socket")
+            || ProcessInfo.processInfo.environment["SKYDIVE_CONTROL_SOCKET"]?.isEmpty == false
+        if !managedByControlSocket {
+            let bundleURL = Bundle.main.bundleURL
+            if bundleURL.pathExtension == "app" {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                proc.arguments = ["-n", bundleURL.path]
+                try? proc.run()
+            } else if let exePath = args.first {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: exePath)
+                proc.arguments = Array(args.dropFirst())
+                try? proc.run()
+            }
+        }
+        NSApplication.shared.terminate(nil)
+    }
+}

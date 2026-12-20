@@ -13,6 +13,7 @@ import {
   net,
   powerMonitor,
   powerSaveBlocker,
+  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -44,6 +45,8 @@ import {
 import {
   configuredUpdateFeedUrl,
   openConfig,
+  skydiveBinaryOverride,
+  skydiveCodexRuntime,
   type UnreadableConfig,
 } from "./config.js";
 import { DesktopIpcModule } from "./desktop-ipc.js";
@@ -107,13 +110,21 @@ import {
 import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
+import { SkydiveModule, resolveSkydiveExecutablePath } from "./skydive.js";
+import {
+  SKYDIVE_SECRETS_FILENAME,
+  SkydiveModelBridge,
+  SkydiveSecretStore,
+  fetchLocalTeamHubVoiceKeys,
+} from "./skydive-model-bridge.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import {
+  SYSTEM_SETTINGS_URL,
   screenCaptureRegistrationOptions,
   SystemPermissions,
 } from "./system-permissions.js";
-import { createProxiedFetch } from "./system-proxy.js";
+import { createProxiedFetch, resolveHttpsProxyUrl } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
 import { compareVersions } from "./update-manifest.js";
@@ -1037,6 +1048,90 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
             }),
         })
       : undefined;
+  const skydiveSecrets = new SkydiveSecretStore(
+    path.join(userData, SKYDIVE_SECRETS_FILENAME),
+    safeStorage,
+  );
+  const skydive = new SkydiveModule({
+    executablePath: () =>
+      resolveSkydiveExecutablePath({
+        overridePath: skydiveBinaryOverride(),
+        isPackaged: app.isPackaged,
+        resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
+        mainDir: here,
+      }),
+    modelBridge: new SkydiveModelBridge({
+      secretStore: skydiveSecrets,
+      home: () => localServer.home,
+      stateDir: () => config.get().runtimeEnvironment?.LINGER_LOCALMODELS_STATE,
+      codexRuntime: () => skydiveCodexRuntime(config.get()),
+      resolveSharedVoiceKeys: async () => {
+        const ports = await localServer.localPorts().catch(() => undefined);
+        return fetchLocalTeamHubVoiceKeys({
+          home: localServer.home,
+          teamHubPort: ports?.teamhub,
+        });
+      },
+    }),
+    resolveVoiceProxyUrl: () =>
+      resolveHttpsProxyUrl(
+        process.env,
+        (url) => session.defaultSession.resolveProxy(url),
+        {
+          loginShellEnv: loginShell,
+          targetUrl: "wss://api.x.ai/v1/realtime",
+        },
+      ),
+    isLocalServerStarting: () => {
+      const serverUrl = config.get().serverUrl;
+      return serverUrl ? localServer.isStarting(serverUrl) : false;
+    },
+    hostPermissions:
+      process.platform === "darwin"
+        ? {
+            getMicrophoneStatus: () =>
+              systemPreferences.getMediaAccessStatus("microphone"),
+            askForMicrophoneAccess: () =>
+              systemPreferences.askForMediaAccess("microphone"),
+            getScreenStatus: () =>
+              systemPreferences.getMediaAccessStatus("screen"),
+            isAccessibilityTrusted: () =>
+              systemPreferences.isTrustedAccessibilityClient(false),
+            promptScreenRecording: async () => {
+              await desktopCapturer
+                .getSources(screenCaptureRegistrationOptions())
+                .catch(() => undefined);
+            },
+            promptAccessibility: () => {
+              systemPreferences.isTrustedAccessibilityClient(true);
+            },
+            openSystemSettings: (permission) =>
+              shell.openExternal(SYSTEM_SETTINGS_URL[permission]),
+            relaunchApp: () => {
+              lifecycle.requestRestart();
+            },
+          }
+        : undefined,
+    onOpenSettings: () => {
+      windows.show();
+      if (process.platform === "darwin") app.focus({ steal: true });
+      const { tenantId, serverUrl } = config.get();
+      const contents = windows.webContents();
+      if (
+        tenantId &&
+        serverUrl &&
+        contents &&
+        !contents.isDestroyed() &&
+        contents.getURL()
+      ) {
+        const targetUrl = new URL(
+          `/t/${encodeURIComponent(tenantId)}/settings/skydive`,
+          serverUrl,
+        ).toString();
+        void contents.loadURL(targetUrl).catch(() => undefined);
+      }
+    },
+  });
   const modules: Module[] = [
     {
       name: "Config",
@@ -1090,11 +1185,17 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       openFolder: (folder) => shell.openPath(folder),
       showFile: (file) => shell.showItemInFolder(file),
       outbox: path.join(userData, "diagnostics-outbox"),
+      extraSecrets: () => [
+        ...skydiveSecrets.listAllSecretValues(),
+        ...skydive.activeProxySecrets(),
+        ...skydive.activeSharedVoiceSecrets(),
+      ],
     }),
     setup,
     updater,
     tray,
     ...(imessage ? [imessage] : []),
+    skydive,
     new DesktopIpcModule({
       defaultDisplayName,
       shellVersion,
@@ -1143,6 +1244,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         log,
       }),
       imessage: imessage !== undefined,
+      skydive: true,
     }),
   ];
   const host = new ModuleHost(modules, { config, log, bus });

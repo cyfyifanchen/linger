@@ -179,6 +179,24 @@ export async function systemProxy(
     : { env: {}, source: "none" };
 }
 
+/**
+ * Resolves the effective HTTP(S) CONNECT proxy URL for a direct TLS WebSocket
+ * client (such as Skydive's `wss://api.x.ai/v1/realtime` session) using the
+ * same precedence as `systemProxy`: process environment -> login shell ->
+ * Chromium OS system proxy -> undefined.
+ */
+export async function resolveHttpsProxyUrl(
+  env: NodeJS.ProcessEnv,
+  resolveProxy: ((url: string) => Promise<string>) | undefined,
+  options?: SystemProxyOptions,
+): Promise<string | undefined> {
+  const directEnvProxy =
+    httpProxyUrl(env.HTTPS_PROXY) ?? httpProxyUrl(env.https_proxy);
+  if (directEnvProxy) return directEnvProxy;
+  const resolved = await systemProxy(env, resolveProxy, options);
+  return resolved.env[SYSTEM_PROXY_VARIABLE];
+}
+
 function isDirectResolution(resolution: string): boolean {
   return (resolution.split(";")[0] ?? "").trim().toUpperCase() === "DIRECT";
 }

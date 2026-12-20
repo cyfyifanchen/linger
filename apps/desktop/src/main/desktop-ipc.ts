@@ -32,6 +32,8 @@ import type { Module, ModuleContext } from "./modules.js";
 import { sameOrigin } from "./navigation.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
+import type { SkydiveModule } from "./skydive.js";
+import { SKYDIVE_SECRET_PROVIDERS } from "./skydive-model-bridge.js";
 import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
@@ -180,6 +182,25 @@ const imessageActionInput = z.enum([
   "start_pairing",
 ]);
 
+const skydiveAnchorInput = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    diameter: z.number().finite().positive().optional(),
+  })
+  .strict()
+  .optional();
+const skydiveSettingIdInput = z.string().min(1).max(128);
+const skydiveSettingValueInput = z.string().max(16_384);
+const skydiveSecretProviderInput = z.enum(SKYDIVE_SECRET_PROVIDERS);
+const skydiveApiKeyInput = z.string().max(4096);
+const skydivePermissionActionInput = z.enum([
+  "prompt",
+  "open_settings",
+  "relaunch",
+]);
+const skydiveDryRunPromptInput = z.string().max(4096).optional();
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
@@ -193,6 +214,7 @@ export class DesktopIpcModule implements Module {
   readonly #shellVersion: string | undefined;
   // Whether the IMessage module runs (macOS only).
   readonly #imessage: boolean;
+  readonly #skydive: boolean;
   // Set on macOS only.
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
@@ -214,10 +236,12 @@ export class DesktopIpcModule implements Module {
     piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
     imessage?: boolean;
+    skydive?: boolean;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
     this.#imessage = options.imessage ?? false;
+    this.#skydive = options.skydive ?? false;
     this.dependsOn = [
       "Enrollment",
       "LocalServer",
@@ -229,6 +253,7 @@ export class DesktopIpcModule implements Module {
       "Updater",
       "Language",
       ...(this.#imessage ? ["IMessage"] : []),
+      ...(this.#skydive ? ["Skydive"] : []),
     ];
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
@@ -631,6 +656,46 @@ export class DesktopIpcModule implements Module {
       this.#unsubscribe.push(
         ctx.bus.on("imessage.changed", (next) => {
           windows.webContents()?.send(IPC.imessageStatusEvent, next);
+        }),
+      );
+    }
+
+    if (this.#skydive) {
+      const skydive = ctx.get<SkydiveModule>("Skydive");
+      handleMainFrame(IPC.skydiveStatus, () => skydive.getStatus());
+      handleMainFrame(IPC.skydiveOpen, (anchor) =>
+        skydive.open(skydiveAnchorInput.parse(anchor)),
+      );
+      handleMainFrame(IPC.skydiveHide, () => skydive.hide());
+      handleMainFrame(IPC.skydiveStop, () => skydive.stopSession("user_stop"));
+      handleMainFrame(IPC.skydiveSettingsGet, () => skydive.getSettings());
+      handleMainFrame(IPC.skydiveSettingsUpdate, (id, value) =>
+        skydive.updateSetting(
+          skydiveSettingIdInput.parse(id),
+          skydiveSettingValueInput.parse(value),
+        ),
+      );
+      handleMainFrame(IPC.skydiveSecretSet, (provider, apiKey) => {
+        skydive.setSecret(
+          skydiveSecretProviderInput.parse(provider),
+          skydiveApiKeyInput.parse(apiKey),
+        );
+      });
+      handleMainFrame(IPC.skydivePermissionsGet, () =>
+        skydive.getPermissions(),
+      );
+      handleMainFrame(IPC.skydivePermissionsRequest, (permission, action) =>
+        skydive.requestPermission(
+          permissionId.parse(permission),
+          skydivePermissionActionInput.parse(action),
+        ),
+      );
+      handleMainFrame(IPC.skydiveDryRunCheck, (prompt) =>
+        skydive.runDryRunCheck(skydiveDryRunPromptInput.parse(prompt)),
+      );
+      this.#unsubscribe.push(
+        ctx.bus.on("skydive.changed", (next) => {
+          windows.webContents()?.send(IPC.skydiveStatusEvent, next);
         }),
       );
     }

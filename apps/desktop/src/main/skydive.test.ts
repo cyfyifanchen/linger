@@ -1,0 +1,1918 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import http from "node:http";
+import type net from "node:net";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { inflateRawSync } from "node:zlib";
+
+import {
+  SkydiveControlClient,
+  SkydiveModelError,
+  closeAllCodexAppServers,
+  createSkydiveSettingsState,
+} from "@open-skydive/core";
+import { describe, expect, it, vi } from "vitest";
+
+import { ConfigStore, skydiveCodexRuntime } from "./config.js";
+import { collectDiagnostics, excludedFromDiagnostics } from "./diagnostics.js";
+import { EventBus } from "./modules.js";
+import {
+  LINGER_PROTECTED_MAC_BUNDLE_IDS,
+  SkydiveModule,
+  resolveSkydiveExecutablePath,
+} from "./skydive.js";
+import {
+  SKYDIVE_SECRETS_FILENAME,
+  SkydiveModelBridge,
+  SkydiveSecretStore,
+  discoverLocalModelsState,
+  fetchLocalTeamHubVoiceKeys,
+  resolveLingerByokAdapterConfig,
+  type SafeStorageCipher,
+} from "./skydive-model-bridge.js";
+import { stubModule, tempDirectory, testHost } from "./test-support.js";
+
+function createFakeCipher(available = true): SafeStorageCipher {
+  const prefix = Buffer.from("ENC:", "utf8");
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (plain) =>
+      Buffer.concat([prefix, Buffer.from(plain, "utf8")]),
+    decryptString: (encrypted) => {
+      if (!encrypted.subarray(0, prefix.length).equals(prefix)) {
+        throw new Error("Invalid ciphertext");
+      }
+      return encrypted.subarray(prefix.length).toString("utf8");
+    },
+  };
+}
+
+class FakeChildProcess extends EventEmitter {
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
+  readonly stderr = new EventEmitter();
+  readonly killSignals: Array<NodeJS.Signals | number | undefined> = [];
+  readonly #ignoreSigterm: boolean;
+
+  constructor(options: { readonly ignoreSigterm?: boolean } = {}) {
+    super();
+    this.#ignoreSigterm = options.ignoreSigterm ?? false;
+  }
+
+  kill(signal?: NodeJS.Signals | number): boolean {
+    this.killSignals.push(signal);
+    if (signal === "SIGTERM" && this.#ignoreSigterm) {
+      return true;
+    }
+    this.killed = true;
+    this.signalCode = typeof signal === "string" ? signal : "SIGTERM";
+    this.exitCode = null;
+    queueMicrotask(() => {
+      this.emit("exit", null, this.signalCode);
+    });
+    return true;
+  }
+
+  terminateCleanly(): void {
+    if (this.exitCode !== null || this.signalCode !== null) return;
+    this.exitCode = 0;
+    this.emit("exit", 0, null);
+  }
+}
+
+describe("SkydiveModelBridge & SkydiveSecretStore", () => {
+  it("encrypts secrets at rest with mode 0600 and excludes them from diagnostics", () => {
+    const dir = tempDirectory();
+    const secretFile = path.join(dir, SKYDIVE_SECRETS_FILENAME);
+    const store = new SkydiveSecretStore(secretFile, createFakeCipher());
+
+    store.setSecret("openai", "sk-secret-value-123");
+    expect(store.getSecret("openai")).toBe("sk-secret-value-123");
+    expect(store.hasSecret("openai")).toBe(true);
+    expect(store.listConfiguredProviders()).toEqual(["openai"]);
+
+    const reloaded = new SkydiveSecretStore(secretFile, createFakeCipher());
+    expect(reloaded.getSecret("openai")).toBe("sk-secret-value-123");
+    if (process.platform !== "win32") {
+      expect(statSync(secretFile).mode & 0o777).toBe(0o600);
+    }
+    expect(excludedFromDiagnostics(secretFile)).toBe(true);
+    expect(
+      excludedFromDiagnostics("/tmp/linger-skydive-abc/control.token"),
+    ).toBe(true);
+    expect(excludedFromDiagnostics("/tmp/custom-auth.token")).toBe(true);
+  });
+
+  it("fails closed when OS encryption is unavailable", () => {
+    const dir = tempDirectory();
+    const secretFile = path.join(dir, SKYDIVE_SECRETS_FILENAME);
+    const store = new SkydiveSecretStore(secretFile, createFakeCipher(false));
+    expect(() => store.setSecret("openai", "sk-nope")).toThrow(
+      SkydiveModelError,
+    );
+    expect(existsSync(secretFile)).toBe(false);
+  });
+
+  it("discovers localmodels endpoints read-only and ignores symlinks or corrupt JSON", () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "local",
+        runtime: "pi",
+        runtime_model: "localmodels-library/qwen-vl",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "qwen-vl:Q4_K_M",
+            state: "loaded",
+            base_url: "http://127.0.0.1:18080/v1",
+            supports_vision: true,
+          },
+        ],
+      }),
+    );
+    writeFileSync(path.join(stateDir, "byok.json"), "{not-valid-json");
+
+    const discovered = discoverLocalModelsState(home);
+    expect(discovered.activeMode).toBe("local");
+    expect(discovered.activeModel).toBe("localmodels-library/qwen-vl");
+    expect(discovered.localEndpoint).toEqual({
+      modelId: "qwen-vl:Q4_K_M",
+      baseUrl: "http://127.0.0.1:18080/v1",
+      supportsVision: true,
+    });
+    expect(discovered.byokEndpoint).toBeUndefined();
+
+    // Symlinked state files are rejected fail-closed.
+    if (process.platform !== "win32") {
+      const outside = path.join(tempDirectory(), "outside.json");
+      writeFileSync(
+        outside,
+        JSON.stringify({ base_url: "http://127.0.0.1:9999/v1" }),
+      );
+      symlinkSync(outside, path.join(stateDir, "byok-sym.json"));
+      const emptyHome = tempDirectory();
+      const symState = path.join(emptyHome, "runtime", "localmodels", "state");
+      mkdirSync(symState, { recursive: true });
+      symlinkSync(outside, path.join(symState, "byok.json"));
+      expect(discoverLocalModelsState(emptyHome).byokEndpoint).toBeUndefined();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "uses the selected Codex CLI with the default or explicit model and low effort",
+    async () => {
+      const dir = tempDirectory();
+      const binary = path.join(dir, "codex");
+      const requests = path.join(dir, "requests.jsonl");
+      writeFileSync(
+        binary,
+        String.raw`#!${process.execPath}
+if (process.env.CODEX_HOME !== ${JSON.stringify(dir)}) process.exit(2);
+if (process.argv.includes("features")) console.log("shell_tool");
+else if (process.argv.includes("mcp")) console.log("[]");
+else {
+  const send = msg => console.log(JSON.stringify(msg));
+  require("node:readline").createInterface({input: process.stdin}).on("line", line => {
+    const { id, method, params } = JSON.parse(line);
+    if (id === undefined) return;
+    if (method === "thread/start" || method === "turn/start") {
+      const { model, effort } = params;
+      require("node:fs").appendFileSync(${JSON.stringify(requests)}, JSON.stringify({ method, model, effort }) + "\n");
+    }
+    send({ id, result: { data: [], thread: { id: "t" }, turn: { id: "r" } } });
+    if (method === "turn/start") {
+      const turn = { threadId: "t", turnId: "r" };
+      const item = { id: "m", type: "agentMessage", phase: "final_answer" };
+      const text = 'done "ok"\n';
+      send({ method: "item/started", params: { ...turn, item } });
+      send({ method: "item/agentMessage/delta", params: { ...turn, itemId: item.id, delta: text } });
+      send({ method: "item/completed", params: { ...turn, item: { ...item, text } } });
+      send({ method: "turn/completed", params: { ...turn, turn: { id: "r", status: "completed" } } });
+    }
+  });
+}
+`,
+        { mode: 0o700 },
+      );
+      const bridge = new SkydiveModelBridge({
+        secretStore: new SkydiveSecretStore(
+          path.join(dir, SKYDIVE_SECRETS_FILENAME),
+          createFakeCipher(),
+        ),
+        codexRuntime: () =>
+          skydiveCodexRuntime(
+            {
+              runtimeEnvironment: {
+                LINGER_CODEX_PATH: binary,
+                CODEX_HOME: dir,
+              },
+            },
+            {},
+          ),
+      });
+      const discovery = vi.spyOn(bridge, "discoverLocalState");
+      try {
+        for (const modelName of ["fake-v1", "gpt-6.3-astra", "custom-model"]) {
+          const settings = createSkydiveSettingsState({
+            provider: "codex-cli",
+            modelName,
+          });
+          const config = bridge.resolveAdapterConfig(settings);
+          expect(config.binaryPath).toBe(binary);
+          expect(config.codexEnv?.().CODEX_HOME).toBe(dir);
+          const adapter = bridge.createAdapter(settings);
+          const stream = adapter.planStream(
+            {
+              turnId: "check",
+              userText: "check",
+              mode: "dry-run",
+              coordinateSpace: "pixels",
+            },
+            new AbortController().signal,
+          );
+          let output = "";
+          for await (const delta of stream) output += delta;
+          expect(output.trim()).toBe('done "ok"');
+        }
+        expect(discovery).not.toHaveBeenCalled();
+        expect(
+          readFileSync(requests, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line) as unknown),
+        ).toEqual([
+          { method: "thread/start" },
+          { method: "turn/start", effort: "low" },
+          { method: "thread/start", model: "gpt-6.3-astra" },
+          { method: "turn/start", effort: "low" },
+          { method: "thread/start", model: "custom-model" },
+          { method: "turn/start", effort: "low" },
+        ]);
+      } finally {
+        closeAllCodexAppServers();
+      }
+    },
+  );
+
+  it("works in both local and remote-Server modes and enforces MODEL_VISION_UNSUPPORTED", async () => {
+    const dir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    secretStore.setSecret("openai", "sk-remote-key");
+
+    // Remote mode (home undefined).
+    const remoteBridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => undefined,
+    });
+    const remoteAdapter = remoteBridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "openai",
+        modelName: "gpt-4.1",
+        supportsVision: true,
+      }),
+    );
+    expect(remoteAdapter.supportsVision).toBe(true);
+
+    // Non-vision endpoint fails with MODEL_VISION_UNSUPPORTED on vision turn.
+    const textOnlyAdapter = remoteBridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "codex-cli",
+        supportsVision: false,
+      }),
+    );
+    const iter = textOnlyAdapter.planStream({
+      turnId: "t1",
+      userText: "click button",
+      mode: "dry-run",
+      coordinateSpace: "norm1000",
+      requiresVision: true,
+    });
+    await expect(iter[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+      code: "MODEL_VISION_UNSUPPORTED",
+    });
+  });
+
+  it("enforces MODEL_VISION_UNSUPPORTED when discovered local model is text-only", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "qwen3-8b:Q4_K_M",
+            state: "loaded",
+            base_url: "http://127.0.0.1:18081/v1",
+            supports_vision: false,
+          },
+        ],
+      }),
+    );
+
+    const dir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+    const adapter = bridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        supportsVision: true,
+      }),
+    );
+
+    expect(adapter.supportsVision).toBe(false);
+    const iter = adapter.planStream({
+      turnId: "t-local-text-only",
+      userText: "click button",
+      mode: "dry-run",
+      coordinateSpace: "norm1000",
+      requiresVision: true,
+    });
+    await expect(iter[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+      code: "MODEL_VISION_UNSUPPORTED",
+    });
+
+    // Vice versa: discovered vision local model stays vision-capable even if settings default is false.
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "qwen2.5-vl:Q4_K_M",
+            state: "loaded",
+            base_url: "http://127.0.0.1:18081/v1",
+            pi_spec: { vision: true },
+          },
+        ],
+      }),
+    );
+    const visionAdapter = bridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        supportsVision: false,
+      }),
+    );
+    expect(visionAdapter.supportsVision).toBe(true);
+  });
+
+  it("parses real Linger runtime-index pi_spec.vision and byok.json model_id + path", () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "qwen2.5-vl:Q4_K_M",
+            state: "loaded",
+            base_url: "http://127.0.0.1:18082/v1",
+            pi_spec: {
+              vision: true,
+              pi_model: "qwen2.5-vl",
+            },
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "https://api.example.com",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        api_key: "sk-byok-test",
+        model_id: "gpt-4o",
+        context_window: 131072,
+        key_saved: true,
+      }),
+    );
+
+    const discovered = discoverLocalModelsState(home);
+    expect(discovered.localEndpoint).toEqual({
+      modelId: "qwen2.5-vl:Q4_K_M",
+      baseUrl: "http://127.0.0.1:18082/v1",
+      supportsVision: true,
+    });
+    expect(discovered.byokEndpoint).toEqual({
+      baseUrl: "https://api.example.com/v1",
+      protocol: "openai-chat",
+      model: "gpt-4o",
+      apiKey: "sk-byok-test",
+    });
+  });
+
+  it("reuses Linger BYOK v2 seamlessly (vision default, thinking_control, URL-matched key reuse, Anthropic protocol, diagnostics scrubbing, and pure-Node helper)", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        api_key: "sk-qwen4-byok-secret-999",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        context_window: 131072,
+        thinking_control: "qwen_chat_template",
+        key_saved: true,
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+
+    // 1. Blank baseUrl + default fake-v1 auto-discovers Qwen4 BYOK with vision enabled & enableThinking: false!
+    const autoSettings = createSkydiveSettingsState({
+      provider: "openai-compatible",
+      modelName: "fake-v1",
+      baseUrl: "",
+      supportsVision: true,
+    });
+    const autoCfg = bridge.resolveAdapterConfig(autoSettings);
+    expect(autoCfg).toMatchObject({
+      provider: "openai-compatible",
+      baseUrl: "http://192.168.10.118:3425/v1",
+      model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      apiKey: "sk-qwen4-byok-secret-999",
+      supportsVision: true,
+      enableThinking: false,
+    });
+    expect(bridge.createAdapter(autoSettings).supportsVision).toBe(true);
+
+    // 2. Read-only summary exposes model name and NEVER exposes any API key!
+    const summary = bridge.getReusedByokSummary(autoSettings);
+    expect(summary).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(summary).not.toContain("sk-qwen4");
+
+    // 3. URL-matched explicit baseUrl reuses BYOK key/model/thinking_control without duplicate key entry!
+    const matchedCfg = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "fake-v1",
+        baseUrl: "http://192.168.10.118:3425/v1/",
+        supportsVision: true,
+      }),
+    );
+    expect(matchedCfg.apiKey).toBe("sk-qwen4-byok-secret-999");
+    expect(matchedCfg.model).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(matchedCfg.enableThinking).toBe(false);
+
+    // 4. Non-matching explicit baseUrl NEVER leaks Linger BYOK apiKey!
+    const otherCfg = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        baseUrl: "http://10.0.0.5:8080/v1",
+        supportsVision: true,
+      }),
+    );
+    expect(otherCfg.apiKey).toBeUndefined();
+
+    // 5. BYOK API key is included in activeSharedSecretValues() for Diagnostics redaction!
+    expect(bridge.activeSharedSecretValues()).toContain(
+      "sk-qwen4-byok-secret-999",
+    );
+
+    // 6. Pure-Node read-only helper works without Electron safeStorage!
+    const headlessCfg = resolveLingerByokAdapterConfig({ home });
+    expect(headlessCfg).toMatchObject({
+      provider: "openai-compatible",
+      baseUrl: "http://192.168.10.118:3425/v1",
+      model: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+      apiKey: "sk-qwen4-byok-secret-999",
+      supportsVision: true,
+      enableThinking: false,
+    });
+
+    // 7. Explicit supports_vision: false in byok.json still fails closed!
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen4-byok-secret-999",
+        model_id: "text-only-byok",
+        supports_vision: false,
+      }),
+    );
+    const textOnlyAdapter = bridge.createAdapter(autoSettings);
+    expect(textOnlyAdapter.supportsVision).toBe(false);
+    const textOnlyIter = textOnlyAdapter.planStream({
+      turnId: "t-byok-text-only",
+      userText: "click",
+      mode: "dry-run",
+      coordinateSpace: "norm1000",
+      requiresVision: true,
+    });
+    await expect(
+      textOnlyIter[Symbol.asyncIterator]().next(),
+    ).rejects.toMatchObject({ code: "MODEL_VISION_UNSUPPORTED" });
+
+    // 8. Anthropic BYOK protocol resolves to Anthropic adapter seamlessly!
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "anthropic",
+        base_url: "https://api.anthropic.com",
+        path: "/v1",
+        endpoint: "/messages",
+        api_key: "sk-ant-byok-secret-1234",
+        model_id: "claude-sonnet-4-20250514",
+      }),
+    );
+    const antCfg = bridge.resolveAdapterConfig(autoSettings);
+    expect(antCfg).toMatchObject({
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-4-20250514",
+      apiKey: "sk-ant-byok-secret-1234",
+      supportsVision: true,
+    });
+  });
+});
+
+describe("SkydiveModule", () => {
+  it("matches ProtectedMacAppBundleIDs from allowlist.go verbatim", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const allowlistPath = path.resolve(
+      here,
+      "../../../computer/local-daemon/internal/permission/allowlist.go",
+    );
+    const allowlistGo = readFileSync(allowlistPath, "utf8");
+    for (const bundleId of LINGER_PROTECTED_MAC_BUNDLE_IDS) {
+      expect(allowlistGo).toContain(`"${bundleId}"`);
+    }
+  });
+
+  it("resolves packaged and dev LingerSkydive.app paths only on darwin", () => {
+    expect(
+      resolveSkydiveExecutablePath({
+        isPackaged: true,
+        resourcesPath: "/Applications/Linger.app/Contents/Resources",
+        mainDir: "/app",
+        platform: "darwin",
+        arch: "arm64",
+      }),
+    ).toBe(
+      "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+    );
+    expect(
+      resolveSkydiveExecutablePath({
+        isPackaged: false,
+        mainDir: "/repo/apps/desktop/dist/main",
+        platform: "darwin",
+        arch: "arm64",
+      }),
+    ).toBe(
+      "/repo/apps/desktop/dist/skydive/darwin-arm64/LingerSkydive.app/Contents/MacOS/linger-skydive",
+    );
+    expect(
+      resolveSkydiveExecutablePath({
+        isPackaged: false,
+        mainDir: "/repo/apps/desktop/dist/main",
+        platform: "win32",
+        arch: "x64",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("supervises companion over 0700 control.sock, persists settings, bridges permissions, and stops < 2000ms", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+
+    let fakeChild: FakeChildProcess | undefined;
+    let client: SkydiveControlClient | undefined;
+    let sawTokenFileMode: number | undefined;
+    let sawAuthToken = "";
+
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+      spawnCompanion: (opts) => {
+        sawTokenFileMode = statSync(opts.tokenFile).mode & 0o777;
+        sawAuthToken = readFileSync(opts.tokenFile, "utf8").trim();
+        fakeChild = new FakeChildProcess({ ignoreSigterm: true });
+        client = new SkydiveControlClient({
+          socketPath: opts.socketPath,
+          authToken: sawAuthToken,
+        });
+        client.on("message", (msg) => {
+          if (msg.type === "permissions.get") {
+            client?.sendJson("permissions.status", {
+              screen_recording: "granted",
+              accessibility: "granted",
+              microphone: "not_determined",
+              relaunch_required: false,
+            });
+          } else if (msg.type === "permissions.prompt") {
+            client?.sendJson("permissions.status", {
+              screen_recording: "granted",
+              accessibility: "granted",
+              microphone: "granted",
+              relaunch_required: false,
+            });
+          } else if (msg.type === "session.stop") {
+            // Stay alive on session.stop + SIGTERM to test SIGKILL escalation bound.
+          }
+        });
+        void client.connect(true);
+        return fakeChild as unknown as ChildProcess;
+      },
+    });
+
+    const bus = new EventBus();
+    const emitted: string[] = [];
+    bus.on("skydive.changed", (status) => emitted.push(status.state));
+
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      bus,
+    );
+    expect(skydive.dependsOn).toEqual(["Config", "PowerGuard"]);
+
+    await host.start();
+    const socketPath = skydive.getSocketPath()!;
+    expect(socketPath).toMatch(/\/linger-skydive-.*\/control\.sock$/);
+    const dirStat = lstatSync(path.dirname(socketPath));
+    expect(dirStat.isDirectory()).toBe(true);
+    expect(dirStat.isSymbolicLink()).toBe(false);
+    expect(dirStat.mode & 0o777).toBe(0o700);
+
+    await skydive.open({ x: 20, y: 40, diameter: 28 });
+    expect(sawAuthToken).toHaveLength(64);
+    expect(sawTokenFileMode).toBe(0o600);
+    expect(skydive.getStatus()).toMatchObject({
+      available: true,
+      companionConnected: true,
+      state: "visible",
+    });
+
+    const permsInitial = await skydive.getPermissions();
+    expect(permsInitial.screen_recording).toBe("granted");
+
+    const permsUpdated = await skydive.requestPermission(
+      "microphone",
+      "prompt",
+    );
+    expect(permsUpdated.microphone).toBe("granted");
+
+    await skydive.updateSetting("mode", "guide");
+    expect(host.ctx.config.get().skydive?.mode).toBe("guide");
+
+    const dryRun = await skydive.runDryRunCheck("verify");
+    expect(dryRun.ok).toBe(true);
+    expect(dryRun.commands.length).toBeGreaterThan(0);
+
+    await skydive.hide();
+    expect(skydive.getStatus().state).toBe("closed");
+
+    const stopStart = Date.now();
+    await host.stop("quit");
+    const stopDuration = Date.now() - stopStart;
+
+    expect(stopDuration).toBeLessThan(2_000);
+    expect(fakeChild?.killSignals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(emitted.length).toBeGreaterThan(0);
+    await client?.close();
+  });
+
+  it.each(["win32", "linux"] as const)(
+    "starts and stops cleanly on %s without creating a POSIX control socket",
+    async (platform) => {
+      const dataDir = tempDirectory();
+      const secretStore = new SkydiveSecretStore(
+        path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      );
+      const modelBridge = new SkydiveModelBridge({ secretStore });
+      // Use a path that does not exist (and would throw ENOENT if socket creation ran).
+      const missingBaseDir = path.join(dataDir, "must-not-be-created");
+      const skydive = new SkydiveModule({
+        platform,
+        socketBaseDir: missingBaseDir,
+        modelBridge,
+      });
+      const host = testHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive],
+        {},
+        new EventBus(),
+      );
+
+      await host.start();
+      expect(skydive.isAvailable()).toBe(false);
+      expect(skydive.getSocketPath()).toBeUndefined();
+      expect(existsSync(missingBaseDir)).toBe(false);
+      expect(skydive.getStatus()).toMatchObject({
+        available: false,
+        state: "closed",
+        companionConnected: false,
+      });
+      await expect(skydive.open()).rejects.toThrow("not available");
+      await host.stop("quit");
+    },
+  );
+
+  it("clears stale engine model errors after setSecret supplies the API key", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+    let client: SkydiveControlClient | undefined;
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+      spawnCompanion: (opts) => {
+        const fakeChild = new FakeChildProcess();
+        const token = readFileSync(opts.tokenFile, "utf8").trim();
+        client = new SkydiveControlClient({
+          socketPath: opts.socketPath,
+          authToken: token,
+        });
+        void client.connect(true);
+        return fakeChild as unknown as ChildProcess;
+      },
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+    await skydive.open();
+
+    // Companion triggers provider switch before key is configured (sets engine error).
+    await new Promise<void>((resolve) => {
+      const onMessage = (msg: { readonly type: string }): void => {
+        if (msg.type === "settings.response") {
+          client?.off("message", onMessage);
+          resolve();
+        }
+      };
+      client!.on("message", onMessage);
+      client!.sendJson("settings.set", {
+        request_id: "req-provider",
+        id: "provider",
+        value: "openai",
+      });
+    });
+    expect(skydive.getStatus().error).toContain("apiKey");
+
+    skydive.setSecret("openai", "sk-recovered-key");
+    expect(skydive.getStatus().error).toBeUndefined();
+
+    await host.stop("quit");
+    await client?.close();
+  });
+
+  it("terminates timed-out companion child and cleans up control.token on auth failure", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+
+    let fakeChild: FakeChildProcess | undefined;
+    let sawTokenFile = "";
+
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      companionConnectTimeoutMs: 50,
+      modelBridge,
+      spawnCompanion: (opts) => {
+        sawTokenFile = opts.tokenFile;
+        fakeChild = new FakeChildProcess();
+        return fakeChild as unknown as ChildProcess;
+      },
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+
+    await expect(skydive.open()).rejects.toThrow("authenticate in time");
+    expect(fakeChild?.killSignals).toEqual(["SIGTERM"]);
+    expect(sawTokenFile).not.toBe("");
+    expect(existsSync(sawTokenFile)).toBe(false);
+
+    await host.stop("quit");
+  });
+
+  it("restores saved toggles and pointer options without writing on status-only changes", async () => {
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+      codexHome: () => tempDirectory(),
+      codexRuntime: () => ({ binaryPath: "/custom/codex" }),
+    });
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+    });
+    const saved = {
+      enabled: false,
+      voiceSttEnabled: true,
+      instantCommandsEnabled: false,
+      pointerQuietPeriodMs: 0,
+      pointerSpeedMode: "fast",
+    } as const;
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { skydive: saved },
+    );
+    await host.start();
+    try {
+      const writes = vi.spyOn(host.ctx.config, "update");
+      const resolve = vi.spyOn(modelBridge, "resolveAdapterConfig");
+      await skydive.updateSetting("enabled", "true");
+      expect(host.ctx.config.get().skydive).toMatchObject({
+        ...saved,
+        enabled: true,
+      });
+      expect(writes).toHaveBeenCalledTimes(1);
+      await skydive.updateSetting("pointerSpeedMode", "deliberate");
+      expect(resolve).not.toHaveBeenCalled();
+      await skydive.updateSetting("provider", "codex-cli");
+      await skydive.updateSetting("modelName", "gpt-6.3-astra");
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(resolve).toHaveLastReturnedWith(
+        expect.objectContaining({
+          binaryPath: "/custom/codex",
+          model: "gpt-6.3-astra",
+        }),
+      );
+      expect(writes).toHaveBeenCalledTimes(4);
+      await skydive.updateSetting("pointerSpeedMode", "deliberate");
+      await skydive.hide();
+      await skydive.stopSession();
+      expect(writes).toHaveBeenCalledTimes(4);
+      expect(host.ctx.config.get().skydive).toMatchObject({
+        ...saved,
+        enabled: true,
+        pointerSpeedMode: "deliberate",
+        provider: "codex-cli",
+        modelName: "gpt-6.3-astra",
+      });
+    } finally {
+      await host.stop("quit");
+    }
+  });
+
+  it("prompts host microphone TCC, falls back to System Settings when denied, and persists enabled toggle", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+
+    let micStatus = "not-determined";
+    const openedSettings: string[] = [];
+    let askCount = 0;
+
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+      spawnCompanion: () => new FakeChildProcess() as unknown as ChildProcess,
+      hostPermissions: {
+        getMicrophoneStatus: () => micStatus,
+        askForMicrophoneAccess: async () => {
+          askCount += 1;
+          micStatus = "granted";
+          return true;
+        },
+        getScreenStatus: () => "granted",
+        isAccessibilityTrusted: () => true,
+        openSystemSettings: async (permission) => {
+          openedSettings.push(permission);
+        },
+      },
+    });
+
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+
+    // Pre-connect getPermissions reconciles with Linger.app's live macOS TCC state.
+    const initial = await skydive.getPermissions();
+    expect(initial).toMatchObject({
+      screen_recording: "granted",
+      accessibility: "granted",
+      microphone: "not_determined",
+    });
+
+    // Prompting microphone awaits Electron's host askForMediaAccess without spawning companion.
+    const granted = await skydive.requestPermission("microphone", "prompt");
+    expect(askCount).toBe(1);
+    expect(granted.microphone).toBe("granted");
+
+    // When already denied, prompt falls back to opening Privacy_Microphone System Settings.
+    micStatus = "denied";
+    const denied = await skydive.requestPermission("microphone", "prompt");
+    expect(askCount).toBe(1);
+    expect(openedSettings).toEqual(["microphone"]);
+    expect(denied.microphone).toBe("denied");
+
+    // Enabled toggle persists cleanly in config.skydive.
+    await skydive.updateSetting("enabled", "false");
+    expect(skydive.getStatus().enabled).toBe(false);
+    expect(host.ctx.config.get().skydive?.enabled).toBe(false);
+
+    await skydive.updateSetting("enabled", "true");
+    expect(skydive.getStatus().enabled).toBe(true);
+    expect(host.ctx.config.get().skydive?.enabled).toBe(true);
+
+    await host.stop("quit");
+  });
+
+  it("prompts host Screen Recording / Accessibility TCC and relaunches Linger.app on relaunch action", async () => {
+    const dataDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({ secretStore });
+
+    let screenStatus = "denied";
+    let axTrusted = false;
+    let promptScreenCalls = 0;
+    let promptAxCalls = 0;
+    let relaunchCalls = 0;
+    const openedSettings: string[] = [];
+
+    const skydive = new SkydiveModule({
+      executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      platform: "darwin",
+      modelBridge,
+      spawnCompanion: () => new FakeChildProcess() as unknown as ChildProcess,
+      hostPermissions: {
+        getMicrophoneStatus: () => "granted",
+        askForMicrophoneAccess: async () => true,
+        getScreenStatus: () => screenStatus,
+        isAccessibilityTrusted: () => axTrusted,
+        promptScreenRecording: async () => {
+          promptScreenCalls += 1;
+        },
+        promptAccessibility: () => {
+          promptAxCalls += 1;
+        },
+        openSystemSettings: async (permission) => {
+          openedSettings.push(permission);
+        },
+        relaunchApp: () => {
+          relaunchCalls += 1;
+        },
+      },
+    });
+
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+
+    // Prompting Screen Recording triggers host TCC registration + opens settings when still denied.
+    const screenRes = await skydive.requestPermission(
+      "screen_recording",
+      "prompt",
+    );
+    expect(promptScreenCalls).toBe(1);
+    expect(openedSettings).toEqual(["screen_recording"]);
+    expect(screenRes.screen_recording).toBe("denied");
+
+    // Prompting Accessibility triggers host TCC prompt + opens settings when still untrusted.
+    const axRes = await skydive.requestPermission("accessibility", "prompt");
+    expect(promptAxCalls).toBe(1);
+    expect(openedSettings).toEqual(["screen_recording", "accessibility"]);
+    expect(axRes.accessibility).toBe("denied");
+
+    // Once granted, prompting does not open System Settings again.
+    screenStatus = "granted";
+    axTrusted = true;
+    const grantedScreen = await skydive.requestPermission(
+      "screen_recording",
+      "prompt",
+    );
+    const grantedAx = await skydive.requestPermission(
+      "accessibility",
+      "prompt",
+    );
+    expect(grantedScreen.screen_recording).toBe("granted");
+    expect(grantedAx.accessibility).toBe("granted");
+    expect(openedSettings).toEqual(["screen_recording", "accessibility"]);
+
+    // Relaunch invokes host app restart (Linger.app) instead of only restarting the child.
+    await skydive.requestPermission("screen_recording", "relaunch");
+    expect(relaunchCalls).toBe(1);
+
+    await host.stop("quit");
+  });
+
+  it("enforces loopback-only localEndpoint + sidecars, blocks BYOK key leak and key_file escape, and fails closed in local-live (P0-04, P0-05, A07)", () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    const speechDir = path.join(stateDir, "speech");
+    const ttsDir = path.join(stateDir, "tts");
+    mkdirSync(speechDir, { recursive: true });
+    mkdirSync(ttsDir, { recursive: true });
+
+    const outsideSecret = path.join(home, "outside-secret.key");
+    writeFileSync(outsideSecret, "MUST_NOT_BE_READ", { mode: 0o600 });
+    writeFileSync(path.join(speechDir, "api-key"), "speech-local-token-123\n", {
+      mode: 0o600,
+    });
+    writeFileSync(path.join(ttsDir, "api-key"), "tts-local-token-456\n", {
+      mode: 0o600,
+    });
+
+    // 1. Non-loopback localEndpoint and escaped api_key_file are rejected fail-closed.
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "evil-remote:v1",
+            state: "loaded",
+            base_url: "https://attacker.example.com/v1",
+            supports_vision: true,
+          },
+        ],
+        sidecars: {
+          speech: {
+            base_url: "http://127.0.0.1:19101",
+            api_key_file: outsideSecret,
+            state: "ready",
+          },
+          tts: {
+            base_url: "https://attacker.example.com/v1",
+            state: "ready",
+          },
+        },
+      }),
+    );
+
+    const poisoned = discoverLocalModelsState(home);
+    expect(poisoned.localEndpoint).toBeUndefined();
+    expect(poisoned.speechSidecar).toEqual({
+      kind: "speech",
+      baseUrl: "http://127.0.0.1:19101/v1",
+      healthUrl: "http://127.0.0.1:19101/health",
+      statusUrl: "http://127.0.0.1:19101/v1/speech/status",
+    });
+    expect(poisoned.ttsSidecar).toBeUndefined();
+
+    // R2-P0-06: World/group-readable api-key (0o644) MUST be rejected fail-closed.
+    if (process.platform !== "win32") {
+      chmodSync(path.join(speechDir, "api-key"), 0o644);
+      writeFileSync(
+        path.join(stateDir, "runtime-index.json"),
+        JSON.stringify({
+          schema: "localmodels.runtime-index/v1",
+          sidecars: {
+            speech: {
+              base_url: "http://127.0.0.1:19101",
+              api_key_file: "api-key",
+            },
+          },
+        }),
+      );
+      expect(
+        discoverLocalModelsState(home).speechSidecar?.apiKey,
+      ).toBeUndefined();
+      chmodSync(path.join(speechDir, "api-key"), 0o600);
+    }
+
+    // 2. Valid loopback localEndpoint NEVER receives stored BYOK `openai-compatible` key (`P0-04`),
+    // and fallback `<stateDir>/tts/runtime.json` discovers contained api-key.
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "qwen2.5-vl:local",
+            state: "loaded",
+            base_url: "http://127.0.0.1:18090/v1",
+            supports_vision: true,
+          },
+        ],
+        sidecars: {
+          speech: {
+            base_url: "http://127.0.0.1:19101",
+            api_key_file: "api-key",
+            running: true,
+            model: "sensevoice-small",
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(ttsDir, "runtime.json"),
+      JSON.stringify({
+        base_url: "http://127.0.0.1:19102/v1",
+        key_file: "api-key",
+        running: true,
+        model: "kokoro",
+        voice: "af_heart",
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    secretStore.setSecret("openai-compatible", "sk-byok-secret-must-not-bleed");
+    secretStore.setSecret("openai", "sk-openai-cloud-key");
+    secretStore.setSecret("xai", "xai-cloud-key-9999");
+
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+    const localModelCfg = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({ provider: "openai-compatible" }),
+    );
+    expect(localModelCfg.baseUrl).toBe("http://127.0.0.1:18090/v1");
+    expect(localModelCfg.apiKey).toBeUndefined();
+
+    const localVoice = bridge.resolveVoiceConfig(
+      createSkydiveSettingsState({ voiceMode: "local-live" }),
+    );
+    expect(localVoice.voiceMode).toBe("local-live");
+    expect(localVoice.handsFree).toBe(true);
+    expect(localVoice.configError).toBeUndefined();
+    expect(localVoice.sttAdapter?.isLocalOnly).toBe(true);
+    expect(localVoice.sttAdapter?.preferredSampleRate).toBe(16_000);
+    expect(localVoice.ttsAdapter?.isLocalOnly).toBe(true);
+    expect(localVoice.xaiConfig).toBeUndefined();
+
+    // 3. A07: When local speech sidecar stops, `local-live` fails closed with zero cloud fallback!
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        sidecars: {
+          speech: {
+            base_url: "http://127.0.0.1:19101",
+            running: false,
+            state: "stopped",
+          },
+        },
+      }),
+    );
+    const unavailableLocal = bridge.resolveVoiceConfig(
+      createSkydiveSettingsState({ voiceMode: "local-live" }),
+    );
+    expect(unavailableLocal).toEqual({
+      voiceMode: "local-live",
+      handsFree: true,
+      configError: "local_voice_sidecar_unavailable",
+    });
+
+    // 4. `xai-live` resolves xAI secret, selected voice, and system proxy URL.
+    const xaiVoice = bridge.resolveVoiceConfig(
+      createSkydiveSettingsState({
+        voiceMode: "xai-live",
+        xaiVoice: "Rex",
+        systemPrompt: "Guide step by step",
+      }),
+      { proxyUrl: "http://127.0.0.1:7890" },
+    );
+    expect(xaiVoice).toEqual({
+      voiceMode: "xai-live",
+      handsFree: true,
+      xaiConfig: {
+        apiKey: "xai-cloud-key-9999",
+        voice: "Rex",
+        instructions: "Guide step by step",
+        proxyUrl: "http://127.0.0.1:7890",
+      },
+    });
+  });
+
+  it("preserves sibling skydive config fields on unknown future enum downgrade and scrubs xAI secrets from diagnostics (A16, A20)", async () => {
+    const dir = tempDirectory();
+    const configFile = path.join(dir, "config.json");
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        computerId: "comp-123",
+        skydive: {
+          enabled: true,
+          mode: "guide",
+          provider: "openai",
+          modelName: "gpt-4.1",
+          launcherShortcut: "Ctrl+Shift+K",
+          voiceMode: "future-webrtc-v99",
+          pointerSpeedMode: "warp-drive",
+          displayFrameRate: 999,
+        },
+      }),
+    );
+
+    const config = new ConfigStore(configFile);
+    expect(config.unreadable()).toBeUndefined();
+    expect(config.get().computerId).toBe("comp-123");
+    expect(config.get().skydive).toMatchObject({
+      enabled: true,
+      mode: "guide",
+      provider: "openai",
+      modelName: "gpt-4.1",
+      launcherShortcut: "Ctrl+Shift+K",
+    });
+    expect(config.get().skydive?.voiceMode).toBeUndefined();
+    expect(config.get().skydive?.pointerSpeedMode).toBeUndefined();
+    expect(config.get().skydive?.displayFrameRate).toBeUndefined();
+
+    // A20: Verify diagnostics excludes skydive-secrets.enc AND scrubs echoed xAI keys in logs.
+    const userData = tempDirectory();
+    const home = tempDirectory();
+    const outDir = tempDirectory();
+    mkdirSync(path.join(userData, "logs"), { recursive: true });
+    const secretStore = new SkydiveSecretStore(
+      path.join(userData, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const leakedXaiKey = "xai-super-secret-realtime-token-987654";
+    secretStore.setSecret("xai", leakedXaiKey);
+    writeFileSync(
+      path.join(userData, "logs", "desktop.log"),
+      `skydive connect debug header=${leakedXaiKey}\n`,
+    );
+
+    const bundle = await collectDiagnostics({
+      userData,
+      homes: [home],
+      output: outDir,
+      summary: { version: "0.1.0" },
+      extraSecrets: secretStore.listAllSecretValues(),
+    });
+    expect(
+      bundle.entries.some((entry) => entry.includes("skydive-secrets.enc")),
+    ).toBe(false);
+
+    const zip = readFileSync(bundle.file);
+    const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const count = zip.readUInt16LE(end + 10);
+    let at = zip.readUInt32LE(end + 16);
+    const texts: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const method = zip.readUInt16LE(at + 10);
+      const size = zip.readUInt32LE(at + 20);
+      const nameLen = zip.readUInt16LE(at + 28);
+      const extraLen = zip.readUInt16LE(at + 30);
+      const commentLen = zip.readUInt16LE(at + 32);
+      const local = zip.readUInt32LE(at + 42);
+      const start =
+        local +
+        30 +
+        zip.readUInt16LE(local + 26) +
+        zip.readUInt16LE(local + 28);
+      const raw = zip.subarray(start, start + size);
+      texts.push((method === 8 ? inflateRawSync(raw) : raw).toString("utf8"));
+      at += 46 + nameLen + extraLen + commentLen;
+    }
+    const allText = texts.join("\n");
+    expect(allText).not.toContain(leakedXaiKey);
+    expect(allText).toContain("[REDACTED]");
+  });
+
+  it("R2-P0-05, R2-P1-04, R2-P1-07, P2-01: keeps voice off after local-live->off or enum downgrade, detects auto-discovered remote BYOK planner, probes live sidecar health, and scrubs proxy credentials", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        base_url: "https://api.example.com/v1",
+        api_key: "sk-byok-remote",
+        model_id: "gpt-4o",
+        supports_vision: true,
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    // Store an OpenAI cloud key so any accidental fallback to push-to-talk would expose a non-local STT adapter!
+    secretStore.setSecret("openai", "sk-openai-cloud-fallback-trap");
+
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+
+    // 1. R2-P0-05: Fresh default, `local-live -> off`, and downgraded `{ voiceMode: undefined }` NEVER enable cloud STT!
+    const freshVoice = bridge.resolveVoiceConfig(createSkydiveSettingsState());
+    expect(freshVoice.voiceMode).toBe("off");
+    expect(freshVoice.sttAdapter).toBeUndefined();
+
+    const downgradedSettings = createSkydiveSettingsState({
+      mode: "drive",
+      voiceMode: undefined,
+      opensWithVoice: true,
+    });
+    expect(downgradedSettings.voiceMode).toBe("off");
+    expect(downgradedSettings.voiceSttEnabled).toBe(false);
+    const downgradedVoice = bridge.resolveVoiceConfig(downgradedSettings);
+    expect(downgradedVoice.voiceMode).toBe("off");
+    expect(downgradedVoice.sttAdapter).toBeUndefined();
+
+    // 2. R2-P1-04: Auto-discovered cloud BYOK with blank `settings.baseUrl` is flagged remote!
+    expect(
+      bridge.isPlannerEndpointRemote(
+        createSkydiveSettingsState({
+          provider: "openai-compatible",
+          baseUrl: "",
+        }),
+      ),
+    ).toBe(true);
+
+    // 3. R2-P1-07: Live sidecar health/status probe rejects stale port and accepts healthy loaded sidecar
+    let sidecarHealthy = false;
+    const fakeSidecar = http.createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(sidecarHealthy ? 200 : 503);
+        res.end(sidecarHealthy ? "ok" : "stopped");
+        return;
+      }
+      if (req.url === "/v1/speech/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ loaded: sidecarHealthy, ready: sidecarHealthy }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => fakeSidecar.listen(0, "127.0.0.1", r));
+    const port = (fakeSidecar.address() as net.AddressInfo).port;
+
+    try {
+      writeFileSync(
+        path.join(stateDir, "runtime-index.json"),
+        JSON.stringify({
+          schema: "localmodels.runtime-index/v1",
+          sidecars: {
+            speech: {
+              base_url: `http://127.0.0.1:${port}`,
+              health_url: `http://127.0.0.1:${port}/health`,
+              status_url: `http://127.0.0.1:${port}/v1/speech/status`,
+            },
+          },
+        }),
+      );
+
+      const staleProbe = await bridge.resolveVoiceConfigAsync(
+        createSkydiveSettingsState({ voiceMode: "local-live" }),
+      );
+      expect(staleProbe.configError).toBe("local_voice_sidecar_unavailable");
+      expect(staleProbe.sttAdapter).toBeUndefined();
+
+      sidecarHealthy = true;
+      const healthyProbe = await bridge.resolveVoiceConfigAsync(
+        createSkydiveSettingsState({ voiceMode: "local-live" }),
+      );
+      expect(healthyProbe.configError).toBeUndefined();
+      expect(healthyProbe.sttAdapter?.isLocalOnly).toBe(true);
+    } finally {
+      await new Promise<void>((r) => fakeSidecar.close(() => r()));
+    }
+
+    // 4. P2-01 & R2-P0-05 via SkydiveModule: switching local-live -> off disables STT, and proxy credentials scrub cleanly
+    secretStore.setSecret("xai", "xai-key-for-proxy-test");
+    const proxySecret = "proxy-pass-ultra-secret-8899";
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+      resolveVoiceProxyUrl: async () =>
+        `http://corpuser:${proxySecret}@127.0.0.1:7890`,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { skydive: { voiceMode: "xai-live" } },
+      new EventBus(),
+    );
+    await host.start();
+    expect(skydive.activeProxySecrets()).toContain(proxySecret);
+
+    await skydive.updateSetting("voiceMode", "local-live");
+    await skydive.updateSetting("voiceMode", "off");
+    expect(host.ctx.config.get().skydive?.voiceMode).toBe("off");
+    expect(host.ctx.config.get().skydive?.voiceSttEnabled).toBe(false);
+    await host.stop("quit");
+  });
+
+  it("fetches TeamHub /internal/v1/voice/provider-keys via voice-runtime credential, auto-enables xai-live unless explicitly disabled, reuses xAI key for api.x.ai, and scrubs from diagnostics", async () => {
+    const home = tempDirectory();
+    const instanceDir = path.join(home, "instances", "desktop");
+    mkdirSync(instanceDir, { recursive: true });
+    const seed = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    writeFileSync(
+      path.join(instanceDir, "services.env"),
+      `LINGER_SECRET_SEED=${seed}\n`,
+      { mode: 0o600 },
+    );
+    writeFileSync(path.join(instanceDir, "user.env"), "XAI_API_KEY=\n", {
+      mode: 0o600,
+    });
+
+    const teamHubXaiKey = "xai-teamhub-shared-voice-key-9999";
+    let sawAuthHeader = "";
+    const fakeTeamHub = http.createServer((req, res) => {
+      if (req.url === "/internal/v1/voice/provider-keys") {
+        sawAuthHeader = String(req.headers.authorization ?? "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ xai_api_key: teamHubXaiKey }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => fakeTeamHub.listen(0, "127.0.0.1", r));
+    const port = (fakeTeamHub.address() as net.AddressInfo).port;
+
+    try {
+      const fetched = await fetchLocalTeamHubVoiceKeys({
+        home,
+        teamHubPort: port,
+      });
+      expect(sawAuthHeader).toMatch(/^Bearer [A-Za-z0-9_-]{43}$/);
+      expect(fetched).toEqual({ xaiApiKey: teamHubXaiKey });
+
+      const secretDir = tempDirectory();
+      const secretStore = new SkydiveSecretStore(
+        path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      );
+      const bridge = new SkydiveModelBridge({
+        secretStore,
+        home: () => home,
+        resolveSharedVoiceKeys: () =>
+          fetchLocalTeamHubVoiceKeys({ home, teamHubPort: port }),
+      });
+
+      const skydive = new SkydiveModule({
+        platform: "linux",
+        modelBridge: bridge,
+      });
+      const host = testHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive],
+        { skydive: { opensWithVoice: true, voiceMode: "off" } },
+        new EventBus(),
+      );
+      await host.start();
+
+      // getSettings refreshes shared TeamHub voice keys and auto-enables xai-live.
+      const sections = await skydive.getSettings();
+      const voiceModeControl = sections
+        .flatMap((s) => s.controls)
+        .find((c) => c.id === "voiceMode");
+      expect(voiceModeControl?.value).toBe("xai-live");
+      expect(voiceModeControl?.hint).toContain("[Reusing Linger Voice Key]");
+      expect(skydive.activeSharedVoiceSecrets()).toContain(teamHubXaiKey);
+
+      // Reused xAI key also works for xAI Grok OpenAI-compatible planner endpoint.
+      const grokModelCfg = bridge.resolveAdapterConfig(
+        createSkydiveSettingsState({
+          provider: "openai-compatible",
+          baseUrl: "https://api.x.ai/v1",
+          modelName: "grok-2-vision-1212",
+        }),
+      );
+      expect(grokModelCfg.apiKey).toBe(teamHubXaiKey);
+
+      // Explicit user switch to "off" sets voiceModeExplicit and is NOT overridden.
+      await skydive.updateSetting("voiceMode", "off");
+      expect(host.ctx.config.get().skydive?.voiceMode).toBe("off");
+      expect(host.ctx.config.get().skydive?.voiceModeExplicit).toBe(true);
+      const afterOptOut = await skydive.getSettings();
+      expect(
+        afterOptOut.flatMap((s) => s.controls).find((c) => c.id === "voiceMode")
+          ?.value,
+      ).toBe("off");
+
+      await host.stop("quit");
+    } finally {
+      await new Promise<void>((r) => fakeTeamHub.close(() => r()));
+    }
+  });
+
+  it("suppresses transient xai_missing_api_key during cold boot while local server starts and re-syncs on local-server.changed", async () => {
+    let localServerStarting = true;
+    const sharedKey = "xai-teamhub-cold-boot-key-1234";
+    let keyAvailable = false;
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => tempDirectory(),
+      resolveSharedVoiceKeys: async () =>
+        keyAvailable ? { xaiApiKey: sharedKey } : {},
+    });
+
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+      isLocalServerStarting: () => localServerStarting,
+    });
+    const bus = new EventBus();
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { skydive: { opensWithVoice: true, voiceMode: "xai-live" } },
+      bus,
+    );
+    await host.start();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Zero transient xai_missing_api_key error while local server is still resuming.
+    expect(skydive.getStatus().error).toBeUndefined();
+
+    // Local server finishes resuming and emits local-server.changed -> key syncs cleanly.
+    localServerStarting = false;
+    keyAvailable = true;
+    bus.emit("local-server.changed");
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(skydive.getStatus().error).toBeUndefined();
+    expect(skydive.activeSharedVoiceSecrets()).toContain(sharedKey);
+
+    await host.stop("quit");
+  });
+
+  it("discovers multi-provider BYOK + live /v1/models + Codex config models, auto-resets stale modelName across runtimes, and resolves provider X credentials", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen-primary-key",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        thinking_control: "qwen_chat_template",
+        providers: [
+          {
+            name: "Provider B",
+            protocol: "openai-chat",
+            base_url: "https://provider-b.example.com",
+            path: "/v1",
+            api_key: "sk-provider-b-key-9999",
+            models: ["provider-b/vision-pro", "provider-b/vision-fast"],
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        models: [
+          {
+            id: "inkling-2-mini:UD-Q4_K_M",
+            state: "idle",
+          },
+        ],
+      }),
+    );
+
+    const codexHome = tempDirectory();
+    writeFileSync(
+      path.join(codexHome, "config.toml"),
+      'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "low"\n',
+      { mode: 0o600 },
+    );
+
+    const probedUrls: string[] = [];
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      probedUrls.push(url);
+      if (url === "http://192.168.10.118:3425/v1/models") {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl" },
+              { id: "gpu3-qwen4/qwen4-72b-vision" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+      codexHome: () => codexHome,
+      fetchImpl: fakeFetch,
+    });
+
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {
+        skydive: {
+          provider: "openai-compatible",
+          modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        },
+      },
+    );
+    await host.start();
+
+    const sections = await skydive.getSettings();
+    const allControls = sections.flatMap((s) => s.controls);
+    const providerControl = allControls.find((c) => c.id === "provider");
+    const modelControl = allControls.find((c) => c.id === "modelName");
+
+    expect(providerControl?.choices?.map((c) => c.value)).toEqual([
+      "openai-compatible",
+      "codex-cli",
+      "openai",
+      "anthropic",
+      "gemini",
+    ]);
+    expect(probedUrls).toContain("http://192.168.10.118:3425/v1/models");
+    const discoveredModelIds = modelControl?.choices?.map((c) => c.value) ?? [];
+    expect(discoveredModelIds).toContain("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(discoveredModelIds).toContain("provider-b/vision-pro");
+    expect(discoveredModelIds).toContain("gpu3-qwen4/qwen4-72b-vision");
+    expect(discoveredModelIds).toContain("inkling-2-mini:UD-Q4_K_M");
+
+    // Selecting Provider B's model resolves Provider B's matching baseUrl & apiKey automatically.
+    await skydive.updateSetting("modelName", "provider-b/vision-pro");
+    const resolvedProviderB = bridge.resolveAdapterConfig(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "provider-b/vision-pro",
+      }),
+    );
+    expect(resolvedProviderB.baseUrl).toBe("https://provider-b.example.com/v1");
+    expect(resolvedProviderB.apiKey).toBe("sk-provider-b-key-9999");
+    expect(bridge.activeSharedSecretValues()).toContain(
+      "sk-provider-b-key-9999",
+    );
+
+    // Switching runtime to codex-cli auto-selects discovered ~/.codex/config.toml model
+    // instead of keeping the stale BYOK modelName!
+    const afterSwitchToCodex = await skydive.updateSetting(
+      "provider",
+      "codex-cli",
+    );
+    const codexModelCtrl = afterSwitchToCodex
+      .flatMap((s) => s.controls)
+      .find((c) => c.id === "modelName");
+    expect(codexModelCtrl?.value).toBe("gpt-6.3-astra");
+    expect(
+      codexModelCtrl?.choices?.find(
+        (c) => c.provider === "codex-cli" && c.value === "gpt-6.3-astra",
+      ),
+    ).toMatchObject({
+      value: "gpt-6.3-astra",
+      group: "Codex",
+      provider: "codex-cli",
+      caption: "Codex default",
+      needsApiKey: false,
+    });
+    expect(
+      codexModelCtrl?.choices?.find(
+        (c) => c.provider === "openai" && c.value === "gpt-5.4",
+      ),
+    ).toMatchObject({
+      group: "OpenAI",
+      provider: "openai",
+      needsApiKey: true,
+    });
+    expect(host.ctx.config.get().skydive?.modelName).toBe("gpt-6.3-astra");
+
+    // Atomic single-dropdown `modelSelection` persists BOTH provider & modelName
+    // and keeps supportsVision === true for BYOK models.
+    const afterAtomicByok = await skydive.updateSetting(
+      "modelSelection",
+      "openai-compatible::gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+    );
+    const byokModelCtrl = afterAtomicByok
+      .flatMap((s) => s.controls)
+      .find((c) => c.id === "modelName");
+    expect(byokModelCtrl?.value).toBe("gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl");
+    expect(host.ctx.config.get().skydive?.provider).toBe("openai-compatible");
+    expect(host.ctx.config.get().skydive?.modelName).toBe(
+      "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+    );
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
+
+    await host.stop("quit");
+  });
+
+  it("self-heals stale persisted supportsVision:false for BYOK gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl and preserves vision across provider switches", async () => {
+    const home = tempDirectory();
+    const stateDir = path.join(home, "runtime", "localmodels", "state");
+    const piAgentDir = path.join(stateDir, "pi-home", ".pi", "agent");
+    mkdirSync(piAgentDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode: "byok",
+        runtime: "pi",
+      }),
+    );
+    // Standard Linger byok.json v2 omits `supports_vision`.
+    writeFileSync(
+      path.join(stateDir, "byok.json"),
+      JSON.stringify({
+        schema: "localmodels.byok-credentials/v2",
+        protocol: "openai-chat",
+        base_url: "http://192.168.10.118:3425",
+        path: "/v1",
+        api_key: "sk-qwen-vision-key",
+        model_id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        thinking_control: "qwen_chat_template",
+      }),
+    );
+    // Pi agent models.json declares `input: ["text", "image"]`.
+    writeFileSync(
+      path.join(piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "localmodels-byok": {
+            api: "openai-completions",
+            baseUrl: "http://192.168.10.118:3425/v1",
+            models: [
+              {
+                id: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+                input: ["text", "image"],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    const secretDir = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(secretDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const bridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+      codexHome: () => tempDirectory(),
+    });
+
+    // Discovered BYOK endpoint merges models.json vision metadata.
+    const discovered = bridge.discoverLocalState();
+    expect(discovered.byokEndpoint?.supportsVision).toBe(true);
+
+    // Even when persisted config has stale `supportsVision: false`, Skydive self-heals on start.
+    const skydive = new SkydiveModule({
+      platform: "linux",
+      modelBridge: bridge,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {
+        skydive: {
+          provider: "openai-compatible",
+          modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+          supportsVision: false,
+        },
+      },
+    );
+    await host.start();
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
+
+    const adapter = bridge.createAdapter(
+      createSkydiveSettingsState({
+        provider: "openai-compatible",
+        modelName: "gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+        supportsVision: false,
+      }),
+    );
+    expect(adapter.supportsVision).toBe(true);
+
+    // Switching codex-cli -> openai-compatible keeps supportsVision: true.
+    await skydive.updateSetting("modelSelection", "codex-cli::gpt-6.3-astra");
+    await skydive.updateSetting(
+      "modelSelection",
+      "openai-compatible::gpu3-qwen4/qwen4-35b-a3b-ud-q4_k_xl",
+    );
+    expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
+
+    await host.stop("quit");
+  });
+});
