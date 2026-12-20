@@ -6,6 +6,7 @@ package localmodels
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -376,22 +377,32 @@ func (t Tool) runBufferedWith(
 	if err := ctx.Err(); err != nil {
 		return nil, nil, -1, context.Cause(ctx)
 	}
-	if tempDir != "" {
-		if mkErr := os.MkdirAll(tempDir, 0o700); mkErr != nil {
-			return nil, nil, -1, mkErr
-		}
+	if tempDir == "" {
+		tempDir = os.TempDir()
+	} else if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		return nil, nil, -1, err
 	}
-	stdout, err := os.CreateTemp(tempDir, prefix+"-*.out")
+	outputDir, err := os.OpenRoot(tempDir)
 	if err != nil {
 		return nil, nil, -1, err
 	}
-	defer func() { _ = os.Remove(stdout.Name()) }()
-	stderr, err := os.CreateTemp(tempDir, prefix+"-*.err")
+	defer outputDir.Close()
+
+	// Root.OpenFile shares delete access on Windows, and Root.Remove can
+	// unlink the file while a descendant still holds the inherited handle.
+	stem := prefix + "-" + rand.Text()
+	stdoutName, stderrName := stem+".out", stem+".err"
+	stdout, err := outputDir.OpenFile(stdoutName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, nil, -1, err
+	}
+	defer func() { _ = outputDir.Remove(stdoutName) }()
+	stderr, err := outputDir.OpenFile(stderrName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		_ = stdout.Close()
 		return nil, nil, -1, err
 	}
-	defer func() { _ = os.Remove(stderr.Name()) }()
+	defer func() { _ = outputDir.Remove(stderrName) }()
 
 	cmd := t.commandArgs(environment, args)
 	if customize != nil {

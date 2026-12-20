@@ -89,6 +89,10 @@
   `localmodels` tool, and is the sole owner of localmodels stop and startup
   restore (`internal/localmodels/lifecycle_stop.go`,
   `internal/localmodels/lifecycle_restore.go`):
+  - Bounded kit commands capture output in temporary files so a background
+    inference process can outlive the command. The daemon removes both file
+    names after the command returns, including when a Windows descendant
+    retains the inherited handles.
   - On stop (`Library.StopAll`, exposed via owner-only `POST /localmodels/stop`,
     optional `{"stop_localmodels": true}` on `POST /shutdown`, and stateless
     `linger-computer-daemon localmodels stop`), the Daemon records active LLM
