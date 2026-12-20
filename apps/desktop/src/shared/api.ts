@@ -406,9 +406,63 @@ export interface SkydiveDryRunResult {
   readonly error?: string;
 }
 
+export interface SkydiveSnapshotConsentView {
+  readonly granted: boolean;
+  readonly consentedAtMs?: number;
+  readonly expiresAtMs?: number;
+  readonly allowedRoomId?: string;
+}
+
+export interface SkydiveHostEventView {
+  readonly schemaVersion: 1;
+  readonly eventId: string;
+  readonly seq: number;
+  readonly kind:
+    | "status.changed"
+    | "turn.started"
+    | "turn.progress"
+    | "turn.completed"
+    | "turn.failed"
+    | "safety.blocked"
+    | "delegation.completed"
+    | "delegation.rejected";
+  readonly timestampMs: number;
+  readonly retentionTtlMs: number;
+  readonly expiresAtMs: number;
+  readonly targetRoomId?: string;
+  readonly redactionApplied: true;
+  readonly snapshotConsent: SkydiveSnapshotConsentView;
+  readonly summary: string;
+  readonly metadata: Readonly<Record<string, string | number | boolean | null>>;
+  readonly hasSnapshot: boolean;
+  readonly jpegByteLength?: number;
+  readonly snapshotExpiresAtMs?: number;
+}
+
+export interface SkydiveDelegationResultView {
+  readonly ok: boolean;
+  readonly requestId: string;
+  readonly tier: "pi" | "playwright-cdp" | "cli" | "connected-app";
+  readonly output?: string;
+  readonly rejectionCode?: string;
+  readonly error?: string;
+  readonly durationMs: number;
+}
+
 export interface SkydiveDesktopApi {
   getStatus(): Promise<SkydiveStatus>;
   onStatus(cb: (status: SkydiveStatus) => void): () => void;
+  onHostEvent?(cb: (event: SkydiveHostEventView) => void): () => void;
+  getHostEvents?(
+    targetRoomId?: string,
+  ): Promise<readonly SkydiveHostEventView[]>;
+  getSnapshotConsent?(): Promise<SkydiveSnapshotConsentView>;
+  setSnapshotConsent?(options: {
+    readonly granted: boolean;
+    readonly ttlMs?: number;
+    readonly allowedRoomId?: string;
+  }): Promise<SkydiveSnapshotConsentView>;
+  executeDelegation?(request: unknown): Promise<SkydiveDelegationResultView>;
   open(anchor?: SkydiveAnchor): Promise<void>;
   hide(): Promise<void>;
   stop(): Promise<void>;
@@ -713,4 +767,9 @@ export const IPC = {
   skydivePermissionsGet: "skydive.permissions.get",
   skydivePermissionsRequest: "skydive.permissions.request",
   skydiveDryRunCheck: "skydive.dry-run.check",
+  skydiveHostEvent: "skydive.host.event",
+  skydiveHostEventsGet: "skydive.host.events.get",
+  skydiveSnapshotConsentGet: "skydive.snapshot.consent.get",
+  skydiveSnapshotConsentSet: "skydive.snapshot.consent.set",
+  skydiveDelegate: "skydive.delegate",
 } as const;

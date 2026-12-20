@@ -207,6 +207,24 @@ const api: LingerDesktopApi = {
               ipcRenderer.off(IPC.skydiveStatusEvent, listener);
             };
           },
+          onHostEvent: (callback) => {
+            const listener = (
+              _event: unknown,
+              ev: Parameters<typeof callback>[0],
+            ): void => callback(ev);
+            ipcRenderer.on(IPC.skydiveHostEvent, listener);
+            return () => {
+              ipcRenderer.off(IPC.skydiveHostEvent, listener);
+            };
+          },
+          getHostEvents: (targetRoomId) =>
+            ipcRenderer.invoke(IPC.skydiveHostEventsGet, targetRoomId),
+          getSnapshotConsent: () =>
+            ipcRenderer.invoke(IPC.skydiveSnapshotConsentGet),
+          setSnapshotConsent: (options) =>
+            ipcRenderer.invoke(IPC.skydiveSnapshotConsentSet, options),
+          executeDelegation: (request) =>
+            ipcRenderer.invoke(IPC.skydiveDelegate, request),
           open: (anchor) => ipcRenderer.invoke(IPC.skydiveOpen, anchor),
           hide: () => ipcRenderer.invoke(IPC.skydiveHide),
           stop: () => ipcRenderer.invoke(IPC.skydiveStop),

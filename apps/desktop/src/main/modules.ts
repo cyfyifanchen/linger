@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { Language } from "../i18n/language.js";
 import type {
   IMessageStatus,
+  SkydiveHostEventView,
   SkydiveStatus,
   UpdateChannel,
 } from "../shared/api.js";
@@ -39,6 +40,7 @@ export interface BusEvents {
 
   "imessage.changed": [status: IMessageStatus];
   "skydive.changed": [status: SkydiveStatus];
+  "skydive.host_event": [event: SkydiveHostEventView];
   "voice_window.changed": [windowId: number | undefined];
   "local-server.changed": [];
   // Forget the installation the window used and set this computer up again.

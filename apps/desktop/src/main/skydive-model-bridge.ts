@@ -1383,6 +1383,7 @@ export class SkydiveModelBridge {
       discovered.localEndpoint?.apiKey,
       ...(discovered.byokEndpoints?.map((ep) => ep.apiKey) ?? []),
       ...(discovered.localEndpoints?.map((ep) => ep.apiKey) ?? []),
+      ...SKYDIVE_SECRET_PROVIDERS.map((p) => this.#secretStore.getSecret(p)),
     ];
     for (const raw of candidates) {
       const trimmed = raw?.trim();

@@ -21,13 +21,25 @@ import {
   SkydiveEngine,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
+  type ConnectorActionCatalog,
+  type DelegationExecutionResult,
+  type DelegationOperation,
+  type DelegationTargetResource,
+  type DelegationTier,
+  type DelegationToolScope,
+  type IssuedConfirmationToken,
+  type RegisteredDelegationGrant,
+  type RendererDelegationIntent,
   type SkydiveAnchor,
+  type SkydiveDelegationHandler,
+  type SkydiveHostEvent,
   type SkydiveLogger,
   type SkydivePermissionAction,
   type SkydivePermissionName,
   type SkydivePermissionsStatus,
   type SkydiveSettingsSection,
   type SkydiveSettingsState,
+  type SkydiveSnapshotConsentState,
   type SkydiveStatus,
   type SkydiveStopReason,
 } from "@open-skydive/core";
@@ -101,6 +113,11 @@ export interface SkydiveModuleOptions {
   readonly companionConnectTimeoutMs?: number;
   readonly actuatorLeaseManager?: DesktopActuatorLeaseManager;
   readonly excludedWindowIds?: () => readonly number[];
+  readonly delegationHandler?: SkydiveDelegationHandler & {
+    stop?: () => void;
+  };
+  readonly grantedWorkspaceRoots?: () => readonly string[];
+  readonly connectorActionCatalog?: () => ConnectorActionCatalog;
 }
 
 function mapMediaAccessState(
@@ -315,6 +332,7 @@ export class SkydiveModule implements Module {
   #lastError: string | undefined;
   #startingCompanion: Promise<boolean> | undefined;
   #offEngineStatus: (() => void) | undefined;
+  #offHostEvents: (() => void) | undefined;
   #offLocalServerChanged: (() => void) | undefined;
   #offVoiceWindowChanged: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
@@ -381,6 +399,13 @@ export class SkydiveModule implements Module {
       baseDir: this.#options.socketBaseDir,
       actuatorLeaseManager: this.#options.actuatorLeaseManager,
       excludedWindowIds: this.#options.excludedWindowIds?.(),
+      delegationHandler: this.#options.delegationHandler,
+      grantedWorkspaceRoots: () => this.#resolveGrantedWorkspaceRoots(),
+      connectorActionCatalog: this.#options.connectorActionCatalog,
+      hostEventExtraSecrets: () => [
+        ...this.activeProxySecrets(),
+        ...this.activeSharedVoiceSecrets(),
+      ],
       logger,
       settings: initialSettings,
       modelAdapter: this.#options.modelBridge.createAdapter(initialSettings),
@@ -436,6 +461,9 @@ export class SkydiveModule implements Module {
       this.#persistSettingsFromEngine();
       this.#emitStatus();
     });
+    this.#offHostEvents = engine.hostEvents.subscribe((ev) => {
+      this.#ctx?.bus.emit("skydive.host_event", ev);
+    });
 
     this.#engine = engine;
     if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
@@ -464,8 +492,11 @@ export class SkydiveModule implements Module {
 
   async stop(_reason: StopReason): Promise<void> {
     this.#stopping = true;
+    this.#options.delegationHandler?.stop?.();
     this.#offEngineStatus?.();
     this.#offEngineStatus = undefined;
+    this.#offHostEvents?.();
+    this.#offHostEvents = undefined;
     this.#offLocalServerChanged?.();
     this.#offLocalServerChanged = undefined;
     this.#offVoiceWindowChanged?.();
@@ -849,6 +880,75 @@ export class SkydiveModule implements Module {
   }> {
     const engine = this.#requireEngine();
     return engine.runDryRunCheck(prompt);
+  }
+
+  getHostEvents(targetRoomId?: string): readonly SkydiveHostEvent[] {
+    return this.#engine?.getRetainedHostEvents(targetRoomId) ?? [];
+  }
+
+  getSnapshotConsent(): SkydiveSnapshotConsentState {
+    return this.#engine?.getSnapshotConsent() ?? { granted: false };
+  }
+
+  setSnapshotConsent(options: {
+    readonly granted: boolean;
+    readonly ttlMs?: number;
+    readonly allowedRoomId?: string;
+  }): SkydiveSnapshotConsentState {
+    const engine = this.#requireEngine();
+    return engine.setSnapshotConsent(options);
+  }
+
+  async executeDelegation(
+    request: unknown,
+    options?: {
+      readonly enforceActiveSession?: boolean;
+      readonly requireMainProcessProvenance?: boolean;
+    },
+  ): Promise<DelegationExecutionResult> {
+    const engine = this.#requireEngine();
+    return engine.executeDelegation(request, options);
+  }
+
+  registerVerifiedDelegationGrant(params: {
+    readonly turnId: string;
+    readonly rawUserUtterance: string;
+    readonly tier: DelegationTier;
+    readonly allowedToolScopes: readonly DelegationToolScope[];
+    readonly targetResource: DelegationTargetResource;
+    readonly operation: DelegationOperation;
+    readonly mintedBeforeObservation?: boolean;
+    readonly ttlMs?: number;
+    readonly grantId?: string;
+  }): RegisteredDelegationGrant {
+    const engine = this.#requireEngine();
+    return engine.registerVerifiedDelegationGrant(params);
+  }
+
+  issueDelegationConfirmationToken(params: {
+    readonly turnId: string;
+    readonly ttlMs?: number;
+  }): IssuedConfirmationToken {
+    const engine = this.#requireEngine();
+    return engine.issueDelegationConfirmationToken(params);
+  }
+
+  async executeRendererDelegationIntent(
+    intent: RendererDelegationIntent,
+  ): Promise<DelegationExecutionResult> {
+    const engine = this.#requireEngine();
+    return engine.executeRendererDelegationIntent(intent);
+  }
+
+  getSessionId(): string | undefined {
+    return this.#engine?.sessionId;
+  }
+
+  #resolveGrantedWorkspaceRoots(): readonly string[] {
+    if (this.#options.grantedWorkspaceRoots) {
+      return this.#options.grantedWorkspaceRoots();
+    }
+    return this.#ctx?.config.get().workspaceGrants.map((g) => g.path) ?? [];
   }
 
   getSocketPath(): string | undefined {

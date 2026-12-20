@@ -112,6 +112,7 @@ import { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import { SetupWindowModule } from "./setup-window.js";
 import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { SkydiveModule, resolveSkydiveExecutablePath } from "./skydive.js";
+import { SkydiveDelegationBridge } from "./skydive-delegation.js";
 import {
   SKYDIVE_SECRETS_FILENAME,
   SkydiveModelBridge,
@@ -1062,6 +1063,12 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   );
   const skydive = new SkydiveModule({
     actuatorLeaseManager,
+    delegationHandler: new SkydiveDelegationBridge({
+      computerToolsDir: () => computerToolsDirectory(),
+      log,
+    }),
+    grantedWorkspaceRoots: () =>
+      config.get().workspaceGrants.map((grant) => grant.path),
     excludedWindowIds: () => {
       const voiceWinId = windows.voiceWindowNativeId();
       return voiceWinId !== undefined ? [voiceWinId] : [];

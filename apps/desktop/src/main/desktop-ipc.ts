@@ -200,6 +200,32 @@ const skydivePermissionActionInput = z.enum([
   "relaunch",
 ]);
 const skydiveDryRunPromptInput = z.string().max(4096).optional();
+const skydiveRoomFilterInput = z.string().min(1).max(256).optional();
+const skydiveSnapshotConsentInput = z
+  .object({
+    granted: z.boolean(),
+    ttlMs: z.number().int().min(1_000).max(3_600_000).optional(),
+    allowedRoomId: z.string().trim().min(1).max(256).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.granted && !val.allowedRoomId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "allowedRoomId is required when granting snapshot consent",
+      });
+    }
+  });
+
+// Renderer/IPC callers NEVER supply provenance, scopes, targets, operations,
+// or MCP actions — ONLY a one-time `grantId` minted by the main process
+// (+ optional main-process-issued `confirmationNonce`) [Round-2 P1-1].
+const skydiveDelegateIntentInput = z
+  .object({
+    grantId: z.string().min(8).max(128),
+    confirmationNonce: z.string().min(8).max(128).optional(),
+  })
+  .strict();
 
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
@@ -693,9 +719,26 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.skydiveDryRunCheck, (prompt) =>
         skydive.runDryRunCheck(skydiveDryRunPromptInput.parse(prompt)),
       );
+      handleMainFrame(IPC.skydiveHostEventsGet, (targetRoomId) =>
+        skydive.getHostEvents(skydiveRoomFilterInput.parse(targetRoomId)),
+      );
+      handleMainFrame(IPC.skydiveSnapshotConsentGet, () =>
+        skydive.getSnapshotConsent(),
+      );
+      handleMainFrame(IPC.skydiveSnapshotConsentSet, (options) =>
+        skydive.setSnapshotConsent(skydiveSnapshotConsentInput.parse(options)),
+      );
+      handleMainFrame(IPC.skydiveDelegate, (intent) =>
+        skydive.executeRendererDelegationIntent(
+          skydiveDelegateIntentInput.parse(intent),
+        ),
+      );
       this.#unsubscribe.push(
         ctx.bus.on("skydive.changed", (next) => {
           windows.webContents()?.send(IPC.skydiveStatusEvent, next);
+        }),
+        ctx.bus.on("skydive.host_event", (ev) => {
+          windows.webContents()?.send(IPC.skydiveHostEvent, ev);
         }),
       );
     }

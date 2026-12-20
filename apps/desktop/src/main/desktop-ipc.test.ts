@@ -244,6 +244,25 @@ const fixture = async (
       relaunch_required: false,
     })),
     runDryRunCheck: vi.fn(async () => ({ ok: true, commands: ['say "ok"'] })),
+    getHostEvents: vi.fn(() => []),
+    getSnapshotConsent: vi.fn(() => ({ granted: false })),
+    setSnapshotConsent: vi.fn((opts: { readonly granted: boolean }) => ({
+      granted: opts.granted,
+    })),
+    executeDelegation: vi.fn(async () => ({
+      ok: true,
+      requestId: "dlg-1",
+      tier: "pi" as const,
+      output: "ok",
+      durationMs: 4,
+    })),
+    executeRendererDelegationIntent: vi.fn(async () => ({
+      ok: true,
+      requestId: "dlg-1",
+      tier: "pi" as const,
+      output: "ok",
+      durationMs: 4,
+    })),
   };
   const bus = new EventBus();
   const language = new LanguageModule({ systemLanguages: () => ["en-US"] });
@@ -1413,12 +1432,28 @@ describe("DesktopIpcModule Skydive", () => {
       IPC.skydivePermissionsGet,
       IPC.skydivePermissionsRequest,
       IPC.skydiveDryRunCheck,
+      IPC.skydiveHostEventsGet,
+      IPC.skydiveSnapshotConsentGet,
+      IPC.skydiveSnapshotConsentSet,
+      IPC.skydiveDelegate,
     ]) {
       expect(() => f.invoke(channel, evil)).toThrow("Not allowed");
       expect(() => f.invokeSubframe(channel, SERVER)).toThrow("Not allowed");
     }
 
     expect(() => f.invoke(IPC.skydiveOpen, SERVER, { x: "bad" })).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydiveSnapshotConsentSet, SERVER, {
+        granted: true,
+        ttlMs: 10_000,
+      }),
+    ).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydiveDelegate, SERVER, {
+        grantId: "dlg_valid_id_12345",
+        allowedToolScopes: ["fs.read"],
+      }),
+    ).toThrow();
     expect(() =>
       f.invoke(IPC.skydiveSettingsUpdate, SERVER, "", "true"),
     ).toThrow();
@@ -1462,6 +1497,31 @@ describe("DesktopIpcModule Skydive", () => {
     await f.invoke(IPC.skydiveDryRunCheck, SERVER, "check");
     expect(f.skydive.runDryRunCheck).toHaveBeenCalledWith("check");
 
+    await f.invoke(IPC.skydiveHostEventsGet, SERVER, "room-1");
+    expect(f.skydive.getHostEvents).toHaveBeenCalledWith("room-1");
+
+    await f.invoke(IPC.skydiveSnapshotConsentGet, SERVER);
+    expect(f.skydive.getSnapshotConsent).toHaveBeenCalledOnce();
+
+    await f.invoke(IPC.skydiveSnapshotConsentSet, SERVER, {
+      granted: true,
+      ttlMs: 10_000,
+      allowedRoomId: "room-1",
+    });
+    expect(f.skydive.setSnapshotConsent).toHaveBeenCalledWith({
+      granted: true,
+      ttlMs: 10_000,
+      allowedRoomId: "room-1",
+    });
+
+    const validDelegateIntent = {
+      grantId: "dlg_main_process_grant_12345",
+    };
+    await f.invoke(IPC.skydiveDelegate, SERVER, validDelegateIntent);
+    expect(f.skydive.executeRendererDelegationIntent).toHaveBeenCalledWith(
+      validDelegateIntent,
+    );
+
     await f.invoke(IPC.skydiveHide);
     await f.invoke(IPC.skydiveStop);
     expect(f.skydive.hide).toHaveBeenCalledOnce();
@@ -1483,6 +1543,26 @@ describe("DesktopIpcModule Skydive", () => {
       settingsReady: true,
       companionConnected: true,
     });
+
+    const sampleHostEvent = {
+      schemaVersion: 1 as const,
+      eventId: "shev_1",
+      seq: 1,
+      kind: "turn.completed" as const,
+      timestampMs: 1_700_000_000_000,
+      retentionTtlMs: 300_000,
+      expiresAtMs: 1_700_000_300_000,
+      redactionApplied: true as const,
+      snapshotConsent: { granted: false },
+      summary: "Done",
+      metadata: { ok: true },
+      hasSnapshot: false,
+    };
+    f.bus.emit("skydive.host_event", sampleHostEvent);
+    expect(f.send).toHaveBeenLastCalledWith(
+      IPC.skydiveHostEvent,
+      sampleHostEvent,
+    );
     await f.host.stop("quit");
   });
 });
