@@ -8,6 +8,7 @@ import {
   removeRetrying,
   renameRetrying,
 } from "@linger/local-installation/fs-retry";
+import { privateDirectory } from "@linger/local-installation/private-files";
 import {
   DENYLIST_SCHEMA,
   parseDenylistState,
@@ -24,6 +25,7 @@ import {
   type ReleaseModuleEntry,
   type ReleasePointer,
 } from "@linger/local-installation/release-descriptor";
+import { windowsPrivateLocation } from "@linger/local-installation/windows-private";
 
 import {
   clearLocalmodelsFailure as clearLocalmodelsFailureFile,
@@ -149,6 +151,15 @@ async function extractTarZstArchive(
   await extractArchiveFallback(archivePath, destinationDir, { strip: 0 });
 }
 
+async function ensureStoreDirectory(directory: string): Promise<void> {
+  if (process.platform === "win32") {
+    await windowsPrivateLocation(directory);
+    await privateDirectory(directory);
+  } else {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+  }
+}
+
 /**
  * Owns `<LINGER_HOME>/{infra,store,releases,state,downloads}` for V2 modular
  * releases: immutable content-addressed storage, crash-safe JSON pointers,
@@ -197,7 +208,7 @@ export class BundleStoreModule implements Module {
   }
 
   async enableUpgradeWriteFence(appVersion: string): Promise<string> {
-    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+    await ensureStoreDirectory(this.stateDir);
     await writeJsonAtomic(this.upgradeWriteFencePath, {
       appVersion,
       createdAt: new Date().toISOString(),
@@ -221,11 +232,7 @@ export class BundleStoreModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
-    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.releasesDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.storeDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.infraDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.downloadsDir, { recursive: true, mode: 0o700 });
+    await this.#ensureRoots();
 
     // Crash recovery: preserve both `pending.json` and `upgrade-write-fence`
     // whenever a valid `pending.json` exists on startup so ReleaseOrchestrator
@@ -273,6 +280,8 @@ export class BundleStoreModule implements Module {
    * awaiting interrupted-pending crash recovery.
    */
   async ensureSeeded(): Promise<boolean> {
+    if (process.platform === "win32")
+      await windowsPrivateLocation(this.stateDir);
     if (existsSync(this.#pointerPath("pending"))) return false;
     const allowSeed = this.#options.shouldImportSeed
       ? await this.#options.shouldImportSeed()
@@ -292,17 +301,25 @@ export class BundleStoreModule implements Module {
       return false;
     }
 
-    await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.releasesDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.storeDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.infraDir, { recursive: true, mode: 0o700 });
-    await mkdir(this.downloadsDir, { recursive: true, mode: 0o700 });
+    await this.#ensureRoots();
 
     await this.importSeed(this.#options.seedDirectory);
     return true;
   }
 
   async stop(): Promise<void> {}
+
+  async #ensureRoots(): Promise<void> {
+    for (const directory of [
+      this.stateDir,
+      this.releasesDir,
+      this.storeDir,
+      this.infraDir,
+      this.downloadsDir,
+    ]) {
+      await ensureStoreDirectory(directory);
+    }
+  }
 
   #pointerPath(kind: "current" | "pending" | "previous"): string {
     return path.join(this.stateDir, `${kind}.json`);

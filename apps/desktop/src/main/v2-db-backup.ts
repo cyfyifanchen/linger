@@ -3,12 +3,19 @@ import {
   spawn,
   type ChildProcess,
 } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseEnv, promisify } from "node:util";
 
+import { renameRetrying } from "@linger/local-installation/fs-retry";
+import {
+  atomicPrivate,
+  privateDirectory,
+} from "@linger/local-installation/private-files";
 import { resolveSafeHomePath } from "@linger/local-installation/release-descriptor";
+import { windowsPrivateLocation } from "@linger/local-installation/windows-private";
 
 import type { Logger } from "./log.js";
 
@@ -811,8 +818,14 @@ export function createV2DatabaseBackupHooks(
       );
       const absFile = resolveSafeHomePath(home, relFile);
       const backupsDir = path.dirname(absFile);
-      await mkdir(backupsDir, { recursive: true, mode: 0o700 });
-      if (platform !== "win32") {
+      let dumpFile = absFile;
+      if (platform === "win32") {
+        await windowsPrivateLocation(backupsDir);
+        await privateDirectory(backupsDir);
+        dumpFile = `${absFile}.${randomUUID()}.tmp`;
+        await atomicPrivate(dumpFile, "");
+      } else {
+        await mkdir(backupsDir, { recursive: true, mode: 0o700 });
         await chmod(backupsDir, 0o700);
         // Pre-create with 0o600 so dump contents are never world-readable while written.
         const handle = await open(absFile, "w", 0o600);
@@ -823,7 +836,7 @@ export function createV2DatabaseBackupHooks(
       try {
         await exec(
           tool.executable,
-          ["--format=custom", "--file", absFile, ...conn.args],
+          ["--format=custom", "--file", dumpFile, ...conn.args],
           {
             env: buildSpawnEnv(tool.env, conn),
             timeout: PG_TOOL_TIMEOUT_MS,
@@ -832,8 +845,9 @@ export function createV2DatabaseBackupHooks(
             ...(signal ? { signal } : {}),
           },
         );
+        if (dumpFile !== absFile) await renameRetrying(dumpFile, absFile);
       } catch (error) {
-        await rm(absFile, { force: true }).catch(() => undefined);
+        await rm(dumpFile, { force: true }).catch(() => undefined);
         backupErrorSummary = extractErrorDetails(error, conn.password).summary;
       }
       if (backupErrorSummary !== undefined) {

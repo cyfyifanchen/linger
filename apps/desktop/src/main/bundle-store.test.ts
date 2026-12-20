@@ -15,6 +15,7 @@ import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { LocalReleaseDescriptor } from "@linger/local-installation/release-descriptor";
+import { windowsPrivatePath } from "@linger/local-installation/windows-private";
 import { packDeterministicTarZst } from "../../scripts/build-app-bundles.mjs";
 import { BundleStoreModule } from "./bundle-store.js";
 import { ConfigStore } from "./config.js";
@@ -62,6 +63,28 @@ async function startStore(home: string, seedDirectory?: string) {
   await host.start();
   return { store, host };
 }
+
+it.skipIf(process.platform !== "win32")(
+  "makes each existing or new Windows BundleStore root private at startup",
+  async () => {
+    const home = await makeTempDir("linger-bundle-acl-");
+    await mkdir(path.join(home, "state"));
+    const { store, host } = await startStore(home);
+    try {
+      for (const root of [
+        store.stateDir,
+        store.releasesDir,
+        store.storeDir,
+        store.infraDir,
+        store.downloadsDir,
+      ]) {
+        await windowsPrivatePath(root, "directory");
+      }
+    } finally {
+      await host.stop("quit");
+    }
+  },
+);
 
 function makeDescriptor(
   appVersion: string,

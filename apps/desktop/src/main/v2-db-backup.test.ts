@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { windowsPrivatePath } from "@linger/local-installation/windows-private";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -289,6 +290,8 @@ describe("v2-db-backup helpers", () => {
       calls.push({ file, args, env: opts.env, input: opts.input });
       const fileIdx = args.indexOf("--file");
       if (fileIdx >= 0 && args[fileIdx + 1] && args[fileIdx + 1] !== "-") {
+        if (process.platform === "win32")
+          await windowsPrivatePath(args[fileIdx + 1]!, "file");
         await writeFile(args[fileIdx + 1]!, "PGDMP-TEST-DATA", "utf8");
         if (process.platform !== "win32") {
           // Simulate a looser umask to verify backupDatabase tightens mode back to 0o600.
@@ -316,15 +319,20 @@ describe("v2-db-backup helpers", () => {
     expect(relBackup).toBe(
       "instances/desktop/backups/pre-0.1.11-v2test.3.dump",
     );
+    const dumpAbsPath = path.join(customHome, relBackup!);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.file).toBe(path.join(pgRoot, "bin", "pg_dump"));
+    const dumpTarget = calls[0]?.args[2];
+    if (process.platform === "win32") {
+      expect(dumpTarget).toContain(`${dumpAbsPath}.`);
+      expect(dumpTarget).toMatch(/\.tmp$/);
+    } else {
+      expect(dumpTarget).toBe(dumpAbsPath);
+    }
     expect(calls[0]?.args).toEqual([
       "--format=custom",
       "--file",
-      path.join(
-        customHome,
-        "instances/desktop/backups/pre-0.1.11-v2test.3.dump",
-      ),
+      dumpTarget,
       "--host",
       "127.0.0.1",
       "--port",
@@ -354,13 +362,12 @@ describe("v2-db-backup helpers", () => {
         ).mode & 0o777;
       expect(dirMode).toBe(0o700);
       expect(fileMode).toBe(0o600);
+    } else {
+      await windowsPrivatePath(path.dirname(dumpAbsPath), "directory");
+      await windowsPrivatePath(dumpAbsPath, "file");
     }
 
     await hooks.restoreDatabase(relBackup!);
-    const dumpAbsPath = path.join(
-      customHome,
-      "instances/desktop/backups/pre-0.1.11-v2test.3.dump",
-    );
     expect(calls).toHaveLength(4);
     // 1. Validate archive BEFORE touching DB.
     expect(calls[1]?.file).toBe(path.join(pgRoot, "bin", "pg_restore"));
