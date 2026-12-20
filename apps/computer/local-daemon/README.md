@@ -81,7 +81,10 @@ inside their installation before uninstalling them.
 Runtime programs, arguments, dependency names and configuration fields
 come from the installed manifest. Required fields must be configured. A CLI
 that handles login itself can omit required fields and report authentication
-through ACP. Runtime models come from ACP discovery. Apply the shared catalog
+through ACP. Runtime models come from ACP discovery. The model category in
+`configOptions` takes precedence over `models`. A server offering only
+`models` switches with `session/set_model`. Leave the selected route alone
+when it is already current, including after resume. Apply the shared catalog
 limits after prefixing each route with the plugin ID. Skip oversized IDs and
 clip only display labels. If no route fits, the runtime is unavailable.
 No ID grants a package
@@ -145,7 +148,11 @@ A tool-level challenge can arrive after successful discovery. An anonymous
 `required` and a rejected refresh is `expired`. Store an OAuth 403 against
 the denied tool in the sealed connector entry and keep other tools available.
 Offer the owner a private connection action on refusal and on later turns
-with `partial` access. Never shadow a server tool of the same name.
+with `partial` access. Reconsent requests the existing grant and the union
+of remaining tool challenges. Never shadow a server tool of the same name.
+Public challenges alone do not require a new credential vault. A failed
+settings write keeps the recovery action live for the current grant until a
+later write succeeds. Only persisted challenges survive daemon restart.
 
 After sign-in, newly granted scopes can satisfy the challenge. An explicit
 scope gap stays `partial`. Ambiguous evidence stays `unverified` until that
@@ -176,7 +183,10 @@ tool call is not automatically replayed.
 A stdio server that needs an external login can reject `initialize`,
 `tools/list` or `tools/call` with JSON-RPC `error.data.code = "authentication_required"`.
 Discard the refused session and cached listing. This projects the same
-status as HTTP 401. Only servers declaring browser login can offer an action. Other
+status as HTTP 401. A fresh static listing permits a user-requested retry
+without clearing the refusal. A successful call of that tool or explicit
+server authorization can clear it. Only servers declaring browser login can
+offer an action. Other
 failures stay errors. A settings check probes immediately. Discovery rechecks
 ACP and MCP results aged one minute or more to notice external sign-in,
 sign-out and catalog changes. Publish cached probes with their inventory.
@@ -190,7 +200,9 @@ on an SSE stream that stays open after the reply.
 An optional runtime `subscription_url` is a public HTTPS link without
 credentials, query or fragment. It has no effect on readiness or grants.
 
-Each Operation gets loopback MCP endpoints. A bound tool list can shrink
+Each Operation gets loopback MCP endpoints. Namespaces are derived from
+the package and connector IDs, independent of installation order. Duplicate
+bindings fail explicitly. A bound tool list can shrink
 when discovery removes tools. Adding a tool requires a new binding except
 for the explicit post-login call described above. Both transports recheck
 the connection, grant and tool after initialization, immediately before

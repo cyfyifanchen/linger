@@ -339,6 +339,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   claim. Keep eligible Runs discoverable even when the Context is already
   active so a failed executor bind can recover without another revision.
 - Never import another app's source or log Runtime secrets.
+- For local plugin previews that recorded plugin migrations at versions
+  924-931, stop the services and back up the database. Before the regular
+  upgrade run `bash apps/teamhub/scripts/plugin-preview-repair.sh | psql -X -v ON_ERROR_STOP=1`
+  against the local preview database. This replays skipped main migrations
+  (including removal of retired search backends) without editing Goose history.
+  Normal installs and release upgrades use only the regular migrator.
 - Before opening or updating a long-lived branch with SQL migrations, fetch
   the current target branch, sync its migrations, and run
   `bash apps/teamhub/scripts/check-migration-history.sh <target-ref>` from the

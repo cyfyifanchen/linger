@@ -11,12 +11,20 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 )
+
+// Keep the server name stable across installs and leave room for the tool
+// suffix. The runtime reserves "__" as a separator. AddLocal rejects collisions.
+func connectorNamespace(plugin, connector string) string {
+	digest := sha256.Sum256([]byte(plugin + "\x00" + connector))
+	return fmt.Sprintf("%.12s-%x", strings.ReplaceAll(connector, "_", "-"), digest[:6])
+}
 
 // HasActiveConnectors reports whether at least one enabled plugin on this
 // Computer can expose tools or an owner connection action.
@@ -69,7 +77,7 @@ func (m *Manager) BindMCPConnectors(
 					conn.binding.loginOnly = true
 					conn.binding.session = ""
 					conn.tools = connectionTools()
-				} else if conn.diagnostic.Authorization == "partial" {
+				} else if conn.offersLogin() {
 					conn.offerGrantAction()
 				}
 				activeConns = append(activeConns, conn)
@@ -82,18 +90,8 @@ func (m *Manager) BindMCPConnectors(
 		return nil
 	}
 
-	usedNames := map[string]bool{"computer": true, "browser": true, "teamhub": true}
 	var opened []*connectorBridgeServer
 	for _, conn := range activeConns {
-		namespace := conn.spec.ID
-		if usedNames[namespace] {
-			namespace = conn.pluginID + "_" + conn.spec.ID
-		}
-		if usedNames[namespace] {
-			continue
-		}
-		usedNames[namespace] = true
-
 		bridge, err := openConnectorBridgeServer(ctx, identity, conn)
 		if err != nil {
 			for _, prev := range opened {
@@ -107,7 +105,7 @@ func (m *Manager) BindMCPConnectors(
 			names = append(names, t.Name)
 		}
 		if addErr := set.AddLocal(mcpproxy.LocalBinding{
-			Name:      namespace,
+			Name:      connectorNamespace(conn.pluginID, conn.spec.ID),
 			URL:       bridge.url,
 			ToolNames: names,
 			WaitReady: bridge.waitReady,
@@ -281,12 +279,12 @@ func (b *connectorBridgeServer) handle(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if name == b.connector.binding.grantTool {
-			if c, ok := b.connector.current(); !ok || c.diagnostic.Authorization != "partial" {
+			if c, ok := b.connector.current(); !ok || !c.offersLogin() {
 				callErr = errRevoked
 				break
 			}
 			result = loginText("Send this exact Markdown privately to the owner with teamhub message direct. Do not replay this request.\n" + b.connector.binding.link)
-		} else if b.connector.needsLogin() {
+		} else if b.connector.binding.loginOnly {
 			result, callErr = b.connectAndCall(callCtx, name, params)
 		} else {
 			result, callErr = b.forwardToolCall(callCtx, params)
@@ -438,7 +436,7 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		started, err := startStdioMCPSession(b.ctx, b.connector.executablePath, b.connector.spec.Args, b.connector.env)
 		if err != nil {
 			b.mu.Unlock()
-			return nil, b.handleStdioRefusal(ctx, current, err)
+			return nil, b.handleStdioRefusal(ctx, current, name, err)
 		}
 		session = started
 		b.stdioSession = session
@@ -455,7 +453,10 @@ func (b *connectorBridgeServer) forwardToolCall(ctx context.Context, params map[
 		}
 		b.mu.Unlock()
 		_ = session.close()
-		return nil, b.handleStdioRefusal(ctx, current, err)
+		return nil, b.handleStdioRefusal(ctx, current, name, err)
+	}
+	if err == nil {
+		current.confirmTool(ctx, name, result)
 	}
 	return toolResult(result, err)
 }

@@ -438,7 +438,12 @@ describe("PluginsPage", () => {
             ...(reported
               ? {
                   allow_unverified_plugins: allowUnverified,
-                  local_plugins: plugins,
+                  // The Computer can acknowledge a disable before inventory catches up.
+                  local_plugins: plugins.map((plugin) =>
+                    plugin.configured_env_keys.length > 0 && !plugin.enabled
+                      ? { ...plugin, enabled: true }
+                      : plugin,
+                  ),
                 }
               : {}),
             runtimes: [

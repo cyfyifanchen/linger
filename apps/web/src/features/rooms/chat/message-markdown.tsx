@@ -449,7 +449,6 @@ function MarkdownLink({
       (item) =>
         item.id === id &&
         item.enabled &&
-        item.installed &&
         item.fingerprint &&
         item.skills?.length,
     );

@@ -117,6 +117,7 @@ func antigravityResolveProgram(program string) (string, error) {
 }
 
 var antigravityACPDialect = &acpDialect{
+	ModelsAreVariants: true,
 	CheckTool: func(t *acpTurn, call acpUpdate) bool {
 		// ACP may be the only check when native hooks are unavailable.
 		return t.filePathHook(acpToolName(call), acpInput(call.RawInput), t.spec.Dir, &call).Decision != "deny"

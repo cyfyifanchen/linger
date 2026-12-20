@@ -13,20 +13,6 @@ ALTER TABLE agent_registrations ADD CONSTRAINT agent_registrations_placement_che
     )
 );
 
--- Local previews recorded ACP at 925 and would skip the phone constraint
--- migration. Repair only those databases without changing their Goose history.
--- +goose StatementBegin
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'paired_phones'::regclass AND conname = 'paired_phones_check') THEN
-        ALTER TABLE paired_phones
-            DROP CONSTRAINT paired_phones_check,
-            ADD CONSTRAINT paired_phones_session_requires_approval
-                CHECK (session_id IS NULL OR approved_at IS NOT NULL);
-    END IF;
-END $$;
--- +goose StatementEnd
-
 -- +goose Down
 -- +goose StatementBegin
 DO $$ BEGIN RAISE EXCEPTION 'the ACP local runtime is forward-only'; END $$;

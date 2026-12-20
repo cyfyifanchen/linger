@@ -177,6 +177,7 @@ type Manager struct {
 	fileKey            bool
 	vaultUnavailable   bool
 	writeMu            sync.Mutex
+	pendingAccess      map[connectorKey]pendingAccess
 	refreshing         map[connectorKey]*tokenRefresh
 	authorizations     map[connectorKey]*browserAuthorization
 	mutationSeq        uint64
@@ -269,6 +270,7 @@ func (m *Manager) loadGrants() (storedState, error) {
 			m.lastScan = time.Time{}
 		}
 	}
+	m.restorePendingAccess(state)
 	return state, err
 }
 

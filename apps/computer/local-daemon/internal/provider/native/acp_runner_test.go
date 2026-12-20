@@ -73,6 +73,9 @@ func runStdACPFake(mode string, _ []string) int {
 		}
 	}
 
+	if mode == "models" {
+		currentModel = "alpha"
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -83,6 +86,28 @@ func runStdACPFake(mode string, _ []string) int {
 		var frame acpFrame
 		if json.Unmarshal(line, &frame) != nil {
 			continue
+		}
+		if mode == "models" {
+			switch frame.Method {
+			case "session/new", "session/resume":
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{"sessionId": "std-sess-1", "models": map[string]any{"currentModelId": currentModel, "availableModels": []map[string]string{{"modelId": "alpha", "name": "Alpha"}, {"modelId": "beta", "name": "Beta"}}}}})
+				continue
+			case "session/set_model":
+				var change struct {
+					SessionID string `json:"sessionId"`
+					ModelID   string `json:"modelId"`
+				}
+				if json.Unmarshal(frame.Params, &change) != nil || change.SessionID != "std-sess-1" || change.ModelID == currentModel || (change.ModelID != "alpha" && change.ModelID != "beta") {
+					send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": -32602, "message": "redundant or invalid model change"}})
+				} else {
+					currentModel = change.ModelID
+					send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "result": map[string]any{}})
+				}
+				continue
+			case "session/set_config_option":
+				send(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": map[string]any{"code": -32601, "message": "no config options"}})
+				continue
+			}
 		}
 		switch frame.Method {
 		case "initialize":
@@ -475,5 +500,33 @@ func TestExternalACPResumeUsesCurrentPluginIndex(t *testing.T) {
 		if strings.Contains(formatted, "full instructions") || !strings.Contains(formatted, "<plugin_skills>") || !strings.Contains(formatted, index) || !strings.Contains(formatted, "next") {
 			t.Fatalf("incorrect resumed prompt: %q", formatted)
 		}
+	}
+}
+
+func TestACPModelListRunsCurrentAndSwitchesOnResume(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{stdACPFakeEnv: "models"}
+	probe, err := ProbeACPCatalog(t.Context(), profileInvocation(exe, nil, env), ACPProbeOptions{ProviderID: "generic", DisplayName: "Generic", Args: []string{"acp"}, TempBase: t.TempDir()})
+	if err != nil || len(probe.Models.Models) != 2 || !probe.Models.Models[0].Default {
+		t.Fatal(probe, err)
+	}
+	dir := t.TempDir()
+	rt := newExternalACPRuntime(Profile{Program: exe, PluginID: "generic", PluginArgs: []string{"acp"}, ContextKey: dir, AgentID: "agent-1", Env: env})
+	t.Cleanup(func() { _ = StopParkedExternalACPResidents("generic", "test_cleanup") })
+	var resume string
+	for _, idx := range []int{0, 1, 0} {
+		id := probe.Models.Models[idx].ID
+		run, err := rt.Start(t.Context(), "hello", RunSpec{Dir: dir, Model: id, ResumeID: resume})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, out := drainAgy(t, run)
+		if out.Status != statusCompleted || out.Output != "Ack:"+id+":high" {
+			t.Fatalf("model %s: %+v", id, out)
+		}
+		resume = out.SessionID
 	}
 }

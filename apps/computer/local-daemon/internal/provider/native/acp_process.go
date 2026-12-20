@@ -66,7 +66,7 @@ type acpProcess struct {
 	mu                sync.Mutex
 	turn              *acpTurn
 	sessionID         string
-	sessionOptions    []acpConfigOption
+	sessionConfig     acpSession
 	transcriptPath    string
 	systemPromptHash  string
 	defaultModel      string

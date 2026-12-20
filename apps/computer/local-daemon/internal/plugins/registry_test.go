@@ -812,7 +812,7 @@ done
 		t.Fatal(err)
 	}
 	check := func(name, wantSubstr string) {
-		srv, exists := cfg.MCPServers[name]
+		srv, exists := cfg.MCPServers[connectorNamespace("ops-suite", name)]
 		if !exists || srv.URL == "" {
 			t.Fatalf("missing bound MCP server %q in %+v", name, cfg.MCPServers)
 		}
@@ -839,7 +839,7 @@ done
 	if _, err := mgr.Configure(t.Context(), ConfigureInput{PluginID: "ops-suite"}); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(cfg.MCPServers["kv-store"].URL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`))
+	resp, err := http.Post(cfg.MCPServers[connectorNamespace("ops-suite", "kv-store")].URL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":12,"method":"tools/list"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,7 +863,7 @@ done
 	before := handshakes.Load()
 	answers := make(chan string, 2)
 	for range 2 {
-		go func(endpoint string) { answers <- invoke(endpoint, "crm_lookup", "{}") }(cfg.MCPServers["crm"].URL)
+		go func(endpoint string) { answers <- invoke(endpoint, "crm_lookup", "{}") }(cfg.MCPServers[connectorNamespace("ops-suite", "crm")].URL)
 	}
 	for range 2 {
 		if response := <-answers; !strings.Contains(response, "customer:acme") {

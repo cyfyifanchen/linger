@@ -77,6 +77,9 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 				f.calls.Add(1)
 				if status := f.refusal.Load(); status != 0 {
 					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example.com/metadata", scope="read"`)
+					if params, ok := req.Params.(map[string]any); ok && params["name"] == "other" {
+						w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example.com/metadata", scope="calendar"`)
+					}
 					if f.noChallenge.Load() {
 						w.Header().Del("WWW-Authenticate")
 					}
@@ -164,6 +167,11 @@ func (f *oauthFixture) manager(t *testing.T) *Manager {
 
 func (f *oauthFixture) approval(t *testing.T) url.Values {
 	t.Helper()
+	return f.approvalFor(t, "read")
+}
+
+func (f *oauthFixture) approvalFor(t *testing.T, scope string) url.Values {
+	t.Helper()
 	select {
 	case link := <-f.links:
 		u, err := url.Parse(link)
@@ -171,7 +179,7 @@ func (f *oauthFixture) approval(t *testing.T) url.Values {
 			t.Fatal("wrong issuer")
 		}
 		q := u.Query()
-		if q.Get("code_challenge_method") != "S256" || q.Get("resource") != testResource || q.Get("scope") != "read" || q.Get("state") == "" {
+		if q.Get("code_challenge_method") != "S256" || q.Get("resource") != testResource || q.Get("scope") != scope || q.Get("state") == "" {
 			t.Fatal("missing request binding")
 		}
 		f.challenge.Store(q.Get("code_challenge"))
@@ -200,6 +208,15 @@ func respond(t *testing.T, q url.Values, state, issuer string, deny bool, want i
 
 func oauthBridge(t *testing.T, m *Manager, runtime, connector string) string {
 	t.Helper()
+	srv := boundServers(t, m, runtime)[connectorNamespace("demo", connector)]
+	if srv.URL == "" {
+		t.Fatal("no bridge")
+	}
+	return srv.URL
+}
+
+func boundServers(t *testing.T, m *Manager, runtime string) map[string]struct{ URL string } {
+	t.Helper()
 	identity := mcpproxy.OperationIdentity{OperationID: "op", ExecutionLeaseID: "lease", RuntimeType: runtime}
 	set, err := mcpproxy.Open(t.Context(), nil, identity)
 	if err != nil {
@@ -212,10 +229,10 @@ func oauthBridge(t *testing.T, m *Manager, runtime, connector string) string {
 	var cfg struct {
 		Servers map[string]struct{ URL string } `json:"mcpServers"`
 	}
-	if json.Unmarshal(set.Config(), &cfg) != nil || cfg.Servers[connector].URL == "" {
-		t.Fatal("no bridge")
+	if err := json.Unmarshal(set.Config(), &cfg); err != nil {
+		t.Fatal(err)
 	}
-	return cfg.Servers[connector].URL
+	return cfg.Servers
 }
 
 func invoke(endpoint, name, args string) string {
@@ -800,5 +817,167 @@ func TestSlowIssuerDoesNotBlockOwnerOrRestoreDisconnectedGrant(t *testing.T) {
 	saved, err := m.readStore()
 	if policyErr != nil || disconnectErr != nil || err != nil || !saved.AllowUnverified || len(saved.Plugins["demo"].OAuth) != 0 {
 		t.Fatalf("lost owner change: %v %v %v", policyErr, disconnectErr, err)
+	}
+}
+
+func TestConnectorNamespacesSurviveOtherInstalls(t *testing.T) {
+	if connectorNamespace("a_b", "c") == connectorNamespace("a", "b_c") || strings.Contains(connectorNamespace("a", "b__c"), "__") {
+		t.Fatal("ambiguous namespace")
+	}
+	f := newOAuthFixture(t)
+	f.publicListing.Store(true)
+	dir := f.opts.PluginsDirectory
+	if err := os.Remove(filepath.Join(dir, "demo.json")); err != nil {
+		t.Fatal(err)
+	}
+	m := f.manager(t)
+	first := connectorNamespace("b", "docs")
+	for _, id := range []string{"b", "a"} {
+		names := []string{"docs"}
+		if id == "a" {
+			names = append(names, "b_docs")
+		}
+		var specs []ConnectorSpec
+		for _, name := range names {
+			specs = append(specs, ConnectorSpec{Name: name, ID: name, Transport: "http", URL: testResource})
+		}
+		data, err := json.Marshal(map[string]any{"name": id, "id": id, "connectors": specs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, id+".json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = m.Configure(t.Context(), ConfigureInput{PluginID: id, Fingerprint: consent(t, m, id), Enabled: boolPtrForTest(true)}); err != nil {
+			t.Fatal(err)
+		}
+		servers := boundServers(t, m, "codex")
+		if servers[first].URL == "" {
+			t.Fatal("original connector name changed")
+		}
+		if id == "a" && (len(servers) != 3 || servers[connectorNamespace("a", "docs")].URL == "" || servers[connectorNamespace("a", "b_docs")].URL == "") {
+			t.Fatal("a connector was dropped or renamed")
+		}
+	}
+}
+
+func TestOAuthRequestsRemainingScopesAfterRestart(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.secondTool.Store(true)
+	f.scope.Store("profile")
+	m := f.connected(t)
+	bridge := oauthBridge(t, m, "codex", "remote")
+	f.refusal.Store(http.StatusForbidden)
+	for _, tool := range []string{"lookup", "other"} {
+		if !strings.Contains(invoke(bridge, tool, "{}"), "linger:connect") {
+			t.Fatal("missing grant action")
+		}
+	}
+	for _, granted := range []string{"calendar profile", "calendar profile read"} {
+		m = f.manager(t)
+		waitOAuth(t, m, "partial")
+		f.scope.Store(granted)
+		if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: consent(t, m, "demo"), AuthorizeConnector: "remote"}); err != nil {
+			t.Fatal(err)
+		}
+		q := f.approvalFor(t, "calendar profile read")
+		respond(t, q, q.Get("state"), "https://example.com", false, 200)
+		if granted == "calendar profile" {
+			waitOAuth(t, m, "partial")
+		} else {
+			waitOAuth(t, m, "ready")
+		}
+	}
+	if f.calls.Load() != 2 {
+		t.Fatal("replayed a business call")
+	}
+}
+
+func TestAnonymousRefusalDoesNotPromptVault(t *testing.T) {
+	for _, code := range []int32{401, 403} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			f := newOAuthFixture(t)
+			f.publicListing.Store(true)
+			m := f.manager(t)
+			fp := consent(t, m, "demo")
+			if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Enabled: boolPtrForTest(true)}); err != nil {
+				t.Fatal(err)
+			}
+			old := accessVault
+			defer func() { accessVault = old }()
+			var prompts atomic.Int32
+			accessVault = func(action, account string) ([]byte, error) {
+				prompts.Add(1)
+				return nil, errors.New("test vault unavailable")
+			}
+			f.refusal.Store(code)
+			got := invoke(oauthBridge(t, m, "codex", "remote"), "lookup", "{}")
+			if !strings.Contains(got, "linger:connect") {
+				t.Fatal("missing owner action", got)
+			}
+			want := "required"
+			if code == 403 {
+				want = "partial"
+			}
+			waitOAuth(t, m, want)
+			fresh := f.manager(t)
+			waitOAuth(t, fresh, want)
+			if prompts.Load() != 0 {
+				t.Fatal("passive challenge opened the vault")
+			}
+			accessVault = old
+			f.refusal.Store(0)
+			f.scope.Store("read")
+			f.login(t, fresh, false)
+			waitOAuth(t, fresh, "ready")
+			if f.calls.Load() != 1 {
+				t.Fatal("replayed a refused operation")
+			}
+		})
+	}
+}
+
+func TestAccessWriteFailurePreservesOwnerAction(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.publicListing.Store(true)
+	m := f.manager(t)
+	fp := consent(t, m, "demo")
+	if _, err := m.Configure(t.Context(), ConfigureInput{PluginID: "demo", Fingerprint: fp, Enabled: boolPtrForTest(true)}); err != nil {
+		t.Fatal(err)
+	}
+	bridge := oauthBridge(t, m, "codex", "remote")
+	// The current grant fits, but the first denial cannot be committed.
+	before, err := m.readStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Plugins["padding"] = storedPluginEntry{}
+	raw, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.Plugins["padding"] = storedPluginEntry{Fingerprint: strings.Repeat("x", maxStoreBytes-len(raw)-32)}
+	if err := m.writeStore(before); err != nil {
+		t.Fatal(err)
+	}
+	f.refusal.Store(403)
+	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "linger:connect") {
+		t.Fatal("lost owner action", got)
+	}
+	waitOAuth(t, m, "partial")
+	if len(m.pendingAccess) != 1 {
+		t.Fatal("expected unsaved access state")
+	}
+	state, err := m.loadGrants()
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(state.Plugins, "padding")
+	if err := m.writeStore(state); err != nil {
+		t.Fatal(err)
+	}
+	waitOAuth(t, f.manager(t), "partial")
+	if f.calls.Load() != 1 || len(m.pendingAccess) != 0 {
+		t.Fatal("pending issue was not reconciled exactly once")
 	}
 }

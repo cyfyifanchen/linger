@@ -266,31 +266,7 @@ func parseACPContextWindow(raw json.RawMessage) (int, bool) {
 }
 
 func acpModelConfigOption(session acpSession) *acpConfigOption {
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].Category == "model" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].ID == "model" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	return nil
-}
-
-func acpEffortConfigOption(session acpSession) *acpConfigOption {
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].Category == "thought_level" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	for i := range session.ConfigOptions {
-		if session.ConfigOptions[i].ID == "thought_level" || session.ConfigOptions[i].ID == "reasoning_effort" {
-			return &session.ConfigOptions[i]
-		}
-	}
-	return nil
+	return acpFindConfigOption(session.ConfigOptions, "model")
 }
 
 // CatalogFromACPSession extracts a normalized ModelList from a standard ACP 1.0
@@ -302,7 +278,7 @@ func CatalogFromACPSession(session acpSession, provider string, windows map[stri
 		provider = "acp"
 	}
 	var efforts *EffortSupport
-	if effortOpt := acpEffortConfigOption(session); effortOpt != nil {
+	if effortOpt := acpFindConfigOption(session.ConfigOptions, "thought_level"); effortOpt != nil {
 		var ec effortCatalog
 		for _, choice := range effortOpt.flatChoices() {
 			canonical := acpCanonicalConfigValue("thought_level", choice.Value)
@@ -442,8 +418,8 @@ func ProbeACPCatalog(ctx context.Context, inv Invocation, opts ACPProbeOptions) 
 		}
 		var windows map[string]int
 		if size, gotUsage, _ := observer.wait(ctx, session.SessionID, 0, 0, 50*time.Millisecond, 0); gotUsage && size > 0 {
-			if modelOpt := acpModelConfigOption(session); modelOpt != nil && modelOpt.CurrentValue != "" {
-				windows = map[string]int{modelOpt.CurrentValue: size}
+			if current := session.currentModel(); current != "" {
+				windows = map[string]int{current: size}
 			}
 		}
 		result.Models = CatalogFromACPSession(session, providerID, windows)

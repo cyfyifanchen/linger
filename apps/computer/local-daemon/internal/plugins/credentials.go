@@ -4,6 +4,7 @@ import (
 	"crypto/cipher"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
@@ -22,9 +23,10 @@ type sealedStore struct {
 }
 
 type sealedEntry struct {
-	Fingerprint string `json:"fingerprint,omitempty"`
-	Enabled     *bool  `json:"enabled,omitempty"`
-	Credentials []byte `json:"credentials,omitempty"`
+	PublicIssues map[string]accessIssue `json:"public_issues,omitempty"`
+	Fingerprint  string                 `json:"fingerprint,omitempty"`
+	Enabled      *bool                  `json:"enabled,omitempty"`
+	Credentials  []byte                 `json:"credentials,omitempty"`
 }
 
 type pluginSecrets struct {
@@ -59,7 +61,7 @@ func (m *Manager) decodeStore(data []byte) (storedState, error) {
 	}
 	key, _ := m.storeCipher(false, disk.KeyFile)
 	for id, record := range disk.Plugins {
-		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled}
+		entry := storedPluginEntry{Fingerprint: record.Fingerprint, Enabled: record.Enabled, AccessIssues: record.PublicIssues}
 		if record.Credentials != nil {
 			// Preserve the original bytes even if this key or record is unavailable.
 			entry.locked = record.Credentials
@@ -104,9 +106,23 @@ func (m *Manager) readLegacyStore(disk sealedStore, data []byte) (storedState, e
 	return state, nil
 }
 
+// Anonymous discovery can require a login before a vault exists. Keep
+// account challenges and any non-public metadata inside the sealed envelope.
+func (entry storedPluginEntry) needsKey() bool {
+	if len(entry.Env)+len(entry.OAuth) > 0 {
+		return true
+	}
+	for _, issue := range entry.AccessIssues {
+		if issue.State == "expired" || (issue.Metadata != "" && (!publicEndpoint(issue.Metadata) || strings.Contains(issue.Metadata, "?"))) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s storedState) hasCredentials() bool {
 	for _, entry := range s.Plugins {
-		if entry.locked != nil || len(entry.Env)+len(entry.OAuth)+len(entry.AccessIssues) > 0 {
+		if entry.locked != nil || entry.needsKey() {
 			return true
 		}
 	}
@@ -118,7 +134,7 @@ func (m *Manager) sealEntries(state storedState) ([]byte, error) {
 	var key cipher.AEAD
 	for id, entry := range state.Plugins {
 		record := sealedEntry{Fingerprint: entry.Fingerprint, Enabled: entry.Enabled, Credentials: entry.locked}
-		if len(entry.Env)+len(entry.OAuth)+len(entry.AccessIssues) > 0 {
+		if entry.needsKey() {
 			if entry.locked != nil {
 				return nil, lockedCredentialsError()
 			}
@@ -134,6 +150,8 @@ func (m *Manager) sealEntries(state storedState) ([]byte, error) {
 				disk.KeyFile = m.fileKey
 			}
 			record.Credentials = key.Seal(nil, nil, plain, credentialBinding(id, entry.Fingerprint))
+		} else {
+			record.PublicIssues = entry.AccessIssues
 		}
 		disk.Plugins[id] = record
 	}
@@ -173,6 +191,7 @@ func (m *Manager) writeStore(state storedState) error {
 	if err := privatefs.WriteFile(path, append(encoded, '\n'), false); err != nil {
 		return err
 	}
+	clear(m.pendingAccess)
 	if state.sealed && !protect {
 		m.forgetWrappingKey(state.keyFile)
 	}

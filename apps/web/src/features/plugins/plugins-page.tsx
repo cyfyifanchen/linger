@@ -171,7 +171,35 @@ export function PluginsPage() {
 
   const configureMutation = useMutation({
     ...mutationOptions,
-    onSettled: invalidateInventory,
+    onSettled: async (result) => {
+      if (!result) return invalidateInventory();
+      // The Computer answers before its inventory event. An immediate GET
+      // can undo the confirmed switch until the event arrives.
+      const { queryKey } = localComputersQueryOptions(client, tenantId);
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, (page) => {
+        if (!page) return page;
+        const { plugin } = result;
+        const items = page.items.map((computer) => {
+          if (computer.computer_id !== result.computer_id) return computer;
+          const plugins = computer.local_plugins;
+          const changed = plugins?.find(
+            (item) =>
+              item.id === plugin.id && item.fingerprint === plugin.fingerprint,
+          );
+          if (!plugins || !changed || changed.enabled === plugin.enabled)
+            return computer;
+          return {
+            ...computer,
+            local_plugins: plugins.map((item) =>
+              item === changed ? plugin : item,
+            ),
+          };
+        });
+        return { ...page, items };
+      });
+      await queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+    },
     mutationFn: async ({
       plugin,
       action,
@@ -207,9 +235,12 @@ export function PluginsPage() {
             c.transport === "stdio" &&
             connectorState(result.online, result.plugin, c) === "required",
         );
-        if (needed?.length === 1)
+        if (needed?.length === 1) {
           await configure({ authorize_connector: needed[0]!.id });
+          return;
+        }
       }
+      return "enabled" in action ? result : undefined;
     },
   });
 

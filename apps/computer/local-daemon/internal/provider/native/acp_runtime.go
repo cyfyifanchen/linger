@@ -31,6 +31,7 @@ type acpDialect struct {
 	ID                     string
 	DisplayName            string
 	DefaultModel           string
+	ModelsAreVariants      bool // The model list describes effort variants, not selectable routes.
 	TurnIDPrefix           string
 	TextIDPrefix           string
 	CallIDPrefix           string
@@ -45,6 +46,17 @@ type acpDialect struct {
 	PrepareSessionParams   func(params map[string]any, systemPrompt string, force bool)
 	FormatPrompt           func(prompt string, spec RunSpec, resumed bool) string
 	BeginCompactionWatch   func(t *acpTurn, sessionID string) func() *int64
+}
+
+func (d *acpDialect) runtimeSession(raw json.RawMessage) acpSession {
+	var session acpSession
+	if json.Unmarshal(raw, &session) != nil {
+		return acpSession{}
+	}
+	if d != nil && d.ModelsAreVariants {
+		session.Models = nil
+	}
+	return session
 }
 
 func (d *acpDialect) displayName() string {
@@ -931,8 +943,8 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 		if refusal != "" {
 			return t.resumeRefused(failed("session_not_found", refusal))
 		}
-		var session acpSession
-		if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
+		session := t.dialect.runtimeSession(raw)
+		if session.SessionID == "" {
 			if !resumed {
 				return failed("", name+" "+method+" returned no session")
 			}
@@ -942,14 +954,14 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 		if t.adopted {
 			t.proc.shape = t.parkShape
 		}
-		defaultModel := acpConfigValue(session.ConfigOptions, "model")
+		defaultModel := session.currentModel()
 		defaultEffort := acpConfigValue(session.ConfigOptions, "thought_level")
 		t.mu.Lock()
 		t.sessionID = sessionID
 		t.mu.Unlock()
 		t.proc.mu.Lock()
 		t.proc.sessionID = sessionID
-		t.proc.sessionOptions = session.ConfigOptions
+		t.proc.sessionConfig = session
 		t.proc.systemPromptHash = acpPromptHash(spec.SystemPrompt)
 		t.proc.defaultModel = defaultModel
 		t.proc.defaultEffort = defaultEffort
@@ -1014,12 +1026,12 @@ func (t *acpTurn) exchange(prompt string, servers []any) Outcome {
 			if err != nil {
 				return failed("", name+" session/resume failed: "+err.Error())
 			}
-			var session acpSession
-			if json.Unmarshal(raw, &session) == nil && len(session.ConfigOptions) > 0 {
-				appliedModel = acpConfigValue(session.ConfigOptions, "model")
+			session := t.dialect.runtimeSession(raw)
+			if len(session.ConfigOptions) > 0 || session.Models != nil {
+				appliedModel = session.currentModel()
 				appliedEffort = acpConfigValue(session.ConfigOptions, "thought_level")
 				t.proc.mu.Lock()
-				t.proc.sessionOptions = session.ConfigOptions
+				t.proc.sessionConfig = session
 				t.proc.mu.Unlock()
 			}
 			t.proc.mu.Lock()
@@ -1480,8 +1492,13 @@ func (t *acpTurn) cancelPrompt(sessionID string) (json.RawMessage, error) {
 
 func (t *acpTurn) configure(sessionID, option, value string) ([]acpConfigOption, error) {
 	t.proc.mu.Lock()
-	knownOptions := t.proc.sessionOptions
+	session := t.proc.sessionConfig
 	t.proc.mu.Unlock()
+	knownOptions := session.ConfigOptions
+	if option == "model" && session.Models != nil && acpModelConfigOption(session) == nil {
+		_, err := t.proc.conn.call(t.runCtx, "session/set_model", map[string]string{"sessionId": sessionID, "modelId": value})
+		return knownOptions, err
+	}
 	configID, wireValue := acpResolveConfigMutation(knownOptions, option, value)
 	if option == "model" && wireValue == "" {
 		return nil, errors.New("model route unavailable or ambiguous")
@@ -1500,7 +1517,7 @@ func (t *acpTurn) configure(sessionID, option, value string) ([]acpConfigOption,
 	_ = json.Unmarshal(raw, &result)
 	if len(result.ConfigOptions) > 0 {
 		t.proc.mu.Lock()
-		t.proc.sessionOptions = result.ConfigOptions
+		t.proc.sessionConfig.ConfigOptions = result.ConfigOptions
 		t.proc.mu.Unlock()
 	}
 	return result.ConfigOptions, nil
@@ -1592,7 +1609,7 @@ func (t *acpTurn) update(params json.RawMessage, observed time.Time) {
 	update := envelope.Update
 	if update.SessionUpdate == "config_option_update" && len(update.ConfigOptions) > 0 && t.proc != nil {
 		t.proc.mu.Lock()
-		t.proc.sessionOptions = update.ConfigOptions
+		t.proc.sessionConfig.ConfigOptions = update.ConfigOptions
 		t.proc.mu.Unlock()
 	}
 	t.mu.Lock()

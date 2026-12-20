@@ -298,6 +298,17 @@ type acpSession struct {
 	ConfigOptions []acpConfigOption `json:"configOptions"`
 }
 
+// Use the same selector for catalog, fresh sessions and resumed sessions.
+func (s acpSession) currentModel() string {
+	if opt := acpModelConfigOption(s); opt != nil {
+		return strings.TrimSpace(opt.CurrentValue)
+	}
+	if s.Models != nil {
+		return strings.TrimSpace(s.Models.CurrentModelID)
+	}
+	return ""
+}
+
 // acpSelectChoice represents either a leaf option (Value != "") or a provider
 // option group (Options non-empty) inside an ACP select config option.
 type acpSelectChoice struct {
@@ -334,14 +345,16 @@ func (o acpConfigOption) flatChoices() []acpSelectChoice {
 	return out
 }
 
+// Catalog and execution use the same category, even if another option
+// happens to use the category name as its opaque ID.
 func acpFindConfigOption(options []acpConfigOption, id string) *acpConfigOption {
 	for i := range options {
-		if options[i].ID == id {
+		if options[i].Category == id {
 			return &options[i]
 		}
 	}
 	for i := range options {
-		if options[i].Category == id {
+		if options[i].ID == id || (id == "thought_level" && options[i].ID == "reasoning_effort") {
 			return &options[i]
 		}
 	}
@@ -385,7 +398,7 @@ func acpCanonicalConfigValue(category, raw string) string {
 }
 
 // acpConfigValue returns the canonical CurrentValue of the config option
-// matching id, falling back to matching Category == id.
+// selected by the catalog.
 func acpConfigValue(options []acpConfigOption, id string) string {
 	opt := acpFindConfigOption(options, id)
 	if opt == nil {

@@ -3,13 +3,15 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 )
 
-// Keep challenges with the sealed account. Refusal of one tool says
-// nothing about the other tools returned by the same server.
+// Refusal of one tool says nothing about the other tools returned by the same server.
 type accessIssue struct {
 	State    string                `json:"state"`
 	Metadata string                `json:"metadata,omitempty"`
@@ -20,6 +22,20 @@ type accessIssue struct {
 type toolDenial struct {
 	Scope      string `json:"scope,omitempty"`
 	Unverified bool   `json:"unverified,omitempty"`
+}
+
+// Retry only the unresolved challenges for this account. Some issuers
+// replace the entire grant with the set requested at reconsent.
+func (issue accessIssue) requestedScope(granted string) string {
+	scopes := strings.Fields(granted)
+	if issue.State == "required" || len(issue.Tools) == 0 {
+		scopes = append(scopes, strings.Fields(issue.Scope)...)
+	}
+	for _, gap := range issue.Tools {
+		scopes = append(scopes, strings.Fields(gap.Scope)...)
+	}
+	slices.Sort(scopes)
+	return strings.Join(slices.Compact(scopes), " ")
 }
 
 func (g oauthGrant) covers(scope string) bool {
@@ -44,6 +60,7 @@ func (issue *accessIssue) afterLogin(old, next oauthGrant) {
 }
 
 func (issue *accessIssue) projectTools() {
+	issue.Scope = ""
 	issue.State = ""
 	for _, gap := range issue.Tools {
 		if !gap.Unverified {
@@ -65,9 +82,32 @@ func (entry *storedPluginEntry) setAccessIssue(id string, issue accessIssue) {
 	entry.AccessIssues[id] = issue
 }
 
+// A write failure must not erase the owner's recovery action on the next
+// scan. Carry only denials, scoped to the live grant until a successful save.
+type pendingAccess struct {
+	grant   uint64
+	session string
+	issue   accessIssue
+}
+
+func (m *Manager) restorePendingAccess(state storedState) {
+	for key, pending := range m.pendingAccess {
+		entry := state.Plugins[key.plugin]
+		live := m.active[key.plugin]
+		if !entry.enabled() || live.grant != pending.grant || live.spec.fingerprint != entry.Fingerprint || entry.OAuth[key.connector].ID != pending.session {
+			delete(m.pendingAccess, key)
+			continue
+		}
+		issue := pending.issue
+		issue.Tools = maps.Clone(issue.Tools)
+		entry.setAccessIssue(key.connector, issue)
+		state.Plugins[key.plugin] = entry
+	}
+}
+
 // Only a response from the current grant can change its diagnostics.
 // A nil refusal represents a successful call of a previously denied tool.
-func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, name string, auth *mcpAuthError) error {
+func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, name string, refusal error) error {
 	m.writeMu.Lock()
 	defer m.unlockAndNotify(ctx, m.mutationSeq)
 	if !c.authorized() {
@@ -84,19 +124,21 @@ func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, nam
 		return errRevoked
 	}
 	issue := entry.AccessIssues[id]
-	if auth == nil {
+	if refusal == nil {
 		if _, ok := issue.Tools[name]; !ok {
 			return nil
 		}
 		delete(issue.Tools, name)
 		issue.projectTools()
 	} else {
-		if len(auth.challenge.metadata)+len(auth.challenge.scope) <= 4096 {
-			issue.Metadata, issue.Scope = auth.challenge.metadata, auth.challenge.scope
-		} else {
+		var auth *mcpAuthError
+		if errors.As(refusal, &auth) {
 			issue.Metadata, issue.Scope = "", ""
+			if len(auth.challenge.metadata)+len(auth.challenge.scope) <= 4096 {
+				issue.Metadata, issue.Scope = auth.challenge.metadata, auth.challenge.scope
+			}
 		}
-		if auth.status == http.StatusForbidden {
+		if auth == nil || auth.status == http.StatusForbidden {
 			if issue.Tools == nil {
 				issue.Tools = make(map[string]toolDenial)
 			}
@@ -104,31 +146,66 @@ func (m *Manager) recordToolAccess(ctx context.Context, c resolvedConnector, nam
 				return nil
 			}
 			issue.Tools[name] = toolDenial{Scope: issue.Scope}
-			issue.State = "partial"
+			issue.projectTools()
 		} else {
 			issue.State = "required"
 		}
 	}
+	if c.spec.Transport == "stdio" && len(issue.Tools) > 0 {
+		issue.State = "required"
+	}
 	entry.setAccessIssue(id, issue)
 	state.Plugins[c.pluginID] = entry
-	err = m.writeStore(state)
-	if err != nil && auth == nil {
-		return err
+	key := connectorKey{c.pluginID, id}
+	if err = m.writeStore(state); err != nil {
+		if refusal == nil {
+			return err
+		}
+		if m.pendingAccess == nil {
+			m.pendingAccess = make(map[connectorKey]pendingAccess)
+		}
+		m.pendingAccess[key] = pendingAccess{grant: c.binding.grant, session: c.oauth.ID, issue: issue}
+		slog.Warn("local_plugin.access_save_failed", "plugin_id", c.pluginID, "connector_id", id)
 	}
-	m.updateConnector(connectorKey{c.pluginID, id}, c.oauth.ID, state.AllowUnverified, func(next *resolvedConnector) {
+	if c.spec.Transport == "stdio" {
+		m.probes.forget(c.pluginID)
+	}
+	m.updateConnector(key, c.oauth.ID, state.AllowUnverified, func(next *resolvedConnector) {
 		next.applyAccessIssue(issue)
+		// Fence the refused session. Only a fresh listing may offer a retry.
+		if c.spec.Transport == "stdio" && refusal != nil && c.diagnostic.Authorization != "" {
+			next.requireLogin()
+		}
 	})
-	return err
+	return nil
 }
 
 func (c *resolvedConnector) applyAccessIssue(issue accessIssue) {
-	if c.spec.Transport != "http" {
+	c.denied = issue.Tools
+	if c.spec.Transport == "stdio" {
+		if len(issue.Tools) > 0 && len(c.tools) > 0 {
+			if c.diagnostic.Authorization == "required" {
+				c.requireLogin()
+				return
+			}
+			c.diagnostic.Status = "authentication_required"
+			if c.diagnostic.Authorization != "" {
+				c.diagnostic.Authorization = "required"
+			}
+		} else if len(issue.Tools) == 0 && len(c.tools) > 0 && c.diagnostic.Status == "authentication_required" {
+			c.diagnostic.Status = "ready"
+			if c.diagnostic.Authorization != "" {
+				c.diagnostic.Authorization = "ready"
+			}
+		}
 		return
 	}
-	if issue.Metadata != "" || issue.Scope != "" {
-		c.challenge = oauthChallenge{metadata: issue.Metadata, scope: issue.Scope}
+	if issue.State != "" {
+		if issue.Metadata != "" {
+			c.challenge.metadata = issue.Metadata
+		}
+		c.challenge.scope = issue.requestedScope(c.oauth.Scope)
 	}
-	c.denied = issue.Tools
 	switch issue.State {
 	case "partial", "unverified":
 		// Older anonymous refusals were connector-wide with no way to recover.
@@ -157,24 +234,6 @@ func (c *resolvedConnector) requireLogin() {
 	c.diagnostic.Status = "authentication_required"
 	c.diagnostic.ToolNames = []string{}
 	c.tools = nil
-}
-
-// Stdio owns its credentials. Discard the cached listing on a structured
-// sign-in error, letting the next probe observe a login made outside Linger.
-func (m *Manager) stdioSignInRequired(ctx context.Context, c resolvedConnector) error {
-	m.writeMu.Lock()
-	defer m.unlockAndNotify(ctx, m.mutationSeq)
-	if !c.authorized() {
-		return errRevoked
-	}
-	m.probes.forget(c.pluginID)
-	m.updateConnector(connectorKey{c.pluginID, c.spec.ID}, "", m.inventory.AllowUnverified, func(next *resolvedConnector) {
-		next.requireLogin()
-		if next.diagnostic.Authorization != "" {
-			next.diagnostic.Authorization = "required"
-		}
-	})
-	return nil
 }
 
 func (c resolvedConnector) confirmTool(ctx context.Context, name string, raw json.RawMessage) {

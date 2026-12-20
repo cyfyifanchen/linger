@@ -113,6 +113,15 @@ func (m *Manager) runAuthorization(ctx context.Context, key connectorKey, job *b
 		m.writeMu.Unlock()
 		return
 	}
+	if ok && ctx.Err() == nil && !job.http && len(c.denied) > 0 {
+		state, err := m.loadGrants()
+		entry := state.Plugins[key.plugin]
+		ok = err == nil && entry.enabled() && m.active[key.plugin].grant == job.grant && m.authorizations[key] == job
+		if ok {
+			delete(entry.AccessIssues, key.connector)
+			ok = m.writeStore(state) == nil
+		}
+	}
 	if ok && ctx.Err() == nil && (!job.http || m.saveOAuth(key, job, grant)) {
 		delete(m.authorizations, key)
 	} else {

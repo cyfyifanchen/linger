@@ -784,19 +784,27 @@ describe("Message Markdown", () => {
     expect(onOpenUrl).not.toHaveBeenCalled();
   });
 
-  it("keeps a mounted CLI Skill independent of a connector awaiting login", () => {
-    render(
-      <MessageMarkdown
-        authorKind="agent"
-        authorizationComputer={{
-          ...computer,
-          local_plugins: [{ ...calendar, status: "authentication_required" }],
-        }}
-        body='[Connect](https://login.example.org/start "linger:authorize/calendar")'
-      />,
-    );
-    expect(screen.getByRole("link")).toHaveAttribute("data-authorization-link");
-  });
+  it.each([
+    { installed: true, status: "authentication_required" },
+    { installed: false, status: "not_installed" },
+  ] as const)(
+    "keeps a mounted CLI Skill independent of a $status connector",
+    (connector) => {
+      render(
+        <MessageMarkdown
+          authorKind="agent"
+          authorizationComputer={{
+            ...computer,
+            local_plugins: [{ ...calendar, ...connector }],
+          }}
+          body='[Connect](https://login.example.org/start "linger:authorize/calendar")'
+        />,
+      );
+      expect(screen.getByRole("link")).toHaveAttribute(
+        "data-authorization-link",
+      );
+    },
+  );
 
   it.each([
     "https://login.example.org@bad.example.org/start",

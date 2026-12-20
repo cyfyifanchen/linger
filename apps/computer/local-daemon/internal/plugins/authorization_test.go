@@ -107,7 +107,7 @@ done
 	if got, _ := os.ReadFile(starts); string(got) != "start\n" {
 		t.Fatal("login was not coalesced")
 	}
-	bridge := oauthBridge(t, m, "codex", "chat")
+	bridge := boundServers(t, m, "codex")[connectorNamespace("sample", "chat")].URL
 	if got := invoke(bridge, "lookup", "{}"); !strings.Contains(got, "/mcp/test-computer/sample/chat/"+fp) {
 		t.Fatal("missing owner action", got)
 	}
@@ -115,7 +115,7 @@ done
 		t.Fatal("refusal left tools active", c)
 	}
 	check("required")
-	if !strings.Contains(invoke(oauthBridge(t, m, "codex", "chat"), "connect", "{}"), "linger:connect") {
+	if !strings.Contains(invoke(boundServers(t, m, "codex")[connectorNamespace("sample", "chat")].URL, "connect", "{}"), "linger:connect") {
 		t.Fatal("missing sign-in after rediscovery")
 	}
 	put("hold", "")
@@ -159,5 +159,73 @@ done
 	auth.Fingerprint = consent(t, m, "sample")
 	if _, err := m.Configure(ctx, auth); err == nil {
 		t.Fatal("replacement reused old grant")
+	}
+}
+
+func TestStdioStaticListingCannotProveLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, supportsLogin := range []bool{true, false} {
+		t.Run(strconv.FormatBool(supportsLogin), func(t *testing.T) {
+			root := t.TempDir()
+			put := func(name, content string) {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put("sample.json", `{"id":"sample","name":"Sample","connectors":[{"id":"chat","name":"Chat","transport":"stdio","command":"demo"}]}`)
+			capability := ""
+			if supportsLogin {
+				capability = `,"experimental":{"io.linger/authorization":{"state":"ready"}}`
+			}
+			put("demo", `#!/bin/sh
+while IFS= read -r line; do
+ case "$line" in
+ *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}`+capability+`}}}' ;;
+ *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"private"},{"name":"public"}]}}' ;;
+ *'"tools/call"'*)
+   case "$line" in
+    *'"private"'*) if ! test -f "$HOME/session";then echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"locked","data":{"code":"authentication_required"}}}';continue;fi ;;
+   esac
+   echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok"}]}}' ;;
+ esac
+done
+`)
+			opts := Options{ComputerID: "test-computer", StateDirectory: filepath.Join(root, "state"), PluginsDirectory: root, Environment: func() map[string]string { return map[string]string{"HOME": root, "PATH": root} }}
+			m := NewManager(opts)
+			defer m.Close()
+			ctx := t.Context()
+			if _, err := m.Configure(ctx, ConfigureInput{PluginID: LocalPolicyPluginID, AllowUnverified: boolPtrForTest(true)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Configure(ctx, ConfigureInput{PluginID: "sample", Enabled: boolPtrForTest(true), Fingerprint: consent(t, m, "sample")}); err != nil {
+				t.Fatal(err)
+			}
+			call := func(tool string) string {
+				return invoke(boundServers(t, m, "codex")[connectorNamespace("sample", "chat")].URL, tool, "{}")
+			}
+			if got := call("private"); strings.Contains(got, "linger:connect") != supportsLogin {
+				t.Fatal(got)
+			}
+			m = NewManager(opts)
+			defer m.Close()
+			check := func(status string) {
+				c := m.Discover(ctx, nil).Plugins[0].Connectors[0]
+				if c.Status != status || (c.Authorization != "") != supportsLogin {
+					t.Fatalf("want %s, got %+v", status, c)
+				}
+			}
+			check("authentication_required")
+			if !strings.Contains(call("public"), "ok") {
+				t.Fatal("unrelated tool was lost")
+			}
+			check("authentication_required")
+			put("session", "")
+			if !strings.Contains(call("private"), "ok") {
+				t.Fatal("could not recover after terminal login")
+			}
+			check("ready")
+		})
 	}
 }

@@ -23,15 +23,21 @@ type connectorBinding struct {
 
 func (c resolvedConnector) needsLogin() bool {
 	switch c.diagnostic.Authorization {
-	case "required", "expired":
-		return true
-	case "partial":
+	case "required", "expired", "partial":
 		return !c.hasTools()
 	}
 	return false
 }
 
+func (c resolvedConnector) offersLogin() bool {
+	return c.diagnostic.Authorization == "partial" || c.diagnostic.Authorization == "required"
+}
+
 func (c resolvedConnector) hasTools() bool {
+	// A static stdio listing can be used to verify a login performed outside Linger.
+	if c.spec.Transport == "stdio" && len(c.denied) > 0 {
+		return len(c.tools) > 0
+	}
 	return (c.diagnostic.Status == "ready" || c.diagnostic.Status == "discovered") && len(c.tools) > 0
 }
 
@@ -63,13 +69,13 @@ func (c resolvedConnector) visibleTools() []mcpToolDef {
 	if !ok {
 		return []mcpToolDef{}
 	}
-	if c.needsLogin() {
+	if c.binding.loginOnly {
 		return c.tools
 	}
 	tools := slices.DeleteFunc(slices.Clone(current.tools), func(t mcpToolDef) bool {
 		return t.Name == c.binding.grantTool || !c.offers(t.Name)
 	})
-	if c.binding.grantTool != "" && current.diagnostic.Authorization == "partial" {
+	if c.binding.grantTool != "" && current.offersLogin() {
 		tools = append(tools, c.tools[len(c.tools)-1])
 	}
 	return tools
@@ -165,11 +171,11 @@ type ownerAction struct {
 func (a ownerAction) Error() string { return a.cause.Error() }
 func (a ownerAction) Unwrap() error { return a.cause }
 
-func (b *connectorBridgeServer) handleStdioRefusal(ctx context.Context, c resolvedConnector, err error) error {
+func (b *connectorBridgeServer) handleStdioRefusal(ctx context.Context, c resolvedConnector, name string, err error) error {
 	if !errors.Is(err, errConnectorSignIn) {
 		return err
 	}
-	if changed := c.binding.manager.stdioSignInRequired(ctx, c); changed != nil {
+	if changed := c.binding.manager.recordToolAccess(ctx, c, name, errConnectorSignIn); changed != nil {
 		return changed
 	}
 	if c.diagnostic.Authorization == "" {

@@ -3,8 +3,13 @@
 package integration_test
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/demodata"
@@ -52,28 +57,68 @@ func TestLocalPluginMigrationUpgrade(t *testing.T) {
 
 func TestLocalPluginPreviewMigrationUpgrade(t *testing.T) {
 	ctx := t.Context()
-	url := newEmptyDatabase(t, "plugin_preview")
-	db := openMigrationTestDatabase(t, url)
 	dir := teamHubMigrationDirectory(t)
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(dir))
+	repair, err := exec.Command("bash", filepath.Join(dir, "../scripts/plugin-preview-repair.sh")).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 930); err != nil {
-		t.Fatal(err)
-	}
-	// A local preview could have inventory and the original phone constraint.
-	if _, err = db.ExecContext(ctx, `ALTER TABLE local_computers ADD COLUMN plugin_inventory jsonb`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.ExecContext(ctx, `ALTER TABLE paired_phones DROP CONSTRAINT paired_phones_session_requires_approval, ADD CONSTRAINT paired_phones_check CHECK ((approved_at IS NULL) = (session_id IS NULL))`); err != nil {
-		t.Fatal(err)
-	}
-	if err = migrations.UpFrom(ctx, url, dir); err != nil {
-		t.Fatal(err)
-	}
-	var restored bool
-	if err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='paired_phones'::regclass AND conname='paired_phones_session_requires_approval')`).Scan(&restored); err != nil || !restored {
-		t.Fatalf("missing phone constraint after upgrade: %v", err)
+	for first := 924; first <= 930; first++ {
+		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			url := newEmptyDatabase(t, "plugin_preview")
+			db := openMigrationTestDatabase(t, url)
+			// Run the preview's own numbered history, including both collisions.
+			files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview := fstest.MapFS{}
+			for _, path := range files {
+				name := filepath.Base(path)
+				version, err := strconv.Atoi(name[:5])
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch version {
+				case 931, 932:
+					name = fmt.Sprintf("%05d%s", first+version-931, name[5:])
+				default:
+					if version >= first {
+						continue
+					}
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				preview[name] = &fstest.MapFile{Data: data}
+			}
+			provider, err := goose.NewProvider(goose.DialectPostgres, db, preview)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = provider.Up(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err = db.ExecContext(ctx, string(repair)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = migrations.UpFrom(ctx, url, dir); err != nil {
+				t.Fatal(err)
+			}
+			var restored bool
+			if err = db.QueryRowContext(ctx, `SELECT
+				EXISTS (SELECT FROM pg_constraint WHERE conrelid='paired_phones'::regclass AND conname='paired_phones_session_requires_approval')
+				AND EXISTS (SELECT FROM pg_constraint WHERE conname='voice_provider_keys_provider_check' AND pg_get_constraintdef(oid) LIKE '%openai%')
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='web_search_settings' AND column_name='allow_provider_open')
+				AND to_regclass('web_local_search_preferences') IS NOT NULL
+				AND to_regclass('idx_command_replays_completed_scope_op_created_at') IS NOT NULL
+				AND to_regclass('web_site_authorizations') IS NOT NULL
+				AND EXISTS (SELECT FROM information_schema.columns WHERE table_name='runtime_local_computers' AND column_name='plugin_inventory')
+				AND EXISTS (SELECT FROM pg_constraint WHERE conname='agent_registrations_placement_check' AND pg_get_constraintdef(oid) LIKE '%acp%')`).Scan(&restored); err != nil || !restored {
+				t.Fatalf("incomplete upgrade: %v", err)
+			}
+		})
 	}
 }
