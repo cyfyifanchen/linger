@@ -944,7 +944,8 @@ export async function pickGoModuleProxies(
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
 ): Promise<readonly string[]> {
-  const sampleSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+  const deadline = AbortSignal.timeout(4_000);
+  const sampleSignal = AbortSignal.any([signal, deadline]);
   const rates = await Promise.all(
     proxies.map(async (proxy) => {
       const started = performance.now();
@@ -959,13 +960,18 @@ export async function pickGoModuleProxies(
         const reader = response.body.getReader();
         try {
           let bytes = 0;
-          while (bytes < GO_PROXY_SAMPLE_BYTES) {
-            const chunk = await reader.read();
-            if (chunk.done) return 0;
-            bytes += chunk.value.byteLength;
+          try {
+            while (bytes < GO_PROXY_SAMPLE_BYTES) {
+              const chunk = await reader.read();
+              if (chunk.done) return 0;
+              bytes += chunk.value.byteLength;
+            }
+          } catch (error) {
+            if (!deadline.aborted || error !== deadline.reason) return 0;
           }
           return (
-            GO_PROXY_SAMPLE_BYTES / Math.max(1, performance.now() - started)
+            Math.min(bytes, GO_PROXY_SAMPLE_BYTES) /
+            Math.max(1, performance.now() - started)
           );
         } finally {
           await reader.cancel().catch(() => {});

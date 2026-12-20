@@ -2216,6 +2216,87 @@ test("post-snapshot HTTP confirmation prevents an exiting foreign listener from 
   );
 });
 
+test("readiness restores unchanged build progress after a parallel runtime log", async () => {
+  const f = await fixture();
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const logs = path.join(f.home, "instances", "native-flow", "native/logs");
+  await mkdir(logs, { recursive: true, mode: 0o700 });
+  vi.mocked(startNativeProcess).mockImplementation(async (options) => {
+    f.running.add(options.name);
+    if (options.name === "teamhub")
+      await writeFile(
+        path.join(logs, "teamhub.log"),
+        "building...\ngo: downloading example.org/module v1.0.0\n",
+        { mode: 0o600 },
+      );
+    return { running: true, pid: 100 };
+  });
+  let firstHeartbeat!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    firstHeartbeat = resolve;
+  });
+  vi.mocked(prepareFoundationServices).mockImplementationOnce(
+    async (_instance, _choice, options) => {
+      await waiting;
+      options.onEvent?.({
+        kind: "log",
+        stage: "runtime",
+        message: "Preparing foundation services.",
+      });
+    },
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let healthCalls = 0;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url, init?: RequestInit) => {
+        const pathname = new URL(requestUrlText(url)).pathname;
+        if (pathname !== "/healthz" && pathname !== "/readyz")
+          return baseFetch(url, init);
+        const probe = healthCalls++;
+        if (probe % 4 === 0) vi.setSystemTime(Date.now() + 10_000);
+        return new Response("{}", { status: probe < 12 ? 503 : 200 });
+      }),
+    );
+    const observed: string[] = [];
+    const result = await installNativeSource({
+      ...f,
+      name: "native-flow",
+      setupChoice: "pi",
+      externalComputer: true,
+      signal: new AbortController().signal,
+      onEvent: (event) => {
+        if (event.kind === "stage" && event.progress?.unit === "services") {
+          observed.push(event.message);
+          firstHeartbeat();
+        }
+        if (
+          event.kind === "log" &&
+          event.message === "Preparing foundation services."
+        )
+          observed.push(event.message);
+      },
+    });
+    expect(result.code).toBe(0);
+    const progress =
+      "Waiting for web, teamhub, node-services, document-runtime · Building TeamHub · 1 Go module download started";
+    expect(observed).toEqual([
+      progress,
+      "Preparing foundation services.",
+      progress,
+      progress,
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a native module that has to compile installs Apple's tools and retries", async () => {
   const f = await fixture();
   vi.mocked(prepareRuntime).mockResolvedValue({

@@ -79,6 +79,58 @@ describe("automatic Go module proxy selection", () => {
     ).toEqual(proxies);
   });
 
+  it.each([
+    ["deadline", [proxies[1], proxies[0]]],
+    ["early EOF", proxies],
+    ["network error", proxies],
+  ])("compares partial transfers and handles %s", async (end, expected) => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const fetcher: typeof fetch = async (url, init) => {
+      const alternate = requestUrl(url).startsWith(proxies[1]!);
+      let sent = false;
+      const signal = init!.signal!;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new Uint8Array((alternate ? 240 : 60) * 1024));
+              return;
+            }
+            if (alternate && end === "early EOF") {
+              controller.close();
+              return;
+            }
+            if (alternate && end === "network error") {
+              controller.error(new TypeError("Connection reset"));
+              return;
+            }
+            return new Promise<void>((resolve) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  controller.error(signal.reason);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+          },
+        }),
+      );
+    };
+    const selected = pickGoModuleProxies(
+      proxies,
+      new AbortController().signal,
+      fetcher,
+    );
+    setImmediate(() =>
+      deadline.abort(new DOMException("Sample ended", "TimeoutError")),
+    );
+    await expect(selected).resolves.toEqual(expected);
+  });
+
   it("stops proxy selection when the installation is cancelled", async () => {
     const cancelled = new AbortController();
     const fetcher: typeof fetch = async (_url, init) =>

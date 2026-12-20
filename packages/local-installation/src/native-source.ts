@@ -1102,7 +1102,6 @@ async function waitHealthy(
   const startedAt = Date.now();
   const deadline = startedAt + 20 * 60_000;
   let last = 0;
-  let lastProgress = "";
   let lastSnapshotAt = startedAt;
   let pollAttempt = 0;
   const occupied = new Map<string, number>();
@@ -1260,11 +1259,8 @@ async function waitHealthy(
       const teamHub = waiting.includes("teamhub")
         ? await logSince(instance, "teamhub", ends.get("teamhub") ?? 0)
         : "";
-      const progress = nativeReadinessProgress(waiting, checks.length, teamHub);
-      if (progress.message !== lastProgress) {
-        lastProgress = progress.message;
-        onEvent(progress);
-      }
+      // A parallel runtime event can take over the visible step between polls.
+      onEvent(nativeReadinessProgress(waiting, checks.length, teamHub));
     }
     const interval =
       WAIT_HEALTHY_POLL_MS[
