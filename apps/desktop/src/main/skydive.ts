@@ -18,6 +18,7 @@ import {
   SKYDIVE_COMPANION_APP_NAME,
   SKYDIVE_COMPANION_EXECUTABLE,
   SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH,
+  SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
   SkydiveEngine,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
@@ -426,6 +427,7 @@ export class SkydiveModule implements Module {
           settings,
           {
             proxyUrl: this.#voiceProxyUrl,
+            trustedSystemProxyToken: SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
             probeSidecarHealth: this.#options.probeSidecarHealth ?? true,
           },
         );

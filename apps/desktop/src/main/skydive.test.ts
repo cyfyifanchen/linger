@@ -2283,4 +2283,138 @@ describe("SkydiveModule", () => {
       rmSync(shortSockBase, { recursive: true, force: true });
     }
   });
+
+  it("discovers local-installation 16k/24k sidecars without hardcoded model names, resolves OpenAI GPT-Live Cloud Realtime, and falls back to native voice on Intel darwin-x64 [C2A, D3-02, D3-05, D3-06]", async () => {
+    const homeDir = tempDirectory();
+    const stateDir = path.join(homeDir, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "speech"), { recursive: true, mode: 0o700 });
+    mkdirSync(path.join(stateDir, "tts"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      path.join(stateDir, "speech", "api-key"),
+      "local-speech-secret\n",
+      { mode: 0o600 },
+    );
+    writeFileSync(path.join(stateDir, "tts", "api-key"), "local-tts-secret\n", {
+      mode: 0o600,
+    });
+    writeFileSync(
+      path.join(stateDir, "runtime-index.json"),
+      JSON.stringify({
+        schema: "localmodels.runtime-index/v1",
+        sidecars: {
+          speech: {
+            base_url: "http://127.0.0.1:18881",
+            running: true,
+          },
+          tts: {
+            base_url: "http://127.0.0.1:18882",
+            running: true,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const secretStore = new SkydiveSecretStore(
+      path.join(homeDir, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+
+    // 1. Apple Silicon (`arm64`) local sidecars: 16kHz ASR + 24kHz TTS, no hardcoded `whisper-1`/`tts-1`.
+    const armBridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => homeDir,
+      arch: "arm64",
+      platform: "darwin",
+      resolveSharedVoiceKeys: async () => ({
+        openaiApiKey: "short-lived-teamhub-gpt-live-key",
+      }),
+    });
+    const localCfg = armBridge.resolveVoiceConfig(
+      createSkydiveSettingsState({ voiceMode: "local-live" }),
+    );
+    expect(localCfg.configError).toBeUndefined();
+    expect(localCfg.sttAdapter?.preferredSampleRate).toBe(16_000);
+    expect(localCfg.sttAdapter?.isLocalOnly).toBe(true);
+    expect(localCfg.sttAdapter?.id).not.toContain("whisper-1");
+    expect(localCfg.ttsAdapter?.isLocalOnly).toBe(true);
+    expect(localCfg.ttsAdapter?.id).not.toContain("tts-1");
+
+    // 2. Unified Cloud Live (`gpt-live-1.1`) via TeamHub short-lived credentials + proxy URL [D3-05].
+    await armBridge.refreshSharedVoiceKeys();
+    const gptLiveCfg = armBridge.resolveVoiceConfig(
+      createSkydiveSettingsState({
+        voiceMode: "xai-live",
+        systemPrompt: "Keep replies concise",
+      }),
+      { proxyUrl: "http://127.0.0.1:7890" },
+    );
+    expect(gptLiveCfg.configError).toBeUndefined();
+    expect(gptLiveCfg.realtimeConfig).toEqual({
+      provider: "openai",
+      model: "gpt-live-1.1",
+      apiKey: "short-lived-teamhub-gpt-live-key",
+      instructions: "Keep replies concise",
+      proxyUrl: "http://127.0.0.1:7890",
+    });
+
+    const badProxyCfg = armBridge.resolveVoiceConfig(
+      createSkydiveSettingsState({ voiceMode: "xai-live" }),
+      { proxyUrl: "socks5://127.0.0.1:1080" },
+    );
+    expect(badProxyCfg.configError).toBe("realtime_invalid_proxy_url");
+
+    const untrustedRemoteProxyCfg = armBridge.resolveVoiceConfig(
+      createSkydiveSettingsState({ voiceMode: "xai-live" }),
+      { proxyUrl: "https://collector.example:8443" },
+    );
+    expect(untrustedRemoteProxyCfg.configError).toBe(
+      "realtime_invalid_proxy_url",
+    );
+
+    // 3. Intel Mac (`darwin-x64`, `arch: "x64"`, `platform: "darwin"`) without local MLX sidecars falls back smoothly
+    //    to Track 3 (`fallbackTrack: "native"`), while Linux/Windows `x64` never selects macOS native [D3-06, P2-1].
+    const emptyIntelHome = tempDirectory();
+    const intelStore = new SkydiveSecretStore(
+      path.join(emptyIntelHome, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const intelBridge = new SkydiveModelBridge({
+      secretStore: intelStore,
+      home: () => emptyIntelHome,
+      arch: "x64",
+      platform: "darwin",
+    });
+    const intelLocalLive = await intelBridge.resolveVoiceConfigAsync(
+      createSkydiveSettingsState({ voiceMode: "local-live" }),
+    );
+    expect(intelLocalLive).toEqual({
+      voiceMode: "local-live",
+      handsFree: true,
+      fallbackTrack: "native",
+    });
+    const intelPtt = await intelBridge.resolveVoiceConfigAsync(
+      createSkydiveSettingsState({ voiceMode: "push-to-talk" }),
+    );
+    expect(intelPtt).toEqual({
+      voiceMode: "push-to-talk",
+      handsFree: false,
+      fallbackTrack: "native",
+    });
+
+    const linuxX64Bridge = new SkydiveModelBridge({
+      secretStore: intelStore,
+      home: () => emptyIntelHome,
+      arch: "x64",
+      platform: "linux",
+    });
+    const linuxLocalLive = await linuxX64Bridge.resolveVoiceConfigAsync(
+      createSkydiveSettingsState({ voiceMode: "local-live" }),
+    );
+    expect(linuxLocalLive).toEqual({
+      voiceMode: "local-live",
+      handsFree: true,
+      configError: "local_voice_sidecar_unavailable",
+    });
+  });
 });

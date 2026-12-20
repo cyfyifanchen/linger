@@ -15,10 +15,17 @@ import os from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 
+import {
+  localmodelsBaseDirectory,
+  localmodelsStateDirectory,
+} from "@linger/local-installation/localmodels-tool";
 import { serviceCredential } from "@linger/service-kit/node";
 import {
   OpenAiCompatibleSttAdapter,
   OpenAiCompatibleTtsAdapter,
+  SKYDIVE_LOCAL_ASR_SAMPLE_RATE,
+  SKYDIVE_LOCAL_TTS_SAMPLE_RATE,
+  SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN,
   SkydiveModelError,
   assertVisionSupport,
   createModelAdapter,
@@ -27,6 +34,8 @@ import {
   loopbackFetch,
   normalizeLoopbackApiV1BaseUrl,
   parseLoopbackHttpUrl,
+  validateVoiceProxyUrl,
+  type CloudRealtimeProviderId,
   type ModelAdapter,
   type ModelAdapterConfig,
   type PlannerTurnInput,
@@ -700,9 +709,13 @@ export function discoverLocalModelsState(
   const explicitStateDir = options?.stateDir?.trim();
   if (!home && !explicitStateDir) return {};
   const localmodelsRoot = home
-    ? path.join(home, "runtime", "localmodels")
+    ? localmodelsBaseDirectory(home)
     : path.dirname(explicitStateDir!);
-  const stateDir = explicitStateDir || path.join(localmodelsRoot, "state");
+  const stateDir =
+    explicitStateDir ||
+    (home
+      ? localmodelsStateDirectory(home)
+      : path.join(localmodelsRoot, "state"));
   const pureByokStateDir = home
     ? path.join(home, "runtime", "computer", "state", "model-source")
     : undefined;
@@ -1232,12 +1245,17 @@ export interface SkydiveModelBridgeOptions {
   readonly codexRuntime?: () => SkydiveCodexRuntime;
   readonly resolveSharedVoiceKeys?: () => Promise<SkydiveSharedVoiceKeys>;
   readonly fetchImpl?: typeof fetch;
+  readonly arch?: string;
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface ResolveVoiceConfigOptions {
   readonly proxyUrl?: string;
+  readonly trustedSystemProxyToken?: typeof SKYDIVE_TRUSTED_SYSTEM_PROXY_TOKEN;
   readonly probeSidecarHealth?: boolean;
   readonly healthTimeoutMs?: number;
+  readonly cloudProvider?: CloudRealtimeProviderId;
+  readonly allowNativeFallback?: boolean;
 }
 
 function isUrlLoopback(rawUrl: string | undefined): boolean {
@@ -1313,6 +1331,8 @@ export class SkydiveModelBridge {
     | (() => Promise<SkydiveSharedVoiceKeys>)
     | undefined;
   readonly #fetchImpl: typeof fetch;
+  readonly #arch: string;
+  readonly #platform: NodeJS.Platform;
   #cachedSharedVoiceKeys: SkydiveSharedVoiceKeys = {};
   #probedModelsCache = new Map<
     string,
@@ -1327,6 +1347,8 @@ export class SkydiveModelBridge {
     this.#codexRuntime = options.codexRuntime ?? skydiveCodexRuntime;
     this.#resolveSharedVoiceKeys = options.resolveSharedVoiceKeys;
     this.#fetchImpl = options.fetchImpl ?? fetch;
+    this.#arch = options.arch ?? process.arch;
+    this.#platform = options.platform ?? process.platform;
   }
 
   discoverLocalState(): DiscoveredLocalModelsState {
@@ -1960,27 +1982,40 @@ export class SkydiveModelBridge {
     const effectiveMode = settings.voiceMode;
 
     const discovered = this.discoverLocalState();
+    const useIntelOrNativeFallback =
+      this.#platform === "darwin" &&
+      (this.#arch === "x64" || options?.allowNativeFallback === true);
     const makeLocalStt = (sidecar: DiscoveredVoiceSidecar) =>
       new OpenAiCompatibleSttAdapter({
         baseUrl: sidecar.baseUrl,
         apiKey: sidecar.apiKey,
-        model: sidecar.model ?? "whisper-1",
-        preferredSampleRate: 16_000,
+        ...(sidecar.model ? { model: sidecar.model } : {}),
+        preferredSampleRate: SKYDIVE_LOCAL_ASR_SAMPLE_RATE,
         loopbackOnly: true,
       });
     const makeLocalTts = (sidecar: DiscoveredVoiceSidecar) =>
       new OpenAiCompatibleTtsAdapter({
         baseUrl: sidecar.baseUrl,
         apiKey: sidecar.apiKey,
-        model: sidecar.model ?? "tts-1",
-        voice: sidecar.voice ?? "alloy",
-        defaultSampleRate: 24_000,
+        ...(sidecar.model ? { model: sidecar.model } : {}),
+        ...(sidecar.voice ? { voice: sidecar.voice } : {}),
+        defaultSampleRate: SKYDIVE_LOCAL_TTS_SAMPLE_RATE,
         loopbackOnly: true,
       });
 
     if (effectiveMode === "local-live") {
       // Fail-closed local-only mode (`A07`): NEVER fall back to cloud STT/TTS or xAI keys.
+      // On Intel Mac (`darwin-x64`, `arch === "x64"`), Apple Silicon MLX sidecars are not
+      // shipped, so gracefully resolve to Track 3 (`fallbackTrack: "native"`) on-device
+      // macOS `SFSpeechRecognizer` + `AVSpeechSynthesizer` with zero error [D3-06].
       if (!discovered.speechSidecar) {
+        if (useIntelOrNativeFallback) {
+          return {
+            voiceMode: "local-live",
+            handsFree: true,
+            fallbackTrack: "native",
+          };
+        }
         return {
           voiceMode: "local-live",
           handsFree: true,
@@ -1998,10 +2033,82 @@ export class SkydiveModelBridge {
     }
 
     if (effectiveMode === "xai-live") {
+      let validatedProxyUrl: string | undefined;
+      try {
+        validatedProxyUrl = validateVoiceProxyUrl(options?.proxyUrl, {
+          trustedSystemProxyToken: options?.trustedSystemProxyToken,
+        });
+      } catch {
+        return {
+          voiceMode: "xai-live",
+          handsFree: true,
+          configError: "realtime_invalid_proxy_url",
+        };
+      }
+      if (options?.cloudProvider === "openai") {
+        const openaiLiveKey =
+          this.#cachedSharedVoiceKeys.openaiApiKey ||
+          this.#secretStore.getSecret("openai");
+        if (!openaiLiveKey) {
+          return {
+            voiceMode: "xai-live",
+            handsFree: true,
+            configError: "openai_missing_api_key",
+          };
+        }
+        return {
+          voiceMode: "xai-live",
+          handsFree: true,
+          realtimeConfig: {
+            provider: "openai",
+            model: "gpt-live-1.1",
+            apiKey: openaiLiveKey,
+            ...(settings.systemPrompt.trim()
+              ? { instructions: settings.systemPrompt.trim() }
+              : {}),
+            ...(validatedProxyUrl
+              ? {
+                  proxyUrl: validatedProxyUrl,
+                  ...(options?.trustedSystemProxyToken
+                    ? {
+                        trustedSystemProxyToken:
+                          options.trustedSystemProxyToken,
+                      }
+                    : {}),
+                }
+              : {}),
+          },
+        };
+      }
       const xaiKey =
         this.#secretStore.getSecret("xai") ||
         this.#cachedSharedVoiceKeys.xaiApiKey;
       if (!xaiKey) {
+        if (this.#cachedSharedVoiceKeys.openaiApiKey) {
+          return {
+            voiceMode: "xai-live",
+            handsFree: true,
+            realtimeConfig: {
+              provider: "openai",
+              model: "gpt-live-1.1",
+              apiKey: this.#cachedSharedVoiceKeys.openaiApiKey,
+              ...(settings.systemPrompt.trim()
+                ? { instructions: settings.systemPrompt.trim() }
+                : {}),
+              ...(validatedProxyUrl
+                ? {
+                    proxyUrl: validatedProxyUrl,
+                    ...(options?.trustedSystemProxyToken
+                      ? {
+                          trustedSystemProxyToken:
+                            options.trustedSystemProxyToken,
+                        }
+                      : {}),
+                  }
+                : {}),
+            },
+          };
+        }
         return {
           voiceMode: "xai-live",
           handsFree: true,
@@ -2017,13 +2124,22 @@ export class SkydiveModelBridge {
           ...(settings.systemPrompt.trim()
             ? { instructions: settings.systemPrompt.trim() }
             : {}),
-          ...(options?.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
+          ...(validatedProxyUrl
+            ? {
+                proxyUrl: validatedProxyUrl,
+                ...(options?.trustedSystemProxyToken
+                  ? {
+                      trustedSystemProxyToken: options.trustedSystemProxyToken,
+                    }
+                  : {}),
+              }
+            : {}),
         },
       };
     }
 
     // `push-to-talk`: prefer local Speech sidecar (`loopbackOnly: true`) when available,
-    // otherwise use OpenAI STT if configured.
+    // otherwise use OpenAI STT if configured, or macOS native fallback on Intel `darwin-x64`.
     if (discovered.speechSidecar) {
       return {
         voiceMode: "push-to-talk",
@@ -2054,6 +2170,13 @@ export class SkydiveModelBridge {
           : {}),
       };
     }
+    if (useIntelOrNativeFallback) {
+      return {
+        voiceMode: "push-to-talk",
+        handsFree: false,
+        fallbackTrack: "native",
+      };
+    }
     return {
       voiceMode: "push-to-talk",
       handsFree: false,
@@ -2082,6 +2205,9 @@ export class SkydiveModelBridge {
     }
 
     const discovered = this.discoverLocalState();
+    const useIntelOrNativeFallback =
+      this.#platform === "darwin" &&
+      (this.#arch === "x64" || options?.allowNativeFallback === true);
     const timeoutMs = options?.healthTimeoutMs ?? 350;
     const [speechAlive, ttsAlive] = await Promise.all([
       discovered.speechSidecar
@@ -2103,22 +2229,29 @@ export class SkydiveModelBridge {
       new OpenAiCompatibleSttAdapter({
         baseUrl: sidecar.baseUrl,
         apiKey: sidecar.apiKey,
-        model: sidecar.model ?? "whisper-1",
-        preferredSampleRate: 16_000,
+        ...(sidecar.model ? { model: sidecar.model } : {}),
+        preferredSampleRate: SKYDIVE_LOCAL_ASR_SAMPLE_RATE,
         loopbackOnly: true,
       });
     const makeLocalTts = (sidecar: DiscoveredVoiceSidecar) =>
       new OpenAiCompatibleTtsAdapter({
         baseUrl: sidecar.baseUrl,
         apiKey: sidecar.apiKey,
-        model: sidecar.model ?? "tts-1",
-        voice: sidecar.voice ?? "alloy",
-        defaultSampleRate: 24_000,
+        ...(sidecar.model ? { model: sidecar.model } : {}),
+        ...(sidecar.voice ? { voice: sidecar.voice } : {}),
+        defaultSampleRate: SKYDIVE_LOCAL_TTS_SAMPLE_RATE,
         loopbackOnly: true,
       });
 
     if (settings.voiceMode === "local-live") {
       if (!liveSpeech) {
+        if (useIntelOrNativeFallback) {
+          return {
+            voiceMode: "local-live",
+            handsFree: true,
+            fallbackTrack: "native",
+          };
+        }
         return {
           voiceMode: "local-live",
           handsFree: true,
@@ -2158,6 +2291,13 @@ export class SkydiveModelBridge {
           preferredSampleRate: 24_000,
         }),
         ...(liveTts ? { ttsAdapter: makeLocalTts(liveTts) } : {}),
+      };
+    }
+    if (useIntelOrNativeFallback) {
+      return {
+        voiceMode: "push-to-talk",
+        handsFree: false,
+        fallbackTrack: "native",
       };
     }
     return {
