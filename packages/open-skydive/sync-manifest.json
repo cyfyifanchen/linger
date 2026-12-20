@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "300e2f72061c352906758eb115219db506eff607",
+  "upstreamCommit": "f17cf47b6e6ed09f7ab6d530ee9a4f039cae29e6",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
-  "fileCount": 70,
+  "fileCount": 71,
   "files": {
     "apps/desktop/packaging/mac/skydive/ActionSettler.swift": {
       "bytes": 15888,
@@ -116,14 +116,19 @@
       "source": "packages/core/src/display/composition.ts"
     },
     "packages/open-skydive/src/display/grounding-refine.ts": {
-      "bytes": 11128,
-      "sha256": "f6db71c56f27579d5570c033fc2b2ab4551b61986b1be7d6c4932496b1747304",
+      "bytes": 16359,
+      "sha256": "653251b5a04d235cd098f4ffbd84d0ae73f54214b96e18361518d0f24fa3e685",
       "source": "packages/core/src/display/grounding-refine.ts"
     },
     "packages/open-skydive/src/display/index.ts": {
       "bytes": 105,
       "sha256": "5de18a27d7a87be4f00e7ece173bab0724910fe9f2d91d6dddc8a2c405a4f6d2",
       "source": "packages/core/src/display/index.ts"
+    },
+    "packages/open-skydive/src/engine/c0a-safety-roi.test.ts": {
+      "bytes": 27312,
+      "sha256": "6a16d81bb57ec227b68750f5cf9be7ba76d1c0b4562aee8efb696d83939033fe",
+      "source": "packages/core/src/engine/c0a-safety-roi.test.ts"
     },
     "packages/open-skydive/src/engine/context-compactor.ts": {
       "bytes": 4594,
@@ -141,8 +146,8 @@
       "source": "packages/core/src/engine/index.ts"
     },
     "packages/open-skydive/src/engine/instant-commands.ts": {
-      "bytes": 12124,
-      "sha256": "785bb8801e4b71aa49afcfe10b5ce6e5b3ac5ecd41f9c5700b3d182008a6227e",
+      "bytes": 15114,
+      "sha256": "0d8fa3077a84f428bdc49749fab1d1fdb42eecad076065d042ca327cd1a72cd9",
       "source": "packages/core/src/engine/instant-commands.ts"
     },
     "packages/open-skydive/src/engine/observation.test.ts": {
@@ -151,13 +156,13 @@
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 122737,
-      "sha256": "0da62f4bc1f06815ed58e28495c65a4d19852089b5f5e6eb852d9e4c605f17cd",
+      "bytes": 136337,
+      "sha256": "0cb5e92ba9ab977f2b5c5ce5c824fdc0f73163d0917f57416d1dc2a1f12bbe14",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
-      "bytes": 68519,
-      "sha256": "d269d4f73fb1098e12391ad11362d9183afee075882b13160d25025eae9e377d",
+      "bytes": 68529,
+      "sha256": "b935792f64f8340910fa8a57b85d0732156837653c3261b1d4293cd828367422",
       "source": "packages/core/src/engine/skydive-engine.ts"
     },
     "packages/open-skydive/src/engine/steer.test.ts": {
@@ -181,8 +186,8 @@
       "source": "packages/core/src/index.ts"
     },
     "packages/open-skydive/src/models/adapters.ts": {
-      "bytes": 82245,
-      "sha256": "8c44624c887a2143ea1c34f5e670061a474fe4b870373bf4525bc5fd67c12afe",
+      "bytes": 93428,
+      "sha256": "82635fa93a9b8ef980068d6e5cfb486ab77167317e50ec7cfbe9232addea5401",
       "source": "packages/core/src/models/adapters.ts"
     },
     "packages/open-skydive/src/models/astra-stream.test.ts": {
@@ -231,8 +236,8 @@
       "source": "packages/core/src/protocol/types.ts"
     },
     "packages/open-skydive/src/safety/fast-decider.ts": {
-      "bytes": 9935,
-      "sha256": "efc56fe7bb7e83e8db510f67f5934570e73ba6c5c1f6a62a37b308618b043d00",
+      "bytes": 17864,
+      "sha256": "f3f8140aa6d5cebddfd690eba3b593534937cd24ec64a76d4507d92381abf2b0",
       "source": "packages/core/src/safety/fast-decider.ts"
     },
     "packages/open-skydive/src/safety/index.ts": {
@@ -241,8 +246,8 @@
       "source": "packages/core/src/safety/index.ts"
     },
     "packages/open-skydive/src/safety/safety-gate.ts": {
-      "bytes": 22725,
-      "sha256": "8d7561cfb3c58da1c3c71ff8075d2c9659027a7926b38ce315b97a22f7f054b6",
+      "bytes": 24750,
+      "sha256": "7bd76f6b9bb9f8f8e7a4d255b02682fdb5165325b7bed8d4e8bfa38d288df853",
       "source": "packages/core/src/safety/safety-gate.ts"
     },
     "packages/open-skydive/src/settings/app-notes.ts": {
