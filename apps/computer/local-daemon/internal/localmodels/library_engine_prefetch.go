@@ -238,8 +238,7 @@ func (l *Library) StageDriftedEnginesBackground(
 	return report
 }
 
-// shouldSkipBackgroundPrefetchForModel enforces the Windows PolyStrata guard so
-// background --stage-only prefetch never contends with loaded Windows executables.
+// Only loaded executables are subject to the Kit's platform exclusions.
 func shouldSkipBackgroundPrefetchForModel(goos, state, engine string) bool {
 	return state == "loaded" && slices.Contains(kitpolicy.Current().PrefetchExclusions[goos], kitpolicy.EngineName(engine))
 }

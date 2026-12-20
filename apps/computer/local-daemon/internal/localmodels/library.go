@@ -88,7 +88,7 @@ type Options struct {
 	ActionTimeout    time.Duration
 	// EnsureLoadTimeout bounds EnsureLoaded's wait for one model.
 	EnsureLoadTimeout time.Duration
-	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
+	// WarmupPrefix runs post-load static prefix warm-up for models with a Kit plan.
 	WarmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
 	// IdleUnloadTTL is how long a loaded model may sit unused before automatic
 	// `library unload`. Zero or negative disables idle auto-unload (the default);

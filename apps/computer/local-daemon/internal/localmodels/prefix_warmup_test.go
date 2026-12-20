@@ -547,6 +547,60 @@ func TestKitRoomWarmupProbe(t *testing.T) {
 	}
 }
 
+func TestRoomWarmupCredentialsAndReload(t *testing.T) {
+	fake := newFakeTool(t)
+	library := New(Options{
+		Tool:         &fake.tool,
+		Environment:  map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+	})
+	t.Cleanup(library.Close)
+	var reload atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer from-index" {
+			t.Error("expected credential from the matching runtime index")
+		}
+		if reload.Load() {
+			library.mu.Lock()
+			delete(library.runtimeByModel, testModel)
+			library.mu.Unlock()
+		}
+		_, _ = w.Write([]byte(`{"ephemeral_transactional":true,"all_cached":false}`))
+	}))
+	defer server.Close()
+	base := server.URL + "/v1"
+	row := model(testModel, "loaded")
+	row["engine"] = "polystrata"
+	row["endpoint"] = map[string]any{"base_url": base}
+	servingFixture(row)
+	fake.write("status.json", status(row))
+	library.Refresh(t.Context())
+
+	key := filepath.Join(t.TempDir(), "api-key")
+	if err := os.WriteFile(key, []byte("from-index"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	index := func(url string) {
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{map[string]any{"id": testModel, "state": "loaded", "base_url": url, "api_key_file": key}},
+		})
+	}
+	index("http://127.0.0.1:1234/v1")
+	o, _, _ := library.roomWarmupTarget(testModel)
+	if o.instanceID == "" || library.roomWarmupKey(o, "") != "" {
+		t.Fatal("missing target or accepted a credential for another endpoint")
+	}
+	index(base)
+	if got := library.ProbeRoomWarmup(t.Context(), testModel); got.Request == nil {
+		t.Fatal("missing plan for the live instance")
+	}
+	reload.Store(true)
+	if got := library.ProbeRoomWarmup(t.Context(), testModel); got.Probed || got.Request != nil {
+		t.Fatal("a stale instance authorized prefill")
+	}
+}
+
 func TestLibraryRoomWarmupTargetAndHostRAM(t *testing.T) {
 	fake := newFakeTool(t)
 	mPoly := model("poly-room", "loaded")

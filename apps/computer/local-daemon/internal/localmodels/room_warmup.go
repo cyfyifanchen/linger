@@ -91,7 +91,7 @@ func InspectRoomWarmup(ctx context.Context, engine, baseURL, apiKey string, host
 			return nil, errAdapterAction
 		}
 		requested = true
-		client := newDirectLoopbackStopClient(timeout)
+		client := newLoopbackProbeClient(timeout)
 		defer client.CloseIdleConnections()
 		body, reason := readLoopbackResponse(ctx, client, loopbackEngineURL(baseURL, a.Path), apiKey, timeout)
 		if reason != "" || !json.Valid(body) {

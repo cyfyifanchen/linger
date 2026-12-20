@@ -1911,7 +1911,7 @@ func resolveLocalModelsStateDir(computer computerconfig.Config, environment map[
 	return filepath.Join(computer.StateDirectory, "model-source")
 }
 
-// prefixWarmupPiInstallation returns Pi's installation for PolyStrata KV prefix
+// prefixWarmupPiInstallation returns Pi's installation for managed KV prefix
 // warm-up with PI_CODING_AGENT_DIR pointed at Linger's managed pi-home profile.
 // Local models live in pi-home/.pi/agent/models.json even when the user's active
 // model source is subscription or before runtimeChanged refreshes providerCatalog.

@@ -128,7 +128,7 @@ func (l *Library) ScrapeEngineTelemetry(ctx context.Context) (EngineTelemetrySna
 	if len(targets) == 0 {
 		return snapshot, nil
 	}
-	client := newEngineTelemetryClient()
+	client := newLoopbackProbeClient(engineTelemetryScrapeTimeout)
 	defer client.CloseIdleConnections()
 
 	results := make([]EngineModelTelemetry, len(targets))
@@ -162,14 +162,14 @@ func (l *Library) ScrapeEngineTelemetry(ctx context.Context) (EngineTelemetrySna
 	return snapshot, ctx.Err()
 }
 
-func newEngineTelemetryClient() *http.Client {
+func newLoopbackProbeClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: engineTelemetryScrapeTimeout,
+		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy:                 nil,
 			DisableKeepAlives:     true,
-			ResponseHeaderTimeout: engineTelemetryScrapeTimeout,
-			DialContext:           (&net.Dialer{Timeout: engineTelemetryScrapeTimeout}).DialContext,
+			ResponseHeaderTimeout: timeout,
+			DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
