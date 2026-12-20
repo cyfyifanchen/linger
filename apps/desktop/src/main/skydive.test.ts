@@ -2417,4 +2417,129 @@ describe("SkydiveModule", () => {
       configError: "local_voice_sidecar_unavailable",
     });
   });
+
+  it("coordinates SkydiveCompanionTransport and LingerWindowShare computer_use.changed idle SCStream drain-and-hibernate [C3A, D4-08]", async () => {
+    const {
+      DEFAULT_COMPANION_CAPABILITIES,
+      createInMemoryCompanionTransportPair,
+    } = await import("@open-skydive/core");
+    const pair = createInMemoryCompanionTransportPair({
+      endpoint: "named-pipe://./pipe/linger-desktop-c3a",
+    });
+    const home = tempDirectory();
+    const secretStore = new SkydiveSecretStore(
+      path.join(home, SKYDIVE_SECRETS_FILENAME),
+      createFakeCipher(),
+    );
+    const modelBridge = new SkydiveModelBridge({
+      secretStore,
+      home: () => home,
+    });
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      executablePath:
+        "/Applications/Linger.app/Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+      transport: pair.hostTransport,
+      idleCaptureHibernateMs: 5_000,
+      modelBridge,
+      spawnCompanion: () => {
+        throw new Error(
+          "should not spawn child when transport client is already connected",
+        );
+      },
+    });
+    const host = testHost([
+      stubModule("Config"),
+      stubModule("PowerGuard", ["ComputerDaemon"]),
+      stubModule("ComputerDaemon"),
+      skydive,
+    ]);
+    await host.start();
+
+    // Calling open() before an external transport peer connects must NOT spawn a local child binary [Round-1 P1-1]
+    await skydive.open({ x: 180, y: 100, diameter: 36 });
+    await skydive.hide();
+
+    const companion = pair.createCompanionClient();
+    const receivedPower: Array<{
+      state: string;
+      reason?: string;
+      request_id?: string;
+    }> = [];
+    companion.on(
+      "message",
+      (msg: {
+        type: string;
+        data: { state?: string; reason?: string; request_id?: string };
+      }) => {
+        if (msg.type === "capture.power") {
+          receivedPower.push({
+            state: String(msg.data.state),
+            reason: msg.data.reason,
+            request_id: msg.data.request_id,
+          });
+          if (msg.data.state === "hibernate") {
+            companion.sendEnvelope(
+              "capture.state",
+              {
+                state: "hibernated",
+                generation: receivedPower.length,
+                drained_commands: 0,
+                drained_inspects: 0,
+                reason: msg.data.reason,
+                ...(msg.data.request_id !== undefined
+                  ? { request_id: msg.data.request_id }
+                  : {}),
+              },
+              { v: "1.1" },
+            );
+          }
+        }
+      },
+    );
+    companion.connect();
+    companion.sendEnvelope(
+      "auth",
+      {
+        token: pair.hostTransport.authToken,
+        app_version: "1.1.0",
+        pid: 6543,
+        protocol_version: 1,
+        protocol_minor: 1,
+        capabilities: [...DEFAULT_COMPANION_CAPABILITIES],
+      },
+      { v: "1.1" },
+    );
+
+    expect(skydive.getStatus().companionConnected).toBe(true);
+
+    // Emitting computer_use.changed (WindowShare active) while Skydive capsule is closed hibernates SCStream immediately!
+    host.ctx.bus.emit("computer_use.changed", [
+      {
+        bundleId: "com.apple.TextEdit",
+        appName: "TextEdit",
+        pid: 400,
+        windowIds: [12],
+      },
+    ]);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(skydive.getCapturePowerSnapshot()?.hostState).toBe("hibernated");
+    expect(receivedPower.at(-1)).toMatchObject({
+      state: "hibernate",
+      reason: "window_share_active",
+    });
+    expect(typeof receivedPower.at(-1)?.request_id).toBe("string");
+
+    // Opening Skydive capsule wakes capture immediately without spawning a duplicate child
+    await skydive.open({ x: 200, y: 120, diameter: 36 });
+    expect(skydive.getCapturePowerSnapshot()?.hostState).toBe("active");
+    expect(receivedPower.at(-1)?.state).toBe("active");
+
+    // Hiding capsule drains and hibernates again
+    await skydive.hide();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(skydive.getCapturePowerSnapshot()?.hostState).toBe("hibernated");
+
+    await host.stop("quit");
+  });
 });

@@ -32,6 +32,7 @@ import {
   type RegisteredDelegationGrant,
   type RendererDelegationIntent,
   type SkydiveAnchor,
+  type SkydiveCompanionTransport,
   type SkydiveDelegationHandler,
   type SkydiveHostEvent,
   type SkydiveLogger,
@@ -102,7 +103,9 @@ export interface SkydiveHostPermissions {
 export interface SkydiveModuleOptions {
   readonly executablePath?: string | (() => string | undefined);
   readonly platform?: NodeJS.Platform;
+  readonly transport?: SkydiveCompanionTransport;
   readonly socketBaseDir?: string;
+  readonly idleCaptureHibernateMs?: number;
   readonly modelBridge: SkydiveModelBridge;
   readonly resolveVoiceProxyUrl?: () => Promise<string | undefined>;
   readonly isLocalServerStarting?: () => boolean | Promise<boolean>;
@@ -336,6 +339,7 @@ export class SkydiveModule implements Module {
   #offHostEvents: (() => void) | undefined;
   #offLocalServerChanged: (() => void) | undefined;
   #offVoiceWindowChanged: (() => void) | undefined;
+  #offComputerUseChanged: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
@@ -397,7 +401,9 @@ export class SkydiveModule implements Module {
     const engine = new SkydiveEngine({
       enabled,
       awaitCommandResults: true,
+      transport: this.#options.transport,
       baseDir: this.#options.socketBaseDir,
+      idleCaptureHibernateMs: this.#options.idleCaptureHibernateMs ?? 15_000,
       actuatorLeaseManager: this.#options.actuatorLeaseManager,
       excludedWindowIds: this.#options.excludedWindowIds?.(),
       delegationHandler: this.#options.delegationHandler,
@@ -435,7 +441,7 @@ export class SkydiveModule implements Module {
         // LocalServer finishes resuming TeamHub; `local-server.changed` re-syncs.
         if (
           cfg.configError === "xai_missing_api_key" &&
-          !this.#engine?.server.isClientConnected &&
+          !this.#engine?.transport.isClientConnected &&
           (await this.#isLocalServerStarting())
         ) {
           return {
@@ -483,7 +489,10 @@ export class SkydiveModule implements Module {
         this.#engine?.setExcludedWindowIds(merged);
       },
     );
-    if (this.#platform === "darwin") {
+    this.#offComputerUseChanged = ctx.bus.on("computer_use.changed", (apps) => {
+      void this.#engine?.notifyWindowShareCaptureState(apps.length > 0);
+    });
+    if (this.#platform === "darwin" || this.#options.transport !== undefined) {
       this.#socketPath = await engine.start();
     }
     if (!(await this.#isLocalServerStarting())) {
@@ -503,6 +512,8 @@ export class SkydiveModule implements Module {
     this.#offLocalServerChanged = undefined;
     this.#offVoiceWindowChanged?.();
     this.#offVoiceWindowChanged = undefined;
+    this.#offComputerUseChanged?.();
+    this.#offComputerUseChanged = undefined;
 
     const deadline = performance.now() + STOP_TOTAL_BUDGET_MS;
     const child = this.#child;
@@ -584,6 +595,14 @@ export class SkydiveModule implements Module {
     const engine = this.#requireEngine();
     engine.hide();
     this.#emitStatus();
+  }
+
+  notifyWindowShareCaptureState(active: boolean) {
+    return this.#engine?.notifyWindowShareCaptureState(active);
+  }
+
+  getCapturePowerSnapshot() {
+    return this.#engine?.getCapturePowerSnapshot();
   }
 
   async stopSession(reason: SkydiveStopReason = "user_stop"): Promise<void> {
@@ -760,7 +779,7 @@ export class SkydiveModule implements Module {
 
   async getPermissions(): Promise<SkydivePermissionsStatus> {
     const engine = this.#requireEngine();
-    if (engine.server.isClientConnected) {
+    if (engine.transport.isClientConnected) {
       const now = Date.now();
       if (now - this.#lastPermissionsQueryAt >= 250) {
         this.#lastPermissionsQueryAt = now;
@@ -808,7 +827,7 @@ export class SkydiveModule implements Module {
           }
         }
       }
-      if (engine.server.isClientConnected) {
+      if (engine.transport.isClientConnected) {
         this.#lastPermissionsQueryAt = Date.now();
         await this.#queryLivePermissions(engine);
       }
@@ -828,7 +847,7 @@ export class SkydiveModule implements Module {
       } catch {
         // Fallback below opens System Settings if still not granted.
       }
-      if (engine.server.isClientConnected) {
+      if (engine.transport.isClientConnected) {
         const updated = await engine.requestPermission(permission, action);
         return this.#reconcilePermissions(updated);
       }
@@ -851,7 +870,7 @@ export class SkydiveModule implements Module {
       } catch {
         // Fallback below opens System Settings if still untrusted.
       }
-      if (engine.server.isClientConnected) {
+      if (engine.transport.isClientConnected) {
         const updated = await engine.requestPermission(permission, action);
         return this.#reconcilePermissions(updated);
       }
@@ -864,7 +883,7 @@ export class SkydiveModule implements Module {
     if (
       action === "open_settings" &&
       hostPermissions?.openSystemSettings &&
-      !engine.server.isClientConnected
+      !engine.transport.isClientConnected
     ) {
       await hostPermissions.openSystemSettings(permission);
       return this.#reconcilePermissions(engine.getPermissions());
@@ -1055,7 +1074,7 @@ export class SkydiveModule implements Module {
         resolve();
       };
       engine.once("permissions", onPermissions);
-      if (!engine.server.sendJson("permissions.get", {})) {
+      if (!engine.transport.sendJson("permissions.get", {})) {
         clearTimeout(timer);
         engine.off("permissions", onPermissions);
         resolve();
@@ -1065,8 +1084,15 @@ export class SkydiveModule implements Module {
 
   async #ensureCompanionConnected(): Promise<boolean> {
     const engine = this.#requireEngine();
-    if (engine.server.isClientConnected) return true;
+    if (engine.transport.isClientConnected) return true;
     if (this.#stopping) return false;
+    if (
+      engine.transport.kind !== "uds" ||
+      (this.#options.transport !== undefined &&
+        this.#options.spawnCompanion === undefined)
+    ) {
+      return false;
+    }
     this.#startingCompanion ??= this.#spawnAndWaitForAuth().finally(() => {
       this.#startingCompanion = undefined;
     });
@@ -1186,7 +1212,7 @@ export class SkydiveModule implements Module {
 
     const connected = await authWait;
     cleanupLegacyTokenFile();
-    if (!connected && !engine.server.isClientConnected) {
+    if (!connected && !engine.transport.isClientConnected) {
       this.#lastError = "Skydive companion failed to authenticate in time";
       await this.#terminateChildBounded(child);
       if (this.#child === child) {
@@ -1202,8 +1228,8 @@ export class SkydiveModule implements Module {
 
   async #restartCompanion(): Promise<void> {
     const engine = this.#engine;
-    if (engine?.server.isClientConnected) {
-      engine.server.sendJson("session.stop", { reason: "user_stop" });
+    if (engine?.transport.isClientConnected) {
+      engine.transport.sendJson("session.stop", { reason: "user_stop" });
     }
     if (this.#child) {
       await this.#terminateChildBounded(this.#child);
@@ -1270,7 +1296,8 @@ export class SkydiveModule implements Module {
   ): SkydivePermissionsStatus {
     const hostPermissions = this.#options.hostPermissions;
     if (!hostPermissions) return permissions;
-    const companionConnected = this.#engine?.server.isClientConnected ?? false;
+    const companionConnected =
+      this.#engine?.transport.isClientConnected ?? false;
     const hostMic = mapMediaAccessState(hostPermissions.getMicrophoneStatus());
     const hostScreen =
       !companionConnected && hostPermissions.getScreenStatus
