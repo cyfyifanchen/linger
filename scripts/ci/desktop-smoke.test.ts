@@ -422,6 +422,13 @@ describe("POSIX package layout and file verification", () => {
         "MacOS",
         "linger-window-share",
       ),
+      skydiveApp: join(
+        root,
+        "Contents",
+        "Resources",
+        "skydive",
+        "LingerSkydive.app",
+      ),
       node: join(root, "Contents", "Resources", "runtime", "bin", "node"),
       installer: join(
         root,
@@ -1006,7 +1013,7 @@ describe("isDirectRun", () => {
     expect(result.error).toBeUndefined();
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      "Expected --target darwin-arm64 or linux-x64, got invalid",
+      "Expected --target darwin-arm64, darwin-x64, or linux-x64, got invalid",
     );
   });
 });

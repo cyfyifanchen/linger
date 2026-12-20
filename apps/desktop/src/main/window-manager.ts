@@ -387,6 +387,22 @@ export class WindowManagerModule implements Module {
     return this.#content?.webContents;
   }
 
+  voiceWindowNativeId(): number | undefined {
+    const child = this.#voiceWindow?.child;
+    if (!child || child.isDestroyed()) return undefined;
+    const raw =
+      typeof child.getMediaSourceId === "function"
+        ? child.getMediaSourceId()
+        : undefined;
+    if (typeof raw !== "string") return undefined;
+    const match = /^window:(\d+):/.exec(raw.trim());
+    if (!match) return undefined;
+    const parsed = Number(match[1]);
+    return Number.isInteger(parsed) && parsed > 0 && parsed <= 0xffffffff
+      ? parsed
+      : undefined;
+  }
+
   // Programmatically resizes the frameless Voice Mode capsule without toggling
   // native user resizability (transparent Electron windows stay resizable: false).
   // Returns whether the OS applied the requested bounds together with the
@@ -1338,6 +1354,7 @@ export class WindowManagerModule implements Module {
       if (!close) return;
       const tracked = { child, close, frameName, inset, kind };
       this.#voiceWindow = tracked;
+      this.#ctx?.bus.emit("voice_window.changed", this.voiceWindowNativeId());
       if (main && !main.isDestroyed()) {
         const { workArea } = screen.getDisplayMatching(main.getBounds());
         const current = child.getBounds();
@@ -1362,7 +1379,10 @@ export class WindowManagerModule implements Module {
         }
       }
       child.on("closed", () => {
-        if (this.#voiceWindow === tracked) this.#voiceWindow = undefined;
+        if (this.#voiceWindow === tracked) {
+          this.#voiceWindow = undefined;
+          this.#ctx?.bus.emit("voice_window.changed", undefined);
+        }
       });
     });
     contents.on("will-attach-webview", (event) => event.preventDefault());

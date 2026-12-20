@@ -22,6 +22,7 @@ import {
 } from "@linger/local-installation/localmodels-computer";
 import { mergeCaseInsensitiveEnv } from "@linger/local-installation/service-proxy";
 
+import type { DesktopActuatorLeaseManager } from "@open-skydive/core";
 import type { RuntimeState } from "../shared/api.js";
 import type {
   ComputerCredential,
@@ -105,6 +106,7 @@ export interface ComputerDaemonOptions {
     ctx: ModuleContext,
     env: Readonly<Record<string, string>>,
   ) => Promise<void>;
+  readonly actuatorLeaseManager?: DesktopActuatorLeaseManager;
 }
 
 // One desktop application currently controlled by an active Computer Use task.
@@ -325,6 +327,8 @@ export class ComputerDaemonModule implements Module {
   #running = 0;
   #modelInvokes = 0;
   #computerUseApps: readonly ComputerUseApp[] = [];
+  #actuatorLeaseHeartbeat: NodeJS.Timeout | undefined;
+  #computerUseStoppingForLeaseLoss = false;
   #failures = 0;
   #startedAt = 0;
   #retry: NodeJS.Timeout | undefined;
@@ -578,6 +582,23 @@ export class ComputerDaemonModule implements Module {
       ctx.bus.on("update.channel_changed", () =>
         this.#onUpdateChannelChanged(),
       ),
+      ...(this.#options.actuatorLeaseManager
+        ? [
+            this.#options.actuatorLeaseManager.onRelease((event) => {
+              if (
+                (event.lease.owner === "computer-daemon" ||
+                  event.lease.owner === "embedded-cua") &&
+                (event.reason === "preempted" ||
+                  event.reason === "ttl_expired" ||
+                  event.reason === "heartbeat_missed")
+              ) {
+                this.#computerUseStoppingForLeaseLoss = true;
+                this.#stopActuatorLeaseHeartbeat();
+                this.stopAllComputerUse();
+              }
+            }),
+          ]
+        : []),
     );
     const env = this.#options.env ?? {};
     const protect = this.#protect();
@@ -621,6 +642,11 @@ export class ComputerDaemonModule implements Module {
       "Local computer daemon is stopping",
     );
     for (const off of this.#unsubscribe.splice(0)) off();
+    this.#stopActuatorLeaseHeartbeat();
+    this.#options.actuatorLeaseManager?.forceReleaseOwner(
+      "computer-daemon",
+      "shutdown",
+    );
     clearTimeout(this.#retry);
     await this.#terminate();
     this.#setState("stopped");
@@ -1097,9 +1123,85 @@ export class ComputerDaemonModule implements Module {
     this.#ctx?.bus.emit("runtime.model_activity", modelInvokes);
   }
 
+  #stopActuatorLeaseHeartbeat(): void {
+    if (this.#actuatorLeaseHeartbeat !== undefined) {
+      clearInterval(this.#actuatorLeaseHeartbeat);
+      this.#actuatorLeaseHeartbeat = undefined;
+    }
+  }
+
+  #syncActuatorLeaseForComputerUseApps(apps: readonly ComputerUseApp[]): void {
+    const leaseMgr = this.#options.actuatorLeaseManager;
+    if (!leaseMgr) return;
+    if (apps.length === 0) {
+      this.#computerUseStoppingForLeaseLoss = false;
+      this.#stopActuatorLeaseHeartbeat();
+      leaseMgr.forceReleaseOwner("computer-daemon", "completed");
+      return;
+    }
+    const acquired = leaseMgr.acquire({
+      owner: "computer-daemon",
+      preempt: true,
+    });
+    if (!acquired.ok) {
+      this.#computerUseStoppingForLeaseLoss = true;
+      this.#stopActuatorLeaseHeartbeat();
+      this.stopAllComputerUse();
+      return;
+    }
+    this.#stopActuatorLeaseHeartbeat();
+    const intervalMs = Math.max(250, Math.floor(acquired.lease.ttlMs / 3));
+    this.#actuatorLeaseHeartbeat = setInterval(() => {
+      if (this.#computerUseApps.length === 0 || this.#stopping) {
+        this.#stopActuatorLeaseHeartbeat();
+        return;
+      }
+      const snap = leaseMgr.currentSnapshot();
+      if (snap?.owner === "computer-daemon") {
+        leaseMgr.heartbeat(snap.leaseId, snap.epoch);
+      } else {
+        this.#stopActuatorLeaseHeartbeat();
+      }
+    }, intervalMs);
+    this.#actuatorLeaseHeartbeat.unref?.();
+  }
+
   #setComputerUseApps(apps: readonly ComputerUseApp[]): void {
-    if (sameComputerUseApps(this.#computerUseApps, apps)) return;
+    const leaseMgr = this.#options.actuatorLeaseManager;
+    if (apps.length === 0) {
+      this.#computerUseStoppingForLeaseLoss = false;
+    } else if (this.#computerUseStoppingForLeaseLoss) {
+      const stillDrainingStoppedApps =
+        this.#computerUseApps.length > 0 &&
+        apps.every((app) =>
+          this.#computerUseApps.some(
+            (prev) => prev.bundleId === app.bundleId && prev.pid === app.pid,
+          ),
+        );
+      if (stillDrainingStoppedApps) {
+        const changed = !sameComputerUseApps(this.#computerUseApps, apps);
+        this.#computerUseApps = apps;
+        this.stopAllComputerUse();
+        if (changed) {
+          this.#ctx?.bus.emit("computer_use.changed", apps);
+        }
+        return;
+      }
+      this.#computerUseStoppingForLeaseLoss = false;
+    }
+
+    if (sameComputerUseApps(this.#computerUseApps, apps)) {
+      if (
+        apps.length > 0 &&
+        leaseMgr &&
+        leaseMgr.currentSnapshot()?.owner !== "computer-daemon"
+      ) {
+        this.#syncActuatorLeaseForComputerUseApps(apps);
+      }
+      return;
+    }
     this.#computerUseApps = apps;
+    this.#syncActuatorLeaseForComputerUseApps(apps);
     this.#ctx?.bus.emit("computer_use.changed", apps);
   }
 

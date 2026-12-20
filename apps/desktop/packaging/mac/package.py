@@ -69,6 +69,7 @@ BUNDLE_ID = "com.simplexai.linger.desktop.preview"
 # The microphone text replaces Electron's generic one; the prompt itself also
 # needs the audio-input entitlement in entitlements.plist.
 PRIVACY_USAGE = {
+    "NSScreenCaptureUsageDescription": "Linger captures your screen when you ask Skydive or Computer Use to observe or guide actions.",
     "NSMicrophoneUsageDescription": "Linger uses the microphone for voice conversations and meeting recordings you start.",
     "NSSpeechRecognitionUsageDescription": "Linger uses speech recognition to transcribe your voice requests.",
     "NSAppleEventsUsageDescription": "Tasks you send to Linger can control apps on this Mac for you.",
@@ -95,9 +96,11 @@ CUA_VENDOR_SIGNED = ["cua/cua-driver"]
 WINDOW_SHARE_APP = "LingerWindowShare.app"
 WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share"
 WINDOW_SHARE_EXECUTABLE = "linger-window-share"
+WINDOW_SHARE_APP_REL = f"Contents/Resources/computer/{WINDOW_SHARE_APP}"
 SKYDIVE_APP = "LingerSkydive.app"
 SKYDIVE_BUNDLE_ID = "com.heylinger.skydive"
 SKYDIVE_EXECUTABLE = "linger-skydive"
+SKYDIVE_APP_REL = f"Contents/Resources/skydive/{SKYDIVE_APP}"
 SKYDIVE_APP_EXEC = f"Contents/Resources/skydive/{SKYDIVE_APP}/Contents/MacOS/{SKYDIVE_EXECUTABLE}"
 
 
@@ -277,6 +280,12 @@ def daemon_binary(arch):
 
 
 def window_share_binary(arch):
+    arch_env = f"LINGER_MACOS_WINDOW_SHARE_{arch.upper()}_BIN"
+    arch_override = os.environ.get(arch_env, "").strip()
+    if arch_override:
+        if not os.path.isfile(arch_override):
+            sys.exit(f"{arch_env} does not exist: {arch_override}")
+        return arch_override
     bundled = os.path.join(
         DESKTOP,
         "dist",
@@ -338,13 +347,17 @@ def check_window_share_helper(arch, required=False):
                 "packaging/mac/linger-window-share.swift on macOS or set LINGER_MACOS_WINDOW_SHARE_BIN"
             )
         return
-    with open(path, "rb") as source:
-        magic = source.read(4)
-    if magic not in MACHO_MAGIC:
-        sys.exit(f"{path} is not a Mach-O executable")
+    if not macho_contains_arch(path, arch):
+        sys.exit(f"{path} is not a Mach-O executable matching darwin-{arch}")
 
 
 def skydive_binary(arch):
+    arch_env = f"LINGER_MACOS_SKYDIVE_{arch.upper()}_BIN"
+    arch_override = os.environ.get(arch_env, "").strip()
+    if arch_override:
+        if not os.path.isfile(arch_override):
+            sys.exit(f"{arch_env} does not exist: {arch_override}")
+        return arch_override
     override = os.environ.get("LINGER_MACOS_SKYDIVE_BIN", "").strip()
     if override:
         if not os.path.isfile(override):
@@ -406,10 +419,8 @@ def check_skydive_helper(arch, required=False):
                 "packaging/mac/skydive on macOS or set LINGER_MACOS_SKYDIVE_BIN"
             )
         return
-    with open(path, "rb") as source:
-        magic = source.read(4)
-    if magic not in MACHO_MAGIC:
-        sys.exit(f"{path} is not a Mach-O executable")
+    if not macho_contains_arch(path, arch):
+        sys.exit(f"{path} is not a Mach-O executable matching darwin-{arch}")
 
 
 def bundled_node(path):
@@ -422,6 +433,27 @@ def bundled_node(path):
 
 FAT_MAGIC = b"\xca\xfe\xba\xbe"
 MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", FAT_MAGIC}
+MACHO_CPU_TYPES = {
+    "arm64": 0x0100000C,
+    "x64": 0x01000007,
+}
+
+
+def macho_contains_arch(path, arch):
+    """Whether path is a thin or fat 64-bit Mach-O containing arch ('arm64' or 'x64')."""
+    expected_cpu = MACHO_CPU_TYPES.get(arch)
+    if expected_cpu is None or not os.path.isfile(path):
+        return False
+    with open(path, "rb") as source:
+        header = source.read(4096)
+    if len(header) < 8 or header[:4] not in MACHO_MAGIC:
+        return False
+    if header[:4] == b"\xcf\xfa\xed\xfe":
+        return _le32(header, 4) == expected_cpu
+    nfat = _be32(header, 4)
+    if nfat <= 0 or len(header) < 8 + nfat * 20:
+        return False
+    return any(_be32(header, 8 + 20 * idx) == expected_cpu for idx in range(nfat))
 
 
 def macho_files(app):
@@ -542,40 +574,71 @@ class Signing:
             return []
         return ["--p12-file", self.developer_id, "--p12-password-file", self.password_file]
 
+    def nested_bundle_args(self, bundle_app, entitlements_file=None):
+        """Signs an inner helper .app bundle inside-out before outer Linger.app seals it [D4-01, D4-03]."""
+        scoped = []
+        for path in macho_files(bundle_app):
+            is_bundle_exec = path.startswith("Contents/MacOS/")
+            for scope in signing_scopes(bundle_app, path):
+                if self.developer_id:
+                    scoped += ["--code-signature-flags", f"{scope}:runtime"]
+                if entitlements_file and is_bundle_exec:
+                    scoped += ["--entitlements-xml-file", f"{scope}:{entitlements_file}"]
+        check = ["--for-notarization"] if self.notary_key else []
+        return [self.rcodesign, "sign", *self._identity(), *check, *scoped, bundle_app]
+
     def app_args(self, app, shallow=False):
         # rcodesign applies these per path. The bundled Node.js gets the
         # entitlements its JIT and native modules need; rcodesign keeps the
         # hardened runtime flag of its release signature even when ad-hoc.
         # With a Developer ID every Mach-O also gets the hardened runtime Apple
-        # requires, and the app and its helpers, which run JavaScript too, the
-        # entitlements. --for-notarization refuses a certificate Apple would
-        # reject before the upload.
+        # requires, and LingerSkydive.app gets skydive-entitlements.plist.
+        # During the final shallow re-seal (after restoring vendor cua-driver),
+        # already-signed nested helper .app bundles are excluded so their inner
+        # signatures and entitlements stay intact [D4-01, D4-03].
         entitlements = os.path.join(HERE, "entitlements.plist")
         node_entitlements = os.path.join(HERE, "node-entitlements.plist")
         skydive_entitlements = os.path.join(HERE, "skydive-entitlements.plist")
+        excluded_bundles = [CUA_APP]
+        if shallow:
+            for nested_rel in (SKYDIVE_APP_REL, WINDOW_SHARE_APP_REL):
+                if os.path.isdir(os.path.join(app, nested_rel)):
+                    excluded_bundles.append(nested_rel)
         scoped = []
-        for path in macho_files(app):
-            javascript = path.startswith("Contents/MacOS/") or (
-                path.startswith("Contents/Frameworks/") and ".app/Contents/MacOS/" in path
-            )
-            for scope in signing_scopes(app, path):
-                if self.developer_id:
-                    scoped += ["--code-signature-flags", f"{scope}:runtime"]
-                if bundled_node(path):
-                    scoped += ["--entitlements-xml-file", f"{scope}:{node_entitlements}"]
-                elif path == SKYDIVE_APP_EXEC:
-                    scoped += ["--entitlements-xml-file", f"{scope}:{skydive_entitlements}"]
-                elif self.developer_id and javascript:
-                    scoped += ["--entitlements-xml-file", f"{scope}:{entitlements}"]
+        if not shallow:
+            for path in macho_files(app):
+                javascript = path.startswith("Contents/MacOS/") or (
+                    path.startswith("Contents/Frameworks/") and ".app/Contents/MacOS/" in path
+                )
+                for scope in signing_scopes(app, path):
+                    if self.developer_id:
+                        scoped += ["--code-signature-flags", f"{scope}:runtime"]
+                    if bundled_node(path):
+                        scoped += ["--entitlements-xml-file", f"{scope}:{node_entitlements}"]
+                    elif path == SKYDIVE_APP_EXEC:
+                        scoped += ["--entitlements-xml-file", f"{scope}:{skydive_entitlements}"]
+                    elif self.developer_id and javascript:
+                        scoped += ["--entitlements-xml-file", f"{scope}:{entitlements}"]
         check = ["--for-notarization"] if self.notary_key else []
         depth = ["--shallow"] if shallow else []
+        exclude_args = []
+        for ex in excluded_bundles:
+            exclude_args += ["--exclude", ex]
         return [self.rcodesign, "sign", *self._identity(), *check, *depth, *scoped,
-                "--exclude", CUA_APP, app]
+                *exclude_args, app]
 
     def dmg_args(self, dmg):
         return [self.rcodesign, "sign", *self._identity(), dmg]
 
     def sign_app(self, app, target):
+        # Step 1: Sign inner helper .app bundles inside-out first [D4-01, D4-03].
+        skydive_bundle = os.path.join(app, SKYDIVE_APP_REL)
+        if os.path.isdir(skydive_bundle):
+            run(*self.nested_bundle_args(skydive_bundle, os.path.join(HERE, "skydive-entitlements.plist")))
+        window_share_bundle = os.path.join(app, WINDOW_SHARE_APP_REL)
+        if os.path.isdir(window_share_bundle):
+            run(*self.nested_bundle_args(window_share_bundle))
+        # Step 2: Sign outer Linger.app (sealing inner bundles' CodeResources intact).
         run(*self.app_args(app))
         # Signing rewrote the bundled Mach-O files; their manifests are
         # resources, which a shallow signature seals again. It signs no
@@ -810,11 +873,15 @@ def main():
         args.developer_id
         or args.notary_key
         or os.environ.get("LINGER_MACOS_WINDOW_SHARE_BIN", "").strip()
+        or os.environ.get("LINGER_MACOS_WINDOW_SHARE_ARM64_BIN", "").strip()
+        or os.environ.get("LINGER_MACOS_WINDOW_SHARE_X64_BIN", "").strip()
     )
     require_skydive = bool(
         args.developer_id
         or args.notary_key
         or os.environ.get("LINGER_MACOS_SKYDIVE_BIN", "").strip()
+        or os.environ.get("LINGER_MACOS_SKYDIVE_ARM64_BIN", "").strip()
+        or os.environ.get("LINGER_MACOS_SKYDIVE_X64_BIN", "").strip()
     )
     for arch in arches:
         if not os.path.exists(daemon_binary(arch)):

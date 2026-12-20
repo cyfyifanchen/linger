@@ -1,14 +1,25 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import type { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  DesktopActuatorLeaseManager,
   PROTECTED_MAC_BUNDLE_IDS,
   SKYDIVE_COMPANION_APP_NAME,
   SKYDIVE_COMPANION_EXECUTABLE,
   SKYDIVE_RESOURCES_EXECUTABLE_REL_PATH,
   SkydiveEngine,
+  cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
   type SkydiveAnchor,
   type SkydiveLogger,
@@ -55,7 +66,9 @@ export interface CompanionSpawnOptions {
   readonly executablePath: string;
   readonly socketPath: string;
   readonly authToken: string;
-  readonly tokenFile: string;
+  readonly tokenFd: number;
+  readonly tokenFilePath?: string;
+  readonly parentPid: number;
 }
 
 export type CompanionSpawner = (options: CompanionSpawnOptions) => ChildProcess;
@@ -86,6 +99,8 @@ export interface SkydiveModuleOptions {
   readonly onOpenSettings?: () => void;
   readonly turnTimeoutMs?: number;
   readonly companionConnectTimeoutMs?: number;
+  readonly actuatorLeaseManager?: DesktopActuatorLeaseManager;
+  readonly excludedWindowIds?: () => readonly number[];
 }
 
 function mapMediaAccessState(
@@ -104,20 +119,144 @@ function mapMediaAccessState(
   }
 }
 
-function defaultCompanionSpawner(options: CompanionSpawnOptions): ChildProcess {
-  return spawn(
-    options.executablePath,
-    ["--control-socket", options.socketPath],
-    {
+export const SKYDIVE_TOKEN_PIPE_FD = 3;
+const PROBE_CHUNK_BYTES = 64 * 1024;
+const FD_TOKEN_MARKER = Buffer.from("SKYDIVE_CONTROL_TOKEN_FD", "utf8");
+const PARENT_PID_MARKER = Buffer.from("--parent-pid", "utf8");
+
+export interface CompanionBinaryCapabilities {
+  readonly supportsFdToken: boolean;
+  readonly supportsParentPidFlag: boolean;
+}
+
+const companionBinaryCapabilitiesCache = new Map<
+  string,
+  CompanionBinaryCapabilities
+>();
+
+/**
+ * Streaming constant-memory (`64 KiB` sliding window) probe of a companion
+ * executable for `SKYDIVE_CONTROL_TOKEN_FD` and `--parent-pid` support.
+ * - Synthetic non-existent paths (unit tests supplying a custom `spawnCompanion`)
+ *   default to modern FD mode (`true`, zero disk files).
+ * - Existing binaries of ANY size are scanned without arbitrary size caps; if
+ *   reading fails (e.g. execute-only `--x--x--x` permissions or I/O error),
+ *   fails safe to `{ supportsFdToken: false, supportsParentPidFlag: false }`
+ *   so legacy companions still authenticate via ephemeral `0600` token file.
+ */
+export function probeCompanionBinaryCapabilities(
+  executablePath: string,
+): CompanionBinaryCapabilities {
+  if (!existsSync(executablePath)) {
+    return { supportsFdToken: true, supportsParentPidFlag: true };
+  }
+  let fd: number | undefined;
+  try {
+    const info = statSync(executablePath);
+    if (!info.isFile() || info.size <= 0) {
+      return { supportsFdToken: false, supportsParentPidFlag: false };
+    }
+    const cacheKey = `${executablePath}:${info.mtimeMs}:${info.size}`;
+    const cached = companionBinaryCapabilitiesCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    fd = openSync(executablePath, "r");
+    const overlapLen =
+      Math.max(FD_TOKEN_MARKER.length, PARENT_PID_MARKER.length) - 1;
+    const chunkBuf = Buffer.allocUnsafe(overlapLen + PROBE_CHUNK_BYTES);
+    let carry = 0;
+    let position = 0;
+    let supportsFdToken = false;
+    let supportsParentPidFlag = false;
+
+    while (
+      position < info.size &&
+      (!supportsFdToken || !supportsParentPidFlag)
+    ) {
+      const bytesRead = readSync(
+        fd,
+        chunkBuf,
+        carry,
+        PROBE_CHUNK_BYTES,
+        position,
+      );
+      if (bytesRead <= 0) break;
+      const windowBuf = chunkBuf.subarray(0, carry + bytesRead);
+      if (!supportsFdToken && windowBuf.includes(FD_TOKEN_MARKER)) {
+        supportsFdToken = true;
+      }
+      if (!supportsParentPidFlag && windowBuf.includes(PARENT_PID_MARKER)) {
+        supportsParentPidFlag = true;
+      }
+      const nextCarry = Math.min(overlapLen, windowBuf.length);
+      if (nextCarry > 0) {
+        windowBuf.copy(chunkBuf, 0, windowBuf.length - nextCarry);
+      }
+      carry = nextCarry;
+      position += bytesRead;
+    }
+
+    const result: CompanionBinaryCapabilities = {
+      supportsFdToken,
+      supportsParentPidFlag,
+    };
+    companionBinaryCapabilitiesCache.set(cacheKey, result);
+    return result;
+  } catch {
+    return { supportsFdToken: false, supportsParentPidFlag: false };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+export function companionSupportsFdToken(executablePath: string): boolean {
+  return probeCompanionBinaryCapabilities(executablePath).supportsFdToken;
+}
+
+export function defaultCompanionSpawner(
+  options: CompanionSpawnOptions,
+): ChildProcess {
+  const binaryCaps = probeCompanionBinaryCapabilities(options.executablePath);
+  const cliArgs = ["--control-socket", options.socketPath];
+  if (binaryCaps.supportsParentPidFlag) {
+    cliArgs.push("--parent-pid", String(options.parentPid));
+  }
+  if (options.tokenFilePath) {
+    return spawn(options.executablePath, cliArgs, {
       env: {
         ...process.env,
         SKYDIVE_CONTROL_SOCKET: options.socketPath,
-        SKYDIVE_CONTROL_TOKEN_FILE: options.tokenFile,
+        SKYDIVE_CONTROL_TOKEN_FILE: options.tokenFilePath,
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+    });
+  }
+  const child = spawn(options.executablePath, cliArgs, {
+    env: {
+      ...process.env,
+      SKYDIVE_CONTROL_SOCKET: options.socketPath,
+      SKYDIVE_CONTROL_TOKEN_FD: String(options.tokenFd),
     },
-  );
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const tokenStream = child.stdio[options.tokenFd] as
+    | Writable
+    | null
+    | undefined;
+  if (tokenStream && typeof tokenStream.end === "function") {
+    tokenStream.on("error", () => {});
+    tokenStream.end(`${options.authToken}\n`, "utf8");
+  }
+  return child;
 }
 
 function defaultExecutablePath(
@@ -171,13 +310,13 @@ export class SkydiveModule implements Module {
   #ctx: ModuleContext | undefined;
   #engine: SkydiveEngine | undefined;
   #child: ChildProcess | undefined;
-  #tokenFile: string | undefined;
   #socketPath: string | undefined;
   #stopping = false;
   #lastError: string | undefined;
   #startingCompanion: Promise<boolean> | undefined;
   #offEngineStatus: (() => void) | undefined;
   #offLocalServerChanged: (() => void) | undefined;
+  #offVoiceWindowChanged: (() => void) | undefined;
   #lastPermissionsQueryAt = 0;
   #voiceProxyUrl: string | undefined;
   #voiceModeExplicit = false;
@@ -230,10 +369,18 @@ export class SkydiveModule implements Module {
       await this.#refreshVoiceProxyUrl();
     }
 
+    if (this.#platform === "darwin") {
+      cleanupStaleSkydiveSocketDirs({
+        baseDir: this.#options.socketBaseDir,
+      });
+    }
+
     const engine = new SkydiveEngine({
       enabled,
       awaitCommandResults: true,
       baseDir: this.#options.socketBaseDir,
+      actuatorLeaseManager: this.#options.actuatorLeaseManager,
+      excludedWindowIds: this.#options.excludedWindowIds?.(),
       logger,
       settings: initialSettings,
       modelAdapter: this.#options.modelBridge.createAdapter(initialSettings),
@@ -297,6 +444,15 @@ export class SkydiveModule implements Module {
     this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
       void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
     });
+    this.#offVoiceWindowChanged = ctx.bus.on(
+      "voice_window.changed",
+      (winId) => {
+        const fromProvider = this.#options.excludedWindowIds?.() ?? [];
+        const merged =
+          winId !== undefined ? [...fromProvider, winId] : [...fromProvider];
+        this.#engine?.setExcludedWindowIds(merged);
+      },
+    );
     if (this.#platform === "darwin") {
       this.#socketPath = await engine.start();
     }
@@ -312,6 +468,8 @@ export class SkydiveModule implements Module {
     this.#offEngineStatus = undefined;
     this.#offLocalServerChanged?.();
     this.#offLocalServerChanged = undefined;
+    this.#offVoiceWindowChanged?.();
+    this.#offVoiceWindowChanged = undefined;
 
     const deadline = performance.now() + STOP_TOTAL_BUDGET_MS;
     const child = this.#child;
@@ -336,7 +494,6 @@ export class SkydiveModule implements Module {
       const childBudget = Math.max(150, deadline - performance.now());
       await this.#terminateChildBounded(child, childBudget);
     }
-    this.#cleanupTokenFile();
     this.#socketPath = undefined;
     this.#emitStatus();
   }
@@ -454,7 +611,7 @@ export class SkydiveModule implements Module {
       const nextSettings = engine.getSettingsState();
       await this.#options.modelBridge.refreshModelCatalog(nextSettings);
       if (engine.getStatus().error) {
-        engine.setModelAdapter(
+        await engine.reconfigureModelAdapter(
           this.#options.modelBridge.createAdapter(nextSettings),
         );
       }
@@ -520,7 +677,7 @@ export class SkydiveModule implements Module {
       engine.getStatus().error &&
       ["provider", "modelName", "baseUrl", "supportsVision"].includes(id)
     ) {
-      engine.setModelAdapter(
+      await engine.reconfigureModelAdapter(
         this.#options.modelBridge.createAdapter(nextSettings),
       );
     }
@@ -831,23 +988,40 @@ export class SkydiveModule implements Module {
       await this.#terminateChildBounded(this.#child);
     }
 
-    this.#cleanupTokenFile();
-    const tokenFile = path.join(path.dirname(socketPath), "control.token");
-    mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
-    writeFileSync(tokenFile, `${engine.authToken}\n`, { mode: 0o600 });
-    this.#tokenFile = tokenFile;
+    const useFdToken = companionSupportsFdToken(executablePath);
+    const legacyTokenFilePath = useFdToken
+      ? undefined
+      : path.join(path.dirname(socketPath), "control.token");
+    const cleanupLegacyTokenFile = (): void => {
+      if (!legacyTokenFilePath) return;
+      try {
+        rmSync(legacyTokenFilePath, { force: true });
+      } catch {
+        // Ignore cleanup races.
+      }
+    };
+    if (legacyTokenFilePath) {
+      cleanupLegacyTokenFile();
+      writeFileSync(legacyTokenFilePath, `${engine.authToken}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+        flag: "wx",
+      });
+    }
 
     let authResolve!: (connected: boolean) => void;
     const authWait = new Promise<boolean>((resolve) => {
       authResolve = resolve;
     });
     const timer = setTimeout(() => {
+      cleanupLegacyTokenFile();
       engine.off("companionAuthenticated", onAuth);
       authResolve(false);
     }, this.#options.companionConnectTimeoutMs ?? COMPANION_CONNECT_TIMEOUT_MS);
     timer.unref();
 
     const onAuth = (): void => {
+      cleanupLegacyTokenFile();
       clearTimeout(timer);
       authResolve(true);
     };
@@ -859,12 +1033,14 @@ export class SkydiveModule implements Module {
         executablePath,
         socketPath,
         authToken: engine.authToken,
-        tokenFile,
+        tokenFd: SKYDIVE_TOKEN_PIPE_FD,
+        ...(legacyTokenFilePath ? { tokenFilePath: legacyTokenFilePath } : {}),
+        parentPid: process.pid,
       });
     } catch (error) {
+      cleanupLegacyTokenFile();
       clearTimeout(timer);
       engine.off("companionAuthenticated", onAuth);
-      this.#cleanupTokenFile();
       this.#lastError = error instanceof Error ? error.message : String(error);
       this.#emitStatus();
       throw error;
@@ -880,10 +1056,10 @@ export class SkydiveModule implements Module {
       }
     });
     child.once("exit", (code, signal) => {
+      cleanupLegacyTokenFile();
       if (this.#child === child) {
         this.#child = undefined;
       }
-      this.#cleanupTokenFile();
       clearTimeout(timer);
       engine.off("companionAuthenticated", onAuth);
       authResolve(false);
@@ -894,10 +1070,10 @@ export class SkydiveModule implements Module {
       this.#emitStatus();
     });
     child.once("error", (error) => {
+      cleanupLegacyTokenFile();
       if (this.#child === child) {
         this.#child = undefined;
       }
-      this.#cleanupTokenFile();
       clearTimeout(timer);
       engine.off("companionAuthenticated", onAuth);
       authResolve(false);
@@ -907,13 +1083,13 @@ export class SkydiveModule implements Module {
     });
 
     const connected = await authWait;
+    cleanupLegacyTokenFile();
     if (!connected && !engine.server.isClientConnected) {
       this.#lastError = "Skydive companion failed to authenticate in time";
       await this.#terminateChildBounded(child);
       if (this.#child === child) {
         this.#child = undefined;
       }
-      this.#cleanupTokenFile();
       this.#emitStatus();
       throw new Error(this.#lastError);
     }
@@ -985,17 +1161,6 @@ export class SkydiveModule implements Module {
       return;
     }
     await waitExit(sigkillMs);
-  }
-
-  #cleanupTokenFile(): void {
-    const tokenFile = this.#tokenFile;
-    this.#tokenFile = undefined;
-    if (!tokenFile) return;
-    try {
-      rmSync(tokenFile, { force: true });
-    } catch {
-      // Best-effort cleanup of ephemeral token file.
-    }
   }
 
   #reconcilePermissions(

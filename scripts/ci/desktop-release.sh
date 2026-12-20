@@ -417,6 +417,10 @@ cmd_compile() {
   full_source="$(find "$out/source/full" -maxdepth 1 -name '*.tar.gz' | head -1)"
   [[ -n "$full_source" ]] || die "prepare-source-archive.mjs wrote no full archive"
   set_package_version "$version"
+  local daemon_targets="$target"
+  if [[ "$target" == darwin-arm64 && "${DESKTOP_INCLUDE_DARWIN_X64:-false}" == true ]]; then
+    daemon_targets="darwin-arm64,darwin-x64"
+  fi
   (
     cd "$desktop"
     rm -rf dist
@@ -424,7 +428,7 @@ cmd_compile() {
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" \
       LINGER_SOURCE_ARCHIVE_FILE="$shipped_source" \
       LINGER_BUILD_SOURCE_ARCHIVE_FILE="$full_source" \
-      LINGER_DESKTOP_DAEMON_TARGETS="$target" \
+      LINGER_DESKTOP_DAEMON_TARGETS="$daemon_targets" \
       node build.mjs
   )
   stage_bundled_localmodels_kit "$target"
@@ -452,13 +456,18 @@ ensure_docker_image() {
 }
 
 package_darwin() {
-  local version="$1" pkg="$2" assets="$3" args=()
+  local version="$1" pkg="$2" assets="$3" args=() include_x64=false
   if [[ "${DESKTOP_REQUIRE_MACOS_SIGNING:-}" == true ]]; then
     [[ -n "${MACOS_DEVELOPER_ID_P12:-}" && -n "${MACOS_DEVELOPER_ID_PASSWORD_FILE:-}" && -n "${MACOS_NOTARY_KEY:-}" ]] ||
       die "MACOS_DEVELOPER_ID_P12, MACOS_DEVELOPER_ID_PASSWORD_FILE, and MACOS_NOTARY_KEY are required when DESKTOP_REQUIRE_MACOS_SIGNING=true (docs/desktop-release.md)"
   fi
   ensure_docker_image dmgtool "$desktop/packaging/mac"
-  args+=(--arch arm64 --rcodesign "${RCODESIGN:-rcodesign}" --out "$pkg")
+  args+=(--arch arm64)
+  if [[ "${DESKTOP_INCLUDE_DARWIN_X64:-false}" == true ]]; then
+    include_x64=true
+    args+=(--arch x64)
+  fi
+  args+=(--rcodesign "${RCODESIGN:-rcodesign}" --out "$pkg")
   if [[ -n "${MACOS_DEVELOPER_ID_P12:-}" ]]; then
     args+=(--developer-id "$MACOS_DEVELOPER_ID_P12" --developer-id-password "${MACOS_DEVELOPER_ID_PASSWORD_FILE:?MACOS_DEVELOPER_ID_PASSWORD_FILE is required with MACOS_DEVELOPER_ID_P12}")
     [[ -n "${MACOS_NOTARY_KEY:-}" ]] && args+=(--notary-key "$MACOS_NOTARY_KEY")
@@ -470,6 +479,10 @@ package_darwin() {
   mv "$pkg/Linger-$version-arm64.dmg" "$assets/Linger-$version-macos-arm64.dmg"
   # The installed app replaces itself with this archive (updater.ts).
   mv "$pkg/Linger-$version-arm64.app.tar.gz" "$assets/Linger-$version-macos-arm64.app.tar.gz"
+  if [[ "$include_x64" == true ]]; then
+    mv "$pkg/Linger-$version-x64.dmg" "$assets/Linger-$version-macos-x64.dmg"
+    mv "$pkg/Linger-$version-x64.app.tar.gz" "$assets/Linger-$version-macos-x64.app.tar.gz"
+  fi
 }
 
 package_linux() {
@@ -534,7 +547,7 @@ cmd_build() {
 # present so newer Windows clients extract and pre-stage in the background.
 # Linux and the portable Windows folder only link to the release.
 update_packages='darwin-arm64:macos-arm64.app.tar.gz linux-x64:linux-x64.tar.gz win32-x64:windows-x64-setup.exe'
-optional_update_packages='win32-x64-archive:windows-x64-portable.zip'
+optional_update_packages='darwin-x64:macos-x64.app.tar.gz win32-x64-archive:windows-x64-portable.zip'
 required_installers='macos-arm64.dmg linux-x64.tar.gz windows-x64-setup.exe'
 
 # manifest.json lists every platform's package with its size and sha256, and

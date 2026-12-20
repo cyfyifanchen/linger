@@ -7,7 +7,9 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -18,6 +20,9 @@ import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 
 import {
+  DEFAULT_COMPANION_CAPABILITIES,
+  DesktopActuatorLeaseManager,
+  SOCKET_OWNER_METADATA_FILE,
   SkydiveControlClient,
   SkydiveModelError,
   closeAllCodexAppServers,
@@ -25,12 +30,15 @@ import {
 } from "@open-skydive/core";
 import { describe, expect, it, vi } from "vitest";
 
+import { ComputerDaemonModule, type DaemonChild } from "./computer-daemon.js";
+import { CredentialStore } from "./computer-credential.js";
 import { ConfigStore, skydiveCodexRuntime } from "./config.js";
 import { collectDiagnostics, excludedFromDiagnostics } from "./diagnostics.js";
 import { EventBus } from "./modules.js";
 import {
   LINGER_PROTECTED_MAC_BUNDLE_IDS,
   SkydiveModule,
+  companionSupportsFdToken,
   resolveSkydiveExecutablePath,
 } from "./skydive.js";
 import {
@@ -645,16 +653,22 @@ describe("SkydiveModule", () => {
 
     let fakeChild: FakeChildProcess | undefined;
     let client: SkydiveControlClient | undefined;
-    let sawTokenFileMode: number | undefined;
+    let sawTokenFd: number | undefined;
+    let sawParentPid: number | undefined;
     let sawAuthToken = "";
+    let diskTokenExisted = true;
 
     const skydive = new SkydiveModule({
       executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
       platform: "darwin",
       modelBridge,
       spawnCompanion: (opts) => {
-        sawTokenFileMode = statSync(opts.tokenFile).mode & 0o777;
-        sawAuthToken = readFileSync(opts.tokenFile, "utf8").trim();
+        sawTokenFd = opts.tokenFd;
+        sawParentPid = opts.parentPid;
+        sawAuthToken = opts.authToken;
+        diskTokenExisted = existsSync(
+          path.join(path.dirname(opts.socketPath), "control.token"),
+        );
         fakeChild = new FakeChildProcess({ ignoreSigterm: true });
         client = new SkydiveControlClient({
           socketPath: opts.socketPath,
@@ -705,7 +719,9 @@ describe("SkydiveModule", () => {
 
     await skydive.open({ x: 20, y: 40, diameter: 28 });
     expect(sawAuthToken).toHaveLength(64);
-    expect(sawTokenFileMode).toBe(0o600);
+    expect(sawTokenFd).toBe(3);
+    expect(sawParentPid).toBe(process.pid);
+    expect(diskTokenExisted).toBe(false);
     expect(skydive.getStatus()).toMatchObject({
       available: true,
       companionConnected: true,
@@ -791,10 +807,9 @@ describe("SkydiveModule", () => {
       modelBridge,
       spawnCompanion: (opts) => {
         const fakeChild = new FakeChildProcess();
-        const token = readFileSync(opts.tokenFile, "utf8").trim();
         client = new SkydiveControlClient({
           socketPath: opts.socketPath,
-          authToken: token,
+          authToken: opts.authToken,
         });
         void client.connect(true);
         return fakeChild as unknown as ChildProcess;
@@ -832,7 +847,7 @@ describe("SkydiveModule", () => {
     await client?.close();
   });
 
-  it("terminates timed-out companion child and cleans up control.token on auth failure", async () => {
+  it("terminates timed-out companion child without ever writing a disk control.token [D1-05]", async () => {
     const dataDir = tempDirectory();
     const secretStore = new SkydiveSecretStore(
       path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
@@ -841,7 +856,7 @@ describe("SkydiveModule", () => {
     const modelBridge = new SkydiveModelBridge({ secretStore });
 
     let fakeChild: FakeChildProcess | undefined;
-    let sawTokenFile = "";
+    let observedSocketDir = "";
 
     const skydive = new SkydiveModule({
       executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
@@ -849,7 +864,7 @@ describe("SkydiveModule", () => {
       companionConnectTimeoutMs: 50,
       modelBridge,
       spawnCompanion: (opts) => {
-        sawTokenFile = opts.tokenFile;
+        observedSocketDir = path.dirname(opts.socketPath);
         fakeChild = new FakeChildProcess();
         return fakeChild as unknown as ChildProcess;
       },
@@ -863,8 +878,10 @@ describe("SkydiveModule", () => {
 
     await expect(skydive.open()).rejects.toThrow("authenticate in time");
     expect(fakeChild?.killSignals).toEqual(["SIGTERM"]);
-    expect(sawTokenFile).not.toBe("");
-    expect(existsSync(sawTokenFile)).toBe(false);
+    expect(observedSocketDir).not.toBe("");
+    expect(existsSync(path.join(observedSocketDir, "control.token"))).toBe(
+      false,
+    );
 
     await host.stop("quit");
   });
@@ -1914,5 +1931,356 @@ describe("SkydiveModule", () => {
     expect(host.ctx.config.get().skydive?.supportsVision).toBe(true);
 
     await host.stop("quit");
+  });
+
+  it("cleans stale dead-PID socket dirs, propagates voice_window.changed exclusions, and arbitrates DesktopActuatorLease with ComputerDaemonModule [C1A]", async () => {
+    const dataDir = tempDirectory();
+    const shortSockBase = mkdtempSync("/tmp/sk-host-c1a-");
+    try {
+      const uid =
+        typeof process.getuid === "function"
+          ? String(process.getuid())
+          : "user";
+      const staleDir = path.join(
+        shortSockBase,
+        `linger-skydive-${uid}-deadbeef`,
+      );
+      mkdirSync(staleDir, { mode: 0o700 });
+      writeFileSync(
+        path.join(staleDir, SOCKET_OWNER_METADATA_FILE),
+        JSON.stringify({
+          pid: 999_993,
+          startedAtWallMs: 1_700_000_000_000,
+          sessionId: "stale-sess",
+        }),
+      );
+
+      const leaseManager = new DesktopActuatorLeaseManager();
+      const daemonWrites: string[] = [];
+      const daemonLines: Array<(line: string) => void> = [];
+      const daemonExits: Array<(code: number | null) => void> = [];
+      const fakeDaemonChild: DaemonChild = {
+        onExit: (cb) => daemonExits.push(cb),
+        onLine: (cb) => daemonLines.push(cb),
+        write: (line) => daemonWrites.push(line),
+        stop: () => {
+          for (const cb of daemonExits.splice(0)) cb(0);
+        },
+        kill: () => {
+          for (const cb of daemonExits.splice(0)) cb(0);
+        },
+      };
+      const fakeCredentials = new CredentialStore(
+        path.join(dataDir, "credential.json"),
+      );
+      fakeCredentials.write({
+        computerId: "comp-c1a",
+        gatewayUrl: "wss://example.test/gateway",
+        token: "t".repeat(32),
+      });
+      const computerDaemon = new ComputerDaemonModule({
+        directory: path.join(dataDir, "daemon"),
+        credentials: fakeCredentials,
+        actuatorLeaseManager: leaseManager,
+        spawn: () => fakeDaemonChild,
+      });
+
+      const secretStore = new SkydiveSecretStore(
+        path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      );
+      const modelBridge = new SkydiveModelBridge({ secretStore });
+      let client: SkydiveControlClient | undefined;
+      const hostMessages: Array<{
+        type: string;
+        data: Record<string, unknown>;
+      }> = [];
+
+      const skydive = new SkydiveModule({
+        executablePath: "/fake/LingerSkydive.app/Contents/MacOS/linger-skydive",
+        platform: "darwin",
+        socketBaseDir: shortSockBase,
+        actuatorLeaseManager: leaseManager,
+        excludedWindowIds: () => [501],
+        modelBridge,
+        spawnCompanion: (opts) => {
+          const fakeChild = new FakeChildProcess();
+          client = new SkydiveControlClient({
+            socketPath: opts.socketPath,
+            authToken: opts.authToken,
+            capabilities: DEFAULT_COMPANION_CAPABILITIES,
+          });
+          client.on("message", (msg) => {
+            hostMessages.push({
+              type: msg.type,
+              data: msg.data as Record<string, unknown>,
+            });
+          });
+          void client.connect(true);
+          return fakeChild as unknown as ChildProcess;
+        },
+      });
+
+      const bus = new EventBus();
+      const host = testHost(
+        [
+          stubModule("Config"),
+          stubModule("PowerGuard"),
+          { ...stubModule("WorkspaceGrants"), grants: () => [] } as never,
+          computerDaemon,
+          skydive,
+        ],
+        {
+          computerId: "comp-c1a",
+          tenantId: "tenant-1",
+          displayName: "Studio Mac",
+        },
+        bus,
+      );
+      await host.start();
+
+      // Dead-PID stale socket dir was cleaned on start [D4-07]
+      expect(existsSync(staleDir)).toBe(false);
+
+      await skydive.open();
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Dynamic VoiceWindow exclusion update over bus
+      bus.emit("voice_window.changed", 902);
+      await new Promise((r) => setTimeout(r, 25));
+      const uiExcluded = hostMessages.find(
+        (m) => m.type === "ui.excluded_windows",
+      );
+      expect(uiExcluded?.data.window_ids).toEqual([501, 902]);
+
+      // ComputerDaemon reports active CUA desktop app -> acquires "computer-daemon" lease
+      for (const emitLine of daemonLines) {
+        emitLine(
+          JSON.stringify({
+            type: "status",
+            gateway_state: "connected",
+            active_operations: 1,
+            computer_use_apps: [
+              {
+                bundle_id: "com.apple.Safari",
+                app_name: "Safari",
+                pid: 3210,
+                window_ids: [42],
+              },
+            ],
+          }),
+        );
+      }
+      expect(leaseManager.currentSnapshot()?.owner).toBe("computer-daemon");
+
+      // Skydive preempts lease -> ComputerDaemon immediately sends `computer_use.stop_all`!
+      const preempted = leaseManager.acquire({
+        owner: "skydive",
+        preempt: true,
+      });
+      expect(preempted.ok).toBe(true);
+      expect(
+        daemonWrites.some((line) => line.includes('"computer_use.stop_all"')),
+      ).toBe(true);
+
+      // A stale status tick from Go daemon with the same draining Safari app MUST NOT steal
+      // the lease back from Skydive before Safari finishes stopping!
+      daemonWrites.length = 0;
+      for (const emitLine of daemonLines) {
+        emitLine(
+          JSON.stringify({
+            type: "status",
+            gateway_state: "connected",
+            active_operations: 1,
+            computer_use_apps: [
+              {
+                bundle_id: "com.apple.Safari",
+                app_name: "Safari",
+                pid: 3210,
+                window_ids: [42],
+              },
+            ],
+          }),
+        );
+      }
+      expect(leaseManager.currentSnapshot()?.owner).toBe("skydive");
+      expect(
+        daemonWrites.some((line) => line.includes('"computer_use.stop_all"')),
+      ).toBe(true);
+
+      // Once Go daemon drains to 0 apps and Skydive releases its lease, a new CUA task
+      // acquires the lease, and TTL expiry / heartbeat miss also triggers `computer_use.stop_all`!
+      for (const emitLine of daemonLines) {
+        emitLine(
+          JSON.stringify({
+            type: "status",
+            gateway_state: "connected",
+            active_operations: 0,
+            computer_use_apps: [],
+          }),
+        );
+      }
+      leaseManager.forceReleaseOwner("skydive", "completed");
+      for (const emitLine of daemonLines) {
+        emitLine(
+          JSON.stringify({
+            type: "status",
+            gateway_state: "connected",
+            active_operations: 1,
+            computer_use_apps: [
+              {
+                bundle_id: "com.apple.Notes",
+                app_name: "Notes",
+                pid: 4321,
+                window_ids: [99],
+              },
+            ],
+          }),
+        );
+      }
+      const notesLease = leaseManager.currentSnapshot();
+      expect(notesLease?.owner).toBe("computer-daemon");
+
+      // Simulate TTL expiry on computer-daemon -> must immediately stop all Computer Use!
+      daemonWrites.length = 0;
+      expect(
+        leaseManager.currentSnapshot(notesLease!.expiresAtMs + 1),
+      ).toBeUndefined();
+      expect(
+        daemonWrites.some((line) => line.includes('"computer_use.stop_all"')),
+      ).toBe(true);
+
+      await client?.close();
+      await host.stop("quit");
+      leaseManager.dispose();
+    } finally {
+      rmSync(shortSockBase, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to ephemeral 0600 token file for legacy/unreadable binaries, spawns via defaultCompanionSpawner without unknown CLI flags, and unlinks token on auth", async () => {
+    const dataDir = tempDirectory();
+    const shortSockBase = mkdtempSync("/tmp/sk-leg-");
+    try {
+      // 1. Multi-chunk (>128 KiB) marker crossing 64 KiB chunk boundary detects FD support
+      const boundaryPadding = Buffer.alloc(64 * 1024 - 10, 0x41);
+      const chunkBoundaryModernBin = path.join(
+        dataDir,
+        "chunk-boundary-modern-skydive",
+      );
+      writeFileSync(
+        chunkBoundaryModernBin,
+        Buffer.concat([
+          boundaryPadding,
+          Buffer.from("SKYDIVE_CONTROL_TOKEN_FD --parent-pid\n", "utf8"),
+          Buffer.alloc(70 * 1024, 0x42),
+        ]),
+        { mode: 0o755 },
+      );
+      expect(companionSupportsFdToken(chunkBoundaryModernBin)).toBe(true);
+
+      // 2. Unreadable / execute-only file fails SAFE to legacy token file (`false`), NEVER fail-open to FD!
+      const unreadableBin = path.join(dataDir, "execute-only-legacy-skydive");
+      writeFileSync(unreadableBin, "binary-payload", { mode: 0o111 });
+      try {
+        if (process.getuid?.() !== 0) {
+          expect(companionSupportsFdToken(unreadableBin)).toBe(false);
+        }
+      } finally {
+        chmodSync(unreadableBin, 0o755);
+      }
+
+      // 3. Real spawned legacy executable via `defaultCompanionSpawner` (NO custom spawnCompanion!)
+      //    strictly rejects unknown CLI flags (`--auth-token-file`, `--parent-pid`) and reads ONLY
+      //    `--control-socket` + `process.env.SKYDIVE_CONTROL_TOKEN_FILE` over live UDS!
+      const legacyBin = path.join(dataDir, "legacy-linger-skydive.cjs");
+      const crlfExpr = "String.fromCharCode(13, 10)";
+      writeFileSync(
+        legacyBin,
+        [
+          `#!${process.execPath}`,
+          `const crypto = require("node:crypto");`,
+          `const fs = require("node:fs");`,
+          `const net = require("node:net");`,
+          `const CRLF = ${crlfExpr};`,
+          `const args = process.argv.slice(2);`,
+          `if (args.length !== 2 || args[0] !== "--control-socket") {`,
+          `  console.error("unexpected legacy CLI args:", args);`,
+          `  process.exit(64);`,
+          `}`,
+          `const tokenPath = process.env["SKYDIVE_" + "CONTROL_TOKEN_FILE"];`,
+          `if (!tokenPath) {`,
+          `  console.error("missing legacy token env");`,
+          `  process.exit(65);`,
+          `}`,
+          `const mode = fs.statSync(tokenPath).mode & 0o777;`,
+          `if (mode !== 0o600) {`,
+          `  console.error("unexpected token mode:", mode.toString(8));`,
+          `  process.exit(66);`,
+          `}`,
+          `const authToken = fs.readFileSync(tokenPath, "utf8").trim();`,
+          `const sock = net.createConnection(args[1]);`,
+          `let upgraded = false;`,
+          `let buf = Buffer.alloc(0);`,
+          `function sendMaskedText(obj) {`,
+          `  const payload = Buffer.from(JSON.stringify(obj), "utf8");`,
+          `  const mask = crypto.randomBytes(4);`,
+          `  const len = payload.length;`,
+          `  const hdr = len < 126 ? Buffer.from([0x81, 0x80 | len]) : Buffer.from([0x81, 0x80 | 126, (len >> 8) & 0xff, len & 0xff]);`,
+          `  const masked = Buffer.alloc(len);`,
+          `  for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];`,
+          `  sock.write(Buffer.concat([hdr, mask, masked]));`,
+          `}`,
+          `sock.on("connect", () => {`,
+          `  sock.write(["GET / HTTP/1.1", "Host: localhost", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13", "", ""].join(CRLF));`,
+          `});`,
+          `sock.on("data", (chunk) => {`,
+          `  if (!upgraded) {`,
+          `    buf = Buffer.concat([buf, chunk]);`,
+          `    if (buf.indexOf(CRLF + CRLF) !== -1) {`,
+          `      upgraded = true;`,
+          `      sendMaskedText({ v: "1.0", id: "legacy-1", type: "auth", ts: Date.now(), seq: 1, data: { token: authToken, app_version: "1.0.0", pid: process.pid, protocol_version: 1, capabilities: ["vision", "ax", "ink", "confirm"] } });`,
+          `    }`,
+          `  }`,
+          `});`,
+          `setInterval(() => {}, 1000);`,
+        ].join(String.fromCharCode(10)),
+        { mode: 0o755 },
+      );
+      expect(companionSupportsFdToken(legacyBin)).toBe(false);
+
+      const secretStore = new SkydiveSecretStore(
+        path.join(dataDir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      );
+      const modelBridge = new SkydiveModelBridge({ secretStore });
+
+      const skydive = new SkydiveModule({
+        executablePath: legacyBin,
+        platform: "darwin",
+        socketBaseDir: shortSockBase,
+        modelBridge,
+      });
+
+      const host = testHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive],
+        {},
+        new EventBus(),
+      );
+      await host.start();
+      await skydive.open();
+
+      const activeSocketPath = skydive.getSocketPath();
+      expect(activeSocketPath).toBeDefined();
+      expect(skydive.getStatus().companionConnected).toBe(true);
+      // Ephemeral legacy token file MUST be unlinked immediately once authentication succeeds!
+      expect(
+        existsSync(path.join(path.dirname(activeSocketPath!), "control.token")),
+      ).toBe(false);
+
+      await host.stop("quit");
+    } finally {
+      rmSync(shortSockBase, { recursive: true, force: true });
+    }
   });
 });

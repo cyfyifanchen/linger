@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -132,7 +132,11 @@ import type { ComputerUseApp } from "./computer-daemon.js";
 import { DesktopIpcModule } from "./desktop-ipc.js";
 import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost } from "./modules.js";
-import { SkydiveModule, resolveSkydiveExecutablePath } from "./skydive.js";
+import {
+  SkydiveModule,
+  defaultCompanionSpawner,
+  resolveSkydiveExecutablePath,
+} from "./skydive.js";
 import {
   SKYDIVE_SECRETS_FILENAME,
   SkydiveModelBridge,
@@ -346,28 +350,19 @@ describe("Skydive End-to-End Integration", () => {
 
       let spawnedChild: ChildProcess | undefined;
       let spawnedPid: number | undefined;
-      let observedTokenFile = "";
-      let observedTokenMode: number | undefined;
+      let observedTokenFd: number | undefined;
+      let diskTokenCreated = true;
 
       const skydive = new SkydiveModule({
         executablePath: binaryPath,
         platform: "darwin",
         modelBridge,
         spawnCompanion: (opts) => {
-          observedTokenFile = opts.tokenFile;
-          observedTokenMode = statSync(opts.tokenFile).mode & 0o777;
-          const child = spawn(
-            opts.executablePath,
-            ["--control-socket", opts.socketPath],
-            {
-              env: {
-                ...process.env,
-                SKYDIVE_CONTROL_SOCKET: opts.socketPath,
-                SKYDIVE_CONTROL_TOKEN_FILE: opts.tokenFile,
-              },
-              stdio: ["ignore", "pipe", "pipe"],
-            },
+          observedTokenFd = opts.tokenFd;
+          diskTokenCreated = existsSync(
+            path.join(path.dirname(opts.socketPath), "control.token"),
           );
+          const child = defaultCompanionSpawner(opts);
           spawnedChild = child;
           spawnedPid = child.pid;
           return child;
@@ -431,18 +426,12 @@ describe("Skydive End-to-End Integration", () => {
         silentClient.destroy();
       }
 
-      // Real compiled LingerSkydive.app launch, token unlink, auth, session.created, and permissions.
+      // Real compiled LingerSkydive.app launch over one-shot pipe FD 3 (zero disk token!), auth, session.created, and permissions.
       await skydive.open({ x: 80, y: 100, diameter: 28 });
-      expect(observedTokenMode).toBe(0o600);
-      expect(observedTokenFile).not.toBe("");
+      expect(observedTokenFd).toBe(3);
+      expect(diskTokenCreated).toBe(false);
+      expect(existsSync(path.join(socketDir, "control.token"))).toBe(false);
       expect(spawnedPid).toBeGreaterThan(0);
-
-      await vi.waitFor(
-        () => {
-          expect(existsSync(observedTokenFile)).toBe(false);
-        },
-        { timeout: 2_000 },
-      );
 
       expect(skydive.getStatus()).toMatchObject({
         available: true,

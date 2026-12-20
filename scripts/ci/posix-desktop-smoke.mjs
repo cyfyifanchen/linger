@@ -18,7 +18,7 @@ import {
 } from "./desktop-smoke-helpers.mjs";
 
 export function resolvePosixPackagePaths(target, packageRoot) {
-  if (target === "darwin-arm64") {
+  if (target === "darwin-arm64" || target === "darwin-x64") {
     return {
       appExecutable: join(packageRoot, "Contents", "MacOS", "Linger"),
       daemon: join(
@@ -37,6 +37,13 @@ export function resolvePosixPackagePaths(target, packageRoot) {
         "Contents",
         "MacOS",
         "linger-window-share",
+      ),
+      skydiveApp: join(
+        packageRoot,
+        "Contents",
+        "Resources",
+        "skydive",
+        "LingerSkydive.app",
       ),
       node: join(
         packageRoot,
@@ -126,7 +133,7 @@ export function resolvePosixPackagePaths(target, packageRoot) {
 export async function verifyPosixPackageFiles(target, packageRoot) {
   const paths = resolvePosixPackagePaths(target, packageRoot);
   const executables = ["appExecutable", "daemon", "node", "bundledPi"];
-  if (target === "darwin-arm64") {
+  if (target === "darwin-arm64" || target === "darwin-x64") {
     executables.push("windowShare");
   }
   const files = ["installer", "extension"];
@@ -203,6 +210,9 @@ export function verifyMacSignature(
   const targets = [appPath, paths.daemon, windowShareApp, paths.node];
   if (existsSync(paths.cuaDriverApp)) {
     targets.push(paths.cuaDriverApp);
+  }
+  if (existsSync(paths.skydiveApp)) {
+    targets.push(paths.skydiveApp);
   }
   for (const target of targets) {
     runVerifyCommand(exec, "codesign", ["--verify", "--strict", target]);
@@ -283,9 +293,13 @@ async function main(argv = process.argv.slice(2)) {
   });
 
   const target = values.target;
-  if (target !== "darwin-arm64" && target !== "linux-x64") {
+  if (
+    target !== "darwin-arm64" &&
+    target !== "darwin-x64" &&
+    target !== "linux-x64"
+  ) {
     throw new Error(
-      `Expected --target darwin-arm64 or linux-x64, got ${String(target)}`,
+      `Expected --target darwin-arm64, darwin-x64, or linux-x64, got ${String(target)}`,
     );
   }
   if (!values["package-root"]) {
@@ -306,7 +320,7 @@ async function main(argv = process.argv.slice(2)) {
   );
 
   if (
-    target === "darwin-arm64" &&
+    (target === "darwin-arm64" || target === "darwin-x64") &&
     (values["verify-codesign"] || values["require-notarized"])
   ) {
     const sigStart = performance.now();
@@ -326,7 +340,8 @@ async function main(argv = process.argv.slice(2)) {
   const home = values.home
     ? resolve(values.home)
     : await mkdtemp(join(tmpdir(), "linger-posix-smoke-"));
-  const platform = target === "darwin-arm64" ? "darwin" : "linux";
+  const platform =
+    target === "darwin-arm64" || target === "darwin-x64" ? "darwin" : "linux";
   try {
     await runPackagedInstallerPiSmoke({
       nodeExecutable: paths.node,

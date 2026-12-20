@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import { restartDelay } from "./computer-daemon.js";
 import type { ModuleContext } from "./modules.js";
+import type { DesktopActuatorLeaseManager } from "@open-skydive/core";
 
 export const LINGER_CURSOR_THEME_ID = "com.heylinger.cursor.purple";
 const LINGER_CURSOR_THEME_FILE = `${LINGER_CURSOR_THEME_ID}.cua-theme`;
@@ -80,6 +81,7 @@ export class EmbeddedComputerUse {
   constructor(
     readonly resources: string,
     readonly selected: () => boolean = () => true,
+    readonly actuatorLeaseManager?: DesktopActuatorLeaseManager,
   ) {}
 
   get socket(): string {
@@ -159,6 +161,14 @@ export class EmbeddedComputerUse {
       this.#closed = new Promise((resolve) =>
         child.once("close", (code, signal) => {
           this.#child = undefined;
+          this.actuatorLeaseManager?.forceReleaseOwner(
+            "embedded-cua",
+            "parent_died",
+          );
+          this.actuatorLeaseManager?.forceReleaseOwner(
+            "computer-daemon",
+            "parent_died",
+          );
           if (Date.now() - started >= 60_000) this.#failures = 0;
           retry(reason ?? String(signal ?? code));
           resolve();
@@ -202,6 +212,7 @@ export class EmbeddedComputerUse {
     this.#lifetime.abort();
     clearTimeout(this.#retry);
     await this.#stopChild();
+    this.actuatorLeaseManager?.forceReleaseOwner("embedded-cua", "shutdown");
     if (this.#directory)
       rmSync(this.#directory, { recursive: true, force: true });
   }

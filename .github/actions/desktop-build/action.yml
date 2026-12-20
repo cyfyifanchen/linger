@@ -32,6 +32,15 @@ inputs:
   macos-skydive-bin:
     description: Precompiled macOS linger-skydive Mach-O helper to bundle inside LingerSkydive.app.
     default: ""
+  macos-window-share-x64-bin:
+    description: Precompiled x86_64 linger-window-share Mach-O helper binary for Intel Mac LingerWindowShare.app.
+    default: ""
+  macos-skydive-x64-bin:
+    description: Precompiled x86_64 linger-skydive Mach-O helper binary for Intel Mac LingerSkydive.app.
+    default: ""
+  include-darwin-x64:
+    description: When true on a darwin-arm64 build, also compile, sign, notarize, and package darwin-x64 (Intel Mac).
+    default: "false"
   windows-signing-p12-base64:
     description: Base64-encoded Windows Authenticode .p12 certificate.
     default: ""
@@ -167,7 +176,7 @@ runs:
             sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -q pigz
         fi
     - name: Install rcodesign
-      if: inputs.target == 'darwin-arm64'
+      if: startsWith(inputs.target, 'darwin-')
       shell: bash
       run: |
         set -euo pipefail
@@ -210,7 +219,7 @@ runs:
         umask 077
         keys="$RUNNER_TEMP/signing"
         mkdir -p "$keys"
-        if [ "$TARGET" = darwin-arm64 ] && [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ]; then
+        if [[ "$TARGET" == darwin-* ]] && [ -n "$MACOS_DEVELOPER_ID_P12_BASE64" ]; then
           base64 -d <<<"$MACOS_DEVELOPER_ID_P12_BASE64" >"$keys/developer-id.p12"
           printf '%s' "$MACOS_DEVELOPER_ID_PASSWORD" >"$keys/developer-id.password"
           echo "MACOS_DEVELOPER_ID_P12=$keys/developer-id.p12" >>"$GITHUB_ENV"
@@ -233,8 +242,13 @@ runs:
         # the address stays masked. Without it Send Diagnostics is hidden.
         LINGER_DIAGNOSTICS_UPLOAD_URL: ${{ inputs.diagnostics-upload-url }}
         DESKTOP_REQUIRE_MACOS_SIGNING: ${{ inputs.require-macos-signing }}
+        DESKTOP_INCLUDE_DARWIN_X64: ${{ inputs.include-darwin-x64 }}
         LINGER_MACOS_WINDOW_SHARE_BIN: ${{ inputs.macos-window-share-bin }}
+        LINGER_MACOS_WINDOW_SHARE_ARM64_BIN: ${{ inputs.macos-window-share-bin }}
+        LINGER_MACOS_WINDOW_SHARE_X64_BIN: ${{ inputs.macos-window-share-x64-bin }}
         LINGER_MACOS_SKYDIVE_BIN: ${{ inputs.macos-skydive-bin }}
+        LINGER_MACOS_SKYDIVE_ARM64_BIN: ${{ inputs.macos-skydive-bin }}
+        LINGER_MACOS_SKYDIVE_X64_BIN: ${{ inputs.macos-skydive-x64-bin }}
       run: scripts/ci/desktop-release.sh build ${{ inputs.target }}
     - name: Prune unused Go build cache entries
       if: success() && steps.gobuild.outputs.cache-hit != 'true'
@@ -251,9 +265,15 @@ runs:
     - name: Record macOS package digests
       if: inputs.target == 'darwin-arm64'
       shell: bash
+      env:
+        INCLUDE_X64: ${{ inputs.include-darwin-x64 }}
       run: |
         cd "$RELEASE_OUT/assets"
-        sha256sum "Linger-$DESKTOP_VERSION-macos-arm64.dmg" "Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" > macos-arm64.sha256
+        files=("Linger-$DESKTOP_VERSION-macos-arm64.dmg" "Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz")
+        if [ "$INCLUDE_X64" = "true" ]; then
+          files+=("Linger-$DESKTOP_VERSION-macos-x64.dmg" "Linger-$DESKTOP_VERSION-macos-x64.app.tar.gz")
+        fi
+        sha256sum "${files[@]}" > macos-arm64.sha256
     - name: Record Linux package digest
       if: inputs.target == 'linux-x64'
       shell: bash
@@ -284,6 +304,20 @@ runs:
       if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-arm64.app.tar.gz
+        archive: false
+        if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v7
+      if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64' && inputs.include-darwin-x64 == 'true'
+      with:
+        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-x64.dmg
+        archive: false
+        if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v7
+      if: inputs.upload-artifacts == 'true' && inputs.target == 'darwin-arm64' && inputs.include-darwin-x64 == 'true'
+      with:
+        path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-macos-x64.app.tar.gz
         archive: false
         if-no-files-found: error
         retention-days: 14

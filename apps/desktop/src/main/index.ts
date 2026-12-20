@@ -59,6 +59,7 @@ import {
   runWindowsDriverInstaller,
   verifyWindowsAuthenticode,
 } from "./windows-driver-platform.js";
+import { DesktopActuatorLeaseManager } from "@open-skydive/core";
 import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
@@ -559,11 +560,18 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       hasToolsNodePath: Boolean(initialDaemon.toolsNodePath),
     });
   }
+  const actuatorLeaseManager = new DesktopActuatorLeaseManager();
   const computerDaemon = new ComputerDaemonModule({
     createEmbeddedDriver:
       process.platform === "darwin" && app.isPackaged
-        ? (selected) => new EmbeddedComputerUse(process.resourcesPath, selected)
+        ? (selected) =>
+            new EmbeddedComputerUse(
+              process.resourcesPath,
+              selected,
+              actuatorLeaseManager,
+            )
         : undefined,
+    actuatorLeaseManager,
     spawn: spawnDaemon(
       initialDaemon.daemonPath,
       path.join(userData, "logs", "computer-daemon.log"),
@@ -1053,6 +1061,11 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     safeStorage,
   );
   const skydive = new SkydiveModule({
+    actuatorLeaseManager,
+    excludedWindowIds: () => {
+      const voiceWinId = windows.voiceWindowNativeId();
+      return voiceWinId !== undefined ? [voiceWinId] : [];
+    },
     executablePath: () =>
       resolveSkydiveExecutablePath({
         overridePath: skydiveBinaryOverride(),
@@ -1316,6 +1329,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         }
       })
       .finally(async () => {
+        actuatorLeaseManager.dispose();
         if (lifecycle.shouldRelaunch()) await relaunchApp();
         app.exit(0);
       });

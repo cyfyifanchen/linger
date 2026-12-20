@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "e2adffe8822845085e0bbedd72a306856377e770",
+  "upstreamCommit": "bf1672c2cba69d8853c4dd57d10b705ac2b432a2",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
-  "fileCount": 71,
+  "fileCount": 72,
   "files": {
     "apps/desktop/packaging/mac/skydive/ActionSettler.swift": {
       "bytes": 21292,
@@ -71,13 +71,13 @@
       "source": "native/macos/Sources/SkydiveKit/PrivacyAndFence.swift"
     },
     "apps/desktop/packaging/mac/skydive/ScreenCaptureManager.swift": {
-      "bytes": 96421,
-      "sha256": "246a75182d230bbd0f8e92d9e3296dca7abd09255545c40bca2380495ad62eb6",
+      "bytes": 102594,
+      "sha256": "f93f691cc568e07366642a99284922a45dd97ab3d7188ff57a4f4d171cd2fc5a",
       "source": "native/macos/Sources/SkydiveKit/ScreenCaptureManager.swift"
     },
     "apps/desktop/packaging/mac/skydive/SkydiveCoordinator.swift": {
-      "bytes": 94227,
-      "sha256": "608ce00bb6099350a422dcd779465ef8af11383ed647637fd355bd6644416fb2",
+      "bytes": 99427,
+      "sha256": "60d46031ae6e93ae238b29d30e8f9d3e8106e6501d2e60fc006afc8b6986d6ae",
       "source": "native/macos/Sources/SkydiveKit/SkydiveCoordinator.swift"
     },
     "apps/desktop/packaging/mac/skydive/VisualLabels.swift": {
@@ -86,8 +86,8 @@
       "source": "native/macos/Sources/SkydiveKit/VisualLabels.swift"
     },
     "apps/desktop/packaging/mac/skydive/WireProtocol.swift": {
-      "bytes": 29098,
-      "sha256": "057539156416c661cf61fd050e0efb0f1f3aac38a55e2880688d90afafcbda5e",
+      "bytes": 29812,
+      "sha256": "d7a3188baf7585b4aabf78f94c7ce9e9c01387c72e155a0872ab0bf1d6606497",
       "source": "native/macos/Sources/SkydiveKit/WireProtocol.swift"
     },
     "apps/desktop/resources/linger-skydive.icns": {
@@ -130,6 +130,11 @@
       "sha256": "6a16d81bb57ec227b68750f5cf9be7ba76d1c0b4562aee8efb696d83939033fe",
       "source": "packages/core/src/engine/c0a-safety-roi.test.ts"
     },
+    "packages/open-skydive/src/engine/c1a-auth-lease-reconfig.test.ts": {
+      "bytes": 13572,
+      "sha256": "959418df604664fba4ea5c65fa57adc1fba8ab19e01dba80ce3176f0b4b911f3",
+      "source": "packages/core/src/engine/c1a-auth-lease-reconfig.test.ts"
+    },
     "packages/open-skydive/src/engine/context-compactor.ts": {
       "bytes": 4594,
       "sha256": "d02040745e36eddc3742c212a94fe8295112bbe142beb97b91db2d67fa747d5d",
@@ -156,13 +161,13 @@
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 137852,
-      "sha256": "e67eb382e05117c28ebcff5363df8c5db890edad975929d1cbfa0840c4c1e73b",
+      "bytes": 138946,
+      "sha256": "969875cbc92bc096b5b60d1c92ac993268bb66adda113dcf029825c6d7983af2",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
-      "bytes": 68529,
-      "sha256": "b935792f64f8340910fa8a57b85d0732156837653c3261b1d4293cd828367422",
+      "bytes": 79386,
+      "sha256": "a497c7fd193880b145dc26fafba1f0fe63c9b751489678c1cef9dcff72014527",
       "source": "packages/core/src/engine/skydive-engine.ts"
     },
     "packages/open-skydive/src/engine/steer.test.ts": {
@@ -216,13 +221,13 @@
       "source": "packages/core/src/parser/line-parser.ts"
     },
     "packages/open-skydive/src/protocol/codec.ts": {
-      "bytes": 30419,
-      "sha256": "98bae8b5b404ba8be6b11dbe7be14ff5c92ba9b36f5f120a0fbca9a09d5dd125",
+      "bytes": 31208,
+      "sha256": "d8fa2917abb41f57d5ace0b642644a3f7b5c8a9e25fa92fdac0aa382dda0b7c1",
       "source": "packages/core/src/protocol/codec.ts"
     },
     "packages/open-skydive/src/protocol/contracts.ts": {
-      "bytes": 24120,
-      "sha256": "a00215ba62d25a4c1123383aae6d2739aba1178f69973e24ead12413aa61a06f",
+      "bytes": 24297,
+      "sha256": "59fc199c3f520908c17e149799b191bed13beffc8e8f470762daabcf8d4f353f",
       "source": "packages/core/src/protocol/contracts.ts"
     },
     "packages/open-skydive/src/protocol/index.ts": {
@@ -231,8 +236,8 @@
       "source": "packages/core/src/protocol/index.ts"
     },
     "packages/open-skydive/src/protocol/types.ts": {
-      "bytes": 20399,
-      "sha256": "167873fd261551e5a8a120106980165ee679f7bce7da0ea0d99e69c5581dde10",
+      "bytes": 20864,
+      "sha256": "6a3b647d213785de9e3efb5f09feae855d07b73f6dd210c83e10090a34de0f21",
       "source": "packages/core/src/protocol/types.ts"
     },
     "packages/open-skydive/src/safety/fast-decider.ts": {
@@ -281,8 +286,8 @@
       "source": "packages/core/src/transport/rfc6455.ts"
     },
     "packages/open-skydive/src/transport/socket-dir.ts": {
-      "bytes": 3709,
-      "sha256": "4642a438da9932ee3f16f3a02fb55326c625809f04632fa49d1c60483a0df575",
+      "bytes": 8403,
+      "sha256": "b2c15db033c392f6591b84d09d9cbbb7e6efabd98c7802c29eacbf8b69ffb3ef",
       "source": "packages/core/src/transport/socket-dir.ts"
     },
     "packages/open-skydive/src/transport/tls-ws-client.ts": {
@@ -296,8 +301,8 @@
       "source": "packages/core/src/transport/uds-client.ts"
     },
     "packages/open-skydive/src/transport/uds-server.ts": {
-      "bytes": 16276,
-      "sha256": "c40e0e52abe1a11196ed063f209f3095de9a06a3ab4610325fdf200b8ce742d8",
+      "bytes": 16442,
+      "sha256": "61f88ffa2094221d7011df5c0dea4317fd206b1ad5e190f0a9a792b0a44928b5",
       "source": "packages/core/src/transport/uds-server.ts"
     },
     "packages/open-skydive/src/voice/energy-vad.ts": {

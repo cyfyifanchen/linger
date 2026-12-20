@@ -76,6 +76,34 @@ export function run(command, args, options = {}) {
   });
 }
 
+export function resolveMaxBuildConcurrency(
+  env = process.env,
+  platform = process.platform,
+) {
+  const raw = Number(env.LINGER_BUILD_DAEMON_CONCURRENCY);
+  if (Number.isInteger(raw) && raw >= 1) {
+    return Math.min(8, raw);
+  }
+  return platform === "darwin" ? 1 : 2;
+}
+
+export async function runWithConcurrency(items, maxConcurrency, worker) {
+  const limit = Math.max(1, Math.trunc(maxConcurrency));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const runners = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (nextIndex < items.length) {
+        const idx = nextIndex++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    },
+  );
+  await Promise.all(runners);
+  return results;
+}
+
 export const buildDaemon = async (targets) => {
   const { version } = JSON.parse(
     await readFile(path.join(desktop, "../computer/package.json"), "utf8"),
@@ -88,44 +116,43 @@ export const buildDaemon = async (targets) => {
     recursive: true,
     force: true,
   });
-  await Promise.all(
-    targets.map(async (target) => {
-      const go = DAEMON_TARGETS[target];
-      if (!go) throw new Error(`Unknown daemon target ${target}`);
-      const output = path.join(
-        desktop,
-        "dist/computer",
-        target,
-        daemonFileName(target),
-      );
-      await run(
-        "go",
-        [
-          "build",
-          "-trimpath",
-          "-ldflags",
-          `-s -w -X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${version}`,
-          "-o",
-          output,
-          "./cmd/linger-computer-daemon",
-        ],
-        {
-          cwd: localDaemon,
-          env: {
-            ...process.env,
-            CGO_ENABLED: "0",
-            GOOS: go.goos,
-            GOARCH: go.goarch,
-          },
+  const concurrency = resolveMaxBuildConcurrency();
+  await runWithConcurrency(targets, concurrency, async (target) => {
+    const go = DAEMON_TARGETS[target];
+    if (!go) throw new Error(`Unknown daemon target ${target}`);
+    const output = path.join(
+      desktop,
+      "dist/computer",
+      target,
+      daemonFileName(target),
+    );
+    await run(
+      "go",
+      [
+        "build",
+        "-trimpath",
+        "-ldflags",
+        `-s -w -X github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport.ReleaseVersion=${version}`,
+        "-o",
+        output,
+        "./cmd/linger-computer-daemon",
+      ],
+      {
+        cwd: localDaemon,
+        env: {
+          ...process.env,
+          CGO_ENABLED: "0",
+          GOOS: go.goos,
+          GOARCH: go.goarch,
         },
-      ).catch((error) => {
-        if (error?.code === "ENOENT") throw error;
-        throw new Error(`Go build of the daemon for ${target} failed`);
-      });
-      await stageWindowShareHelper(target, go, version);
-      await stageSkydiveHelper(target, go);
-    }),
-  );
+      },
+    ).catch((error) => {
+      if (error?.code === "ENOENT") throw error;
+      throw new Error(`Go build of the daemon for ${target} failed`);
+    });
+    await stageWindowShareHelper(target, go, version);
+    await stageSkydiveHelper(target, go);
+  });
 };
 
 function windowShareInfoPlist(version) {
@@ -163,6 +190,19 @@ function windowShareInfoPlist(version) {
 `;
 }
 
+function resolvePrebuiltDarwinHelper(target, prefix) {
+  const archSuffix = target.endsWith("-x64")
+    ? "X64"
+    : target.endsWith("-arm64")
+      ? "ARM64"
+      : "";
+  if (archSuffix) {
+    const specific = process.env[`${prefix}_${archSuffix}_BIN`]?.trim();
+    if (specific) return specific;
+  }
+  return process.env[`${prefix}_BIN`]?.trim();
+}
+
 async function stageWindowShareHelper(target, go, version) {
   if (go.goos !== "darwin") return;
   const outputDir = path.join(desktop, "dist/computer", target);
@@ -174,7 +214,10 @@ async function stageWindowShareHelper(target, go, version) {
   const macosDir = path.join(bundleContents, "MacOS");
   const resourcesDir = path.join(bundleContents, "Resources");
   const output = path.join(macosDir, "linger-window-share");
-  const prebuilt = process.env.LINGER_MACOS_WINDOW_SHARE_BIN?.trim();
+  const prebuilt = resolvePrebuiltDarwinHelper(
+    target,
+    "LINGER_MACOS_WINDOW_SHARE",
+  );
   if (prebuilt) {
     await mkdir(macosDir, { recursive: true });
     await mkdir(resourcesDir, { recursive: true });
@@ -215,7 +258,7 @@ async function stageSkydiveHelper(target, go) {
   const macosDir = path.join(bundleContents, "MacOS");
   const resourcesDir = path.join(bundleContents, "Resources");
   const output = path.join(macosDir, SKYDIVE_EXECUTABLE);
-  const prebuilt = process.env.LINGER_MACOS_SKYDIVE_BIN?.trim();
+  const prebuilt = resolvePrebuiltDarwinHelper(target, "LINGER_MACOS_SKYDIVE");
 
   if (prebuilt) {
     await mkdir(macosDir, { recursive: true });
