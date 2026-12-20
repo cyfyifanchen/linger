@@ -1610,9 +1610,7 @@ building a package.
   with path-traversal and symlink/hardlink escape checks) and `renameRetrying`,
   crash-safe pointers (`current.json`, `pending.json`, `previous.json`,
   `denylist.json`), shell-baseline cold-start seeding (`ensureSeeded`), and
-  reference-counted GC. On Windows, the store validates its paths and sets
-  private ACLs on its roots before startup or seed writes. On startup,
-  `BundleStore.start()` preserves both
+  reference-counted GC. On startup, `BundleStore.start()` preserves both
   `state/pending.json` and `state/upgrade-write-fence` whenever a valid pending
   pointer exists; `ReleaseOrchestrator.recoverInterruptedPending()` runs via
   `LocalServer.beforeResume` before local services resume to stop fenced
@@ -1647,6 +1645,10 @@ building a package.
   active without a staged Shell installer). `about-panel.ts`
   syncs macOS `app.setAboutPanelOptions()` with the active effective app
   version on cold start, `release.committed`, and `release.rolled_back`.
+- On Windows, BundleStore validates its paths and sets private ACLs on its
+  roots before startup or seed writes. Database backups use a staging file with
+  a private ACL before `pg_dump` starts and replace a previous backup only
+  after a successful dump.
 - `ReleaseOrchestratorModule` serializes `applyStaged()` with a synchronous
   in-flight guard (deferring any newer `bundle.staged` version that arrives
   during `applyStaged()` and replaying `onBundleStaged()` once the transition
@@ -1668,9 +1670,7 @@ building a package.
   transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded
   completion of any in-flight `#activeResume`/`#activeReconcile` child before
   yielding), guards `rollbackSafe: false` backend upgrades with
-  `stopServices` -> `pg_dump` (`v2-db-backup.ts`) -> `upgrade-write-fence`
-  (Windows dumps are staged with a private ACL before `pg_dump` starts and
-  replace a previous backup only after a successful dump),
+  `stopServices` -> `pg_dump` (`v2-db-backup.ts`) -> `upgrade-write-fence`,
   switches services via `LocalServer.switchRelease(release.appVersion)` so
   process leases carry `release.appVersion`, and verifies probes
   (`buildV2HealthProbes`, including `verifyServiceProcess` and

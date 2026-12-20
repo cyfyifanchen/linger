@@ -319,20 +319,12 @@ describe("v2-db-backup helpers", () => {
     expect(relBackup).toBe(
       "instances/desktop/backups/pre-0.1.11-v2test.3.dump",
     );
-    const dumpAbsPath = path.join(customHome, relBackup!);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.file).toBe(path.join(pgRoot, "bin", "pg_dump"));
-    const dumpTarget = calls[0]?.args[2];
-    if (process.platform === "win32") {
-      expect(dumpTarget).toContain(`${dumpAbsPath}.`);
-      expect(dumpTarget).toMatch(/\.tmp$/);
-    } else {
-      expect(dumpTarget).toBe(dumpAbsPath);
-    }
     expect(calls[0]?.args).toEqual([
       "--format=custom",
       "--file",
-      dumpTarget,
+      expect.any(String),
       "--host",
       "127.0.0.1",
       "--port",
@@ -346,6 +338,16 @@ describe("v2-db-backup helpers", () => {
     expect(calls[0]?.env.PGPASSWORD).toBe("super-secret-pg-pass");
     expect(calls[0]?.env.PGSSLMODE).toBe("disable");
     expect(calls[0]?.env.LC_MESSAGES).toBe("C");
+
+    const dumpAbsPath = path.join(customHome, relBackup!);
+    const dumpTarget = calls[0]?.args[2];
+    if (process.platform === "win32") {
+      expect(dumpTarget).toContain(`${dumpAbsPath}.`);
+      expect(dumpTarget).toMatch(/\.tmp$/);
+    } else {
+      expect(dumpTarget).toBe(dumpAbsPath);
+    }
+
     if (process.platform !== "win32") {
       expect(calls[0]?.env.LD_LIBRARY_PATH).toBe(path.join(pgRoot, "lib"));
       const dirMode =
