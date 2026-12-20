@@ -568,12 +568,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/macos-smoke" "$RUNNER_TEMP/macos-smoke-x64"
           /usr/bin/tar -xzf "candidate/Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" -C "$RUNNER_TEMP/macos-smoke"
           /usr/bin/tar -xzf "candidate/Linger-$DESKTOP_VERSION-macos-x64.app.tar.gz" -C "$RUNNER_TEMP/macos-smoke-x64"
-      - name: Verify nested signatures and Gatekeeper policy on arm64 & x64 bundles
+      - name: Verify nested signatures, Mach-O architectures, and Gatekeeper policy on arm64 & x64 bundles
         env:
           REQUIRE_NOTARIZED: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
         run: |
           set -euo pipefail
-          for root in "$RUNNER_TEMP/macos-smoke/Linger.app" "$RUNNER_TEMP/macos-smoke-x64/Linger.app"; do
+          for pair in "$RUNNER_TEMP/macos-smoke/Linger.app:arm64" "$RUNNER_TEMP/macos-smoke-x64/Linger.app:x86_64"; do
+            root="${pair%:*}"
+            expected_arch="${pair##*:}"
+            for rel_bin in \
+              "Contents/MacOS/Linger" \
+              "Contents/Resources/computer/linger-computer-daemon" \
+              "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share" \
+              "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive"; do
+              /usr/bin/lipo -archs "$root/$rel_bin" | grep -qw "$expected_arch"
+            done
+            python3 -c 'import plistlib, sys; req = ("NSScreenCaptureUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription"); [sys.exit(f"Missing {k} in {p}") for p in sys.argv[1:] for d in [plistlib.load(open(p, "rb"))] for k in req if not str(d.get(k, "")).strip()]' "$root/Contents/Info.plist" "$root/Contents/Resources/skydive/LingerSkydive.app/Contents/Info.plist"
             /usr/bin/codesign --verify --deep --strict --verbose=2 "$root/Contents/Resources/skydive/LingerSkydive.app"
             /usr/bin/codesign --verify --deep --strict --verbose=2 "$root/Contents/Resources/computer/LingerWindowShare.app"
             /usr/bin/codesign --verify --deep --strict --verbose=2 "$root"

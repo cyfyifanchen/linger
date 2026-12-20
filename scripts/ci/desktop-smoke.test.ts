@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {
   chmod,
   lstat,
@@ -755,6 +763,149 @@ describe("desktop release workflow and action YAML sanity", () => {
           run.includes("scripts/ci/posix-desktop-smoke.mjs"),
       ),
     ).toBe(true);
+    const dualArchGateStep = (workflow.jobs["macos-smoke"]?.steps ?? []).find(
+      (step) =>
+        typeof step.run === "string" &&
+        step.run.includes("macos-smoke-x64/Linger.app:x86_64"),
+    );
+    expect(dualArchGateStep).toBeDefined();
+    const activeGateLines = (dualArchGateStep?.run ?? "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"));
+    const activeJoined = activeGateLines.join("\n");
+    expect(activeJoined).toContain('"Contents/MacOS/Linger"');
+    expect(activeJoined).toContain(
+      '"Contents/Resources/computer/linger-computer-daemon"',
+    );
+    expect(activeJoined).toContain(
+      '"Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive"',
+    );
+    expect(activeJoined).toContain(
+      '/usr/bin/lipo -archs "$root/$rel_bin" | grep -qw "$expected_arch"',
+    );
+    // Validate shell syntax AND execute the actual workflow gate script against staged arm64/x86_64 bundles on macOS [P2-03, P1-06]!
+    const bashSyntax = spawnSync("bash", ["-n"], {
+      input: dualArchGateStep?.run ?? "",
+      encoding: "utf8",
+    });
+    expect(bashSyntax.status).toBe(0);
+    if (process.platform === "darwin") {
+      const wfTmp = mkdtempSync(join(tmpdir(), "linger-wf-gate-"));
+      try {
+        const cStub = join(wfTmp, "stub.c");
+        writeFileSync(cStub, "int main(void) { return 0; }\n", "utf8");
+        const validPlistXml = [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+          '<plist version="1.0"><dict>',
+          "<key>CFBundleIdentifier</key><string>com.heylinger.test</string>",
+          "<key>CFBundleName</key><string>Linger</string>",
+          "<key>CFBundlePackageType</key><string>APPL</string>",
+          "<key>NSScreenCaptureUsageDescription</key><string>Screen</string>",
+          "<key>NSMicrophoneUsageDescription</key><string>Mic</string>",
+          "<key>NSSpeechRecognitionUsageDescription</key><string>Speech</string>",
+          "<key>NSAppleEventsUsageDescription</key><string>Events</string>",
+          "</dict></plist>",
+        ].join("\n");
+        for (const [subDir, archFlag, mainExec] of [
+          ["macos-smoke", "arm64-apple-macos14.0", "Linger"],
+          ["macos-smoke-x64", "x86_64-apple-macos14.0", "Linger"],
+        ] as const) {
+          const appRoot = join(wfTmp, subDir, "Linger.app");
+          for (const relBin of [
+            `Contents/MacOS/${mainExec}`,
+            "Contents/Resources/computer/linger-computer-daemon",
+            "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share",
+            "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
+          ]) {
+            const fullBin = join(appRoot, relBin);
+            mkdirSync(dirname(fullBin), { recursive: true });
+            const cc = spawnSync("clang", [
+              "-target",
+              archFlag,
+              cStub,
+              "-o",
+              fullBin,
+            ]);
+            expect(cc.status).toBe(0);
+          }
+          writeFileSync(
+            join(appRoot, "Contents/Info.plist"),
+            validPlistXml.replace(
+              "</dict>",
+              "<key>CFBundleExecutable</key><string>Linger</string></dict>",
+            ),
+          );
+          writeFileSync(
+            join(
+              appRoot,
+              "Contents/Resources/computer/LingerWindowShare.app/Contents/Info.plist",
+            ),
+            validPlistXml.replace(
+              "</dict>",
+              "<key>CFBundleExecutable</key><string>linger-window-share</string></dict>",
+            ),
+          );
+          writeFileSync(
+            join(
+              appRoot,
+              "Contents/Resources/skydive/LingerSkydive.app/Contents/Info.plist",
+            ),
+            validPlistXml.replace(
+              "</dict>",
+              "<key>CFBundleExecutable</key><string>linger-skydive</string></dict>",
+            ),
+          );
+          for (const bundle of [
+            join(appRoot, "Contents/Resources/computer/LingerWindowShare.app"),
+            join(appRoot, "Contents/Resources/skydive/LingerSkydive.app"),
+            appRoot,
+          ]) {
+            const cs = spawnSync("codesign", [
+              "--force",
+              "--sign",
+              "-",
+              bundle,
+            ]);
+            expect(cs.status).toBe(0);
+          }
+        }
+        const runPass = spawnSync("bash", ["-c", dualArchGateStep?.run ?? ""], {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: wfTmp,
+            REQUIRE_NOTARIZED: "false",
+          },
+          encoding: "utf8",
+        });
+        expect(runPass.status).toBe(0);
+
+        // Negative: stripping NSAppleEventsUsageDescription from outer Linger.app/Contents/Info.plist MUST fail the workflow step!
+        const outerArmPlist = join(
+          wfTmp,
+          "macos-smoke/Linger.app/Contents/Info.plist",
+        );
+        writeFileSync(
+          outerArmPlist,
+          readFileSync(outerArmPlist, "utf8").replace(
+            "<key>NSAppleEventsUsageDescription</key><string>Events</string>",
+            "",
+          ),
+        );
+        const runFail = spawnSync("bash", ["-c", dualArchGateStep?.run ?? ""], {
+          env: {
+            ...process.env,
+            RUNNER_TEMP: wfTmp,
+            REQUIRE_NOTARIZED: "false",
+          },
+          encoding: "utf8",
+        });
+        expect(runFail.status).not.toBe(0);
+      } finally {
+        rmSync(wfTmp, { recursive: true, force: true });
+      }
+    }
     expect(
       stepRuns("linux-smoke").some(
         (run) =>

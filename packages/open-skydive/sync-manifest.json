@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "2a3cb09c7c07ec8bbb67b5aa062558aeaa53c00a",
+  "upstreamCommit": "87c5d003ce5e1c45de472ee2ed116c24c7b839e1",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
-  "fileCount": 80,
+  "fileCount": 81,
   "files": {
     "apps/desktop/packaging/mac/skydive/ActionSettler.swift": {
       "bytes": 21292,
@@ -149,6 +149,11 @@
       "bytes": 5866,
       "sha256": "89907af95bcab78116fdbcee9e6981343213175fc7508e1627ec7db88c1d64ef",
       "source": "packages/core/src/engine/c2b-playback-generation.test.ts"
+    },
+    "packages/open-skydive/src/engine/c3b-release-gates.test.ts": {
+      "bytes": 45916,
+      "sha256": "0da08850a939d3b1248f34ed8453c242e7b15a88320fd41bfc28921fa36fda2b",
+      "source": "packages/core/src/engine/c3b-release-gates.test.ts"
     },
     "packages/open-skydive/src/engine/context-compactor.ts": {
       "bytes": 4594,

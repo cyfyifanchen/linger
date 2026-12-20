@@ -2,30 +2,43 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OPEN_SKYDIVE_DIR="${OPEN_SKYDIVE_DIR:-/Users/binjunwen/open-skydive}"
+if [[ -z "${OPEN_SKYDIVE_DIR:-}" ]]; then
+  if [[ -d "$ROOT_DIR/../linger-skydive" ]]; then
+    OPEN_SKYDIVE_DIR="$(cd "$ROOT_DIR/../linger-skydive" && pwd)"
+  elif [[ -d "$HOME/Desktop/linger-skydive" ]]; then
+    OPEN_SKYDIVE_DIR="$HOME/Desktop/linger-skydive"
+  else
+    OPEN_SKYDIVE_DIR="$HOME/open-skydive"
+  fi
+fi
 M5_HOST="${SKYDIVE_M5_HOST:-linger@lingerdeMacBook-Pro.local}"
 REMOTE_M5=0
 SKIP_INTEGRATION=0
+VERIFY_DUAL_ARCH=0
 
 usage() {
   cat <<'EOF'
 Usage: scripts/smoke-skydive.sh [options]
 
-End-to-end acceptance pipeline for Linger Skydive:
-  1. Verifies open-skydive sync parity and LingerSkydive.app Mach-O/plist/codesign integrity.
-  2. Runs apps/desktop Skydive integration tests (UDS auth, single-client lock, handleMainFrame IPC, settings).
+End-to-end v2.0 acceptance pipeline for Linger Skydive:
+  1. Verifies linger-skydive sync parity and LingerSkydive.app Mach-O/plist/codesign integrity (arm64 + x64).
+  2. Runs apps/desktop Skydive integration tests (UDS FD auth, single-client lock, handleMainFrame IPC, settings).
   3. Runs fail-fast TCC preflight and live FixtureApp + LingerSkydive.app + @open-skydive/core checks:
+     - Zero-disk-token SKYDIVE_CONTROL_TOKEN_FD=3 + --parent-pid handshake & forged second UDS rejection [G01, G04, G05]
      - ScreenCaptureKit non-empty JPEG frame + self-exclusion
      - AXUIElement snapshot (element_count > 0) with AXSecureTextField value stripped
      - dry-run mode against fake planner (fixture_click_count == 0)
      - guide mode ink annotations + fail-closed acting denial (guide_mode_acting_denied)
      - confirm.request FIFO blocking + cancel/auto-cancel preventing execution
+     - DesktopActuatorLease epoch preemption refusing acting commands when lease is held by embedded-cua [G07]
      - protected app frame suppression (frames_sent_while_protected == 0) + computer.input.nack (protected_app)
      - Esc x 2 / session.stop turn abort, modifier release, and idle return
+     - Coordinated idle SCStream drain-before-hibernate (0 frames while hibernated) and instant wake [G12]
 
 Options:
   --remote-m5         Sync worktree to M5 (linger@lingerdeMacBook-Pro.local) and run inside its Aqua GUI session
   --skip-integration  Skip vitest skydive.integration.test.ts (runs Stages 1 and 3 only)
+  --verify-dual-arch  Require and verify both darwin-arm64 and darwin-x64 LingerSkydive.app bundles
   -h, --help          Show this help message
 EOF
 }
@@ -37,6 +50,9 @@ for arg in "$@"; do
       ;;
     --skip-integration)
       SKIP_INTEGRATION=1
+      ;;
+    --verify-dual-arch)
+      VERIFY_DUAL_ARCH=1
       ;;
     -h | --help)
       usage
@@ -72,23 +88,33 @@ if [[ "$REMOTE_M5" == "1" ]]; then
       "$OPEN_SKYDIVE_DIR/" "$M5_HOST:~/$REMOTE_OPEN_SKYDIVE_DIR/"
   fi
 
-  EXTRA_FLAGS=""
+  EXTRA_ARGS=()
   if [[ "$SKIP_INTEGRATION" == "1" ]]; then
-    EXTRA_FLAGS="--skip-integration"
+    EXTRA_ARGS+=(--skip-integration)
+  fi
+  if [[ "$VERIFY_DUAL_ARCH" == "1" ]]; then
+    EXTRA_ARGS+=(--verify-dual-arch)
+  fi
+
+  QUOTED_REMOTE_OPEN="$(printf '%q' "$REMOTE_OPEN_SKYDIVE_DIR")"
+  QUOTED_REMOTE_LINGER="$(printf '%q' "$REMOTE_LINGER_DIR")"
+  QUOTED_EXTRA=""
+  if ((${#EXTRA_ARGS[@]} > 0)); then
+    QUOTED_EXTRA="$(printf ' %q' "${EXTRA_ARGS[@]}")"
   fi
 
   printf '==> Running smoke-skydive.sh inside Aqua GUI session on %s...\n' "$M5_HOST"
   # shellcheck disable=SC2029
-  ssh "$M5_HOST" "launchctl asuser \"\$(id -u)\" /bin/bash -lc '
+  ssh "$M5_HOST" "launchctl asuser \"\$(id -u)\" /bin/bash -lc \"
     set -euo pipefail
-    export PATH=\"/opt/homebrew/bin:/usr/local/bin:\$PATH\"
-    export OPEN_SKYDIVE_DIR=\"\$HOME/$REMOTE_OPEN_SKYDIVE_DIR\"
-    cd \"\$HOME/$REMOTE_LINGER_DIR\"
+    export PATH=/opt/homebrew/bin:/usr/local/bin:\\\$PATH
+    export OPEN_SKYDIVE_DIR=\\\$HOME/$QUOTED_REMOTE_OPEN
+    cd \\\$HOME/$QUOTED_REMOTE_LINGER
     if [[ ! -d node_modules ]]; then
       pnpm install --frozen-lockfile --prefer-offline
     fi
-    bash scripts/smoke-skydive.sh $EXTRA_FLAGS
-  '"
+    bash scripts/smoke-skydive.sh$QUOTED_EXTRA
+  \""
   exit 0
 fi
 
@@ -132,12 +158,17 @@ fi
 echo "==> [2/4] Verifying LingerSkydive.app Mach-O, Info.plist, and codesign integrity..."
 FILE_INFO="$(file "$SKYDIVE_BIN")"
 printf '  [info] %s\n' "$FILE_INFO"
-if [[ "$ARCH" == "arm64" ]] && ! lipo -archs "$SKYDIVE_BIN" | grep -qw "arm64"; then
-  printf 'Error: %s is not Mach-O arm64\n' "$SKYDIVE_BIN" >&2
+EXPECTED_HOST_MACHO="x86_64"
+if [[ "$ARCH" == "arm64" ]]; then
+  EXPECTED_HOST_MACHO="arm64"
+fi
+if ! lipo -archs "$SKYDIVE_BIN" | grep -qw "$EXPECTED_HOST_MACHO"; then
+  printf 'Error: %s is not Mach-O %s\n' "$SKYDIVE_BIN" "$EXPECTED_HOST_MACHO" >&2
   exit 1
 fi
 
-python3 - "$SKYDIVE_PLIST" <<'PY'
+verify_companion_plist() {
+  python3 - "$1" <<'PY'
 import plistlib
 import sys
 
@@ -154,15 +185,51 @@ parts = [int(p) for p in min_ver.split(".") if p.isdigit()]
 major = parts[0] if parts else 0
 assert major >= 14, f"LSMinimumSystemVersion must be >= 14.0, got {min_ver}"
 
-for key in ("NSMicrophoneUsageDescription", "NSScreenCaptureUsageDescription"):
+for key in (
+    "NSScreenCaptureUsageDescription",
+    "NSMicrophoneUsageDescription",
+    "NSSpeechRecognitionUsageDescription",
+    "NSAppleEventsUsageDescription",
+):
     val = str(info.get(key, "")).strip()
-    assert len(val) > 0, f"Missing {key} in Info.plist"
+    assert len(val) > 0, f"Missing {key} in {plist_path}"
 
-print(f"  [ok] Info.plist verified (bundle={info['CFBundleIdentifier']}, minOS={min_ver}, LSUIElement=true)")
+print(f"  [ok] Info.plist 4-permission TCC keys verified ({plist_path}, minOS={min_ver}, LSUIElement=true)")
 PY
+}
+
+verify_companion_plist "$SKYDIVE_PLIST"
 
 codesign --verify --deep --strict "$SKYDIVE_APP"
-echo "  [ok] codesign --verify --deep --strict passed"
+echo "  [ok] codesign --verify --deep --strict passed ($DAEMON_TARGET)"
+
+ARM64_SKYDIVE_APP="$ROOT_DIR/apps/desktop/dist/skydive/darwin-arm64/LingerSkydive.app"
+ARM64_SKYDIVE_BIN="$ARM64_SKYDIVE_APP/Contents/MacOS/linger-skydive"
+X64_SKYDIVE_APP="$ROOT_DIR/apps/desktop/dist/skydive/darwin-x64/LingerSkydive.app"
+X64_SKYDIVE_BIN="$X64_SKYDIVE_APP/Contents/MacOS/linger-skydive"
+if [[ "$VERIFY_DUAL_ARCH" == "1" && ( ! -x "$ARM64_SKYDIVE_BIN" || ! -x "$X64_SKYDIVE_BIN" ) ]]; then
+  echo "  [info] Building dual-arch darwin-arm64 + darwin-x64 companion bundles..."
+  node "$ROOT_DIR/apps/desktop/scripts/build-daemon.mjs" --target darwin-arm64 --target darwin-x64
+fi
+if [[ "$VERIFY_DUAL_ARCH" == "1" || ( -x "$ARM64_SKYDIVE_BIN" && -x "$X64_SKYDIVE_BIN" ) ]]; then
+  if [[ ! -x "$ARM64_SKYDIVE_BIN" || ! -x "$X64_SKYDIVE_BIN" ]]; then
+    printf 'Error: dual-arch verification requires both %s and %s\n' "$ARM64_SKYDIVE_BIN" "$X64_SKYDIVE_BIN" >&2
+    exit 1
+  fi
+  if ! lipo -archs "$ARM64_SKYDIVE_BIN" | grep -qw "arm64"; then
+    printf 'Error: %s is not Mach-O arm64\n' "$ARM64_SKYDIVE_BIN" >&2
+    exit 1
+  fi
+  if ! lipo -archs "$X64_SKYDIVE_BIN" | grep -qw "x86_64"; then
+    printf 'Error: %s is not Mach-O x86_64\n' "$X64_SKYDIVE_BIN" >&2
+    exit 1
+  fi
+  verify_companion_plist "$ARM64_SKYDIVE_APP/Contents/Info.plist"
+  verify_companion_plist "$X64_SKYDIVE_APP/Contents/Info.plist"
+  codesign --verify --deep --strict "$ARM64_SKYDIVE_APP"
+  codesign --verify --deep --strict "$X64_SKYDIVE_APP"
+  echo "  [ok] Dual-arch darwin-arm64 (arm64) & darwin-x64 (x86_64) Mach-O, Info.plist, and codesign verified [G01, G02, G03]"
+fi
 
 if [[ "$SKIP_INTEGRATION" == "0" ]]; then
   echo "==> [3/4] Running @linger/desktop Skydive integration tests..."
@@ -257,11 +324,10 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -272,10 +338,12 @@ const coreMod = await import(
   pathToFileURL(path.join(rootDir, "packages/open-skydive/dist/index.js")).href
 );
 const {
+  DesktopActuatorLeaseManager,
   FakeModelAdapter,
   PROTECTED_MAC_BUNDLE_IDS,
   SkydiveEngine,
 } = coreMod;
+const leaseManager = new DesktopActuatorLeaseManager();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -315,6 +383,7 @@ function printTccRemediation(perms) {
 }
 
 const engine = new SkydiveEngine({
+  actuatorLeaseManager: leaseManager,
   awaitCommandResults: true,
   turnTimeoutMs: 12_000,
   settings: {
@@ -336,19 +405,81 @@ assert.ok(
   `Socket path must be < 104 bytes: ${socketPath}`,
 );
 
-const tokenFile = path.join(socketDir, "control.token");
-mkdirSync(socketDir, { recursive: true, mode: 0o700 });
-writeFileSync(tokenFile, `${engine.authToken}\n`, { mode: 0o600 });
+const legacyDiskTokenFile = path.join(socketDir, "control.token");
+assert.equal(
+  existsSync(legacyDiskTokenFile),
+  false,
+  "v2.0 FD token handshake must never write control.token to disk [D1-05]",
+);
+
+const rejectedReasons = [];
+engine.transport.on("clientRejected", (info) => {
+  rejectedReasons.push(info.reason);
+});
+
+// Negative FD=3 probe [P1-04]: spawn real LingerSkydive.app with a WRONG token on FD 3
+// and prove the server rejects it with `invalid_token` (proving token is genuinely read from FD 3!)
+{
+  const badTokenProc = spawn(
+    skydiveBin,
+    ["--control-socket", socketPath, "--parent-pid", String(process.pid)],
+    {
+      env: {
+        ...process.env,
+        SKYDIVE_CONTROL_SOCKET: socketPath,
+        SKYDIVE_CONTROL_TOKEN_FD: "3",
+      },
+      stdio: ["ignore", "ignore", "ignore", "pipe"],
+    },
+  );
+  const badPipe = badTokenProc.stdio[3];
+  assert.ok(badPipe && "end" in badPipe, "Missing FD 3 pipe on negative probe");
+  badPipe.on("error", () => {});
+  badPipe.end(`${"f".repeat(64)}\n`);
+  try {
+    await waitFor(
+      () => rejectedReasons.includes("invalid_token"),
+      4_000,
+      "negative FD=3 invalid_token rejection",
+    );
+    assert.equal(engine.getStatus().companionConnected, false);
+  } finally {
+    if (badTokenProc.exitCode === null) {
+      badTokenProc.kill("SIGTERM");
+      await new Promise((r) => {
+        const t = setTimeout(() => {
+          try {
+            badTokenProc.kill("SIGKILL");
+          } catch {}
+          r();
+        }, 500);
+        badTokenProc.once("exit", () => {
+          clearTimeout(t);
+          r();
+        });
+      });
+    }
+  }
+  console.log("  [ok] Negative FD=3 wrong-token probe rejected with invalid_token [G05]");
+}
 
 const companionLogs = [];
-const companionProc = spawn(skydiveBin, ["--control-socket", socketPath], {
-  env: {
-    ...process.env,
-    SKYDIVE_CONTROL_SOCKET: socketPath,
-    SKYDIVE_CONTROL_TOKEN_FILE: tokenFile,
+const companionProc = spawn(
+  skydiveBin,
+  ["--control-socket", socketPath, "--parent-pid", String(process.pid)],
+  {
+    env: {
+      ...process.env,
+      SKYDIVE_CONTROL_SOCKET: socketPath,
+      SKYDIVE_CONTROL_TOKEN_FD: "3",
+    },
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
   },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+);
+const tokenPipe = companionProc.stdio[3];
+assert.ok(tokenPipe && "end" in tokenPipe, "Missing FD 3 write pipe for SKYDIVE_CONTROL_TOKEN_FD");
+tokenPipe.on("error", () => {});
+tokenPipe.end(`${engine.authToken}\n`);
 companionProc.stderr?.on("data", (chunk) => {
   companionLogs.push(chunk.toString("utf8"));
 });
@@ -380,11 +511,52 @@ try {
 
   await waitFor(() => authed && perms !== null, 6_000, "companion auth + permissions.status");
   assert.equal(
-    existsSync(tokenFile),
+    existsSync(legacyDiskTokenFile),
     false,
-    "Ephemeral 0600 control.token must be unlinked immediately on read",
+    "Zero disk control.token must exist before or after SKYDIVE_CONTROL_TOKEN_FD=3 auth [D1-05]",
   );
-  console.log(`  [ok] Authenticated LingerSkydive.app over 0700 UDS (${socketPath})`);
+  console.log(`  [ok] Authenticated LingerSkydive.app via one-shot FD=3 pipe over 0700 UDS (${socketPath})`);
+
+  // G05: Verify forged concurrent UDS connection connects (`didConnect === true`, never ECONNREFUSED!),
+  // receives zero HTTP 101 upgrade, is closed immediately by SkydiveControlServer, and emits clientRejected(concurrent_client)
+  const rejCountBeforeRogue = rejectedReasons.length;
+  const rogueResult = await new Promise((resolve, reject) => {
+    let didConnect = false;
+    const chunks = [];
+    const rogue = net.createConnection(socketPath, () => {
+      didConnect = true;
+    });
+    const timer = setTimeout(() => {
+      rogue.destroy();
+      reject(new Error("Timed out waiting for concurrent UDS drop"));
+    }, 2_000);
+    rogue.on("data", (chunk) => chunks.push(chunk));
+    rogue.on("error", (err) => {
+      if (!didConnect) {
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    rogue.on("close", () => {
+      clearTimeout(timer);
+      resolve({
+        didConnect,
+        receivedText: Buffer.concat(chunks).toString("utf8"),
+      });
+    });
+  });
+  assert.equal(rogueResult.didConnect, true, "Rogue UDS probe did not connect (unexpected socket error) [G05]");
+  assert.equal(
+    rogueResult.receivedText.includes("101"),
+    false,
+    `Rogue UDS probe must not be upgraded to HTTP 101: ${rogueResult.receivedText} [G05]`,
+  );
+  assert.equal(
+    rejectedReasons.slice(rejCountBeforeRogue).includes("concurrent_client"),
+    true,
+    "Expected transport clientRejected(concurrent_client) [G05]",
+  );
+  console.log("  [ok] Forged concurrent UDS connection connected & dropped with clientRejected(concurrent_client) [G05]");
   console.log(`  [ok] TCC status: ${JSON.stringify(perms)}`);
 
   if (
@@ -426,7 +598,10 @@ try {
       latest.meta.width > 0 &&
       latest.meta.height > 0 &&
       latest.meta.frame_gen >= 1 &&
+      latest.meta.frontmost_bundle_id === "com.heylinger.open-skydive.fixture" &&
       ax &&
+      ax.target_bundle_id === "com.heylinger.open-skydive.fixture" &&
+      ax.frame_seq === latest.seq &&
       ax.elements.length > 0
     );
   }, 8_000, "SCStream JPEG frame + media.frame.meta + AXUIElement snapshot");
@@ -472,7 +647,7 @@ try {
     }),
   );
   const dryTurn = await engine.runTurn("Click target in dry-run");
-  assert.equal(dryTurn.ok, true, `Dry-run turn failed: ${dryTurn.error ?? dryTurn.cancelledReason}`);
+  assert.equal(dryTurn.ok, true, `Dry-run turn failed: ${dryTurn.error ?? dryTurn.cancelledReason} frontmost=${engine.composition.frontmostBundleId} records=${JSON.stringify(dryTurn.records)}`);
   assert.equal(dryTurn.records.length, 4);
   assert.equal(dryTurn.records[2].command.verb, "click");
   assert.equal(dryTurn.records[2].verdict.outcome, "allow");
@@ -585,6 +760,7 @@ try {
   engine.server.sendJson("session.created", {
     session_id: "smoke-protected-check",
     mode: "dry-run",
+    visible: true,
     protocol_version: 1,
     capabilities: ["vision", "ax", "ink", "confirm"],
     protected_bundle_ids: [
@@ -592,6 +768,7 @@ try {
       "com.heylinger.open-skydive.fixture",
     ],
   });
+  engine.transport.sendJson("computer.inspect.request", { request_id: "smoke-protected-inspect", tier: "standard" });
   await waitFor(
     () =>
       inputNacks
@@ -614,6 +791,7 @@ try {
   engine.server.sendJson("session.created", {
     session_id: "smoke-restore",
     mode: "drive",
+    visible: true,
     protocol_version: 1,
     capabilities: ["vision", "ax", "ink", "confirm"],
     protected_bundle_ids: [...PROTECTED_MAC_BUNDLE_IDS],
@@ -622,10 +800,29 @@ try {
 
   // 5. Esc x 2 / session.stop aborts turn, releases held modifiers, and returns to idle
   engine.updateSetting("mode", "drive");
+  const preRestoreSeq = engine.composition.frameSeq;
+  engine.transport.sendJson("computer.inspect.request", { request_id: "smoke-restore-inspect", tier: "standard" });
+  await waitFor(
+    () =>
+      engine.composition.frameSeq > preRestoreSeq &&
+      engine.frameRing.latestFrame?.meta?.frontmost_bundle_id === "com.heylinger.open-skydive.fixture",
+    4_000,
+    "post-restore FixtureApp frame",
+  );
+  const holdLeaseAcq = leaseManager.acquire({ owner: "skydive", leaseId: "smoke-hold-lease", ttlMs: 15_000, preempt: true });
+  assert.equal(holdLeaseAcq.ok, true);
+  engine.transport.sendJson("session.lease", {
+    owner: "skydive",
+    lease_id: holdLeaseAcq.lease.leaseId,
+    epoch: holdLeaseAcq.lease.epoch,
+    expires_at_ms: holdLeaseAcq.lease.expiresAtWallMs,
+  });
+  await sleep(40);
   const holdCmdId = "smoke-hold-shift";
-  engine.server.sendJson("computer.commands", {
+  engine.transport.sendJson("computer.commands", {
     cmd_id: holdCmdId,
     mode: "drive",
+    lease_epoch: holdLeaseAcq.lease.epoch,
     frame_seq: engine.composition.frameSeq,
     frame_gen: engine.composition.frameGen,
     cmds: [{ line: "hold shift", verb: "hold", args: ["shift"] }],
@@ -636,6 +833,7 @@ try {
     "hold shift execution",
   );
   assert.equal(holdRes.ok, true, `hold shift failed: ${holdRes.error}`);
+  leaseManager.release(holdLeaseAcq.lease.leaseId, holdLeaseAcq.lease.epoch, "completed");
 
   engine.setModelAdapter(
     new FakeModelAdapter({
@@ -702,6 +900,106 @@ try {
     console.log("  [ok] session.stop aborted turn, released [shift], and returned to idle");
   }
   assert.equal(engine.getBuddyState(), "idle");
+
+  // 6. G07: DesktopActuatorLease foreign-owner refusal & skydive epoch handoff check
+  const foreignLeaseProbeId = "smoke-foreign-lease-click";
+  engine.transport.sendJson("session.lease", {
+    owner: "embedded-cua",
+    lease_id: "smoke-cua-lease-1",
+    epoch: 77,
+    expires_at_ms: Date.now() + 30_000,
+  });
+  await sleep(60);
+  engine.transport.sendJson("computer.commands", {
+    cmd_id: foreignLeaseProbeId,
+    mode: "drive",
+    lease_epoch: 77,
+    frame_seq: engine.composition.frameSeq,
+    frame_gen: engine.composition.frameGen,
+    cmds: [
+      {
+        line: `click ${cxGlobal} ${cyGlobal} left`,
+        verb: "click",
+        args: [cxGlobal, cyGlobal, "left"],
+        target: { x: cxGlobal, y: cyGlobal, space: "points" },
+      },
+    ],
+  });
+  const foreignLeaseRes = await waitFor(
+    () => commandResults.find((r) => r.cmd_id === foreignLeaseProbeId),
+    4_000,
+    "foreign DesktopActuatorLease click refusal",
+  );
+  assert.equal(foreignLeaseRes.ok, false, "Companion must refuse acting command when embedded-cua holds lease [G07]");
+  const refusalDetail = `${foreignLeaseRes.code ?? ""} ${foreignLeaseRes.error ?? ""}`;
+  assert.match(
+    refusalDetail,
+    /lease/i,
+    `Expected explicit lease refusal code/error, got: ${JSON.stringify(foreignLeaseRes)}`,
+  );
+
+  // Hand lease back to skydive at monotonic epoch 78 and prove acting move succeeds!
+  engine.transport.sendJson("session.lease", {
+    owner: "skydive",
+    lease_id: "smoke-skydive-lease-2",
+    epoch: 78,
+    expires_at_ms: Date.now() + 30_000,
+  });
+  await sleep(60);
+  const validLeaseProbeId = "smoke-valid-lease-move";
+  engine.transport.sendJson("computer.commands", {
+    cmd_id: validLeaseProbeId,
+    mode: "drive",
+    lease_epoch: 78,
+    frame_seq: engine.composition.frameSeq,
+    frame_gen: engine.composition.frameGen,
+    cmds: [
+      {
+        line: `move ${cxGlobal} ${cyGlobal}`,
+        verb: "move",
+        args: [cxGlobal, cyGlobal],
+        target: { x: cxGlobal, y: cyGlobal, space: "points" },
+      },
+    ],
+  });
+  const validLeaseRes = await waitFor(
+    () => commandResults.find((r) => r.cmd_id === validLeaseProbeId),
+    4_000,
+    "restored skydive lease move execution",
+  );
+  assert.equal(
+    validLeaseRes.ok,
+    true,
+    `Restored skydive lease command failed: ${JSON.stringify(validLeaseRes)}`,
+  );
+  console.log("  [ok] DesktopActuatorLease foreign-owner lease refusal & epoch=78 handoff execution verified [G07]");
+
+  // 7. G12: Coordinated idle SCStream drain-before-hibernate & post-wake live SCStream frame check
+  engine.hide();
+  const hibOutcome = await engine.drainAndHibernateCapture("smoke_idle_gate12", 1_500);
+  assert.equal(hibOutcome.hibernated, true, `Expected SCStream hibernate, got ${JSON.stringify(hibOutcome)}`);
+  assert.equal(hibOutcome.companionAcked, true, "Companion must acknowledge capture.state=hibernated [G12]");
+  const framesAtHibernate = frames.length;
+  const seqAtHibernate = engine.composition.frameSeq;
+  await sleep(350);
+  assert.equal(
+    frames.length - framesAtHibernate,
+    0,
+    `Expected 0 frames emitted while SCStream is hibernated, got ${frames.length - framesAtHibernate}`,
+  );
+  engine.wakeCapture("smoke_wake_gate12");
+  engine.open();
+  assert.equal(engine.getCapturePowerSnapshot().hostState, "active");
+  await waitFor(
+    () =>
+      frames.length > framesAtHibernate &&
+      engine.composition.frameSeq > seqAtHibernate,
+    5_000,
+    "real post-wake SCStream frame after wakeCapture() [G12]",
+  );
+  console.log(
+    `  [ok] Idle SCStream drain-before-hibernate (0 frames while hibernated) & live post-wake SCStream frame (seq ${seqAtHibernate} -> ${engine.composition.frameSeq}) verified [G12]`,
+  );
 } finally {
   if (fixtureProc && fixtureProc.exitCode === null) {
     fixtureProc.kill("SIGTERM");
