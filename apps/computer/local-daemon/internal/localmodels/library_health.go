@@ -9,6 +9,28 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+func normalizeEndpointURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return strings.TrimRight(trimmed, "/")
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	parsed.RawPath = ""
+	return parsed.String()
+}
+
+func sameEndpointRoot(a, b string) bool {
+	ra := strings.TrimSuffix(normalizeEndpointURL(a), "/v1")
+	rb := strings.TrimSuffix(normalizeEndpointURL(b), "/v1")
+	return ra != "" && ra == rb
+}
+
 // parseLoopbackHTTPURL accepts only direct HTTP loopback URLs so probes never
 // leave the Computer or resolve through proxies.
 func parseLoopbackHTTPURL(raw string, requirePort bool) (*url.URL, bool) {

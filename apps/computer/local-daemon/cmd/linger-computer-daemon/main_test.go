@@ -25,6 +25,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/daemon"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
@@ -350,6 +351,12 @@ func TestProviderInstallationsMarkTheAPILink(t *testing.T) {
 	}
 }
 
+// A nil library catalog models a Computer without an installed Kit.
+func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState, creds *localmodels.ByokCredentials) []provider.RuntimeDiagnostic {
+	var catalog *localmodels.PiCatalog
+	return catalog.Merge(diagnostics, source, creds.PiCapabilities(), nil)
+}
+
 func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {
 	diagnostics := []provider.RuntimeDiagnostic{
 		{Type: "pi", Models: []provider.RuntimeModel{
@@ -528,6 +535,12 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 }
 
 func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
+	python, module := kitfixture.Paths()
+	activate, err := localmodels.PrepareInferenceKit(t.Context(), python, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate()
 	creds := &localmodels.ByokCredentials{ModelID: "demo", SupportedEfforts: []string{"high", "low"}}
 	model := provider.RuntimeModel{ID: "localmodels-byok/demo", AllowedReasoningEffort: []string{"low", "high"}}
 	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{model}}}
@@ -3444,5 +3457,32 @@ func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
 	got, ok := parsed.Compaction.ModelOverrides["local-llama/qwen3.5"]
 	if !ok || got.ReserveTokens != 6144 || got.KeepRecentTokens != 2048 {
 		t.Fatalf("override = (%+v, %v), want reserve=6144 keep=2048", got, ok)
+	}
+}
+
+func TestOfflineInferenceStartup(t *testing.T) {
+	for _, tt := range []struct{ mode, runtime string }{{"subscription", "claude"}, {"byok", "pi"}} {
+		t.Run(tt.mode, func(t *testing.T) {
+			state := t.TempDir()
+			raw := []byte(`{"schema":"localmodels.model-source/v1","mode":"` + tt.mode + `","runtime":"` + tt.runtime + `","environment":{}}`)
+			path := filepath.Join(state, "model-source.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if overlay := localmodels.ReadOverlay(state); overlay == nil || overlay.Mode != tt.mode {
+				t.Fatal("missing saved source")
+			}
+			tool := &localmodels.Tool{ModuleDirectory: filepath.Join(state, "obsolete"), StateDirectory: state}
+			h := localmodels.NewToolHandle(tool)
+			if err := ensureInferenceKit(t.Context(), computerconfig.Config{}, "", nil, state, h, tool); err != nil {
+				t.Fatal(err)
+			}
+			if h.Current() != nil {
+				t.Fatal("obsolete Kit was activated")
+			}
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(raw) {
+				t.Fatal("startup replaced saved source")
+			}
+		})
 	}
 }

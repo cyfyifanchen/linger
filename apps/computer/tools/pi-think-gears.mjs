@@ -4,7 +4,6 @@
 import {
   estimateContentCharsAndImages,
   extractUiExecObservationMeta,
-  isLocalManagedModel,
   isPlainRecord,
   isUiExecToolName,
   positiveInt,
@@ -40,7 +39,7 @@ function uiResultNeedsPlanningGear(event) {
 /**
  * Adaptive thinking-budget gear for local inference backends: leaves Turn 0,
  * non-UI Runs, and error/modal/bot-wall planning turns completely untouched
- * (preserving configured reasoning_effort and never sending reasoning_budget to
+ * (preserving configured reasoning_effort and never sending a budget to
  * cloud BYOK providers), and shifts consecutive clean ui_exec reaction turns to
  * 96 thinking tokens. Auto-disables per (provider, model) on HTTP 400.
  */
@@ -53,8 +52,16 @@ export function registerThinkingBudgetGears(pi, opts = {}, deps = {}) {
   }
   const reactionTokens =
     positiveInt(opts.reactionTokens) ?? THINKING_GEAR_REACTION_TOKENS;
-  const forceLocal = opts.forceLocal === true;
+  const budget = opts.budget ?? deps.budget;
+  if (
+    typeof budget?.field !== "string" ||
+    !/^[a-z][a-z0-9_]{0,40}_budget(_tokens)?$/.test(budget.field) ||
+    typeof budget.model !== "string" ||
+    typeof deps.bindManagedOption !== "function"
+  )
+    return false;
 
+  const budgetFor = deps.bindManagedOption(budget, budget.model);
   let consecutiveCleanUiTurns = 0;
   let needsPlanning = true;
   let assistantStreaming = false;
@@ -132,25 +139,22 @@ export function registerThinkingBudgetGears(pi, opts = {}, deps = {}) {
     if (!model?.reasoning) {
       return undefined;
     }
-    if (!forceLocal && !isLocalManagedModel(model)) {
+    const hint = budgetFor(model);
+    if (!hint || unsupportedModels.has(hint.model)) {
       return undefined;
     }
-    const modelKey = `${String(model.provider ?? "")}/${String(model.id ?? "")}`;
-    if (unsupportedModels.has(modelKey)) {
+    if (hint.field in event.payload) {
       return undefined;
     }
-    if ("reasoning_budget" in event.payload) {
-      return undefined;
-    }
-    // Only inject reasoning_budget on UI reaction turns after a clean ui_exec
+    // Only inject the Kit option on UI reaction turns after a clean ui_exec
     // result; never inject on Turn 0, non-UI Runs, or error/modal recovery turns.
     if (needsPlanning || consecutiveCleanUiTurns < 1) {
       return undefined;
     }
-    lastInjectedModelKey = modelKey;
+    lastInjectedModelKey = hint.model;
     return {
       ...event.payload,
-      reasoning_budget: reactionTokens,
+      [hint.field]: reactionTokens,
     };
   });
 

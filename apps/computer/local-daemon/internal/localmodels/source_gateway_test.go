@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -278,7 +279,7 @@ func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
 				close(release)
 			}
 			ms.waitByokBackfill()
-			if probes.Load() != tc.wantProbes || ms.SupportsByokNativeJSONSchema("", false) != (tc.wantProbes == 2) {
+			if probes.Load() != tc.wantProbes || ms.ResolvePiModel("").SupportsNativeJSONSchema(false) != (tc.wantProbes == 2) {
 				t.Fatalf("metadata refresh did not finish the schema check before the first turn: probes = %d", probes.Load())
 			}
 			ms.Close()
@@ -287,8 +288,8 @@ func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
 			defer restarted.Close()
 			restarted.ReconcileOnStartup(t.Context())
 			restarted.waitByokBackfill()
-			if probes.Load() != tc.wantProbes || restarted.SupportsByokNativeJSONSchema("", false) != (tc.wantProbes == 2) {
-				t.Fatalf("schema probes = %d, want %d, supported = %v", probes.Load(), tc.wantProbes, restarted.SupportsByokNativeJSONSchema("", false))
+			if probes.Load() != tc.wantProbes || restarted.ResolvePiModel("").SupportsNativeJSONSchema(false) != (tc.wantProbes == 2) {
+				t.Fatalf("schema probes = %d, want %d, supported = %v", probes.Load(), tc.wantProbes, restarted.ResolvePiModel("").SupportsNativeJSONSchema(false))
 			}
 		})
 	}
@@ -342,7 +343,7 @@ func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
 				BaseURL: tc.baseURL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
 				ContextWindow: 32768, ExplicitContextWindow: true, SupportedEfforts: []string{"none", "low"},
 				ProbedSlots: 2, ThinkingControl: piThinkingControlNone,
-				NativeJSONSchema: tc.schema, NativeJSONSchemaProbeVersion: byokNativeJSONSchemaProbeVersion,
+				NativeJSONSchema: tc.schema, NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Current,
 			}
 			if err := SaveByokCredentials(dir, creds); err != nil {
 				t.Fatal(err)
@@ -388,7 +389,7 @@ func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
 			saved, err := LoadByokCredentials(dir)
 			if err != nil || saved == nil || saved.Engine != "polystrata" || saved.ProbedSlots != 8 ||
 				saved.ThinkingControl != piThinkingControlReasoningEffortNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-				saved.NativeJSONSchemaProbeVersion != byokStreamingSchemaProbeVersion || saved.ReasoningBudgetSupported ||
+				saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Streaming || saved.ReasoningBudgetSupported ||
 				ms.byokNativeSchemaProbedKey != "" || !ms.needsByokNativeJSONSchemaBackfill(*saved) ||
 				lists != 1 || statuses != 1 || budgets != 0 || updates != 1 {
 				t.Fatalf("startup did not discover streaming with a pending budget check, error %v", err)
@@ -398,8 +399,8 @@ func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
 			}
 			ms.waitByokBackfill()
 			saved, err = LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion ||
-				!saved.ReasoningBudgetSupported || budgets != 1 || !ms.SupportsByokReasoningBudget("") {
+			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
+				!saved.ReasoningBudgetSupported || budgets != 1 || !ms.ResolvePiModel("").ReasoningBudget {
 				t.Fatal("expected a single successful budget backfill")
 			}
 			path := filepath.Join(dir, byokCredentialsFileName)
@@ -414,7 +415,7 @@ func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
 				t.Fatalf("unchanged startup should only read metadata, lists=%d statuses=%d budgets=%d updates=%d", lists, statuses, budgets, updates)
 			}
 			saved, err = LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion || !saved.ReasoningBudgetSupported {
+			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || !saved.ReasoningBudgetSupported {
 				t.Fatalf("startup lost a verified budget, error %v", err)
 			}
 		})
@@ -427,7 +428,7 @@ func TestStartupByokMetadataRefreshClearsObsoleteBudget(t *testing.T) {
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
 		ThinkingControl:              piThinkingControlReasoningEffortNone,
 		NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
-		NativeJSONSchemaProbeVersion: byokNativeJSONSchemaProbeVersion,
+		NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Current,
 		ReasoningBudgetSupported:     true,
 	}
 	if err := SaveByokCredentials(dir, creds); err != nil {
@@ -461,7 +462,7 @@ func TestStartupByokMetadataRefreshClearsObsoleteBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if saved.ThinkingControl != piThinkingControlNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-		saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion || saved.ReasoningBudgetSupported {
+		saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || saved.ReasoningBudgetSupported {
 		t.Fatal("startup must clear the saved budget while preserving streaming support")
 	}
 }
@@ -480,7 +481,7 @@ func TestByokEngineForModel(t *testing.T) {
 		"": "polystrata", "localmodels-byok/vendor/demo": "polystrata",
 		"localmodels-byok/other": "", "localmodels-lib-demo/vendor/demo": "",
 	} {
-		if got := ms.ByokEngineForModel(model); got != want {
+		if got := ms.ResolvePiModel(model).Engine; got != want {
 			t.Errorf("ByokEngineForModel(%q) = %q, want %q", model, got, want)
 		}
 	}
@@ -1096,7 +1097,7 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
 	defer ms.Close()
 
-	if ms.SupportsByokNativeJSONSchema("localmodels-byok/inkling-2-mini", false) {
+	if ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(false) {
 		t.Fatal("expected SupportsByokNativeJSONSchema=false before backfill")
 	}
 
@@ -1107,7 +1108,7 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 	if propsCalls.Load() != 1 || schemaCalls.Load() != 1 {
 		t.Fatalf("calls props=%d schema=%d, want 1 and 1", propsCalls.Load(), schemaCalls.Load())
 	}
-	if seenReasoningEffort.Load() != "low" || ms.SupportsByokReasoningBudget("") {
+	if seenReasoningEffort.Load() != "low" || ms.ResolvePiModel("").ReasoningBudget {
 		t.Fatal("a buffered reply must not enable the streaming reasoning budget")
 	}
 	loaded, err := LoadByokCredentials(stateDir)
@@ -1117,19 +1118,19 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 	if loaded.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered {
 		t.Fatalf("saved NativeJSONSchema = %q, want %q", loaded.NativeJSONSchema, piNativeJSONSchemaSupportedBuffered)
 	}
-	if !ms.SupportsByokNativeJSONSchema("localmodels-byok/inkling-2-mini", false) {
+	if !ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(false) {
 		t.Fatal("expected SupportsByokNativeJSONSchema(streaming=false)=true for buffered BYOK model")
 	}
-	if ms.SupportsByokNativeJSONSchema("localmodels-byok/inkling-2-mini", true) {
+	if ms.ResolvePiModel("localmodels-byok/inkling-2-mini").SupportsNativeJSONSchema(true) {
 		t.Fatal("expected SupportsByokNativeJSONSchema(streaming=true)=false for buffered BYOK model")
 	}
-	if !ms.SupportsByokNativeJSONSchema("", false) {
+	if !ms.ResolvePiModel("").SupportsNativeJSONSchema(false) {
 		t.Fatal("expected SupportsByokNativeJSONSchema(empty, streaming=false)=true for active buffered BYOK model")
 	}
-	if ms.SupportsByokNativeJSONSchema("localmodels-byok/other-model", false) {
+	if ms.ResolvePiModel("localmodels-byok/other-model").SupportsNativeJSONSchema(false) {
 		t.Fatal("expected SupportsByokNativeJSONSchema=false for mismatched BYOK model")
 	}
-	if ms.SupportsByokNativeJSONSchema("localmodels-lib-foo/bar", false) {
+	if ms.ResolvePiModel("localmodels-lib-foo/bar").SupportsNativeJSONSchema(false) {
 		t.Fatal("expected SupportsByokNativeJSONSchema=false for non-BYOK model")
 	}
 
@@ -1158,11 +1159,11 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 		t.Fatalf("LoadByokCredentials upgraded: %v", err)
 	}
 	if upgraded.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered ||
-		upgraded.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion ||
+		upgraded.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
 		schemaCalls.Load() != 2 {
 		t.Fatalf("upgraded NativeJSONSchema=%q probeVersion=%d schemaCalls=%d, want %q, %d, and 2",
 			upgraded.NativeJSONSchema, upgraded.NativeJSONSchemaProbeVersion, schemaCalls.Load(),
-			piNativeJSONSchemaSupportedBuffered, byokNativeJSONSchemaProbeVersion)
+			piNativeJSONSchemaSupportedBuffered, kitpolicy.Current().SchemaProbe.Current)
 	}
 
 	// Once saved at the current probe version, supported_buffered does not re-probe.
@@ -1191,9 +1192,9 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadByokCredentials reprobed: %v", err)
 	}
-	if reprobed.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion || schemaCalls.Load() != 3 {
+	if reprobed.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || schemaCalls.Load() != 3 {
 		t.Fatalf("reprobed probeVersion=%d schemaCalls=%d, want %d and 3",
-			reprobed.NativeJSONSchemaProbeVersion, schemaCalls.Load(), byokNativeJSONSchemaProbeVersion)
+			reprobed.NativeJSONSchemaProbeVersion, schemaCalls.Load(), kitpolicy.Current().SchemaProbe.Current)
 	}
 }
 
@@ -1779,7 +1780,7 @@ func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
 	}
 	saved, err := LoadByokCredentials(dir)
 	if err != nil || saved == nil || saved.ThinkingControl != "" || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-		saved.NativeJSONSchemaProbeVersion != byokStreamingSchemaProbeVersion || saved.ReasoningBudgetSupported ||
+		saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Streaming || saved.ReasoningBudgetSupported ||
 		statuses != 2 || props != 1 || completions != 0 {
 		t.Fatalf("expected streaming with budget pending, status=%d props=%d completions=%d error=%v", statuses, props, completions, err)
 	}
@@ -1789,7 +1790,7 @@ func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
 	}
 	saved, err = LoadByokCredentials(dir)
 	if err != nil || saved == nil || saved.ThinkingControl != piThinkingControlReasoningEffortNone ||
-		saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || saved.NativeJSONSchemaProbeVersion != byokNativeJSONSchemaProbeVersion ||
+		saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
 		!saved.ReasoningBudgetSupported || completions != 1 {
 		t.Fatalf("expected one verified budget after reload, completions=%d error=%v", completions, err)
 	}
@@ -1856,12 +1857,12 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 				Endpoint: "/chat/completions", ModelID: "demo",
 				ThinkingControl:              piThinkingControlReasoningEffortNone,
 				NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
-				NativeJSONSchemaProbeVersion: byokStreamingSchemaProbeVersion,
+				NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Streaming,
 			}
 			if tc.listed {
 				creds.ThinkingControl = piThinkingControlNone
 				creds.SupportedEfforts = []string{"none", "low"}
-				creds.NativeJSONSchemaProbeVersion = byokPropsBudgetProbeVersion
+				creds.NativeJSONSchemaProbeVersion = 3 // Persisted before explicit low verification.
 			}
 			if err := SaveByokCredentials(dir, creds); err != nil {
 				t.Fatal(err)
@@ -1869,7 +1870,7 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
 			defer ms.Close()
 			model := byokPiProviderID + "/demo"
-			if ms.SupportsByokReasoningBudget(model) {
+			if ms.ResolvePiModel(model).ReasoningBudget {
 				t.Fatal("existing streaming capability alone must not authorize the new field")
 			}
 			for range 2 {
@@ -1878,9 +1879,9 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 				}
 				ms.waitByokBackfill()
 			}
-			if !ms.SupportsByokNativeJSONSchema(model, true) || ms.SupportsByokReasoningBudget(model) != tc.wantBudget ||
-				ms.SupportsByokReasoningBudget(byokPiProviderID+"/other") || calls.Load() != tc.wantCalls {
-				t.Fatalf("streaming=%v budget=%v calls=%d", ms.SupportsByokNativeJSONSchema(model, true), ms.SupportsByokReasoningBudget(model), calls.Load())
+			if !ms.ResolvePiModel(model).SupportsNativeJSONSchema(true) || ms.ResolvePiModel(model).ReasoningBudget != tc.wantBudget ||
+				ms.ResolvePiModel(byokPiProviderID+"/other").ReasoningBudget || calls.Load() != tc.wantCalls {
+				t.Fatalf("streaming=%v budget=%v calls=%d", ms.ResolvePiModel(model).SupportsNativeJSONSchema(true), ms.ResolvePiModel(model).ReasoningBudget, calls.Load())
 			}
 			loaded, err := LoadByokCredentials(dir)
 			if err != nil || loaded == nil || needsByokNativeJSONSchemaReprobe(*loaded) != tc.wantRetry {
@@ -1959,10 +1960,10 @@ func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
 				t.Fatal(err)
 			}
 			if model == "strict" {
-				check(model, byokNativeJSONSchemaProbeVersion, false)
+				check(model, kitpolicy.Current().SchemaProbe.Current, false)
 				continue
 			}
-			check(model, byokStreamingSchemaProbeVersion, false)
+			check(model, kitpolicy.Current().SchemaProbe.Streaming, false)
 		}
 		backfill := func() {
 			t.Helper()
@@ -1973,7 +1974,7 @@ func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
 		}
 		time.Sleep(byokBackfillInitialBackoff)
 		backfill()
-		check("switched", byokStreamingSchemaProbeVersion, false)
+		check("switched", kitpolicy.Current().SchemaProbe.Streaming, false)
 		acceptBudget = true
 		backfill()
 		if len(requests) != 0 {
@@ -1981,7 +1982,7 @@ func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
 		}
 		time.Sleep(byokBackfillInitialBackoff)
 		backfill()
-		check("switched", byokNativeJSONSchemaProbeVersion, true)
+		check("switched", kitpolicy.Current().SchemaProbe.Current, true)
 	})
 }
 
@@ -1994,9 +1995,9 @@ func TestByokBudgetProbeStopsOnParentCancellation(t *testing.T) {
 		cancel()
 		return nil, context.DeadlineExceeded
 	})}
-	probeByokNativeJSONSchema(ctx, client, ByokEndpoint{
+	probeByokSchemaWithStatus(ctx, client, ByokEndpoint{
 		BaseURL: "http://localhost", Protocol: "openai-chat", ModelID: "demo", Private: true,
-	}, piThinkingControlReasoningEffortNone)
+	}, piThinkingControlReasoningEffortNone, "")
 	if calls != 1 {
 		t.Fatalf("schema calls = %d, want no fallback after cancellation", calls)
 	}
@@ -2052,7 +2053,7 @@ func TestApplyByokReasoningBudgetTimeoutPreservesOnlyMatchingStream(t *testing.T
 		if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
 			t.Fatal(err)
 		}
-		if ms.SupportsByokNativeJSONSchema("", true) != tc.wantStream || ms.SupportsByokReasoningBudget("") {
+		if ms.ResolvePiModel("").SupportsNativeJSONSchema(true) != tc.wantStream || ms.ResolvePiModel("").ReasoningBudget {
 			t.Fatalf("unexpected capabilities after timeout for %s with %q", tc.model, tc.template)
 		}
 	}
@@ -2120,15 +2121,15 @@ func TestByokListedLowWaitsForThinkingControl(t *testing.T) {
 				if failed := ms.runByokBackfill(t.Context(), *saved, ms.byokGeneration); failed == ready {
 					t.Fatalf("unexpected backfill result on cycle %d", i)
 				}
-				if !ready && (budgets != 0 || schemas != 1 || ms.SupportsByokReasoningEffortControl("", false)) {
+				if !ready && (budgets != 0 || schemas != 1 || ms.ResolvePiModel("").SupportsStreamingLow(false)) {
 					t.Fatalf("pending control: schemas=%d budgets=%d", schemas, budgets)
 				}
 			}
 			if binary {
-				if budgets != 0 || schemas != 2 || ms.SupportsByokReasoningEffortControl("", true) {
+				if budgets != 0 || schemas != 2 || ms.ResolvePiModel("").SupportsStreamingLow(true) {
 					t.Fatalf("binary template: schemas=%d budgets=%d", schemas, budgets)
 				}
-			} else if budgets != 1 || schemas != 3 || !ms.SupportsByokReasoningEffortControl("", true) || ms.SupportsByokReasoningBudget("") {
+			} else if budgets != 1 || schemas != 3 || !ms.ResolvePiModel("").SupportsStreamingLow(true) || ms.ResolvePiModel("").ReasoningBudget {
 				t.Fatalf("cached rejection: schemas=%d budgets=%d", schemas, budgets)
 			}
 		})

@@ -2793,7 +2793,7 @@ it("wires loop guard reset on before_agent_start and blocks before review in man
   expect(reviewCalls).toBe(6);
 });
 
-it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", async () => {
+it("applies only additive Kit options to session-free managed loopback warm-up", async () => {
   const result = await run(
     process.execPath,
     [
@@ -2802,143 +2802,54 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
       `
       import assert from "node:assert/strict";
       const mod = await import(${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)});
-      assert.equal(process.env.LINGER_PI_STRATA_PIN, undefined);
-
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "ram", persist: true })), /Unsupported strata_pin field/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "../bad", prefill_only: true })), /Invalid strata_pin\\.name/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: "yes" })), /Invalid strata_pin\\.prefill_only/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "spill" })), /Invalid strata_pin\\.resident/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: false, resident: "cache" })), /Invalid strata_pin\\.resident/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "ram", require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "disk", require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: "yes" })), /Invalid strata_pin\\.require_transactional/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: 1 })), /Invalid strata_pin\\.require_transactional/);
-      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: null })), /Invalid strata_pin\\.require_transactional/);
-
-      const parsedCache = mod.parseStrataPinConfig(JSON.stringify({
-        name: "linger-room-ephemeral",
-        prefill_only: true,
-        resident: "cache",
-      }));
-      assert.deepEqual(parsedCache, {
-        name: "linger-room-ephemeral",
-        prefill_only: true,
-        resident: "cache",
-      });
-      assert.equal("require_transactional" in parsedCache, false);
-
-      const parsedCacheTransactional = mod.parseStrataPinConfig(JSON.stringify({
-        name: "linger-room-ephemeral",
-        prefill_only: true,
-        resident: "cache",
-        require_transactional: true,
-      }));
-      assert.deepEqual(parsedCacheTransactional, {
-        name: "linger-room-ephemeral",
-        prefill_only: true,
-        resident: "cache",
-        require_transactional: true,
-      });
-
-      const cacheHandlers = new Map();
-      mod.registerStrataPinHooks(
-        { on: (event, handler) => cacheHandlers.set(event, handler) },
-        parsedCacheTransactional,
-      );
-      const cacheMutated = await cacheHandlers.get("before_provider_request")({
-        payload: { model: "localmodels/m", messages: [] },
-      });
-      assert.deepEqual(cacheMutated.strata_pin, {
-        name: "linger-room-ephemeral",
-        prefill_only: true,
-        resident: "cache",
-        require_transactional: true,
-      });
-
-      const parsedDisk = mod.parseStrataPinConfig(JSON.stringify({
-        name: "linger-meta-xhigh",
-        prefill_only: true,
-        resident: "disk",
-        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
-      }));
-      assert.deepEqual(parsedDisk, {
-        name: "linger-meta-xhigh",
-        prefill_only: true,
-        resident: "disk",
-        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
-      });
-      assert.equal("require_transactional" in parsedDisk, false);
-
-      const parsedRamFalse = mod.parseStrataPinConfig(JSON.stringify({
-        name: "meta",
-        prefill_only: true,
-        resident: "ram",
-        require_transactional: false,
-      }));
-      assert.deepEqual(parsedRamFalse, {
-        name: "meta",
-        prefill_only: true,
-        resident: "ram",
-      });
-      assert.equal("require_transactional" in parsedRamFalse, false);
-
-      const parsed = mod.parseStrataPinConfig(JSON.stringify({
-        name: "meta",
-        prefill_only: true,
-        resident: "ram",
-        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
-      }));
-      assert.deepEqual(parsed, {
-        name: "meta",
-        prefill_only: true,
-        resident: "ram",
-        anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
-      });
-      assert.equal("require_transactional" in parsed, false);
-
+      assert.equal(process.env.LINGER_PI_PREFIX_WARMUP, undefined);
+      const body = {example_cache_control: {id:"meta", boundary:"marker", preload:true}};
+      for (const headers of [{ Authorization: "1" }, { Host: "true" }, {"X-API-Key":"1"}, {"X-Example-Warmup":"value"}]) {
+        assert.throws(() => mod.parseWarmupRequest(JSON.stringify({ headers, extra_body:body })));
+      }
+      for (const key of ["model", "tools", "messages", "base_url", "stream", "__proto__"]) {
+        assert.throws(() => mod.parseWarmupRequest(JSON.stringify({ headers:{}, extra_body:{[key]:body.example_cache_control} })));
+      }
       const handlers = new Map();
-      const pi = {
-        on: (event, handler) => handlers.set(event, handler),
-      };
-      await mod.default(pi);
-      assert.ok(handlers.has("before_provider_headers"));
-      assert.ok(handlers.has("before_provider_request"));
-      assert.ok(handlers.has("tool_call"));
-
-      const headers = { Authorization: "Bearer test" };
-      await handlers.get("before_provider_headers")({ headers });
-      assert.equal(headers["x-bf-passthrough-extra-params"], "true");
-
-      const originalPayload = { model: "localmodels/m", messages: [] };
-      const mutatedPayload = await handlers.get("before_provider_request")({ payload: originalPayload });
-      assert.equal("strata_pin" in originalPayload, false);
-      assert.equal("require_transactional" in mutatedPayload.strata_pin, false);
-      assert.deepEqual(mutatedPayload, {
-        model: "localmodels/m",
-        messages: [],
-        strata_pin: parsed,
-      });
-
-      const blocked = await handlers.get("tool_call")({ toolName: "read", input: {} }, { ui: {} });
-      assert.equal(blocked.block, true);
-      console.log("strata pin hooks passed");
+      await mod.default({on: (event, handler) => handlers.set(event, handler)});
+      const model = {provider:"localmodels-lib-fixture",api:"openai-completions",baseUrl:"http://127.0.0.1:18080/v1"};
+      const original = { model: "example", messages: [], tools: [] };
+      for(const other of [{...model,provider:"localmodels-byok"},{...model,baseUrl:"https://example.invalid/v1"}]) {
+        const headers = {};
+        await handlers.get("before_provider_headers")({headers},{model:other});
+        assert.deepEqual(headers,{});
+        assert.equal(await handlers.get("before_provider_request")({payload:original},{model:other}),undefined);
+      }
+      const headers = { Authorization: "Bearer test", "x-example-progress":"1" };
+      await handlers.get("before_provider_headers")({ headers }, {model});
+      assert.deepEqual(headers, {Authorization:"Bearer test", "X-Example-Warmup":"1", "x-example-progress":null});
+      const payload = await handlers.get("before_provider_request")({ payload: original },{model});
+      assert.deepEqual(payload,{...original,...body});
+      assert.equal("example_cache_control" in original,false);
+      assert.throws(() => handlers.get("before_provider_request")({payload},{model}), /Conflicting/);
+      const blocked = await handlers.get("tool_call")({toolName: "read", input:{}}, {ui:{}});
+      assert.equal(blocked.block,true);
+      console.log("warm-up request passed");
       `,
     ],
     {
       timeout: 20_000,
       env: {
         ...process.env,
-        LINGER_PI_STRATA_PIN: JSON.stringify({
-          name: "meta",
-          prefill_only: true,
-          resident: "ram",
-          anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
+        LINGER_PI_PREFIX_WARMUP: JSON.stringify({
+          headers: { "X-Example-Warmup": "1" },
+          extra_body: {
+            example_cache_control: {
+              id: "meta",
+              boundary: "marker",
+              preload: true,
+            },
+          },
         }),
       },
     },
   );
-  expect(result.stdout).toContain("strata pin hooks passed");
+  expect(result.stdout).toContain("warm-up request passed");
 }, 30_000);
 
 it("waits for direct MCP servers including computer during prefix warm-up and sorts MCP tools lexicographically", async () => {
@@ -2948,7 +2859,7 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
   const llmRequests: Array<{
     headers: Record<string, string | string[] | undefined>;
     body: {
-      strata_pin?: Record<string, unknown>;
+      fixture_pin?: Record<string, unknown>;
       messages?: Array<{ role?: string; content?: unknown }>;
       tools?: Array<{ function?: { name?: string } }>;
     };
@@ -3047,7 +2958,7 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-          strata_pin?: Record<string, unknown>;
+          fixture_pin?: Record<string, unknown>;
           messages?: Array<{ role?: string; content?: unknown }>;
           tools?: Array<{ function?: { name?: string } }>;
         };
@@ -3087,10 +2998,11 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
       path.join(agentDir, "models.json"),
       JSON.stringify({
         providers: {
-          localmodels: {
+          "localmodels-lib-fixture": {
             baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
             api: "openai-completions",
             apiKey: "warmup-test-key",
+            headers: { "X-Fixture-Progress": "1" },
             models: [{ id: "test-qwen" }],
           },
         },
@@ -3146,7 +3058,7 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
         "--system-prompt",
         systemPromptPath,
         "--model",
-        "localmodels/test-qwen",
+        "localmodels-lib-fixture/test-qwen",
         "--extension",
         piMcpPath,
         "--tools",
@@ -3158,11 +3070,16 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
           ...process.env,
           PI_CODING_AGENT_DIR: agentDir,
           LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
-          LINGER_PI_STRATA_PIN: JSON.stringify({
-            name: "linger-meta",
-            prefill_only: true,
-            resident: "ram",
-            anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
+          LINGER_PI_PREFIX_WARMUP: JSON.stringify({
+            headers: { "x-fixture-params": "true" },
+            extra_body: {
+              fixture_pin: {
+                name: "linger-meta",
+                prefill_only: true,
+                resident: "ram",
+                anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
+              },
+            },
           }),
         },
         stdio: ["pipe", "pipe", "pipe"],
@@ -3242,8 +3159,9 @@ it("waits for direct MCP servers including computer during prefix warm-up and so
     if (!llmRequest) {
       throw new Error("Expected one LLM warm-up request");
     }
-    expect(llmRequest.headers["x-bf-passthrough-extra-params"]).toBe("true");
-    expect(llmRequest.body.strata_pin).toEqual({
+    expect(llmRequest.headers["x-fixture-progress"]).toBeUndefined();
+    expect(llmRequest.headers["x-fixture-params"]).toBe("true");
+    expect(llmRequest.body.fixture_pin).toEqual({
       name: "linger-meta",
       prefill_only: true,
       resident: "ram",
@@ -3663,7 +3581,6 @@ it("exposes direct computer tools from turn 0 in real Pi RPC with identical tool
         turnIndex: 0,
         provider: "localmodels",
         model: "test-qwen",
-        strataPinActive: false,
         promptTokens: 10,
         kvHitRatio: 0,
         deferredToolsLoaded: false,
@@ -3672,7 +3589,6 @@ it("exposes direct computer tools from turn 0 in real Pi RPC with identical tool
         turnIndex: 1,
         provider: "localmodels",
         model: "test-qwen",
-        strataPinActive: false,
         promptTokens: 20,
         cacheReadTokens: 19,
         kvHitRatio: 0.95,
@@ -3682,7 +3598,6 @@ it("exposes direct computer tools from turn 0 in real Pi RPC with identical tool
         turnIndex: 0,
         provider: "localmodels",
         model: "test-qwen",
-        strataPinActive: false,
         promptTokens: 20,
         cacheReadTokens: 19,
         kvHitRatio: 0.95,
@@ -3796,7 +3711,7 @@ it("extracts request max tokens and emits non-mutating provider request telemetr
   expect(statuses).toEqual([{ key: PROVIDER_REQUEST_STATUS_KEY, text: "{}" }]);
 });
 
-it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferred tool load, Turn 2+, and strata_pin", async () => {
+it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferred tool load, Turn 2+, and a fresh run", async () => {
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const mod = (await import(entry)) as Record<string, unknown>;
   expect("classifyProviderEngine" in mod).toBe(false);
@@ -3865,7 +3780,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(
     summarizeTurnKvUsage(
       { input: 8000, output: 120, cacheRead: 0, cacheWrite: 0 },
-      { cache_n: 7200, prompt_n: 800 },
+      { cached: 7200, uncached: 800 },
     ),
   ).toEqual({
     inputTokens: 800,
@@ -3887,7 +3802,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(
     summarizeTurnKvUsage(
       { input: 0, output: 15, cacheRead: 0, cacheWrite: 0 },
-      { cache_n: 0, prompt_n: 0 },
+      { cached: 0, uncached: 0 },
     ),
   ).toBeUndefined();
 
@@ -3926,7 +3841,13 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
   expect(hasLoadedDeferredMcpTools(fakePi)).toBe(true);
 
   activeTools = ["bash", "read", "tool_search"];
-  expect(registerKvCacheTelemetry(fakePi)).toBe(true);
+  expect(
+    registerKvCacheTelemetry(fakePi, {
+      event: "fixtureUsage",
+      cached: "hit",
+      uncached: "miss",
+    }),
+  ).toBe(true);
 
   const statuses: Array<{ key: string; text: string }> = [];
   const llamaCtx = {
@@ -4062,7 +3983,7 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
         provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
         api: "openai-completions",
         model: "Inkling-2-Mini-UD-Q4_K_M",
-        data: { timings: { cache_n: 7200, prompt_n: 800 } },
+        data: { fixtureUsage: { hit: 7200, miss: 800 } },
       },
       llamaCtx,
     ),
@@ -4080,14 +4001,14 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
     llamaCtx,
   );
 
-  // New Run with strata_pin on payload marks strataPinActive: true and resets Turn 0.
+  // A new Run resets Turn 0 regardless of extension fields.
   activeTools = ["bash", "read", "tool_search"];
   handlers.get("agent_start")!({ type: "agent_start" }, llamaCtx);
   handlers.get("turn_start")!({ type: "turn_start", turnIndex: 0 }, llamaCtx);
   handlers.get("before_provider_request")!(
     {
       type: "before_provider_request",
-      payload: { strata_pin: { name: "linger-meta", prefill_only: false } },
+      payload: { fixture_pin: { name: "linger-meta", prefill_only: false } },
     },
     llamaCtx,
   );
@@ -4115,7 +4036,6 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       turnIndex: 0,
       provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
       model: "Inkling-2-Mini-UD-Q4_K_M",
-      strataPinActive: false,
       inputTokens: 2048,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -4128,7 +4048,6 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       turnIndex: 1,
       provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
       model: "Inkling-2-Mini-UD-Q4_K_M",
-      strataPinActive: false,
       inputTokens: 512,
       cacheReadTokens: 2048,
       cacheWriteTokens: 0,
@@ -4141,7 +4060,6 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       turnIndex: 2,
       provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
       model: "Inkling-2-Mini-UD-Q4_K_M",
-      strataPinActive: false,
       inputTokens: 800,
       cacheReadTokens: 7200,
       cacheWriteTokens: 0,
@@ -4154,7 +4072,6 @@ it("emits non-mutating per-turn KV prefix telemetry across Turn 0, Turn 1 deferr
       turnIndex: 0,
       provider: "localmodels",
       model: "Inkling-2-Mini-GSQ",
-      strataPinActive: true,
       inputTokens: 100,
       cacheReadTokens: 1900,
       cacheWriteTokens: 0,
@@ -9933,18 +9850,21 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       import {
         PROVIDER_REQUEST_STATUS_KEY,
         PREFILL_PROGRESS_STATUS_KEY,
-        parseStrataProgressEvent,
+        parsePrefillProgressEvent,
         registerPrefillProgressTelemetry,
         registerProviderRequestTelemetry,
       } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
 
+      const descriptor={header:"X-Fixture-Progress",value:"1",event:"fixture_progress"};
+      const progressFields = {stage:"stage",queued:"queued",prefilling:"prefilling",cached:"cached_tokens",done:"prefill_done",total:"prefill_total",percent:"percent"};
+      const parseProgress=(data)=>parsePrefillProgressEvent(data,descriptor.event,progressFields);
       assert.deepEqual(
-        parseStrataProgressEvent({ strata_progress: { stage: "queued" } }),
+        parseProgress({ fixture_progress: { stage: "queued" } }),
         { stage: "queued" },
       );
       assert.deepEqual(
-        parseStrataProgressEvent({
-          strata_progress: {
+        parseProgress({
+          fixture_progress: {
             stage: "prefilling",
             prefill_done: 450,
             prefill_total: 1000,
@@ -9961,8 +9881,8 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
         },
       );
       assert.equal(
-        parseStrataProgressEvent({
-          strata_progress: {
+        parseProgress({
+          fixture_progress: {
             stage: "prefilling",
             prefill_done: 1000,
             prefill_total: 1000,
@@ -9973,8 +9893,8 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       );
       // Oversized counters beyond JS safe integer ceiling fall back to unquantified prefill.
       assert.deepEqual(
-        parseStrataProgressEvent({
-          strata_progress: {
+        parseProgress({
+          fixture_progress: {
             stage: "prefilling",
             prefill_done: 5,
             prefill_total: 1e16,
@@ -9987,9 +9907,9 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           cachedTokens: 0,
         },
       );
-      assert.equal(parseStrataProgressEvent({ choices: [] }), undefined);
+      assert.equal(parseProgress({ choices: [] }), undefined);
       assert.equal(
-        parseStrataProgressEvent({ strata_progress: { stage: "unknown" } }),
+        parseProgress({ fixture_progress: { stage: "unknown" } }),
         undefined,
       );
 
@@ -10003,7 +9923,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       };
       let now = 1000;
       registerProviderRequestTelemetry(pi);
-      registerPrefillProgressTelemetry(pi, { enabled: true, now: () => now });
+      registerPrefillProgressTelemetry(pi, { descriptor, progressFields, enabled: true, now: () => now });
       const emit = (name, event, ctx) => {
         for (const fn of handlers.get(name) ?? []) fn(event, ctx);
       };
@@ -10045,7 +9965,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           id: "qwen-test",
           baseUrl: "https://outside.invalid/v1",
-          headers: { "x-strata-progress": "1" },
+          headers: { "x-fixture-progress": "1" },
         },
         ui: localCtx.ui,
       };
@@ -10055,7 +9975,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-responses",
           id: "qwen-test",
           baseUrl: "http://127.0.0.1:18080/v1",
-          headers: { "X-Strata-Progress": "1" },
+          headers: { "X-Fixture-Progress": "1" },
         },
         ui: localCtx.ui,
       };
@@ -10075,19 +9995,19 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           provider: "localmodels-lib-qwen",
           api: "openai-completions",
           model: "qwen-test",
-          data: { strata_progress: { stage: "queued" } },
+          data: { fixture_progress: { stage: "queued" } },
         },
         localCtx,
       );
       assert.equal(statuses.length, 0);
 
       // Pre-turn compaction on a fresh session (before any agent_start/turn_start)
-      // must NOT inject X-Strata-Progress or emit foreground request/prefill telemetry.
+      // must NOT inject X-Fixture-Progress or emit foreground request/prefill telemetry.
       emit("session_start", {}, localCtx);
       emit("session_before_compact", {}, localCtx);
-      const preCompactHeaders = { "X-Strata-Progress": "1" };
+      const preCompactHeaders = { "X-Fixture-Progress": "1" };
       emit("before_provider_headers", { headers: preCompactHeaders }, localCtx);
-      assert.equal(preCompactHeaders["X-Strata-Progress"], null);
+      assert.equal(preCompactHeaders["X-Fixture-Progress"], null);
       emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
       emit(
         "provider_stream_event",
@@ -10095,7 +10015,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           provider: "localmodels-lib-qwen",
           api: "openai-completions",
           model: "qwen-test",
-          data: { strata_progress: { stage: "prefilling", prefill_done: 100, prefill_total: 1000, percent: 10 } },
+          data: { fixture_progress: { stage: "prefilling", prefill_done: 100, prefill_total: 1000, percent: 10 } },
         },
         localCtx,
       );
@@ -10106,34 +10026,34 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       emit("session_before_compact", {}, localCtx);
       const manualCompactHeaders = {};
       emit("before_provider_headers", { headers: manualCompactHeaders }, localCtx);
-      assert.equal(manualCompactHeaders["X-Strata-Progress"], undefined);
+      assert.equal(manualCompactHeaders["X-Fixture-Progress"], undefined);
       emit("before_provider_request", { payload: { max_tokens: 2048 } }, localCtx);
       assert.equal(statuses.length, 0);
       emit("session_compact", {}, localCtx);
 
-      // Header scoping: eligible loopback sets X-Strata-Progress: 1; ineligible strips case-insensitively.
+      // Header scoping: eligible loopback sets X-Fixture-Progress: 1; ineligible strips case-insensitively.
       emit("agent_start", {}, localCtx);
       emit("turn_start", {}, localCtx);
-      const remoteHeaders = { "x-strata-progress": "1" };
+      const remoteHeaders = { "x-fixture-progress": "1" };
       emit("before_provider_headers", { headers: remoteHeaders }, remoteCtx);
-      assert.equal(remoteHeaders["x-strata-progress"], null);
-      assert.equal(remoteHeaders["X-Strata-Progress"], undefined);
+      assert.equal(remoteHeaders["x-fixture-progress"], null);
+      assert.equal(remoteHeaders["X-Fixture-Progress"], undefined);
 
       emit("turn_start", {}, responsesApiCtx);
-      const responsesHeaders = { "X-Strata-Progress": "1" };
+      const responsesHeaders = { "X-Fixture-Progress": "1" };
       emit("before_provider_headers", { headers: responsesHeaders }, responsesApiCtx);
-      assert.equal(responsesHeaders["X-Strata-Progress"], null);
+      assert.equal(responsesHeaders["X-Fixture-Progress"], null);
 
       emit("turn_start", {}, loopbackAltCtx);
       const altLoopbackHeaders = {};
       emit("before_provider_headers", { headers: altLoopbackHeaders }, loopbackAltCtx);
-      assert.equal(altLoopbackHeaders["X-Strata-Progress"], "1");
+      assert.equal(altLoopbackHeaders["X-Fixture-Progress"], "1");
 
       // Foreground request + CacheWarmer interleaving test.
       emit("turn_start", {}, localCtx);
       const fgHeaders = {};
       emit("before_provider_headers", { headers: fgHeaders }, localCtx);
-      assert.equal(fgHeaders["X-Strata-Progress"], "1");
+      assert.equal(fgHeaders["X-Fixture-Progress"], "1");
       emit("before_provider_request", { payload: { max_tokens: 8192 } }, localCtx);
       // message_start & message_update type="start" must NOT suppress progress.
       emit("message_start", { message: { role: "assistant" } }, localCtx);
@@ -10148,7 +10068,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       ]) {
         emit(
           "provider_stream_event",
-          { ...ev, data: { strata_progress: { stage: "queued" } } },
+          { ...ev, data: { fixture_progress: { stage: "queued" } } },
           ctx,
         );
       }
@@ -10164,7 +10084,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           provider: "localmodels-lib-qwen",
           api: "openai-completions",
           model: "qwen-test",
-          data: { strata_progress: { stage: "queued" } },
+          data: { fixture_progress: { stage: "queued" } },
         },
         localCtx,
       );
@@ -10176,7 +10096,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 200,
               prefill_total: 1000,
@@ -10196,7 +10116,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 204,
               prefill_total: 1000,
@@ -10216,7 +10136,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 208,
               prefill_total: 1000,
@@ -10236,7 +10156,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 208,
               prefill_total: 1000,
@@ -10256,7 +10176,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 215,
               prefill_total: 1000,
@@ -10275,7 +10195,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 550,
               prefill_total: 1000,
@@ -10288,10 +10208,10 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       );
 
       // Interleaved CacheWarmer background request BEFORE first output must NOT
-      // inject X-Strata-Progress, emit linger.provider_request, or reset progress.
-      const warmHeaders = { "X-Strata-Progress": "1" };
+      // inject X-Fixture-Progress, emit linger.provider_request, or reset progress.
+      const warmHeaders = { "X-Fixture-Progress": "1" };
       emit("before_provider_headers", { headers: warmHeaders }, localCtx);
-      assert.equal(warmHeaders["X-Strata-Progress"], null);
+      assert.equal(warmHeaders["X-Fixture-Progress"], null);
       emit("before_provider_request", { payload: { max_tokens: 1 } }, localCtx);
       now += 500;
       // Backward percent/done on the same total is clamped monotonically to 550/55% (no duplicate emit).
@@ -10302,7 +10222,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 50,
               prefill_total: 1000,
@@ -10326,7 +10246,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 900,
               prefill_total: 1000,
@@ -10350,18 +10270,18 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       assert.equal(prefillStatuses[4].text.percent, 55);
 
       // CacheWarmer firing during tool execution (after assistant message_end
-      // and before turn_end) must NOT inject X-Strata-Progress or emit a bogus
+      // and before turn_end) must NOT inject X-Fixture-Progress or emit a bogus
       // linger.provider_request wait.
       emit("message_end", { message: { role: "assistant" } }, localCtx);
       emit("cache_warming_decision", { action: "warm" }, localCtx);
-      const midToolWarmHeaders = { "X-Strata-Progress": "1" };
+      const midToolWarmHeaders = { "X-Fixture-Progress": "1" };
       emit("before_provider_headers", { headers: midToolWarmHeaders }, localCtx);
-      assert.equal(midToolWarmHeaders["X-Strata-Progress"], null);
+      assert.equal(midToolWarmHeaders["X-Fixture-Progress"], null);
       emit("before_provider_request", { payload: { max_tokens: 1 } }, localCtx);
       // Even a second refresh without cache_warming_decision before turn_end stays blocked.
       const midToolWarmHeaders2 = {};
       emit("before_provider_headers", { headers: midToolWarmHeaders2 }, localCtx);
-      assert.equal(midToolWarmHeaders2["X-Strata-Progress"], undefined);
+      assert.equal(midToolWarmHeaders2["X-Fixture-Progress"], undefined);
       emit("before_provider_request", { payload: { max_tokens: 1 } }, localCtx);
       assert.equal(
         statuses.filter((s) => s.key === PROVIDER_REQUEST_STATUS_KEY).length,
@@ -10373,7 +10293,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       emit("turn_start", {}, localCtx);
       const nextTurnHeaders = {};
       emit("before_provider_headers", { headers: nextTurnHeaders }, localCtx);
-      assert.equal(nextTurnHeaders["X-Strata-Progress"], "1");
+      assert.equal(nextTurnHeaders["X-Fixture-Progress"], "1");
       emit("before_provider_request", { payload: { max_tokens: 4096 } }, localCtx);
       assert.equal(
         statuses.filter((s) => s.key === PROVIDER_REQUEST_STATUS_KEY).length,
@@ -10390,7 +10310,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 300,
               prefill_total: 400,
@@ -10409,7 +10329,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 0,
               prefill_total: 20000,
@@ -10430,7 +10350,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 16000,
               prefill_total: 20000,
@@ -10448,7 +10368,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 16200,
               prefill_total: 20000,
@@ -10466,7 +10386,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           api: "openai-completions",
           model: "qwen-test",
           data: {
-            strata_progress: {
+            fixture_progress: {
               stage: "prefilling",
               prefill_done: 17000,
               prefill_total: 20000,
@@ -10501,8 +10421,8 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
   const seenHeaders: Array<string | undefined> = [];
   const server: Server = createServer((req, res) => {
     seenHeaders.push(
-      typeof req.headers["x-strata-progress"] === "string"
-        ? req.headers["x-strata-progress"]
+      typeof req.headers["x-fixture-progress"] === "string"
+        ? req.headers["x-fixture-progress"]
         : undefined,
     );
     res.writeHead(200, {
@@ -10510,13 +10430,13 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
       "Cache-Control": "no-cache",
     });
     res.write(
-      `event: strata_progress\ndata: ${JSON.stringify({
-        strata_progress: { stage: "queued" },
+      `event: fixture_progress\ndata: ${JSON.stringify({
+        fixture_progress: { stage: "queued" },
       })}\n\n`,
     );
     res.write(
-      `event: strata_progress\ndata: ${JSON.stringify({
-        strata_progress: {
+      `event: fixture_progress\ndata: ${JSON.stringify({
+        fixture_progress: {
           stage: "prefilling",
           prefill_done: 600,
           prefill_total: 1000,
@@ -10572,7 +10492,7 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
     const { registerPrefillProgressTelemetry } = (await import(entry)) as {
       registerPrefillProgressTelemetry: (
         pi: unknown,
-        options?: { enabled?: boolean },
+        options?: { enabled?: boolean; descriptor: Record<string, string> },
       ) => boolean;
     };
     const makeHeaderTransform = (enabled: boolean, modelObj: unknown) => {
@@ -10584,7 +10504,14 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
           hooks.set(name, list);
         },
       };
-      registerPrefillProgressTelemetry(fakePi, { enabled });
+      registerPrefillProgressTelemetry(fakePi, {
+        enabled,
+        descriptor: {
+          header: "X-Fixture-Progress",
+          value: "1",
+          event: "fixture_progress",
+        },
+      });
       return (headers: Record<string, string | null>) => {
         for (const fn of hooks.get("before_provider_headers") ?? []) {
           fn({ type: "before_provider_headers", headers }, { model: modelObj });
@@ -10636,9 +10563,9 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
     expect(seenHeaders[0]).toBe("1");
     expect(observedStreamEvents).toEqual(
       expect.arrayContaining([
-        { strata_progress: { stage: "queued" } },
+        { fixture_progress: { stage: "queued" } },
         {
-          strata_progress: {
+          fixture_progress: {
             stage: "prefilling",
             prefill_done: 600,
             prefill_total: 1000,
@@ -10656,10 +10583,10 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
         .join(""),
     ).toBe("Ready");
 
-    // Disabled / pin run strips any stale model-level x-strata-progress header on the wire.
+    // Disabled / pin run strips any stale model-level x-fixture-progress header on the wire.
     const staleModel = {
       ...model,
-      headers: { ...(model.headers ?? {}), "x-strata-progress": "1" },
+      headers: { ...(model.headers ?? {}), "x-fixture-progress": "1" },
     };
     const disabledStream = runtime.streamSimple(
       staleModel,

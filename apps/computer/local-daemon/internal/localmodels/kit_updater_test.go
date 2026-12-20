@@ -3114,7 +3114,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 					}
 					observeMu.Unlock()
 					if isTracking && lib != nil {
-						piCatalog.Merge([]provider.RuntimeDiagnostic{{Type: "pi", Status: "ready"}}, nil, lib.Snapshot())
+						piCatalog.Merge([]provider.RuntimeDiagnostic{{Type: "pi", Status: "ready"}}, nil, PiCapabilities{}, lib.Snapshot())
 					}
 				},
 				WithPiSettingsSync: func(fn func()) {
@@ -3138,7 +3138,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				t.Fatalf("expected populated pre-swap library with 1 model, got %+v", initial)
 			}
 			// Seed pi-catalog.json with the loaded model and verify models.json exists.
-			piCatalog.Merge(basePiDiag, nil, &initial)
+			piCatalog.Merge(basePiDiag, nil, PiCapabilities{}, &initial)
 			if data, err := os.ReadFile(modelsJSONPath); err != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
 				t.Fatalf("expected pre-swap models.json to contain localmodels-lib-qwen3-4b, err=%v data=%q", err, string(data))
 			}

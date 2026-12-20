@@ -1059,15 +1059,8 @@ func (l *Library) invalidateEngineUpgradeCaches(modelID string) {
 	}
 	l.mu.Lock()
 	l.cancelProbeLocked(modelID)
-	delete(l.probeUnknown, modelID)
 	delete(l.piInstances, modelID)
 	l.cancelPrefixWarmupLocked(modelID)
-	delete(l.prefixWarmed, modelID)
-	l.evictThinkingControlsForModelLocked(modelID)
-	prober := l.prober
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
-	if prober != nil && prober.cache != nil {
-		prober.cache.delete(modelID)
-	}
 }

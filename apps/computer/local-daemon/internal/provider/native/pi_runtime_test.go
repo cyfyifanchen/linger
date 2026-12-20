@@ -967,12 +967,12 @@ func TestPiExtensionNodePath(t *testing.T) {
 	modules := filepath.Join("tools", "node_modules")
 	env := map[string]string{}
 	piExtensionNodePath(env, extension)
-	if env[piNodePathKey] != modules || env[piInheritedNodePathKey] != "" || len(env) != 2 {
+	if env[piNodePathKey] != modules || env[piInheritedNodePathKey] != "" || len(env) != 3 || !json.Valid([]byte(env["LINGER_PI_STREAM_FIELDS"])) {
 		t.Fatalf("fresh env = %q", env)
 	}
 	env = map[string]string{"Node_Path": "own"}
 	piExtensionNodePath(env, extension)
-	if len(env) != 2 || env["Node_Path"] != modules+string(filepath.ListSeparator)+"own" || env[piInheritedNodePathKey] != "own" {
+	if len(env) != 3 || !json.Valid([]byte(env["LINGER_PI_STREAM_FIELDS"])) || env["Node_Path"] != modules+string(filepath.ListSeparator)+"own" || env[piInheritedNodePathKey] != "own" {
 		t.Fatalf("existing NODE_PATH = %q", env)
 	}
 }

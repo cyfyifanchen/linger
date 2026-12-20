@@ -115,7 +115,7 @@ func (projection *eventProjection) pausePrefillingForQueue() []any {
 const maxActivityProgressCounter int64 = 9007199254740991
 
 // prefillActivityProgress normalizes structured prefill progress counters.
-// PolyStrata's X-Strata-Progress reports the turn's incremental uncached tokens
+// Managed prefill progress reports the turn's incremental uncached tokens
 // in Total/Done (with Cached carrying the already-reused KV prefix count), so
 // Total, Done, and Percent directly track incremental prefill progress.
 func prefillActivityProgress(p *native.PrefillProgress) (map[string]any, int, int64, int64, bool) {

@@ -1,0 +1,103 @@
+[
+  {
+    "name": "streaming",
+    "status": {
+      "service": " Strata ",
+      "concurrency": { "serving": 3 },
+      "structured_output": {
+        "constrained_decoding": true,
+        "stream_buffered": false
+      }
+    },
+    "props": { "build_info": "x", "total_slots": 5 },
+    "managed": [3, true, true, "reasoning_effort_none"],
+    "byok": [3, "supported_streaming", "reasoning_effort_none", "polystrata"]
+  },
+  {
+    "name": "buffering unknown and fallback slots",
+    "status": {
+      "service": "polystrata",
+      "thinking_control": "qwen_chat_template",
+      "structured_output": { "constrained_decoding": true }
+    },
+    "props": { "default_generation_settings": {}, "total_slots": 4 },
+    "managed": [4, true, false, "qwen_chat_template"],
+    "byok": [4, "supported_buffered", "qwen_chat_template", "polystrata"]
+  },
+  {
+    "name": "explicit rejection and serving limits",
+    "status": {
+      "service": "strata-poly",
+      "thinking_control": "none",
+      "concurrency": { "serving": 64 },
+      "structured_output": {
+        "constrained_decoding": false,
+        "stream_buffered": false
+      }
+    },
+    "props": {},
+    "managed": [64, false, false, "none"],
+    "byok": [32, "unsupported", "none", "polystrata"]
+  },
+  {
+    "name": "buffering alone cannot prove schema",
+    "status": {
+      "service": "polystrata",
+      "concurrency": { "serving": 1.5 },
+      "structured_output": { "stream_buffered": false }
+    },
+    "props": { "model_path": " ", "total_slots": 8 },
+    "managed": [0, false, false, "reasoning_effort_none"],
+    "byok": [0, "", "reasoning_effort_none", "polystrata"]
+  },
+  {
+    "name": "scope of load and service evidence",
+    "status": {
+      "service": "strata",
+      "loaded": false,
+      "concurrency": { "serving": 2 }
+    },
+    "props": {},
+    "managed": null,
+    "byok": [2, "", "reasoning_effort_none", "polystrata"]
+  },
+  {
+    "name": "no service label and template priority",
+    "status": {
+      "concurrency": { "serving": "4" },
+      "structured_output": { "constrained_decoding": true }
+    },
+    "props": {
+      "model_path": "m",
+      "total_slots": 2,
+      "chat_template": "enable_thinking reasoning_effort"
+    },
+    "managed": [4, false, false, "reasoning_effort_none"],
+    "byok": [2, "", "reasoning_effort_none", ""]
+  },
+  {
+    "name": "no inference from an unfamiliar service",
+    "status": {
+      "service": "other",
+      "thinking_control": "none",
+      "concurrency": { "serving": 5 }
+    },
+    "props": { "total_slots": 3, "chat_template": "enable_thinking" },
+    "managed": null,
+    "byok": [0, "", "qwen_chat_template", ""]
+  },
+  {
+    "name": "numeric strings and explicit buffering",
+    "status": {
+      "service": "strata",
+      "concurrency": { "serving": "7" },
+      "structured_output": {
+        "constrained_decoding": true,
+        "stream_buffered": true
+      }
+    },
+    "props": { "model_path": "m", "total_slots": 3 },
+    "managed": [7, true, false, "reasoning_effort_none"],
+    "byok": [3, "supported_buffered", "reasoning_effort_none", "polystrata"]
+  }
+]

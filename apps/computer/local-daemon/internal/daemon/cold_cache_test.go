@@ -21,9 +21,10 @@ import (
 
 type coldCacheLibrary struct {
 	fakeLocalModels
-	instance *localmodels.PiModelInstance
-	disk     bool
-	checks   int
+	instance    *localmodels.PiModelInstance
+	disk        bool
+	unavailable bool
+	checks      int
 }
 
 func (l *coldCacheLibrary) LoadedPiModel(model string) *localmodels.PiModelInstance {
@@ -33,9 +34,9 @@ func (l *coldCacheLibrary) LoadedPiModel(model string) *localmodels.PiModelInsta
 	return l.instance
 }
 
-func (l *coldCacheLibrary) HasConversationCache(context.Context, *localmodels.PiModelInstance) bool {
+func (l *coldCacheLibrary) HasConversationCache(context.Context, *localmodels.PiModelInstance) (bool, bool) {
 	l.checks++
-	return l.disk
+	return l.disk, !l.unavailable
 }
 
 type coldCacheResolver struct {
@@ -335,6 +336,25 @@ func TestColdCacheResumeAfterYield(t *testing.T) {
 	spec.ResumeAfterYield = false
 	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != 0 || lib.checks != 1 {
 		t.Fatal("successful yielded resume did not warm the session")
+	}
+}
+
+func TestColdCacheUnavailableLookupPreservesResume(t *testing.T) {
+	d, lib, spec, _ := coldCacheResumeFixture(t)
+	spec.SystemPrompt = strings.Repeat("s", 4*coldCacheRotatePromptTokens)
+	lib.unavailable = true
+	mark, tokens := d.inspectPiSessionCache(t.Context(), spec)
+	if mark == nil || tokens != 0 || lib.checks != 1 {
+		t.Fatal("an unavailable lookup must let the original resume proceed")
+	}
+	// An inconclusive lookup cannot warm a session before Pi starts.
+	lib.unavailable = false
+	if _, tokens = d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens || lib.checks != 2 {
+		t.Fatal("a subsequent confirmed miss must use the cold resume threshold")
+	}
+	mark(spec.ResumeSessionID)
+	if _, tokens = d.inspectPiSessionCache(t.Context(), spec); tokens != 0 || lib.checks != 2 {
+		t.Fatal("a successful resume should bypass further disk checks")
 	}
 }
 

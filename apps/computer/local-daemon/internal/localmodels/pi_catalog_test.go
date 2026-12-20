@@ -55,7 +55,7 @@ func catalogLibrary(t *testing.T, fake *fakeTool) *catalogFixture {
 }
 
 func (f *catalogFixture) MergePiCatalog(diagnostics []provider.RuntimeDiagnostic, source *OverlayState) []provider.RuntimeDiagnostic {
-	return f.catalog.Merge(diagnostics, source, f.library.Snapshot())
+	return f.catalog.Merge(diagnostics, source, PiCapabilities{}, f.library.Snapshot())
 }
 
 func (f *catalogFixture) Refresh(ctx context.Context) { f.library.Refresh(ctx) }
@@ -240,7 +240,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(catalog.path) + "/" + piCatalogTempPrefix + "stale"); err == nil {
 		t.Fatal("a stale temporary write was left")
 	}
-	merged := catalog.Merge(piDiagnostic("authentication_required"), nil, nil)
+	merged := catalog.Merge(piDiagnostic("authentication_required"), nil, PiCapabilities{}, nil)
 	if merged[1].Status != "ready" || !slices.Equal(modelIDs(merged[1]), []string{testPiModel}) || merged[1].Models[0].DefaultReasoningEffort != "high" {
 		t.Fatalf("pi = %+v", merged[1])
 	}
@@ -249,7 +249,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 	}
 	// A failed read keeps them.
 	unreadable := unavailable(CodeToolFailed, "", time.Now())
-	if got := catalog.Merge(piDiagnostic("authentication_required"), nil, &unreadable)[1]; got.Status != "ready" {
+	if got := catalog.Merge(piDiagnostic("authentication_required"), nil, PiCapabilities{}, &unreadable)[1]; got.Status != "ready" {
 		t.Fatalf("pi after a failed read = %+v", got)
 	}
 }
@@ -267,7 +267,7 @@ func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 		{&OverlayState{Mode: "subscription", Runtime: "pi"}, true},
 	} {
 		catalog := rememberedCatalog(t, entry)
-		got := catalog.Merge(piDiagnostic("authentication_required"), tc.source, nil)[1]
+		got := catalog.Merge(piDiagnostic("authentication_required"), tc.source, PiCapabilities{}, nil)[1]
 		if (len(got.Models) == 1) != tc.merges || (got.Status == "ready") != tc.merges {
 			t.Fatalf("source %+v: pi = %+v", tc.source, got)
 		}
@@ -277,7 +277,7 @@ func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 func TestOnlyAReadyOrSignedOutPiGetsLibraryModels(t *testing.T) {
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}}
 	for _, status := range []string{"not_installed", "error"} {
-		got := rememberedCatalog(t, entry).Merge(piDiagnostic(status), nil, nil)[1]
+		got := rememberedCatalog(t, entry).Merge(piDiagnostic(status), nil, PiCapabilities{}, nil)[1]
 		if got.Status != status || len(got.Models) != 0 {
 			t.Fatalf("%s: pi = %+v", status, got)
 		}
@@ -295,7 +295,7 @@ func TestLibraryModelsStayWithinTheCatalogBound(t *testing.T) {
 		provider.RuntimeModel{ID: "lib/b", AllowedReasoningEffort: []string{}},
 		provider.RuntimeModel{ID: long, AllowedReasoningEffort: []string{}},
 	)
-	got := catalog.Merge(piDiagnostic("ready", own...), nil, nil)[1]
+	got := catalog.Merge(piDiagnostic("ready", own...), nil, PiCapabilities{}, nil)[1]
 	if len(got.Models) != provider.MaxRuntimeModels || got.Models[len(got.Models)-1].ID != "lib/a" {
 		t.Fatalf("%d models, last %+v", len(got.Models), got.Models[len(got.Models)-1])
 	}
@@ -337,7 +337,7 @@ func TestInvalidRememberedEntriesAreDroppedAndLoggedOnce(t *testing.T) {
 		provider.RuntimeModel{ID: "lib/window", Label: "Window", AllowedReasoningEffort: []string{}, ContextWindow: provider.MaxRuntimeModelContextWindow + 1},
 	)
 	for range 3 {
-		got := catalog.Merge(piDiagnostic("ready"), nil, nil)[1]
+		got := catalog.Merge(piDiagnostic("ready"), nil, PiCapabilities{}, nil)[1]
 		if !slices.Equal(modelIDs(got), []string{"lib/valid"}) {
 			t.Fatalf("models = %v", modelIDs(got))
 		}
@@ -384,10 +384,10 @@ func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
 	fake.write("status.json", status(row))
 
 	fix := catalogLibrary(t, fake)
-	if got := fix.library.PiModelContextWindow(testPiModel); got != 16384 {
+	if got := fix.library.ResolvePiModel(testPiModel).RunContextWindow(0); got != 16384 {
 		t.Fatalf("PiModelContextWindow = %d, want 16384", got)
 	}
-	if got := fix.library.PiModelEffectiveContextWindow(testPiModel); got != 16384 {
+	if got := fix.library.ResolvePiModel(testPiModel).LoadedWindow; got != 16384 {
 		t.Fatalf("PiModelEffectiveContextWindow = %d, want 16384", got)
 	}
 	listed := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}, ContextWindow: 131072}
@@ -445,10 +445,10 @@ func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T
 	fake.write("status.json", status(loadedWithoutPosture, unloadedCatalog))
 
 	fix := catalogLibrary(t, fake)
-	if got := fix.library.PiModelEffectiveContextWindow(testPiModel); got != 0 {
+	if got := fix.library.ResolvePiModel(testPiModel).LoadedWindow; got != 0 {
 		t.Fatalf("PiModelEffectiveContextWindow = %d, want 0 when effective_posture is missing", got)
 	}
-	if got := fix.library.PiModelContextWindow(testPiModel); got != 131072 {
+	if got := fix.library.ResolvePiModel(testPiModel).RunContextWindow(0); got != 131072 {
 		t.Fatalf("PiModelContextWindow = %d, want 131072", got)
 	}
 

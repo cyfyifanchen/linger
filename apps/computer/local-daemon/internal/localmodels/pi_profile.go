@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -58,7 +58,6 @@ func sameLocalPiModel(a, b string) bool {
 }
 
 var (
-	piThinkingLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 	// piProfileMu serializes read-modify-write updates to the unified managed
 	// Pi models.json and settings.json shared by local models and BYOK.
 	piProfileMu sync.Mutex
@@ -68,19 +67,21 @@ var (
 // emits so the Daemon can maintain pi-home/.pi/agent/models.json without
 // Bifrost or localmodels mutating Pi profiles.
 type DirectPiModelSpec struct {
-	Provider        string   `json:"provider"`
-	Model           string   `json:"model"`
-	PiModel         string   `json:"pi_model"`
-	Name            string   `json:"name"`
-	API             string   `json:"api"`
-	BaseURL         string   `json:"base_url"`
-	ContextTokens   uint64   `json:"context_tokens"`
-	Vision          bool     `json:"vision"`
-	Efforts         []string `json:"efforts"`
-	DefaultEffort   string   `json:"default_effort"`
-	APIKeyFile      string   `json:"api_key_file"`
-	ThinkingControl string   `json:"thinking_control,omitempty"`
-	Engine          string   `json:"engine,omitempty"`
+	// CLI-only correlation fields. Never serialize these into a Pi profile.
+	libraryID     string
+	runtime       runtimeObservation
+	Provider      string             `json:"provider"`
+	Model         string             `json:"model"`
+	PiModel       string             `json:"pi_model"`
+	Name          string             `json:"name"`
+	API           string             `json:"api"`
+	BaseURL       string             `json:"base_url"`
+	ContextTokens uint64             `json:"context_tokens"`
+	Vision        bool               `json:"vision"`
+	Efforts       []string           `json:"efforts"`
+	DefaultEffort string             `json:"default_effort"`
+	APIKeyFile    string             `json:"api_key_file"`
+	Adapter       *kitpolicy.Adapter `json:"-"`
 }
 
 // ManagedPiDir returns the unified isolated Pi agent configuration directory
@@ -126,51 +127,19 @@ type piModelEntry struct {
 	Compat           *piModelCompat     `json:"compat,omitempty"`
 }
 
-type piModelCompat struct {
-	SupportsDeveloperRole   *bool  `json:"supportsDeveloperRole,omitempty"`
-	SupportsReasoningEffort *bool  `json:"supportsReasoningEffort,omitempty"`
-	ThinkingFormat          string `json:"thinkingFormat,omitempty"`
-}
+type piModelCompat = kitpolicy.Compat
 
-// piModelCompatForEndpointWithThinking returns Pi's model-level compat override
-// for an endpoint. Pi's openai-completions adapter defaults
-// supportsDeveloperRole to true for unrecognized hosts, causing third-party
-// OpenAI-compatible providers and local inference servers to reject reasoning
-// models with HTTP 400 when Pi sends role "developer". Official OpenAI and
-// OpenRouter keep Pi's built-in detection; non-openai-completions APIs omit
-// compat. When thinkingControl indicates a llama.cpp enable_thinking template,
-// compat also enables Pi's qwen-chat-template thinkingFormat so --thinking off
-// disables thinking via chat_template_kwargs.
-func piModelCompatForEndpointWithThinking(piAPI, baseURL, thinkingControl string) *piModelCompat {
-	if piAPI != "openai-completions" {
-		return nil
+// Resyncs use only the current load. A missing plan cannot restore stale
+// template options or budget fields from a previous model at the same URL.
+func (spec DirectPiModelSpec) piAdapter() kitpolicy.Adapter {
+	if spec.Adapter != nil {
+		return *spec.Adapter
 	}
-	var compat piModelCompat
-	hasOverride := false
-	if !piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
-		supportsDeveloperRole := false
-		compat.SupportsDeveloperRole = &supportsDeveloperRole
-		hasOverride = true
+	a := kitpolicy.Preset("", normalizedLocalEfforts(spec.Efforts), false)
+	if spec.API != "" && spec.API != "openai-completions" {
+		a.Compat = nil
 	}
-	if normalizePiThinkingControl(thinkingControl) == piThinkingControlQwenChatTemplate {
-		supportsReasoningEffort := false
-		compat.SupportsReasoningEffort = &supportsReasoningEffort
-		compat.ThinkingFormat = "qwen-chat-template"
-		hasOverride = true
-	}
-	if !hasOverride {
-		return nil
-	}
-	return &compat
-}
-
-func piHostUsesBuiltinDeveloperRoleCompat(rawBaseURL string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
-	return host == "api.openai.com" || host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai")
+	return a
 }
 
 func sameOptionalBool(a, b *bool) bool {
@@ -260,13 +229,8 @@ func piDefaultThinkingLevel(efforts []string, preferred string) string {
 	return resolved
 }
 
-// ResolveLocalSpecThinkingLevel resolves a Run or model-call reasoning effort
-// against a loaded local model's DirectPiModelSpec. Models without declared
-// efforts leave the level empty; omitted efforts select the model's default
-// effort, declared levels are preserved, and unsupported levels (including
-// "off"/"none" when omitted from spec.Efforts) clamp via NormalizeReasoningEffort.
-func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) string {
-	allowed := normalizedLocalEfforts(spec.Efforts)
+func resolveLocalThinkingLevel(efforts []string, preferred, requested string) string {
+	allowed := normalizedLocalEfforts(efforts)
 	if len(allowed) == 0 {
 		return ""
 	}
@@ -274,7 +238,7 @@ func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) str
 	if trimmed == "off" {
 		trimmed = "none"
 	}
-	defaultEffort := ResolveLocalDefaultEffort(allowed, spec.DefaultEffort)
+	defaultEffort := ResolveLocalDefaultEffort(allowed, preferred)
 	if trimmed == "" {
 		return defaultEffort
 	}
@@ -284,93 +248,50 @@ func ResolveLocalSpecThinkingLevel(spec DirectPiModelSpec, requested string) str
 	return native.NormalizeReasoningEffort(trimmed, allowed, defaultEffort)
 }
 
-// SpecSupportsThinkingDisable reports whether a managed local Pi model allows
-// "off" in its effort list and exposes an explicit llama.cpp thinking-off path
-// ("reasoning_effort": "none" or Qwen chat-template enable_thinking=false) so
-// native response_format json_schema calls can disable thinking cleanly without
-// forcing Pi to clamp "off" back up to "low".
-func SpecSupportsThinkingDisable(spec DirectPiModelSpec) bool {
-	if !specAllowsThinkingLevel(spec.Efforts, "off") {
-		return false
-	}
-	switch normalizePiThinkingControl(spec.ThinkingControl) {
-	case piThinkingControlQwenChatTemplate, piThinkingControlReasoningEffortNone:
-		return true
-	default:
-		return false
-	}
-}
+// Both sources bound generation by half the context. Managed profiles also
+// upgrade historical auto-generated values while preserving manual overrides.
+type piTokenPolicy uint8
 
-func piMaxTokens(contextWindow uint64) uint64 {
-	if contextWindow == 0 {
+const (
+	managedTokens piTokenPolicy = iota
+	byokTokens
+)
+
+func (policy piTokenPolicy) automatic(window uint64) uint64 {
+	if window == 0 {
 		return unknownCtxPiMaxTokens
 	}
-	tokens := max(contextWindow/4, defaultPiMaxTokens)
-	if tokens > maxAutoPiMaxTokens {
-		tokens = maxAutoPiMaxTokens
+	floor := defaultPiMaxTokens
+	if policy == byokTokens {
+		floor = legacyMinPiMaxTokens
 	}
-	if half := contextWindow / 2; tokens > half {
-		tokens = max(half, 1)
-	}
-	return tokens
+	return clampManualPiMaxTokens(window, min(max(window/4, floor), maxAutoPiMaxTokens))
 }
 
-func legacyAutoPiMaxTokens(contextWindow uint64) uint64 {
-	if contextWindow == 0 {
-		return unknownCtxPiMaxTokens
-	}
-	quarter := contextWindow / 4
-	if quarter < legacyMinPiMaxTokens {
-		return legacyMinPiMaxTokens
-	}
-	if quarter > maxAutoPiMaxTokens {
-		return maxAutoPiMaxTokens
-	}
-	return quarter
-}
-
-func byokPiMaxTokens(contextWindow uint64) uint64 {
-	tokens := legacyAutoPiMaxTokens(contextWindow)
-	if contextWindow > 0 {
-		if half := max(contextWindow/2, 1); tokens > half {
-			tokens = half
+func (policy piTokenPolicy) resolve(window uint64, existing *piModelEntry) uint64 {
+	if existing != nil && existing.MaxTokens > 0 && existing.MaxTokens != policy.automatic(existing.ContextWindow) {
+		if policy == managedTokens && (existing.MaxTokens == legacyAutoPiMaxTokens(existing.ContextWindow) ||
+			(existing.MaxTokens == legacyMinPiMaxTokens && existing.ContextWindow <= 32768)) {
+			return policy.automatic(window)
 		}
+		return clampManualPiMaxTokens(window, existing.MaxTokens)
 	}
-	return tokens
+	return policy.automatic(window)
 }
 
-func isLegacyOrAutoLocalPiMaxTokens(contextWindow, maxTokens uint64) bool {
-	if maxTokens == 0 {
-		return true
+// The oldest auto values predate the half-window limit.
+func legacyAutoPiMaxTokens(window uint64) uint64 {
+	if window == 0 {
+		return unknownCtxPiMaxTokens
 	}
-	if maxTokens == legacyMinPiMaxTokens && (contextWindow == 0 || contextWindow <= 32768) {
-		return true
-	}
-	return maxTokens == legacyAutoPiMaxTokens(contextWindow) || maxTokens == piMaxTokens(contextWindow)
+	return min(max(window/4, legacyMinPiMaxTokens), maxAutoPiMaxTokens)
 }
 
-func clampManualPiMaxTokens(contextWindow, manual uint64) uint64 {
-	if contextWindow == 0 {
+func clampManualPiMaxTokens(window, manual uint64) uint64 {
+	if window == 0 {
 		return manual
 	}
-	if limit := max(contextWindow/2, 1); manual > limit {
-		return limit
-	}
-	return manual
-}
-
-func resolveManagedPiMaxTokens(contextWindow uint64, existing *piModelEntry) uint64 {
-	if existing != nil && existing.MaxTokens > 0 && !isLegacyOrAutoLocalPiMaxTokens(existing.ContextWindow, existing.MaxTokens) {
-		return clampManualPiMaxTokens(contextWindow, existing.MaxTokens)
-	}
-	return piMaxTokens(contextWindow)
-}
-
-func resolveByokPiMaxTokens(contextWindow uint64, existing *piModelEntry) uint64 {
-	if existing != nil && existing.MaxTokens > 0 && existing.MaxTokens != byokPiMaxTokens(existing.ContextWindow) {
-		return clampManualPiMaxTokens(contextWindow, existing.MaxTokens)
-	}
-	return byokPiMaxTokens(contextWindow)
+	return min(max(window/2, 1), manual)
 }
 
 func findExistingPiModel(entry piProviderEntry, modelID string) *piModelEntry {
@@ -384,44 +305,6 @@ func findExistingPiModel(entry piProviderEntry, modelID string) *piModelEntry {
 
 func isManagedLocalPiProvider(id string) bool {
 	return strings.HasPrefix(id, localPiProviderPrefix) || id == "localmodels" || id == "localmodels-library"
-}
-
-// Only BYOK endpoints without explicit efforts allow implicit off. Pi treats
-// a missing off key as supported and a null entry as disabled.
-func piThinkingLevelMapForControl(efforts []string, thinkingControl string, allowImplicitOff bool) map[string]*string {
-	normalized := make([]string, 0, len(efforts))
-	hasNone := false
-	for _, raw := range efforts {
-		effort := strings.ToLower(strings.TrimSpace(raw))
-		if effort == "" {
-			continue
-		}
-		if effort == "none" || effort == "off" {
-			hasNone = true
-			continue
-		}
-		normalized = append(normalized, effort)
-	}
-	result := make(map[string]*string, len(piThinkingLevels)+1)
-	control := normalizePiThinkingControl(thinkingControl)
-	if control != piThinkingControlQwenChatTemplate && (hasNone || (allowImplicitOff && control == piThinkingControlReasoningEffortNone)) {
-		// Emit an explicit wire value for Pi's "off" level so models whose
-		// templates treat an omitted reasoning_effort as higher effort receive
-		// top-level reasoning_effort="none" instead of omitting the field.
-		noneValue := "none"
-		result["off"] = &noneValue
-	} else if !allowImplicitOff && len(normalized) > 0 && !hasNone {
-		result["off"] = nil
-	}
-	for _, level := range piThinkingLevels {
-		if slices.Contains(normalized, level) {
-			value := level
-			result[level] = &value
-		} else {
-			result[level] = nil
-		}
-	}
-	return result
 }
 
 func thinkingLevelMapsEqual(a, b map[string]*string) bool {
@@ -441,24 +324,6 @@ func thinkingLevelMapsEqual(a, b map[string]*string) bool {
 		}
 	}
 	return true
-}
-
-func inferExistingPiThinkingControl(entry piProviderEntry, baseURL, api, modelID string) string {
-	if entry.BaseURL != baseURL || entry.API != api {
-		return ""
-	}
-	for _, model := range entry.Models {
-		if model.ID != modelID {
-			continue
-		}
-		if model.Compat != nil && model.Compat.ThinkingFormat == "qwen-chat-template" {
-			return piThinkingControlQwenChatTemplate
-		}
-		if off, ok := model.ThinkingLevelMap["off"]; ok && off != nil && *off == "none" {
-			return piThinkingControlReasoningEffortNone
-		}
-	}
-	return ""
 }
 
 // acquirePiFileLock coordinates cross-process writes to models.json and
@@ -749,7 +614,7 @@ func upgradeManagedLocalProviderRaw(existingRaw json.RawMessage, typed piProvide
 	models := make([]piModelEntry, len(typed.Models))
 	copy(models, typed.Models)
 	for i := range models {
-		nextMax := resolveManagedPiMaxTokens(models[i].ContextWindow, &models[i])
+		nextMax := managedTokens.resolve(models[i].ContextWindow, &models[i])
 		if nextMax != models[i].MaxTokens {
 			models[i].MaxTokens = nextMax
 			changed = true
@@ -907,7 +772,7 @@ func byokDefaultThinkingLevel(model piModelEntry) string {
 	if off, present := model.ThinkingLevelMap["off"]; !present || off != nil {
 		return "off"
 	}
-	for _, level := range piThinkingLevels {
+	for _, level := range kitpolicy.Current().Levels {
 		if model.ThinkingLevelMap[level] != nil {
 			return level
 		}
@@ -915,42 +780,28 @@ func byokDefaultThinkingLevel(model piModelEntry) string {
 	return "off"
 }
 
-func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piProviderEntry {
+func (caps PiCapabilities) profileEntry(id, name string, existing *piModelEntry) piModelEntry {
+	input := []string{"text"}
+	if caps.Vision {
+		input = append(input, "image")
+	}
+	return piModelEntry{
+		ID: id, Name: name, Input: input, Reasoning: caps.Reasoning, ContextWindow: caps.ContextWindow,
+		MaxTokens: caps.tokens.resolve(caps.ContextWindow, existing), ThinkingLevelMap: caps.Adapter.Levels, Compat: caps.Adapter.Compat,
+	}
+}
+
+func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string, existing *piModelEntry) piProviderEntry {
 	key := creds.APIKey
 	if key == "" {
 		key = defaultDirectAPIKey
 	}
-	contextWindow := creds.ContextWindow
-	if contextWindow == 0 {
-		contextWindow = defaultByokContextWindow
-	}
-	supported := sanitizeByokEfforts(creds.SupportedEfforts)
-	thinkingControl := ""
-	if piAPI == "openai-completions" {
-		thinkingControl = normalizePiThinkingControl(creds.ThinkingControl)
-	}
-	implicitOff := len(supported) == 0
-	if implicitOff {
-		supported = []string{"low", "medium", "high"}
-	}
+	caps := creds.piCapabilities(piBaseURL, piAPI)
 	return piProviderEntry{
 		BaseURL: piBaseURL,
 		API:     piAPI,
 		APIKey:  escapePiConfigLiteral(key),
-		Models: []piModelEntry{
-			{
-				ID:   creds.ModelID,
-				Name: creds.ModelID,
-				// Pi sends the mapped off value only for reasoning models,
-				// including endpoints whose sole supported effort is none.
-				Reasoning:        true,
-				ThinkingLevelMap: piThinkingLevelMapForControl(supported, thinkingControl, implicitOff),
-				Input:            []string{"text", "image"},
-				ContextWindow:    contextWindow,
-				MaxTokens:        byokPiMaxTokens(contextWindow),
-				Compat:           piModelCompatForEndpointWithThinking(piAPI, piBaseURL, thinkingControl),
-			},
-		},
+		Models:  []piModelEntry{caps.profileEntry(creds.ModelID, creds.ModelID, existing)},
 	}
 }
 
@@ -1003,11 +854,8 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 			delete(doc.rawProviders, id)
 		}
 	}
-	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI)
-	if existingByok, ok := doc.typedProviders[byokPiProviderID]; ok && len(byokEntry.Models) == 1 {
-		existingModel := findExistingPiModel(existingByok, creds.ModelID)
-		byokEntry.Models[0].MaxTokens = resolveByokPiMaxTokens(byokEntry.Models[0].ContextWindow, existingModel)
-	}
+	existingModel := findExistingPiModel(doc.typedProviders[byokPiProviderID], creds.ModelID)
+	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI, existingModel)
 	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
@@ -1115,7 +963,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		providers[byokPiProviderID] = existingByok
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
-			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI)
+			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI, nil)
 			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
 			if encErr != nil {
 				return "", "", encErr
@@ -1152,28 +1000,13 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if api == "" {
 			api = "openai-completions"
 		}
-		contextWindow := spec.ContextTokens
-		if contextWindow == 0 {
-			contextWindow = defaultLocalContext
-		}
-		input := []string{"text"}
-		if spec.Vision {
-			input = []string{"text", "image"}
-		}
+		caps := spec.PiCapabilities()
+		existing := findExistingPiModel(existingProviders[spec.Provider], spec.Model)
 		displayName := strings.TrimSpace(spec.Name)
 		if displayName == "" {
 			displayName = spec.Model
 		}
 		baseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
-		thinkingControl := ""
-		if api == "openai-completions" && len(spec.Efforts) > 0 {
-			thinkingControl = normalizePiThinkingControl(spec.ThinkingControl)
-			if thinkingControl == "" {
-				if existing, ok := existingProviders[spec.Provider]; ok {
-					thinkingControl = inferExistingPiThinkingControl(existing, baseURL, api, spec.Model)
-				}
-			}
-		}
 		entry := piProviderEntry{
 			BaseURL: baseURL,
 			API:     api,
@@ -1181,18 +1014,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 			// Local llama-server closes idle keep-alive sockets after ~5s;
 			// Connection: close prevents stale-socket resets on Windows.
 			Headers: map[string]string{"Connection": "close"},
-			Models: []piModelEntry{
-				{
-					ID:               spec.Model,
-					Name:             displayName,
-					Reasoning:        len(normalizedLocalEfforts(spec.Efforts)) > 0,
-					ThinkingLevelMap: piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false),
-					Input:            input,
-					ContextWindow:    contextWindow,
-					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
-					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl),
-				},
-			},
+			Models:  []piModelEntry{caps.profileEntry(spec.Model, displayName, existing)},
 		}
 		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry)
 		if encErr != nil {
@@ -1367,18 +1189,17 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	if !ok {
 		return false
 	}
-	expected := buildByokProviderEntry(creds, piBaseURL, piAPI)
+	expected := buildByokProviderEntry(creds, piBaseURL, piAPI, findExistingPiModel(entry, creds.ModelID))
 	if entry.BaseURL != expected.BaseURL || entry.API != expected.API || entry.APIKey != expected.APIKey {
 		return false
 	}
 	if len(entry.Models) != 1 || len(expected.Models) != 1 {
 		return false
 	}
-	expectedMaxTokens := resolveByokPiMaxTokens(expected.Models[0].ContextWindow, &entry.Models[0])
 	return entry.Models[0].ID == expected.Models[0].ID &&
 		entry.Models[0].Reasoning == expected.Models[0].Reasoning &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
-		entry.Models[0].MaxTokens == expectedMaxTokens &&
+		entry.Models[0].MaxTokens == expected.Models[0].MaxTokens &&
 		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat) &&
 		thinkingLevelMapsEqual(entry.Models[0].ThinkingLevelMap, expected.Models[0].ThinkingLevelMap)
 }
@@ -1416,7 +1237,6 @@ func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parse
 			Efforts:       []string{"low", "medium", "high"},
 			DefaultEffort: "medium",
 			APIKeyFile:    keyFile,
-			Engine:        row.Engine,
 		})
 	}
 	return specs
@@ -1438,7 +1258,7 @@ func lookupDeployAPIKeyFile(toolStateDir, modelID, baseURL string) string {
 		if err != nil {
 			continue
 		}
-		var rec deployRecord
+		var rec rawDiskModelRecord
 		if json.Unmarshal(raw, &rec) != nil || rec.Plan == nil || rec.Plan.Service == nil {
 			continue
 		}

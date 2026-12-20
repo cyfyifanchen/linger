@@ -85,7 +85,7 @@ func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
 
 // runModelSourceCLI executes stateless one-shot model-source operations
 // (status, check, models, apply) directly in Go so the Desktop shell and local
-// installer manage BYOK and model sources with zero Python and zero Bifrost.
+// installer manage BYOK and model sources through the same signed Kit as the daemon.
 func runModelSourceCLI(ctx context.Context, args []string, environment map[string]string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
 		writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "model-source requires a subcommand: status, check, models, or apply.")
@@ -101,9 +101,9 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.StringVar(&stateDir, "state-dir", "", "localmodels state directory")
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
 	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi, antigravity)")
-	flags.StringVar(&modelID, "model", "", "local model ID for local mode")
-	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for local mode")
-	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for local mode")
+	flags.StringVar(&modelID, "model", "", "local model ID for inference")
+	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for inference")
+	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for inference")
 	flags.StringVar(&baseDir, "base-dir", "", "optional localmodels models base directory")
 	flags.StringVar(&claudePath, "claude-path", "", "optional non-harness Claude executable path to persist")
 	flags.StringVar(&codexPath, "codex-path", "", "optional non-harness Codex executable path to persist")
@@ -139,6 +139,19 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			BaseDirectory:   baseDir,
 		}
 		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, false)
+	}
+	if verb == "check" || verb == "models" || verb == "apply" && mode == "byok" {
+		tool := toolHandle.Current()
+		if tool == nil {
+			writeModelSourceCLIError(stdout, "LOCAL_MODELS_UNAVAILABLE", "A native LocalModels Kit is required.")
+			return 1
+		}
+		use, err := localmodels.PrepareInferenceKit(ctx, tool.Python, tool.ModuleDirectory)
+		if err != nil {
+			writeModelSourceCLIError(stdout, "LOCAL_MODELS_UNAVAILABLE", "LocalModels Kit "+localmodels.MinimumInferenceKitVersion+" or later with a working inference adapter is required.")
+			return 1
+		}
+		use()
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,

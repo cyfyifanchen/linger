@@ -349,18 +349,12 @@ func (w *windowAwareLocalModels) EnsureLoaded(ctx context.Context, piModel strin
 	return nil
 }
 
-func (w *windowAwareLocalModels) PiModelContextWindow(piModel string) int {
-	if piModel == localRunModel {
-		return w.nominalWindow
+func (w *windowAwareLocalModels) ResolvePiModel(model string) localmodels.PiModelBinding {
+	b := w.fakeLocalModels.ResolvePiModel(model)
+	if model == localmodels.NormalizeLocalPiModel(localRunModel) {
+		b.CatalogWindow, b.LoadedWindow = w.nominalWindow, w.effectiveWindow
 	}
-	return 0
-}
-
-func (w *windowAwareLocalModels) PiModelEffectiveContextWindow(piModel string) int {
-	if piModel == localRunModel {
-		return w.effectiveWindow
-	}
-	return 0
+	return b
 }
 
 type contextWindowResolver struct {
@@ -381,7 +375,7 @@ func TestResolveLocalModelContextWindowAndOffLockPiSync(t *testing.T) {
 			nominalWindow:   131072,
 			effectiveWindow: 16384,
 		}}
-		if got := withEffective.resolveLocalModelContextWindow("pi", localRunModel, 65536); got != 16384 {
+		if got := withEffective.resolvePiModel("pi", localRunModel).RunContextWindow(65536); got != 16384 {
 			t.Fatalf("effective present: got %d, want 16384", got)
 		}
 
@@ -390,10 +384,10 @@ func TestResolveLocalModelContextWindowAndOffLockPiSync(t *testing.T) {
 			nominalWindow:   131072,
 			effectiveWindow: 0,
 		}}
-		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 32768); got != 32768 {
+		if got := withoutEffective.resolvePiModel("pi", localRunModel).RunContextWindow(32768); got != 32768 {
 			t.Fatalf("effective missing with discovered: got %d, want 32768", got)
 		}
-		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 0); got != 131072 {
+		if got := withoutEffective.resolvePiModel("pi", localRunModel).RunContextWindow(0); got != 131072 {
 			t.Fatalf("effective missing without discovered: got %d, want 131072", got)
 		}
 	})
@@ -553,35 +547,13 @@ func (b captureContextWindowBackend) Start(_ context.Context, _ string, spec nat
 	return &native.Run{Events: events, Outcome: outcome}, nil
 }
 
-func (f *fakeLocalModels) ManagedPiDirFor(piModel string) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if piModel == "" || f.managedPiDir == "" {
-		return ""
-	}
-	return f.managedPiDir
-}
-
-func (f *fakeLocalModels) EngineForModel(piModel string) string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.engines[piModel]
-}
-
-func (f *fakeLocalModels) SupportsNativeJSONSchema(piModel string, streaming bool) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	// The PolyStrata fixture advertises constrained decoding with buffered output.
-	return f.nativeJSONSchema[piModel] && !(streaming && f.engines[piModel] == "polystrata")
-}
-
 func TestPiNativeSchemaDelegatesStreamingToLocalModels(t *testing.T) {
 	model := localmodels.NormalizeLocalPiModel(localRunModel)
 	d := &Daemon{localModels: &fakeLocalModels{
 		engines:          map[string]string{model: "polystrata"},
 		nativeJSONSchema: map[string]bool{model: true},
 	}}
-	if !d.piSupportsNativeJSONSchema("pi", localRunModel, false) || d.piSupportsNativeJSONSchema("pi", localRunModel, true) {
+	if !d.resolvePiModel("pi", localRunModel).SupportsNativeJSONSchema(false) || d.resolvePiModel("pi", localRunModel).SupportsNativeJSONSchema(true) {
 		t.Fatal("buffered PolyStrata schema support must only apply to non-streaming calls")
 	}
 }
@@ -590,24 +562,24 @@ type byokEngineSource struct {
 	fakeModelSourceManager
 }
 
-func (s *byokEngineSource) ByokEngineForModel(model string) string {
+func (s *byokEngineSource) ResolvePiModel(model string) localmodels.PiModelBinding {
 	if model == "" || model == "localmodels-byok/demo" {
-		return "polystrata"
+		return localmodels.PiModelBinding{PiCapabilities: localmodels.PiCapabilities{Engine: "polystrata"}}
 	}
-	return ""
+	return localmodels.PiModelBinding{}
 }
 
 func TestResolveLocalPiEngineForByok(t *testing.T) {
 	source := &byokEngineSource{}
 	d := &Daemon{modelSource: source}
-	if d.resolveLocalPiEngine("pi", "localmodels-byok/demo") != "polystrata" ||
-		d.resolveLocalPiEngine("pi", "localmodels-byok/other") != "" || d.resolveLocalPiEngine("pi", "") != "" {
+	if d.resolvePiModel("pi", "localmodels-byok/demo").Engine != "polystrata" ||
+		d.resolvePiModel("pi", "localmodels-byok/other").Engine != "" || d.resolvePiModel("pi", "").Engine != "" {
 		t.Fatal("only an explicitly selected BYOK model should resolve outside BYOK mode")
 	}
 	source.gatewayMode = "byok"
 	spec := provider.OperationSpec{Provider: "pi"}
 	d.applyLocalModelPiProfile(&spec)
-	if spec.LocalEngine != "polystrata" || d.resolveLocalPiEngine("codex", "") != "" {
+	if spec.LocalEngine != "polystrata" || d.resolvePiModel("codex", "").Engine != "" {
 		t.Fatal("only Pi should inherit the default BYOK engine")
 	}
 }
@@ -804,32 +776,15 @@ func TestManagedPiDirForByokWorksWithoutLocalModelsKit(t *testing.T) {
 		localModels: lib,
 		modelSource: ms,
 	}
-	gotDir, gotModel := d.managedPiDirForModel("pi", "localmodels-byok/vendor/model")
+	b := d.resolvePiModel("pi", "localmodels-byok/vendor/model")
+	gotDir, gotModel := b.Directory, b.Selector("localmodels-byok/vendor/model")
 	wantDir := localmodels.ManagedPiDir(stateDir)
 	if gotDir != wantDir || gotModel != "localmodels-byok/vendor/model" {
 		t.Fatalf("managedPiDirForModel(byok) = (%q, %q), want (%q, %q)", gotDir, gotModel, wantDir, "localmodels-byok/vendor/model")
 	}
-	if otherDir, _ := d.managedPiDirForModel("pi", "anthropic/claude-sonnet-4"); otherDir != "" {
+	if otherDir := d.resolvePiModel("pi", "anthropic/claude-sonnet-4").Directory; otherDir != "" {
 		t.Fatalf("external Pi subscription model unexpectedly received managed piDir = %q", otherDir)
 	}
-}
-
-type fakeLocalModelPiSpecProvider struct {
-	fakeLocalModels
-	piDir string
-	specs map[string]localmodels.DirectPiModelSpec
-}
-
-func (f *fakeLocalModelPiSpecProvider) ManagedPiDirFor(piModel string) string {
-	if _, ok := f.specs[localmodels.NormalizeLocalPiModel(piModel)]; ok {
-		return f.piDir
-	}
-	return ""
-}
-
-func (f *fakeLocalModelPiSpecProvider) PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool) {
-	spec, ok := f.specs[localmodels.NormalizeLocalPiModel(piModel)]
-	return spec, ok
 }
 
 func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
@@ -839,9 +794,9 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 		byokPiModel        = "localmodels-byok/remote-model"
 	)
 	d := &Daemon{
-		localModels: &fakeLocalModelPiSpecProvider{
-			piDir: "/tmp/managed-pi",
-			specs: map[string]localmodels.DirectPiModelSpec{
+		localModels: &fakeLocalModels{
+			managedPiDir: "/tmp/managed-pi",
+			piSpecs: map[string]localmodels.DirectPiModelSpec{
 				qwen4PiModel: {
 					Provider:      "localmodels-lib-qwen4-35b-a3b",
 					Model:         "Qwen4-35B-A3B",
@@ -879,16 +834,16 @@ func TestApplyLocalModelPiProfileResolvesQwen4ThinkingLevel(t *testing.T) {
 		if spec.Environment["PI_CODING_AGENT_DIR"] != "/tmp/managed-pi" {
 			t.Fatalf("PI_CODING_AGENT_DIR = %q, want /tmp/managed-pi", spec.Environment["PI_CODING_AGENT_DIR"])
 		}
-		if got := d.resolveLocalPiThinkingLevel("pi", qwen4PiModel, requested); got != want {
+		if got := d.resolvePiModel("pi", qwen4PiModel).ThinkingLevel(requested); got != want {
 			t.Fatalf("resolveLocalPiThinkingLevel(%q) = %q, want %q", requested, got, want)
 		}
 	}
 
 	// Non-thinking local models and BYOK models keep requested thinking level unchanged.
-	if got := d.resolveLocalPiThinkingLevel("pi", nonThinkingPiModel, ""); got != "" {
+	if got := d.resolvePiModel("pi", nonThinkingPiModel).ThinkingLevel(""); got != "" {
 		t.Fatalf("resolveLocalPiThinkingLevel(nonThinking, empty) = %q, want empty", got)
 	}
-	if got := d.resolveLocalPiThinkingLevel("pi", byokPiModel, "none"); got != "none" {
+	if got := d.resolvePiModel("pi", byokPiModel).ThinkingLevel("none"); got != "none" {
 		t.Fatalf("resolveLocalPiThinkingLevel(byok, none) = %q, want none", got)
 	}
 }

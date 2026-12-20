@@ -281,6 +281,19 @@ func MigrateSetupConfig(path, lockedStateDirectory string) error {
 // local_models.module_directory inside the Computer config at path while
 // holding setup.lock and preserving all other fields.
 func UpdateLocalModelsTool(path, pythonPath, moduleDirectory string) error {
+	return writeLocalModelsTool(path, pythonPath, moduleDirectory, nil)
+}
+
+// InstallLocalModelsTool binds a newly verified standalone Kit to the original
+// model-source state. Never overwrite a concurrently configured installation.
+func InstallLocalModelsTool(path string, tool *localmodels.Tool) error {
+	if tool == nil || !filepath.IsAbs(tool.BaseDirectory) || !filepath.IsAbs(tool.StateDirectory) {
+		return errors.New("invalid localmodels paths")
+	}
+	return writeLocalModelsTool(path, tool.Python, tool.ModuleDirectory, tool)
+}
+
+func writeLocalModelsTool(path, pythonPath, moduleDirectory string, firstKit *localmodels.Tool) error {
 	trimmedPath := strings.TrimSpace(path)
 	cleanPython := filepath.Clean(strings.TrimSpace(pythonPath))
 	cleanModule := filepath.Clean(strings.TrimSpace(moduleDirectory))
@@ -329,7 +342,15 @@ func UpdateLocalModelsTool(path, pythonPath, moduleDirectory string) error {
 	}
 	rawLM, exists := fields["local_models"]
 	if !exists || len(bytes.TrimSpace(rawLM)) == 0 || bytes.Equal(bytes.TrimSpace(rawLM), []byte("null")) {
-		return errors.New("Computer config has no local_models section")
+		if firstKit == nil {
+			return errors.New("Computer config has no local_models section")
+		}
+		rawLM, err = json.Marshal(encodedLocalModels{BaseDirectory: firstKit.BaseDirectory, StateDirectory: firstKit.StateDirectory})
+		if err != nil {
+			return err
+		}
+	} else if firstKit != nil {
+		return errors.New("Computer local_models already configured")
 	}
 	var lmFields map[string]json.RawMessage
 	if err := json.Unmarshal(rawLM, &lmFields); err != nil || lmFields == nil {

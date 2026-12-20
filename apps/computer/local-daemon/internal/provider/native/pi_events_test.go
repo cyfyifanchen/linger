@@ -1730,26 +1730,18 @@ func TestPiPrefillProgressStatusLifecycle(t *testing.T) {
 		t.Fatalf("after observeProviderRequest: %+v", got)
 	}
 
-	// Ineligible engines and prefix warm-up pins must drop progress status frames.
-	for _, tc := range []struct {
-		name   string
-		engine string
-		pin    bool
-	}{
-		{name: "empty_engine", engine: ""},
-		{name: "llamacpp", engine: "llama.cpp"},
-		{name: "mlx", engine: "mlx"},
-		{name: "strata_pin", engine: "polystrata", pin: true},
-	} {
-		turn.localEngine = tc.engine
-		turn.strataPinActive = tc.pin
+	// Neither an engine label nor a background warm-up authorizes progress.
+	for _, warmup := range []bool{false, true} {
+		turn.progressEnabled = warmup
+		turn.prefillOnly = warmup
 		sendStatus(`{"stage":"prefilling","prefillDone":250,"prefillTotal":1000,"percent":25}`)
 		if dropped := piDrainEmitted(turn); len(dropped) != 0 {
-			t.Fatalf("%s unexpectedly accepted prefill progress: %+v", tc.name, dropped)
+			t.Fatalf("unexpected progress: %+v", dropped)
 		}
 	}
-	turn.localEngine = "polystrata"
-	turn.strataPinActive = false
+	turn.localEngine = ""
+	turn.progressEnabled = true
+	turn.prefillOnly = false
 
 	// message_update type="start" arrives before SSE chunks and must NOT disarm prefillPending.
 	turn.apply(piAssistantUpdateFrame(t, map[string]any{"type": "start"}), now)
@@ -1812,7 +1804,7 @@ func TestPiPrefillProgressStatusLifecycle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sub := newTestPiTurn(t)
 			sub.proc.turn = sub
-			sub.localEngine = "polystrata"
+			sub.progressEnabled = true
 			sub.apply(piEventFrame{Type: "agent_start"}, now)
 			sub.observeProviderRequest("{}")
 			_ = piDrainEmitted(sub)

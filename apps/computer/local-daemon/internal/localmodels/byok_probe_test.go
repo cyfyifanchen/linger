@@ -16,8 +16,14 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+const (
+	piThinkingControlReasoningEffortNone = "reasoning_effort_none"
+	piThinkingControlQwenChatTemplate    = "qwen_chat_template"
 )
 
 func TestValidateByokURLPolicy(t *testing.T) {
@@ -285,7 +291,10 @@ func TestByokListedReasoningLevels(t *testing.T) {
 	]}`), &doc); err != nil {
 		t.Fatal(err)
 	}
-	rows := extractByokListedModels(doc)
+	rows, err := extractListedModels(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for id, want := range map[string][]string{
 		"levels":     {"none", "low", "high"},
 		"objects":    {"none", "low"},
@@ -311,7 +320,7 @@ func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
 	}
 	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
 	defer ms.Close()
-	if ms.SupportsByokReasoningEffortControl("", false) || ms.SupportsByokReasoningBudget("") {
+	if ms.ResolvePiModel("").SupportsStreamingLow(false) || ms.ResolvePiModel("").ReasoningBudget {
 		t.Fatal("listed levels alone must not promote public calls")
 	}
 }
@@ -327,7 +336,10 @@ func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
 	]}`), &doc); err != nil {
 		t.Fatal(err)
 	}
-	rows := extractByokListedModels(doc)
+	rows, err := extractListedModels(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name    string
 		rows    []byokListedModel
@@ -1061,25 +1073,25 @@ func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
 		{"https://openrouter.ai/api/v1", true},
 		{"https://api.openrouter.ai/v1", true},
 	} {
-		if _, ok := fetchPolyStrataStatus(t.Context(), client, tc.baseURL, "test-key", tc.private); ok || calls != 0 {
+		if _, ok := fetchPrivateStatus(t.Context(), client, tc.baseURL, "test-key", tc.private); ok || calls != 0 {
 			t.Fatalf("unexpected status probe for %s", tc.baseURL)
 		}
 	}
 	const baseURL = "https://192.168.1.2/custom/v1/"
 	for _, service := range []string{"", "mlx", "llama.cpp", "other"} {
 		body = `{"service":"` + service + `","concurrency":{"serving":3},"thinking_control":"none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
-		if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); ok || info != (polyStrataStatusInfo{}) {
+		if info, ok := fetchPrivateStatus(t.Context(), client, baseURL, "test-key", true); ok || info != (kitpolicy.ServingStatus{}) {
 			t.Fatalf("accepted metadata for service %q", service)
 		}
 	}
 	body = `{"service":" Strata ","concurrency":{"serving":64},"thinking_control":"qwen_chat_template","structured_output":{"constrained_decoding":true}}`
-	info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true)
+	info, ok := fetchPrivateStatus(t.Context(), client, baseURL, "test-key", true)
 	if !ok || info.Engine != "polystrata" || info.ServingSlots != 32 || info.ThinkingControl != piThinkingControlQwenChatTemplate ||
-		info.nativeJSONSchemaSupport() != piNativeJSONSchemaSupportedBuffered {
+		info.Schema != piNativeJSONSchemaSupportedBuffered {
 		t.Fatalf("unexpected status metadata %+v", info)
 	}
 	body = `{"service":"polystrata","structured_output":{"stream_buffered":true}}`
-	if info, ok := fetchPolyStrataStatus(t.Context(), client, baseURL, "test-key", true); !ok || info.nativeJSONSchemaSupport() != "" {
+	if info, ok := fetchPrivateStatus(t.Context(), client, baseURL, "test-key", true); !ok || info.Schema != "" {
 		t.Fatal("buffering alone cannot determine schema support")
 	}
 }
@@ -1095,12 +1107,12 @@ func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
 		Protocol: "openai-chat", ModelID: "demo", Private: true,
 	}
 	schema, version, result := probeByokSchemaWithStatus(t.Context(), client, endpoint, "", piNativeJSONSchemaSupportedStreaming)
-	if schema != piNativeJSONSchemaSupportedStreaming || version != byokStreamingSchemaProbeVersion || result.budget || calls != 0 {
+	if schema != piNativeJSONSchemaSupportedStreaming || version != kitpolicy.Current().SchemaProbe.Streaming || result.budget || calls != 0 {
 		t.Fatalf("unknown control: schema %q, version %d, budget %v, calls %d", schema, version, result.budget, calls)
 	}
 	endpoint.SupportedEfforts = []string{"none", "high"}
 	schema, version, result = probeByokSchemaWithStatus(t.Context(), client, endpoint, piThinkingControlReasoningEffortNone, piNativeJSONSchemaSupportedStreaming)
-	if schema != piNativeJSONSchemaSupportedStreaming || version != byokNativeJSONSchemaProbeVersion || result.budget || calls != 0 {
+	if schema != piNativeJSONSchemaSupportedStreaming || version != kitpolicy.Current().SchemaProbe.Current || result.budget || calls != 0 {
 		t.Fatalf("low unavailable: schema %q, version %d, budget %v, calls %d", schema, version, result.budget, calls)
 	}
 }
@@ -1114,14 +1126,14 @@ func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
 		wantVersion  int
 		wantBudget   bool
 	}{
-		{"pre-XGrammar", `{"constrained_decoding":false,"stream_buffered":true}`, 0, piNativeJSONSchemaUnsupported, byokNativeJSONSchemaProbeVersion, false},
-		{"buffered", `{"constrained_decoding":true,"stream_buffered":true}`, 0, piNativeJSONSchemaSupportedBuffered, byokNativeJSONSchemaProbeVersion, false},
-		{"unknown buffering", `{"constrained_decoding":true}`, 0, piNativeJSONSchemaSupportedBuffered, byokNativeJSONSchemaProbeVersion, false},
-		{"missing constrained decoding falls back to probe", `{"stream_buffered":true}`, http.StatusOK, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, true},
-		{"budget accepted", streaming, http.StatusOK, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, true},
-		{"budget rejected", streaming, http.StatusBadRequest, piNativeJSONSchemaSupportedStreaming, byokNativeJSONSchemaProbeVersion, false},
-		{"budget timed out", streaming, http.StatusGatewayTimeout, piNativeJSONSchemaSupportedStreaming, byokStreamingSchemaProbeVersion, false},
-		{"budget transient failure", streaming, http.StatusServiceUnavailable, piNativeJSONSchemaSupportedStreaming, byokStreamingSchemaProbeVersion, false},
+		{"pre-XGrammar", `{"constrained_decoding":false,"stream_buffered":true}`, 0, piNativeJSONSchemaUnsupported, kitpolicy.Current().SchemaProbe.Current, false},
+		{"buffered", `{"constrained_decoding":true,"stream_buffered":true}`, 0, piNativeJSONSchemaSupportedBuffered, kitpolicy.Current().SchemaProbe.Current, false},
+		{"unknown buffering", `{"constrained_decoding":true}`, 0, piNativeJSONSchemaSupportedBuffered, kitpolicy.Current().SchemaProbe.Current, false},
+		{"missing constrained decoding falls back to probe", `{"stream_buffered":true}`, http.StatusOK, piNativeJSONSchemaSupportedStreaming, kitpolicy.Current().SchemaProbe.Current, true},
+		{"budget accepted", streaming, http.StatusOK, piNativeJSONSchemaSupportedStreaming, kitpolicy.Current().SchemaProbe.Current, true},
+		{"budget rejected", streaming, http.StatusBadRequest, piNativeJSONSchemaSupportedStreaming, kitpolicy.Current().SchemaProbe.Current, false},
+		{"budget timed out", streaming, http.StatusGatewayTimeout, piNativeJSONSchemaSupportedStreaming, kitpolicy.Current().SchemaProbe.Streaming, false},
+		{"budget transient failure", streaming, http.StatusServiceUnavailable, piNativeJSONSchemaSupportedStreaming, kitpolicy.Current().SchemaProbe.Streaming, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var schemaCalls int
@@ -1844,5 +1856,85 @@ func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
 				t.Fatalf("binary template was not preserved: checks=%d schemas=%d error=%v", checks, schemas, err)
 			}
 		})
+	}
+}
+
+func TestByokProbePolicySwapRechecksOnlyStalePrivateEvidence(t *testing.T) {
+	previous := kitpolicy.Current()
+	restore, err := kitpolicy.Prepare(t.Context(), testKitPython, testKitModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	saved := ByokCredentials{
+		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ModelID: "sample",
+		ThinkingControl: piThinkingControlNone, SupportedEfforts: []string{"none", "low"},
+		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming, NativeJSONSchemaProbeVersion: previous.SchemaProbe.Current,
+	}
+	source := NewModelSource(ModelSourceOptions{StateDirectory: t.TempDir()})
+	defer source.Close()
+	source.byokNativeSchemaProbedKey = byokNativeSchemaProbeKey(saved)
+	if needsByokNativeJSONSchemaReprobe(saved) {
+		t.Fatal("current result was stale before activation")
+	}
+
+	// A candidate supplies a new minimum for one profile. No change to the
+	// credential file or restart should be needed for the subsequent lookup.
+	dir := t.TempDir()
+	root := filepath.Join(dir, "localmodels")
+	writeEngineFixture(t, root, "__init__.py", "")
+	writeEngineFixture(t, root, "inference.py", `import json, pathlib, sys
+def main():
+    request = json.loads(sys.stdin.readline())
+    result = json.loads(pathlib.Path(__file__).with_name("policy.json").read_bytes())
+    print(json.dumps({"schema": request["schema"], "result": result}))
+`)
+	raw, err := json.Marshal(previous.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := *previous
+	candidate.Profiles = nil
+	if err := json.Unmarshal(raw, &candidate.Profiles); err != nil {
+		t.Fatal(err)
+	}
+	candidate.SchemaProbe.Current++
+	limits := candidate.View(saved.ThinkingControl, saved.SupportedEfforts, true).ProbeMinimum
+	persist := func() {
+		t.Helper()
+		data, err := json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeEngineFixture(t, root, "policy.json", string(data))
+	}
+	delete(limits, kitpolicy.SchemaStreaming)
+	persist()
+	if _, err := kitpolicy.Prepare(t.Context(), testKitPython, dir); err == nil || kitpolicy.Current() != previous {
+		t.Fatal("accepted incomplete probe policy")
+	}
+	limits[kitpolicy.SchemaStreaming] = candidate.SchemaProbe.Current
+	persist()
+	activate, err := kitpolicy.Prepare(t.Context(), testKitPython, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate()
+	if !source.needsByokNativeJSONSchemaBackfill(saved) {
+		t.Fatal("old process cache suppressed the new Kit's required probe")
+	}
+	public := saved
+	public.BaseURL = "https://example.com"
+	if source.needsByokNativeJSONSchemaBackfill(public) {
+		t.Fatal("public endpoint scheduled for private discovery")
+	}
+	saved.ReasoningBudgetSupported = true
+	if source.needsByokNativeJSONSchemaBackfill(saved) {
+		t.Fatal("verified budget should remain reusable")
+	}
+	saved.ReasoningBudgetSupported = false
+	saved.NativeJSONSchemaProbeVersion = candidate.SchemaProbe.Current
+	if source.needsByokNativeJSONSchemaBackfill(saved) {
+		t.Fatal("fresh probe should remain reusable")
 	}
 }

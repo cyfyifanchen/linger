@@ -211,12 +211,12 @@ func TestScrapeEngineTelemetryFailClosedAndFailOpen(t *testing.T) {
 	})
 }
 
-func TestScrapeEngineTelemetryLibraryFallbackDerivesLlama(t *testing.T) {
+func TestScrapeEngineTelemetryUsesOnlyDeclaredPaths(t *testing.T) {
 	var slotsHits atomic.Int32
 	var metricsHits atomic.Int32
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+telemetryAPIKey {
-			t.Errorf("derived llama scrape missing bearer, got %q", r.Header.Get("Authorization"))
+			t.Errorf("library scrape missing bearer, got %q", r.Header.Get("Authorization"))
 		}
 		switch r.URL.Path {
 		case "/slots":
@@ -237,7 +237,15 @@ func TestScrapeEngineTelemetryLibraryFallbackDerivesLlama(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(deploy, "api-key"), []byte(telemetryAPIKey), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeDiskModelRecord(t, fake.state, "qwen.json", makeDiskModelRecord(testModel, "loaded", testPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", deploy))
+	record := makeDiskModelRecord(testModel, "loaded", testPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", deploy)
+	writeDiskModelRecord(t, fake.state, "qwen.json", record)
+	lib := &Library{toolHandle: NewToolHandle(&fake.tool)}
+	if _, err := lib.ScrapeEngineTelemetry(t.Context()); err != nil || slotsHits.Load() != 0 || metricsHits.Load() != 0 {
+		t.Fatal("guessed engine endpoints")
+	}
+	endpoint := record["plan"].(map[string]any)["endpoint"].(map[string]any)
+	endpoint["slots_path"], endpoint["metrics_path"] = "/slots", "/metrics"
+	writeDiskModelRecord(t, fake.state, "qwen.json", record)
 	if err := os.WriteFile(filepath.Join(fake.state, runtimeIndexFilename), []byte(`{"schema":"localmodels.runtime-index/v99"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -246,17 +254,17 @@ func TestScrapeEngineTelemetryLibraryFallbackDerivesLlama(t *testing.T) {
 		t.Fatal(err)
 	}
 	if slotsHits.Load() != 1 || metricsHits.Load() != 1 {
-		t.Fatalf("derived endpoints not scraped slots=%d metrics=%d", slotsHits.Load(), metricsHits.Load())
+		t.Fatalf("declared endpoints not scraped slots=%d metrics=%d", slotsHits.Load(), metricsHits.Load())
 	}
-	if len(snapshot.Models) != 1 || snapshot.Models[0].Basis != EngineTelemetryBasisDerivedLlama || !snapshot.Models[0].SlotsAvailable {
-		t.Fatalf("unexpected derived snapshot: %+v", snapshot.Models)
+	if len(snapshot.Models) != 1 || snapshot.Models[0].Basis != EngineTelemetryBasisLibraryRecord || !snapshot.Models[0].SlotsAvailable {
+		t.Fatalf("unexpected library snapshot: %+v", snapshot.Models)
 	}
 	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(encoded), telemetryPromptSecret) {
-		t.Fatal("derived slots scrape retained prompt text")
+		t.Fatal("library slots scrape retained prompt text")
 	}
 	if snapshot.Models[0].Slots.TotalSlots != 1 || snapshot.Models[0].Slots.Slots[0].ID != 3 {
 		t.Fatalf("wrapper slot totals not honored: %+v", snapshot.Models[0].Slots)

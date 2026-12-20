@@ -265,6 +265,7 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 
 	beforeRow := modelWithEngineUpdate(testModel, "loaded", true, "")
 	beforeRow["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/" + testModel}
+	withWarmup(beforeRow)
 	fake.write("status.json", status(beforeRow))
 
 	afterRow := model(testModel, "loaded")
@@ -273,6 +274,8 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 	afterRow["concurrency"] = 2
 	afterRow["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "localmodels-library/" + testModel}
 	afterRow["engine_update"] = map[string]any{"available": false, "upgradeable": false}
+	withWarmup(afterRow)["steps"].([]map[string]any)[0]["effort"] = "high"
+	afterRow["instance_id"] = strings.Repeat("b", 32)
 	afterStatus, _ := json.Marshal(status(afterRow))
 
 	stageGate := filepath.Join(fake.state, "gate-stage")
@@ -308,18 +311,16 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 	record := &recorder{}
 	var warmupMu sync.Mutex
 	var warmups []string
-	probeCacheDir := filepath.Join(t.TempDir(), "probe-cache")
 	lib := New(Options{
-		Tool:                &fake.tool,
-		Environment:         map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
-		JobDirectory:        filepath.Join(t.TempDir(), "jobs"),
-		ProbeCacheDirectory: probeCacheDir,
-		Publish:             record.publish,
-		RuntimeChanged:      record.runtimeChanged,
-		ProgressInterval:    5 * time.Millisecond,
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: 5 * time.Millisecond,
 		WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
 			warmupMu.Lock()
-			warmups = append(warmups, target.EngineLabel)
+			warmups = append(warmups, target.Plan.Steps[0].Effort)
 			warmupMu.Unlock()
 			return true, nil
 		},
@@ -327,13 +328,10 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 	t.Cleanup(lib.Close)
 
 	initial := lib.Refresh(context.Background())
-	// Seed a persisted concurrency-probe cache entry for testModel and verify warmup ran once.
 	initialRow := modelState(initial, testModel)
 	if initialRow == nil {
 		t.Fatal("missing initial row")
 	}
-	staleFP := probeFingerprintFor(initial.ToolVersion, *initialRow)
-	lib.prober.cache.put(staleFP, 2, time.Now())
 	waitFor(t, "initial prefix warmup", func() bool {
 		warmupMu.Lock()
 		defer warmupMu.Unlock()
@@ -391,7 +389,7 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 		t.Fatal("timed out waiting for EnsureLoaded after restart")
 	}
 
-	// Verify final snapshot, unconditional runtimeChanged(), probe cache eviction, and fresh prefix warmup!
+	// Verify final snapshot, unconditional runtimeChanged(), and fresh prefix warmup!
 	waitFor(t, "post-upgrade refresh, runtimeChanged, and fresh warmup", func() bool {
 		row := modelState(record.last(), testModel)
 		warmupMu.Lock()
@@ -405,11 +403,8 @@ func TestEngineUpgradeLoadedFourPhaseProgressEnsureLoadedAndCacheInvalidation(t 
 			row.EngineLabel == "PolyStrata 0.2.20-poly.1 · CUDA" &&
 			row.EngineUpdate != nil && !row.EngineUpdate.Available && row.EngineUpdate.UpgradeState == "" &&
 			record.changes() > changesBefore &&
-			wCount >= 2 && lastWarmup == "PolyStrata 0.2.20-poly.1 · CUDA"
+			wCount >= 2 && lastWarmup == "high"
 	})
-	if _, stillCached := lib.prober.cache.get(staleFP); stillCached {
-		t.Fatal("stale concurrency probe cache entry was not invalidated on engine upgrade completion")
-	}
 	sawStageOnly, sawSwap := false, false
 	for _, call := range fake.calls() {
 		if strings.HasPrefix(call, "load ") {

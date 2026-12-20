@@ -255,16 +255,15 @@ recorded a shared tools directory in the sibling `tools-dir` file (a home from
 before per-home isolation), the Daemon reuses that directory as
 `LOCALMODELS_TOOLS_DIR`. No Bifrost gateway or port allocation is used.
 
-`packages/local-installation` writes the `local_models` config for the CLI
-Computer. The Desktop app writes it for its own Computer. A Computer without
-this config, or whose interpreter is gone, reports `available: false` with
-`TOOL_NOT_INSTALLED` for the local-model library, while pure-Go model-source
-management (`byok` and `subscription`) remains available using
-`<state_directory>/model-source` by default. `internal/localmodels` owns the
-tool calls; the Daemon only routes `execute` (kind `local_models`) to it and
-sends what it publishes. The Daemon executes the actions the Computer owner
-chose; it never picks a model. The only action it takes on its own is loading,
-before a Run, the downloaded model that Run's Agent names.
+`packages/local-installation` writes the CLI Computer's `local_models` config.
+Desktop writes its own. Managed local configurations require a verified Kit.
+Subscription and saved BYOK profiles can resume offline with their existing
+state and credentials. Without a live Kit, the local library reports
+`TOOL_NOT_INSTALLED` and background BYOK discovery waits for activation.
+
+`internal/localmodels` owns tool calls. The Daemon routes `local_models`
+commands and publishes their results. The owner chooses the model. Before
+a Run the Daemon can load the downloaded model that the Agent names.
 
 - Answer. Every action is answered `accepted` or `refused` with a
   `LocalModelActionRefusal`. `localmodels` checks every precondition before
@@ -341,13 +340,16 @@ before a Run, the downloaded model that Run's Agent names.
   turn start or completion on a loaded local library model. Restarting
   the Daemon or reloading the model clears that knowledge. A Task resuming
   after a yield skips rotation because the Agent Service cannot retry it in
-  a fresh session. For other unknown sessions the Daemon checks for saved
-  PolyStrata, llama.cpp, or Splash conversations for that model, including
-  `caches/<id>-<quant>` when the plan specifies quantization. Any saved
-  conversation skips rotation. Configured roots can live under symlinked
-  directories. Symlinks and static prompt pins below those roots do not count.
-  With no cache, the Daemon counts Pi's effective system prompt once, including
-  the assembled instructions and, when applicable, the compact skill index
+  a fresh session. New sessions and known warm sessions also skip the
+  check. For other managed Pi resumes, the Daemon asks the active Kit once
+  via `library conversation-cache`. Only the Kit interprets model-wide
+  cache files and excludes static prefix pins. The result is valid for
+  this lookup only. The per-session `cache.session_lookup` capability is
+  independent of this check. A hit allows the original resume. An unsupported
+  command, invalid answer, failure or timeout (500 ms) leaves cache presence
+  unknown. The original resume may then require a long prefill.
+  On a confirmed miss, the Daemon counts Pi's effective system prompt once,
+  including the assembled instructions and, when applicable, the compact skill index
   read from `.agents/skills`. Transcript system messages count only when that
   prompt is empty. The estimate also includes the incoming message and Pi's
   active context after edits, with the latest compaction summary, any turns
@@ -473,55 +475,41 @@ before a Run, the downloaded model that Run's Agent names.
   compatibly (unknown `engine` or out-of-range `concurrency` is omitted,
   `engine_label` is clipped) and sent only when `runner.welcome`'s
   `service_features` names `local_models_engine` (Computer 0.61.0 or later).
-  For a loaded PolyStrata model, the Daemon reads serving slots from loopback
-  `GET /v1/status`, with `GET /props` as a fallback within the same 300 ms
-  HTTP budget. It uses the deployment's bearer key when present, skips the
-  fallback on dial failure, and caches the lookup for the loaded endpoint and
-  configuration. A valid serving count sets `concurrency` on the same refresh
-  and takes precedence over the hardware cap, effective posture, and generation
-  probe.
-  With no serving count, models on discrete GPUs with total VRAM `<= 8 GiB`
-  report `concurrency: 1` and skip generation probing. For other loaded models,
-  positive `effective_posture.slots` bounds configured concurrency. A
-  single-slot posture reports `concurrency: 1` even if concurrency was unset
-  and leaves cached multi-slot probe entries intact. If configured concurrency
-  still exceeds one, the Daemon reuses a measured result or runs a one-time
-  loopback generation probe
-  (persisting only measured results atomically in `concurrency-probes.json`
-  under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, effective context tokens, effective slots and KV-cache
-  quantization when loaded, configured concurrency, tool version, and probe
-  version; looking up deploy auth bearer tokens and endpoint model names in
-  `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). Only
-  the generation probe overlays the loaded row as `state: "loading"` with
-  `concurrency_probing: true` (sent only when `runner.welcome`'s
-  `service_features` names `local_models_concurrency_probe`, Computer 0.64.0
-  or later) and `EnsureLoaded` waits for probing to finish. A measured result
-  sets `concurrency` (`1` or `2`); transient probe errors or timeouts are not
-  cached, omit `concurrency` for that load so scheduling falls back to
-  adaptive limits, and retry on the next load. Models with omitted or `<= 1`
-  configured concurrency skip generation probing.
-  After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
-  `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
-  prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, queries
-  loopback `GET /v1/status` (with `GET /props` fallback) for PolyStrata's
-  `reasoning_effort.effort_position`, opens a temporary schema-only `computer`
-  MCP server when computer UI tools are enabled, and runs one-shot
-  `--no-session` Pi turns with `LINGER_PI_STRATA_PIN` to prefill and pin
-  RAM-resident (`resident: "ram"`) KV prefixes for the default effort
-  (`linger-meta` and `linger-alter-ego`, selecting minimal, compact, or full
-  instructions from the model's effective `effective_posture.context_tokens`).
-  When PolyStrata reports `effort_position == "start"`, the Daemon then warms
-  each remaining supported non-default effort at low priority (yielding whenever
-  active user leases hold the model) as SSD-only lazy pins (`resident: "disk"`,
-  named `linger-meta-<effort>` and `linger-alter-ego-<effort>`) so non-default
-  effort sessions hit SSD cache on demand without growing resident RAM. When
-  `effort_position != "start"` or an older server omits the field, only the
-  single default RAM pair is warmed. Warm-up leaves the model's snapshot
-  `state` as `loaded`, skips non-PolyStrata engines, defers cleanly when runtime
-  prerequisites (`contentURL` or Pi installation) are not ready yet, and marks
-  completed, HTTP 404 (unsupported), or failed warm-ups as settled so a failed
-  attempt does not retry until the model unloads and reloads.
+  **Managed inference.** The Kit reports the serving family, thinking
+  control, JSON Schema support and prefill plan in `runtime` on a loaded
+  `library status` row. The Daemon accepts `localmodels.serving/v1` only for
+  the row's Pi selector, endpoint and instance ID. A missing or unknown
+  declaration authorizes no managed engine probes or prefill. Existing
+  BYOK discovery uses the same Kit but has no ownership of a managed load.
+  A valid Kit can report an engine without an optional plan or measured
+  capacity. The disk fast path can read the bounded sibling
+  `runtime-capabilities.json` for the matching runtime index timestamp
+  and tool version. There is no additional engine request or directory walk
+  on an already-ready turn.
+
+  The Kit resolves `concurrency` from serving slots, hardware, effective
+  posture and its measurement cache. A pending `runtime.probe_key` asks the
+  Daemon to run `library probe-concurrency MODEL --instance-id ID --probe-key KEY --json`
+  in the background. While that command runs, `EnsureLoaded` waits and the
+  Daemon publishes `state: "loading"` with `concurrency_probing: true` for
+  peers advertising `local_models_concurrency_probe`. After it exits, the
+  Daemon refreshes status. A still-pending key means an inconclusive attempt.
+  For that load, omit `concurrency` and let the scheduler adapt. A reload,
+  unload or swap fences outstanding work. The Daemon stores no probe results.
+
+  **Prefix warm-up.** The Kit publishes a `localmodels.prefix-warmup/v1`
+  plan with ordered steps, opt-in headers and extra body fields. The Daemon
+  fetches `GET <contentURL>/static-prefixes/v1`, selects the prompt for the
+  effective context window and binds only the prefix ID and marker. It runs
+  Meta and AlterEgo with the same tool schemas as regular turns in isolated
+  `--no-session` Pi processes. Only these processes receive
+  `LINGER_PI_PREFIX_WARMUP`. Idle steps yield to interactive leases. A new
+  load ID or changed plan cancels pending work without resetting Pi history.
+  The separate `prefill_progress` descriptor names the foreground opt-in
+  header and SSE field. Both features require a matching Kit. Deploy it
+  first. Absent or unsupported plans disable the affected optimization
+  without blocking ordinary inference or probing the engine.
+
   Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
   `requested_posture`, `effective_posture`, `degradation_reason`,
   `memory_pressure_warning`, `oom_retries`, `forced` on `LocalModel`, plus
@@ -556,8 +544,8 @@ before a Run, the downloaded model that Run's Agent names.
   metadata on unknown `error.code` values, and reads optional `tool.json`
   `capabilities` before probing private Python filenames. When
   `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
-  `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
-  concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)
+  `PiCatalog.Merge()`, `loadedKey` change detection, managed prefix warm-up,
+  and resident Pi `piShape` recycling (`context_window`)
   track that effective posture window and restore nominal `context_tokens` once
   the model leaves `"loaded"`. It
   is stripped otherwise. `load` commands may carry `force: true` (passed to
@@ -571,6 +559,7 @@ before a Run, the downloaded model that Run's Agent names.
   rereads the status first so pool use, placement, and unloaded models appear
   atomically before publishing. Later lines of the phase update that snapshot
   without another read.
+
 - Idle auto-unload and standby guards. `Library` disables automatic idle
   unload by default (`defaultIdleUnloadTTL = 0`) and starts the 30-second
   idle sweeper only when configured with a positive `Options.IdleUnloadTTL`.
@@ -604,28 +593,20 @@ before a Run, the downloaded model that Run's Agent names.
   `<state>/pi-home/.pi/agent/models.json` (`SyncLocalPiProfile` in
   `pi_profile.go`) with one provider entry (`localmodels-lib-<slug>`) per
   loaded model while preserving any configured `localmodels-byok` provider,
-  setting `headers: {"Connection": "close"}`, setting
-  `compat: {"supportsDeveloperRole": false}` on non-OpenAI/non-OpenRouter
-  `openai-completions` models (both local and BYOK) so Pi sends `role: "system"`
-  instead of `role: "developer"`, detecting llama.cpp-compatible `/props`
-  `chat_template` thinking controls off the hot path (for BYOK endpoints,
-  `reasoning_effort` -> `thinkingLevelMap.off = "none"`, and for both BYOK and
-  local models, `enable_thinking` ->
-  `compat: {"thinkingFormat": "qwen-chat-template", "supportsReasoningEffort": false}`)
-  so `--thinking off` disables reasoning tokens where `"off"` is allowed, and
-  escaping any API key literal
+  setting `headers: {"Connection": "close"}` and escaping API key literals
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
-  env vars. Each model's `pi_model`
-  (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
-  reports it; the endpoint keeps only the loaded engine's `base_url`.
-  `SyncLocalPiProfile` maps `"none"` in `pi_spec.efforts` to
-  `thinkingLevelMap["off"] = "none"` when declared (leaving `"off"` omitted when
-  `qwen-chat-template` disables thinking via `chat_template_kwargs`), and writes
-  `thinkingLevelMap["off"] = null` for thinking-capable local models whose
-  `pi_spec.efforts` omits `"none"` (so Pi, catalog discovery, and live clamping
-  disallow `"off"`/`"none"` instead of omitting `reasoning_effort`, while BYOK
-  leaves `"off"` unmapped unless probed as `reasoning_effort` and non-thinking
-  models keep `reasoning: false`). It
+  env vars. The Kit supplies each model's `pi_model` selector and loopback
+  endpoint. The current load's `runtime.pi_adapter` supplies `compat`,
+  `thinkingLevelMap`, `can_disable` for native structured calls and an
+  optional UI budget field. Disk readers require a sibling
+  `runtime-capabilities.json` matching the index timestamp and tool version.
+  Missing or invalid adapters retain generic effort support and omit
+  optional hints. Never recover a template from a stale profile.
+  The Daemon binds the UI hint to the model for both prepare and run.
+  Pi consumes the descriptor once at startup and applies 96 tokens only
+  after a clean UI action. A rejected hint (HTTP 400) is suppressed for
+  that model in the process. No Kit process or extra network request
+  is needed on a turn. The Daemon
   also records each loaded model's resolved default effort in `settings.json`
   (`defaultThinkingLevel` and per-model `modelThinkingLevels`), repairing stale
   or unsupported saved levels and clamping equal-distance effort ties downward. Managed
@@ -635,15 +616,80 @@ before a Run, the downloaded model that Run's Agent names.
   manual `maxTokens` overrides, provider `modelOverrides`, custom providers,
   and remote BYOK `maxTokens` (`min(max(contextWindow/4, 4096), 32768)`).
 
-## Zero-Python engine telemetry and Hub search
+- Ship a signed LocalModels Kit `0.2.6rc1` or later to each channel before
+  shipping the corresponding Desktop or standalone Computer release. Managed
+  loads and new BYOK discovery need a live adapter. If the distribution pin
+  and active record are too old, use the signed updater. Keep the model-source
+  directory and credentials intact. Explicit development Kits must satisfy
+  the same minimum and protocol requirements. Unconfigured source runs and
+  offline subscription or saved BYOK startup can use the data-only policy
+  exported by the Kit. This permits Pi to reuse existing settings while
+  probes are unavailable. Background upgrades still verify the native Kit.
+- `internal/kitpolicy` loads `localmodels.inference/v1` from the selected Kit.
+  It validates the Pi policy before activation and swaps it after verification.
+  The Kit owns response parsing, engine aliases, capacity, probe bodies,
+  evidence versions, catalog values and stream field mappings. For a cold
+  Room, the Kit selects the status path, checks transactional prefill support
+  and returns the request options. The Daemon handles compose ordering, TTLs,
+  load identity, credentials, bounded loopback HTTP and cancellation.
+  Pi still sends inference to the selected endpoint directly. Each extension
+  reads `LINGER_PI_STREAM_FIELDS` once and removes it before starting tools.
+- The client contains no Python adapter. A candidate must satisfy the
+  minimum version and return a valid native policy before the Daemon can
+  activate it, including on rollback. A failed background update leaves the
+  working Kit in use.
+- Catalog display and serving identity are independent. The Kit policy's
+  `catalog` maps Runner Gateway engine identifiers to names and supplies
+  recommendation reasons and the legacy engine subset. Unknown catalog
+  values are omitted. A safe free-form engine label can still be shown.
+  Do not infer a serving adapter from a display name. Web and Desktop setup
+  still control badge rendering, accelerated-model ranking and the labels
+  they can show for older rows. A new serving adapter alone cannot extend
+  the closed Gateway enums or those UI rules.
+- For `current_engines`, prefer a verified active manifest. The passive
+  inventory reader uses `localmodels/engine-update-policy.json` beside the
+  inspected Kit's locks for repository IDs, version prefixes and the default
+  runtime. This works before activation and never launches Python. A missing
+  or invalid policy prevents activation and yields no lock-derived inventory.
+  The Kit owns drift detection. The Daemon still gates the upgrade on leases,
+  tracks progress and reports rollback.
+- Go inference tests use Python 3.10 or later and a native Kit. For a paired
+  checkout place `simplex-localmodels` beside `linger`, or set
+  `LINGER_LOCALMODELS_DEV_MODULE_DIR` to an unpacked Kit module root and
+  `LINGER_LOCALMODELS_DEV_PYTHON` to its interpreter. Isolated GitHub runners
+  fetch the Desktop pin for their platform and verify the archive size and
+  digest before extracting the native Python modules and engine update
+  policy. Update the pins after the Kit is published and before merging
+  Linger. To compare the shared fixtures, set `KIT_CHECKOUT` to the
+  absolute checkout path and run
+  from this Daemon directory.
+
+  ```sh
+  bash ../run-test.sh go test ./internal/kitpolicy ./internal/localmodels -count=1 -args -kit-checkout="$KIT_CHECKOUT"
+  ```
+
+  Refresh the offline policy from that checkout whenever the export changes.
+  The Kit contract test compares its decoded content with the live policy.
+
+  ```sh
+  PYTHONPATH="$KIT_CHECKOUT" python3 -B -c '
+  import gzip, json, sys
+  from localmodels.inference import policy
+  sys.stdout.buffer.write(gzip.compress(json.dumps(policy(), separators=(",", ":")).encode(), mtime=0))
+  ' > internal/kitpolicy/offline.json.gz
+  ```
+
+## Engine telemetry and Hub search
 
 `internal/localmodels/engine_telemetry.go` (`Library.ScrapeEngineTelemetry`)
 reads loaded engine `/slots` and `/metrics` endpoints from
 `$LOCALMODELS_STATE/runtime-index.json`. It reads `library/models/*.json` only
-when that index is absent or invalid, and derives `/slots` and `/metrics` for
-`llama.cpp` when an older kit omits them. Scrapes stay on loopback, disable proxies, bound each request,
-and send a bearer token only when the configured key file is readable. Prompt and completion text from `/slots` is dropped. Engines that
-do not expose the routes return a partial snapshot.
+when that index is absent or invalid. Scrapes stay on loopback, disable
+proxies, bound each request and send a bearer token only when the configured
+key file is readable. The Daemon fetches both endpoints in parallel. One Kit process
+projects slot occupancy and numeric metrics independently.
+Prompt and completion text is excluded from the snapshot. Missing routes
+produce a partial snapshot.
 
 `internal/localmodels/hub_search.go` (`SearchCustomHub`) searches Hugging Face
 and ModelScope in process. `hub=all` queries both with a short per-hub timeout
@@ -662,6 +708,10 @@ Because `linger` and `simplex-localmodels` release independently (including
 in-place `KitUpdater` swaps), every boundary contract must remain safe across
 both `Old Linger + New kit` and `New Linger + Old kit`:
 
+- **Minimum Kit**. Old Daemons can ignore the new policy fields and file.
+  New releases must install a compatible Kit before startup. Activation
+  and rollback validate the version, native adapter and engine update policy.
+  If a conversation cache query fails, resume without cold-cache rotation.
 - **Single-writer file ownership**: Linger never writes or deletes files owned
   by `localmodels` (`$LOCALMODELS_STATE/region.json`, `runtime-index.json`,
   `library/models/*.json`, `{library,speech,tts}/jobs/*`,
@@ -676,10 +726,10 @@ both `Old Linger + New kit` and `New Linger + Old kit`:
 
 ## Model source
 
-`internal/localmodels/{source.go, byok_probe.go, byok_proxy.go, pi_profile.go}`
-owns `model_source` commands (`status`, `test_byok`, `list_byok_models`,
+`internal/localmodels` owns `model_source` commands (`status`, `test_byok`, `list_byok_models`,
 `apply`) and the stateless `linger-computer-daemon model-source` CLI directly
-in Go with zero Python and zero Bifrost on `subscription` and `byok` paths.
+in Go. BYOK checks, listings and activation use the Kit inference adapter.
+Subscription selection requires no endpoint probes.
 Commands run on their own goroutine so they never block Operation commands;
 `apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
 submitted BYOK API keys and recognizable credentials (`redact.Text`) before
@@ -695,16 +745,54 @@ loaded model (logging redacted `model_source.target_mismatch` and refusing with
 pre-unload and post-unload synchronous `library status` forks when on-disk
 records cleanly identify loaded models (or prove none are loaded).
 
+**Pi capability resolution.** `pi_capabilities.go` projects a Kit load or
+saved BYOK endpoint into the same credential-free `PiCapabilities` view. Pi
+profile creation uses its adapter and context window. Runs and model calls
+resolve the selected provider once and read engine telemetry, structured
+output support, thinking controls and optional hints from one snapshot.
+An explicit BYOK selector works alongside managed models. An empty selector
+inherits the saved endpoint only in BYOK mode. A mismatch enables no hints.
+Foreground resolution performs no capability probes or Kit calls.
+
+`ResolvePiModel` returns that snapshot and its profile directory together
+in a `PiModelBinding`. During a Run, loaded posture takes precedence over
+discovery, then the nominal library window. Generated profile defaults
+never replace discovery. Recheck the binding after the admission wait and
+use the same binding for matching selectors during authority comparison.
+`PiCatalog.Merge` shapes the active endpoint and remembered library rows
+together. The source-specific output floors and manual overrides apply
+equally on profile creation, repair and validation.
+
+Managed loads supply effort constraints, prefill progress and optional UI
+budgets. Only a matching live serving observation enables native schema
+for a managed model. BYOK preserves the requested effort for Pi to map and
+only promotes streaming speech to low effort under the verified endpoint
+policy. BYOK requires the same activated Kit as managed models.
+
+**BYOK discovery.** `byok_endpoint.go` validates endpoint configuration,
+`byok_credentials.go` owns private state and migrations, and
+`byok_transport.go` handles dialing, authentication and error redaction.
+`byok_probe.go` coordinates the model listing and connection check. A test
+stops there. Saving and startup refresh share `byok_metadata.go` for
+private status and properties. Public endpoints skip both routes.
+`byok_schema.go` executes Kit-proposed checks for OpenAI Chat structured
+output and streaming. The Kit returns a version to persist in the existing
+`native_json_schema_probe_version` field. The Kit's `schema_probe` and each
+profile's `probe_minimum` determine which evidence is still reusable.
+`byok_refresh.go` preserves verified budgets when refreshing metadata.
+`byok_backfill.go` rechecks missing or stale private evidence asynchronously
+on gateway preparation. In-flight probes and cooldowns are keyed by the
+current probe version, endpoint and model. A Kit upgrade can invalidate
+specific evidence without a credentials migration or a foreground probe.
+
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.
 - **BYOK mode**: unified on Linger's bundled Pi (`runtime: "pi"`; legacy
   `claude`/`codex` BYOK requests and persisted state normalize transparently to
-  `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
-  endpoint (`check`, sending only protocol-required fields and surfacing
-  sanitized upstream JSON error details on non-2xx responses), probes
-  `openai-chat` endpoints for `/props` thinking-control metadata and streaming
-  `response_format: json_schema` enforcement (`native_json_schema`:
-  `supported_streaming` vs `supported_buffered` vs `unsupported`, so streaming
+  `pi`). On save, `openai-chat` endpoints are checked for
+  `response_format: json_schema` enforcement. The recorded
+  `native_json_schema` distinguishes `supported_streaming`,
+  `supported_buffered` and `unsupported`. Streaming
   `stream_deltas: true` voice calls only enable native `json_schema` when the
   endpoint emits incremental SSE chunks while non-streaming background calls
   enable it for both `supported_streaming` and `supported_buffered`; streaming
@@ -725,9 +813,9 @@ records cleanly identify loaded models (or prove none are loaded).
   a successful streaming fallback enables native schemas while the daemon retries
   the budget check in the background with exponential backoff. An explicit rejection
   ends the budget check. The probe verifies acceptance and streaming.
-  The endpoint controls enforcement), lists
-  `<baseUrl><path>/models` (`models`), and persists
-  `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
+  The endpoint controls enforcement. Model listing uses
+  `<baseUrl><path>/models`. Saving writes `<state>/byok.json` via
+  `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
   directly into the unified `<state>/pi-home/.pi/agent/models.json` alongside
   any loaded local model providers (`localmodels-lib-*`) with zero proxy; only
@@ -763,7 +851,7 @@ that names the `byok_endpoint` service feature, and `ModelSourceStatus` sets
 `direct_pi_model_source` (so TeamHub and Web keep legacy Bifrost switching
 semantics for older Daemons while enabling Pi-scoped BYOK/local switching and
 cross-mode per-Agent assignment for direct-Pi Daemons). When `local_models` is
-absent from the Computer config (pure-BYOK installs without the kit), the Daemon
+absent from the Computer config at startup, the Daemon
 prefers an absolute `LINGER_LOCALMODELS_STATE` before falling back to
 `<state_directory>/model-source`. The Daemon re-reads `<state>/model-source.json` on every discovery tick to pin
 `PI_CODING_AGENT_DIR` unconditionally to `<state>/pi-home/.pi/agent`
@@ -962,9 +1050,10 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   per-turn KV prefix telemetry via `ctx.ui.setStatus("linger.kv_cache", ...)`
   (guarded against mid-stream `CacheWarmer` requests and falling back to SSE
   `timings.cache_n`/`timings.prompt_n` when `cached_tokens` is absent) so the
-  Daemon logs structured `pi.turn.kv_cache` records distinguishing `polystrata`,
-  `mlx`, `llama.cpp`, and BYOK/cloud providers. Outside
-  prefix warm-up (`strataPinConfig`), `pi-mcp.mjs` also runs an
+  Daemon logs structured `pi.turn.kv_cache` records using the Kit's serving
+  label or verified BYOK metadata. A provider without engine metadata keeps
+  its provider label or an unknown managed family. Outside
+  prefix warm-up (`warmupRequest`), `pi-mcp.mjs` also runs an
   incomplete-response guard (`registerIncompleteResponseGuard`) that tracks
   per-turn `before_provider_request` token limits (ignoring mid-stream
   background requests such as `CacheWarmer` while an assistant message is

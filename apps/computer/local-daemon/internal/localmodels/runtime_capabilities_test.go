@@ -1,0 +1,127 @@
+package localmodels
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const testLoadID = "1234567890abcdef1234567890abcdef"
+
+func servingFixture(row map[string]any) map[string]any {
+	row["instance_id"] = testLoadID
+	if row["pi_spec"] == nil {
+		row["pi_spec"] = map[string]any{
+			"pi_model": row["pi_model"], "base_url": row["endpoint"].(map[string]any)["base_url"],
+			"api": "openai-completions", "provider": "localmodels-lib-qwen3-4b-q4-k-m", "model": "Qwen3-4B-Q4_K_M", "efforts": []string{"low", "medium", "high"},
+		}
+	}
+	runtime := map[string]any{"schema": "localmodels.serving/v1", "engine_family": "polystrata", "thinking_control": "qwen_chat_template", "json_schema": true, "streaming_json_schema": false}
+	row["runtime"] = runtime
+	return runtime
+}
+
+func warmupFixture(effort, priority string) map[string]any {
+	return map[string]any{"effort": effort, "priority": priority, "request": map[string]any{
+		"headers":    map[string]string{"X-Fixture-Warmup": "true"},
+		"extra_body": map[string]any{"fixture_cache_control": map[string]any{"id": "${prefix_id}", "boundary": "${prefix_anchor}", "preload": true}},
+	}}
+}
+
+func withWarmup(row map[string]any) map[string]any {
+	plan := map[string]any{"schema": "localmodels.prefix-warmup/v1", "steps": []map[string]any{warmupFixture("low", "normal"), warmupFixture("medium", "idle")}}
+	servingFixture(row)["warmup"] = plan
+	return plan
+}
+
+func TestRuntimeInferenceRefreshAndReload(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(http.StatusNotFound) }))
+	defer server.Close()
+	fake := newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := model(testModel, "loaded")
+	row["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "qwen"}
+	row["concurrency"] = 3
+	row["engine"] = "llama.cpp"
+	runtime := servingFixture(row)
+	runtime["pi_adapter"] = testPiAdapter([]string{"low", "medium", "high"}, piThinkingControlQwenChatTemplate)
+	runtime["prefill_progress"] = map[string]string{"header": "X-Fixture-Progress", "value": "1", "event": "fixture_progress"}
+	refresh := func() { fake.write("status.json", status(row)); lib.Refresh(t.Context()) }
+	refresh()
+	if !lib.ResolvePiModel(testPiModel).SupportsNativeJSONSchema(false) || lib.ResolvePiModel(testPiModel).SupportsNativeJSONSchema(true) || lib.ResolvePiModel(testPiModel).Engine != "polystrata" {
+		t.Fatal("Kit facts ignored")
+	}
+	if lib.ResolvePiModel(testPiModel).PrefillProgress == "" {
+		t.Fatal("missing progress descriptor")
+	}
+	lib.mu.Lock()
+	adapter := lib.specs[0].Adapter
+	lib.mu.Unlock()
+	if adapter == nil || adapter.Compat.ThinkingFormat != "qwen-chat-template" {
+		t.Fatalf("missing adapter %+v", adapter)
+	}
+	row["instance_id"] = strings.Repeat("a", 32)
+	runtime["streaming_json_schema"] = true
+	runtime["engine_family"] = "llama.cpp"
+	runtime["thinking_control"] = "none"
+	delete(runtime, "pi_adapter")
+	delete(runtime, "prefill_progress")
+	refresh()
+	if specs := lib.Specs(); len(specs) != 1 || specs[0].Adapter != nil {
+		t.Fatal("legacy thinking_control reactivated an adapter")
+	}
+	if lib.ResolvePiModel(testPiModel).PrefillProgress != "" {
+		t.Fatal("stale progress descriptor")
+	}
+	if !lib.ResolvePiModel(testPiModel).SupportsNativeJSONSchema(true) || lib.ResolvePiModel(testPiModel).Engine != "llama.cpp" {
+		t.Fatal("stale capabilities")
+	}
+	for _, invalid := range []any{nil, map[string]any{"schema": "localmodels.serving/v2", "engine_family": "polystrata"}, false} {
+		row["runtime"] = invalid
+		refresh()
+		if lib.ResolvePiModel(testPiModel).Engine != "" || lib.ResolvePiModel(testPiModel).SupportsNativeJSONSchema(false) {
+			t.Fatal("guessed facts")
+		}
+	}
+	row["runtime"] = runtime
+	row["pi_spec"].(map[string]any)["base_url"] = "http://127.0.0.1:1/v1"
+	refresh()
+	if lib.ResolvePiModel(testPiModel).Engine != "" || requests.Load() != 0 {
+		t.Fatal("unverified endpoint or daemon capability request")
+	}
+}
+
+func TestKitAdapterDiskSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	adapter := testPiAdapter([]string{"none", "low"}, piThinkingControlQwenChatTemplate)
+	adapter.UIBudgetField = "fixture_budget"
+	raw, err := json.Marshal(map[string]any{
+		"schema": "localmodels.runtime-capabilities/v1", "updated_at": "stamp", "tool_version": "v",
+		"models": map[string]any{"model": map[string]any{"pi_adapter": adapter}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runtime-capabilities.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	recs := []diskModelRecord{{ID: "model", State: "loaded", PiSpec: &DirectPiModelSpec{Efforts: []string{"none", "low"}}}}
+	index := rawRuntimeIndex{ToolVersion: "v", UpdatedAt: "stale"}
+	applyDiskCapabilities(dir, index, recs)
+	if recs[0].PiSpec.Adapter != nil {
+		t.Fatal("accepted stale snapshot")
+	}
+	index.UpdatedAt = "stamp"
+	applyDiskCapabilities(dir, index, recs)
+	got := recs[0].PiSpec.Adapter
+	if got == nil || !got.CanDisable || got.UIBudgetField != "fixture_budget" || !samePiModelCompat(got.Compat, adapter.Compat) || !thinkingLevelMapsEqual(got.Levels, adapter.Levels) {
+		t.Fatalf("unexpected adapter %+v", got)
+	}
+}

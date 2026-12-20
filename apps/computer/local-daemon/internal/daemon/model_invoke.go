@@ -215,13 +215,15 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 
 func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stream, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
 	defer releaseLocalModel()
-	piDir, model := d.managedPiDirForModel(command.RuntimeType, request.Model)
+	binding := d.resolvePiModel(command.RuntimeType, request.Model)
+	piDir, model := binding.Directory, binding.Selector(request.Model)
 	var envOverrides map[string]string
 	if piDir != "" {
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
-	piNativeJSONSchema := d.piSupportsNativeJSONSchema(command.RuntimeType, model, request.StreamDeltas)
-	reasoningEffort, reasoningBudget := d.resolveModelInvokeThinkingLevel(command.RuntimeType, model, request.Mode, request.ReasoningEffort, request.StreamDeltas, piNativeJSONSchema)
+	caps := binding.PiCapabilities
+	piNativeJSONSchema := caps.SupportsNativeJSONSchema(request.StreamDeltas)
+	reasoningEffort, reasoningBudget := caps.InvokeThinking(request.ReasoningEffort, request.StreamDeltas, request.Mode == provider.ModelInvokeStructured && piNativeJSONSchema)
 	timeout := time.Duration(request.TimeoutMS) * time.Millisecond
 	invokeCtx, cancelInvoke := context.WithTimeout(ctx, provider.ModelInvokeTimeout(timeout))
 	var (
@@ -277,7 +279,7 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 		SessionKey: request.SessionKey, ExpectedSessionInstanceID: request.ExpectedSessionInstanceID, MaxOutputChars: request.MaxOutputChars,
 		PiNativeJSONSchema:      piNativeJSONSchema,
 		PiReasoningBudgetTokens: reasoningBudget,
-		LocalEngine:             d.resolveLocalPiEngine(command.RuntimeType, model),
+		LocalEngine:             caps.Engine,
 		Environment:             envOverrides,
 		StreamDeltas:            request.StreamDeltas,
 		OnDelta:                 onDelta,

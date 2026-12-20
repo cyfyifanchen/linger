@@ -22,6 +22,7 @@ import {
   withInstanceLock,
   type Instance,
 } from "./instance.js";
+import { resolveDaemonExecutable } from "./daemon-executable.js";
 import { runProcess, type ProcessOptions } from "./process.js";
 import {
   validatePublishedServiceSource,
@@ -44,7 +45,11 @@ import {
   type WindowsProcess,
 } from "./native-process-identity.js";
 import {
+  compareKitVersion,
+  ENV_LOCALMODELS_UPDATE_CHANNEL,
+  localmodelsToolsRoot,
   resolveEffectiveToolSource,
+  type ResolveEffectiveToolSourceOptions,
   verifySharedRuntimeContainer,
 } from "./localmodels-active.js";
 const TOOL_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
@@ -808,6 +813,105 @@ async function verifyBundledArchive(
     );
   }
   return true;
+}
+
+// First signed Kit with localmodels.inference/v1. Keep in sync with the Daemon.
+export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.6rc1";
+
+export function supportsInferenceKit(version: string | undefined): boolean {
+  if (!version) return false;
+  try {
+    return compareKitVersion(version, MINIMUM_INFERENCE_KIT_VERSION) >= 0;
+  } catch {
+    return false;
+  }
+}
+
+// Check the installed package itself, including offline paths from a prior Desktop.
+// The Daemon validates the complete policy before starting services.
+export async function hasNativeInferenceKit(
+  moduleDir: string,
+): Promise<boolean> {
+  const root = path.join(moduleDir, "localmodels");
+  const init = path.join(root, "__init__.py");
+  try {
+    const [metadata, adapter, updates] = await Promise.all([
+      lstat(init),
+      lstat(path.join(root, "inference.py")),
+      lstat(path.join(root, "engine-update-policy.json")),
+    ]);
+    if (
+      !metadata.isFile() ||
+      metadata.size > 65536 ||
+      !adapter.isFile() ||
+      !adapter.size ||
+      !updates.isFile() ||
+      !updates.size
+    )
+      return false;
+    const version = /^__version__\s*=\s*["']([^"']+)["']/m.exec(
+      await readFile(init, "utf8"),
+    )?.[1];
+    return supportsInferenceKit(version);
+  } catch {
+    return false;
+  }
+}
+
+// A Desktop whose bundled pin predates the floor can bootstrap from the same
+// signed feed as a standalone Computer. Never infer a release URL or a digest.
+export async function resolveInferenceToolSource(
+  home: string,
+  baseline: LocalmodelsToolSource,
+  signal: AbortSignal,
+  options: ResolveEffectiveToolSourceOptions = {},
+  daemonExecutable?: string,
+) {
+  const current = await resolveEffectiveToolSource(home, baseline, options);
+  if (supportsInferenceKit(current.source?.version)) return current;
+  const daemon = resolveDaemonExecutable(process.env, daemonExecutable);
+  const required = `LocalModels Kit ${MINIMUM_INFERENCE_KIT_VERSION} or later is required.`;
+  if (!daemon) throw new Error(required);
+  const state = localmodelsStateDirectory(home);
+  const base = localmodelsBaseDirectory(home);
+  const toolsRoot = localmodelsToolsRoot(home);
+  signal.throwIfAborted();
+  for (const directory of [state, base, toolsRoot])
+    await privateDirectory(directory);
+  const result = await runProcess(
+    daemon,
+    [
+      "localmodels",
+      "update",
+      "--offline",
+      "--apply",
+      "--json",
+      "--tools-root",
+      toolsRoot,
+      "--state-dir",
+      state,
+      "--base-dir",
+      base,
+    ],
+    {
+      signal,
+      timeoutMs: 15 * 60_000,
+      env: {
+        ...process.env,
+        ...(options.lingerVersion
+          ? { LINGER_APP_VERSION: options.lingerVersion }
+          : {}),
+        ...(options.updateChannel
+          ? { [ENV_LOCALMODELS_UPDATE_CHANNEL]: options.updateChannel }
+          : {}),
+      },
+    },
+  );
+  signal.throwIfAborted();
+  if (result.code !== 0) throw new Error(required);
+  const updated = await resolveEffectiveToolSource(home, baseline, options);
+  if (!supportsInferenceKit(updated.source?.version)) throw new Error(required);
+  return updated;
 }
 
 export interface ToolPrepareDependencies {

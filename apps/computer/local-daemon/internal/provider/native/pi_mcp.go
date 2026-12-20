@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 const (
@@ -20,7 +22,9 @@ const (
 	piGitBashPathEnvKey = "LINGER_PI_GIT_BASH_PATH"
 	// Canonical UI rollout flags consumed once by the managed Pi extension.
 	piUIFeaturesEnvKey = "LINGER_PI_UI_FEATURES"
-	// PiPrefillProgressEnvKey opts a managed PolyStrata foreground Pi Run into
+	// PiUIBudgetEnvKey binds the current Kit's UI budget option to one model selector.
+	PiUIBudgetEnvKey = "LINGER_PI_UI_BUDGET"
+	// PiPrefillProgressEnvKey opts a managed local foreground Pi Run into
 	// per-request SSE prefill progress headers when the Gateway supports it.
 	PiPrefillProgressEnvKey = "LINGER_PI_PREFILL_PROGRESS"
 )
@@ -92,6 +96,8 @@ func piCheckExtension(extension string) error {
 // Node reads NODE_PATH once, at startup, so the extension puts back the
 // inherited value for the commands Pi starts (piInheritedNodePathKey).
 func piExtensionNodePath(env map[string]string, extension string) {
+	// Pi reads this immutable mapping once, before accepting any streamed events.
+	env["LINGER_PI_STREAM_FIELDS"] = string(kitpolicy.Current().StreamFields)
 	modules := filepath.Join(filepath.Dir(filepath.Dir(extension)), "node_modules")
 	key := piNodePathKey
 	if _, ok := env[key]; !ok {

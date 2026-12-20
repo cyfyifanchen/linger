@@ -32,6 +32,7 @@ type fakeLocalModels struct {
 	effectiveWindow  int
 	nativeJSONSchema map[string]bool
 	engines          map[string]string
+	progress         map[string]string
 	piSpecs          map[string]localmodels.DirectPiModelSpec
 }
 
@@ -96,11 +97,19 @@ func (f *fakeLocalModels) AcquireUse(piModel string) func() {
 	}
 }
 
-func (f *fakeLocalModels) PiSpecForModel(piModel string) (localmodels.DirectPiModelSpec, bool) {
+func (f *fakeLocalModels) ResolvePiModel(model string) localmodels.PiModelBinding {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	spec, ok := f.piSpecs[piModel]
-	return spec, ok
+	var caps localmodels.PiCapabilities
+	if spec, ok := f.piSpecs[model]; ok {
+		caps = spec.PiCapabilities()
+	}
+	caps.Engine = f.engines[model]
+	caps.PrefillProgress = f.progress[model]
+	caps.NativeSchema = f.nativeJSONSchema[model]
+	// The PolyStrata fixture advertises constrained decoding with buffered output.
+	caps.StreamingSchema = caps.NativeSchema && caps.Engine != "polystrata"
+	return localmodels.PiModelBinding{PiCapabilities: caps, Directory: f.managedPiDir}
 }
 
 func TestLocalModelsCommandAnswersAcceptedOrRefused(t *testing.T) {
@@ -363,14 +372,6 @@ func TestLocalModelsFramesFollowTheWelcomeServiceFeatures(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (f *fakeLocalModels) PiModelContextWindow(string) int {
-	return f.nominalWindow
-}
-
-func (f *fakeLocalModels) PiModelEffectiveContextWindow(string) int {
-	return f.effectiveWindow
 }
 
 func TestPublishLocalModelsDowngradesDiagnosticsForOlderServices(t *testing.T) {

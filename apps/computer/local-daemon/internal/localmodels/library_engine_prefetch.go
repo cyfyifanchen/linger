@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -35,8 +37,7 @@ type EnginePrefetchReport struct {
 //   - Yields immediately when a user library action starts, active CLI jobs or
 //     inference leases are present, `shouldYield()` returns true, or the
 //     Library/context is shutting down.
-//   - Skips loaded Windows PolyStrata models to avoid locked-binary contention
-//     on Windows.
+//   - Honors the Kit's platform exclusions for loaded engines.
 func (l *Library) StageDriftedEnginesBackground(
 	ctx context.Context,
 	goos string,
@@ -240,7 +241,7 @@ func (l *Library) StageDriftedEnginesBackground(
 // shouldSkipBackgroundPrefetchForModel enforces the Windows PolyStrata guard so
 // background --stage-only prefetch never contends with loaded Windows executables.
 func shouldSkipBackgroundPrefetchForModel(goos, state, engine string) bool {
-	return goos == "windows" && state == "loaded" && isPolyStrataEngine(normalizeEngineName(engine))
+	return state == "loaded" && slices.Contains(kitpolicy.Current().PrefetchExclusions[goos], kitpolicy.EngineName(engine))
 }
 
 // Compile-time check that wire.LocalModel stays imported for snapshot fields.

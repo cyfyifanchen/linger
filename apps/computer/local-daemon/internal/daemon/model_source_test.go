@@ -79,6 +79,10 @@ func (f *fakeModelSourceManager) Apply(ctx context.Context, apply localmodels.Mo
 
 func (f *fakeModelSourceManager) EnsureGateway(context.Context, string) error { return nil }
 
+func (f *fakeModelSourceManager) ResolvePiModel(string) localmodels.PiModelBinding {
+	return localmodels.PiModelBinding{}
+}
+
 func (f *fakeModelSourceManager) GatewayMode(string) string { return f.gatewayMode }
 
 func TestHandleModelSourceCommandValidatesOwnerExpiryAndActions(t *testing.T) {

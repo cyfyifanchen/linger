@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -500,34 +502,38 @@ func TestProviderPrepareAppliesLocalModelPiProfile(t *testing.T) {
 	}
 }
 
-func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *testing.T) {
+func TestProviderPrepareUsesKitOptionsMatchingRunStart(t *testing.T) {
 	managedDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	const wantModel = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"
 
+	const progress = `{"header":"X-Fixture-Progress","value":"1","event":"fixture_progress"}`
 	cases := []struct {
 		name             string
 		engine           string
 		activityProgress bool
+		descriptor       string
 		wantPrefillEnv   string
 	}{
 		{
 			name:             "polystrata with activity_progress injects env",
 			engine:           "polystrata",
 			activityProgress: true,
-			wantPrefillEnv:   "1",
+			descriptor:       progress,
+			wantPrefillEnv:   progress,
 		},
 		{
-			name:             "polystrata without activity_progress omits env",
+			name:             "descriptor without activity_progress omits env",
+			descriptor:       progress,
 			engine:           "polystrata",
 			activityProgress: false,
 			wantPrefillEnv:   "",
 		},
 		{
-			name:             "llama.cpp with activity_progress omits env",
-			engine:           "llama.cpp",
+			name:             "engine family alone does not authorize progress",
+			engine:           "polystrata",
 			activityProgress: true,
 			wantPrefillEnv:   "",
 		},
@@ -557,6 +563,8 @@ func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *t
 			d.localModels = &fakeLocalModels{
 				managedPiDir: managedDir,
 				engines:      map[string]string{wantModel: tc.engine},
+				progress:     map[string]string{wantModel: tc.descriptor},
+				piSpecs:      map[string]localmodels.DirectPiModelSpec{wantModel: {PiModel: wantModel, Adapter: &kitpolicy.Adapter{UIBudgetField: "fixture_budget"}}},
 			}
 
 			command := providerPrepareCommand("prepare-local-pi-" + tc.engine)
@@ -571,6 +579,10 @@ func TestProviderPrepareInjectsPolyStrataPrefillProgressEnvMatchingRunStart(t *t
 			payload := waitForProviderPrepared(t, stream, "prepare-local-pi-"+tc.engine)
 			if payload["outcome"] != "ready" && payload["outcome"] != "already_ready" {
 				t.Fatalf("payload=%v, want ready or already_ready", payload)
+			}
+			var option struct{ Model, Field string }
+			if err := json.Unmarshal([]byte(seenProfile.Env[native.PiUIBudgetEnvKey]), &option); err != nil || option.Model != wantModel || option.Field != "fixture_budget" {
+				t.Fatalf("missing or incorrect Kit budget, got %+v, err %v", option, err)
 			}
 			got := seenProfile.Env[native.PiPrefillProgressEnvKey]
 			if got != tc.wantPrefillEnv {

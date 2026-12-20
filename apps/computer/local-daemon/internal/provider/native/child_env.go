@@ -78,7 +78,7 @@ var claudeSessionKeys = []string{
 func childEnvironment(env map[string]string) []string {
 	kept := make(map[string]string, len(env))
 	for key, value := range env {
-		if !claudeSessionKey(key) {
+		if !claudeSessionKey(key) && !strings.EqualFold(key, piWarmupEnvKey) {
 			kept[key] = value
 		}
 	}

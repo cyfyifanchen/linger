@@ -1,0 +1,245 @@
+package localmodels
+
+import (
+	"encoding/json"
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+var runtimeInstanceID = regexp.MustCompile("^[0-9a-f]{32}$")
+var runtimeProbeKey = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// A runtime observation belongs to the same loaded status row as its Pi selector.
+type runtimeObservation struct {
+	modelID, instanceID, piModel, baseURL string
+	engineFamily, probeKey, progress      string
+	jsonSchema, streamingJSONSchema       bool
+	warmup                                *PrefixWarmupPlan
+}
+
+func (o runtimeObservation) matches(row wire.LocalModel) bool {
+	return o.instanceID != "" && row.State == "loaded" && row.Endpoint != nil &&
+		sameLocalPiModel(o.piModel, row.PiModel) && sameEndpointRoot(o.baseURL, row.Endpoint.BaseURL)
+}
+
+func kitFamily(raw string) string {
+	return kitpolicy.Family(raw)
+}
+
+func (spec *DirectPiModelSpec) applyServingRuntime(row wire.LocalModel, id string, raw json.RawMessage) {
+	if !runtimeInstanceID.MatchString(id) || row.Endpoint == nil ||
+		!sameLocalPiModel(spec.PiModel, row.PiModel) || !sameEndpointRoot(spec.BaseURL, row.Endpoint.BaseURL) {
+		return
+	}
+	if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
+		return
+	}
+	var doc struct {
+		Schema       string          `json:"schema"`
+		EngineFamily json.RawMessage `json:"engine_family"`
+		ProbeKey     json.RawMessage `json:"probe_key"`
+		JSONSchema   json.RawMessage `json:"json_schema"`
+		Streaming    json.RawMessage `json:"streaming_json_schema"`
+		PiAdapter    json.RawMessage `json:"pi_adapter"`
+		Progress     json.RawMessage `json:"prefill_progress"`
+		Warmup       json.RawMessage `json:"warmup"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.serving/v1" {
+		return
+	}
+	o := runtimeObservation{modelID: row.ID, instanceID: id, piModel: spec.PiModel, baseURL: spec.BaseURL, engineFamily: kitFamily(rawString(doc.EngineFamily))}
+	if key := rawString(doc.ProbeKey); runtimeProbeKey.MatchString(key) {
+		o.probeKey = key
+	}
+	o.jsonSchema = string(doc.JSONSchema) == "true"
+	o.streamingJSONSchema = o.jsonSchema && string(doc.Streaming) == "true"
+	o.warmup = decodeWarmup(doc.Warmup)
+	o.progress = decodeProgress(doc.Progress)
+	spec.libraryID, spec.runtime = row.ID, o
+	spec.Adapter = kitpolicy.Decode(doc.PiAdapter, normalizedLocalEfforts(spec.Efforts))
+}
+
+var (
+	progressHeader = regexp.MustCompile(`(?i)^x-[a-z0-9-]{1,40}-progress$`)
+	progressEvent  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}_progress$`)
+	warmupHeader   = regexp.MustCompile(`(?i)^x-[a-z0-9-]{1,40}-(params|warmup)$`)
+	warmupField    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}_(pin|warmup|cache_control)$`)
+	warmupLiteral  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	optionName     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}$`)
+)
+
+// Only a bounded, opt-in progress toggle can cross into a foreground Pi process.
+func decodeProgress(raw json.RawMessage) string {
+	var p struct {
+		Header string `json:"header"`
+		Value  string `json:"value"`
+		Event  string `json:"event"`
+	}
+	if len(raw) > 512 || json.Unmarshal(raw, &p) != nil || !progressHeader.MatchString(p.Header) ||
+		(p.Value != "1" && p.Value != "true") || !progressEvent.MatchString(p.Event) {
+		return ""
+	}
+	encoded, _ := json.Marshal(p)
+	return string(encoded)
+}
+
+// PrefixWarmupPlan runs the first step immediately and the rest under idle leases.
+type PrefixWarmupPlan struct {
+	Schema string             `json:"schema"`
+	Steps  []PrefixWarmupStep `json:"steps"`
+}
+
+// PrefixWarmupStep contains only additive request options for a single effort.
+type PrefixWarmupStep struct {
+	Effort   string                 `json:"effort"`
+	Priority string                 `json:"priority"`
+	Request  native.PiWarmupRequest `json:"request"`
+}
+
+// Bind substitutes host-owned values in JSON strings without changing the shared plan.
+func (step PrefixWarmupStep) Bind(id, anchor string) native.PiWarmupRequest {
+	out := step.Request
+	out.ExtraBody = maps.Clone(out.ExtraBody)
+	for key, options := range out.ExtraBody {
+		values := maps.Clone(options)
+		for name, value := range values {
+			if text, ok := value.(string); ok {
+				if text == "${prefix_anchor}" {
+					values[name] = anchor
+				} else if suffix, found := strings.CutPrefix(text, "${prefix_id}"); found {
+					values[name] = id + suffix
+				}
+			}
+		}
+		out.ExtraBody[key] = values
+	}
+	return out
+}
+
+func validWarmupRequest(r native.PiWarmupRequest, effort string, room bool) bool {
+	if r.Headers == nil || len(r.Headers) > 1 || len(r.ExtraBody) != 1 {
+		return false
+	}
+	for k, v := range r.Headers {
+		if !warmupHeader.MatchString(k) || (v != "true" && v != "1") {
+			return false
+		}
+	}
+	for key, opts := range r.ExtraBody {
+		if !warmupField.MatchString(key) || len(opts) == 0 || len(opts) > 8 {
+			return false
+		}
+		hasID, hasAnchor := false, false
+		for name, value := range opts {
+			if !optionName.MatchString(name) || name == "constructor" || name == "prototype" {
+				return false
+			}
+			switch v := value.(type) {
+			case string:
+				switch v {
+				case "${prefix_id}":
+					hasID = true
+				case "${prefix_id}-" + effort:
+					if effort == "" {
+						return false
+					}
+					hasID = true
+				case "${prefix_anchor}":
+					hasAnchor = true
+				default:
+					if !optionName.MatchString(v) && !(room && warmupLiteral.MatchString(v)) {
+						return false
+					}
+				}
+			case bool:
+				if !v {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		if room {
+			return !hasID && !hasAnchor
+		}
+		return hasID && hasAnchor
+	}
+	return false
+}
+
+func decodeWarmup(raw json.RawMessage) *PrefixWarmupPlan {
+	var doc struct {
+		Schema string `json:"schema"`
+		Steps  []struct {
+			Effort   *string                `json:"effort"`
+			Priority string                 `json:"priority"`
+			Request  native.PiWarmupRequest `json:"request"`
+		} `json:"steps"`
+	}
+	if len(raw) > 8192 || json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.prefix-warmup/v1" || len(doc.Steps) < 1 || len(doc.Steps) > 7 {
+		return nil
+	}
+	plan := PrefixWarmupPlan{Schema: doc.Schema}
+	seen := map[string]bool{}
+	for i, row := range doc.Steps {
+		// An explicit empty effort selects the default. Missing and null are invalid.
+		if row.Effort == nil || seen[*row.Effort] {
+			return nil
+		}
+		effort := *row.Effort
+		if (i == 0 && row.Priority != "normal") || (i > 0 && (row.Priority != "idle" || effort == "")) {
+			return nil
+		}
+		switch effort {
+		case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+			seen[effort] = true
+		default:
+			return nil
+		}
+		if !validWarmupRequest(row.Request, effort, false) {
+			return nil
+		}
+		plan.Steps = append(plan.Steps, PrefixWarmupStep{Effort: effort, Priority: row.Priority, Request: row.Request})
+	}
+	return &plan
+}
+
+// The disk fast path can use only the sibling written in the same Kit projection.
+// A stale or absent sibling leaves the profile without optional inference hints.
+func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []diskModelRecord) {
+	if index.UpdatedAt == "" || index.ToolVersion == "" || !slices.ContainsFunc(records, func(r diskModelRecord) bool { return r.State == "loaded" }) {
+		return
+	}
+	raw, err := readRegularBounded(filepath.Join(stateDir, "runtime-capabilities.json"), maxRuntimeIndexBytes)
+	var doc struct {
+		Schema      string `json:"schema"`
+		UpdatedAt   string `json:"updated_at"`
+		ToolVersion string `json:"tool_version"`
+		Models      map[string]struct {
+			Engine    string          `json:"engine_family"`
+			Progress  json.RawMessage `json:"prefill_progress"`
+			PiAdapter json.RawMessage `json:"pi_adapter"`
+		} `json:"models"`
+	}
+	if err != nil || json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.runtime-capabilities/v1" ||
+		doc.UpdatedAt != index.UpdatedAt || doc.ToolVersion != index.ToolVersion {
+		return
+	}
+	for i := range records {
+		rec := &records[i]
+		if entry, ok := doc.Models[rec.ID]; ok && rec.State == "loaded" {
+			rec.Engine = kitFamily(entry.Engine)
+			rec.Progress = decodeProgress(entry.Progress)
+			if rec.PiSpec != nil {
+				rec.PiSpec.Adapter = kitpolicy.Decode(entry.PiAdapter, normalizedLocalEfforts(rec.PiSpec.Efforts))
+			}
+		}
+	}
+}

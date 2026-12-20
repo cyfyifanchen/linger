@@ -1445,8 +1445,7 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 	l.specs = nil
 	l.healthURLs = make(map[string]cachedHealthEndpoint)
 	clear(l.piInstances)
-	l.diskEngines = make(map[string]string)
-	l.thinkingControls = make(map[string]string)
+	l.diskEngines = make(map[string]piServingHints)
 	l.lastRefreshAt = time.Time{}
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()

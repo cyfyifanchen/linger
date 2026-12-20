@@ -360,9 +360,14 @@ follow.
 
 Setup sets the Computer's model source exclusively through
 `linger-computer-daemon model-source apply` (`daemon-model-source.ts`,
-`byok-source.ts`): BYOK directly on bundled Pi with zero Python and zero
-Bifrost, a local model after `localmodels library` has downloaded/loaded it,
-and a subscription after its Runtime installs, signed in or not.
+`byok-source.ts`). BYOK checks, listings and activation pass the selected
+Kit paths to the one-shot Daemon. A pin below the native adapter minimum
+requires a compatible verified active Kit or a synchronous signed update
+before probing. The Daemon receives credentials on stdin
+and invokes the Kit's credential-free inference adapter. Pi sends subsequent
+requests to the configured endpoint. Local model selection follows a
+`localmodels library` download and load. Subscription selection follows
+Runtime installation regardless of sign-in state.
 `prepareFoundationServices` persists GPU sharing consent and clears stale
 `model-services.json`, and `prepareModelGateway` / `stopModelGateway` retire
 any legacy pre-direct-Pi `model-gateway/gateway.json` and `model-gateway.json`
@@ -774,6 +779,9 @@ stages. Setup's `applySource` (`prepareByokRuntime`, `applyNativeSource`) uses
 clock, while legacy BYOK migration keeps its 90 s wall clock.
 `prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
 profile and logs separate `runtime` and `profile` elapsed seconds when done.
+`hasNativeInferenceKit` checks the installed version and requires nonempty
+`inference.py` and `engine-update-policy.json` files before reusing a Kit.
+The Computer Daemon validates their contents before activation.
 `localmodels-active.ts` verifies signed `localmodels` Schema v2 manifests
 against the pinned Ed25519 `keyId` registry and (via shared
 `desktop-app-manifest.ts`, which owns the single TypeScript pinned Desktop

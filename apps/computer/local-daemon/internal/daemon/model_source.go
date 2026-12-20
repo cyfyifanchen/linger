@@ -16,8 +16,9 @@ import (
 )
 
 // ModelSourceManager inspects, probes and switches this Computer's active
-// model source (local models, native subscriptions, or BYOK on Bifrost).
+// model source (local models, native subscriptions, or BYOK on Pi).
 type ModelSourceManager interface {
+	piModelResolver
 	Status(ctx context.Context) (wire.ModelSourceStatus, error)
 	TestByok(ctx context.Context, input wire.ByokConfigInput) (wire.ByokTestResult, error)
 	ListByokModels(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error)

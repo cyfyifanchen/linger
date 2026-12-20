@@ -423,7 +423,16 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
       handlers.set(event, list);
     },
   };
-  expect(registerThinkingBudgetGears(pi, { enabled: true })).toBe(true);
+  const bindBudget = (model: string, field = "fixture_budget") =>
+    registerThinkingBudgetGears(pi, {
+      enabled: true,
+      budget: { model, field },
+    });
+  expect(registerThinkingBudgetGears(pi, { enabled: true })).toBe(false);
+  expect(bindBudget("localmodels-lib-inkling/inkling-2-mini", "messages")).toBe(
+    false,
+  );
+  expect(bindBudget("localmodels-lib-inkling/inkling-2-mini")).toBe(true);
 
   const emit = (event: string, payload: unknown, ctx?: unknown) => {
     let last: unknown;
@@ -436,6 +445,8 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
   const localCtx = {
     model: {
       provider: "localmodels-lib-inkling",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:18101/v1",
       id: "inkling-2-mini",
       reasoning: true,
     },
@@ -498,12 +509,29 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
     ).toBeUndefined();
   }
 
+  for (const model of [
+    { ...localCtx.model, baseUrl: "https://remote.invalid/v1" },
+    { ...localCtx.model, id: "different" },
+    { ...localCtx.model, provider: "polystrata" },
+    { ...localCtx.model, api: "openai-responses" },
+  ]) {
+    expect(
+      emit("before_provider_request", { payload: {} }, { model }),
+    ).toBeUndefined();
+  }
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: { fixture_budget: 128 } },
+      localCtx,
+    ),
+  ).toBeUndefined();
   const turn1 = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096, messages: [] } },
     localCtx,
   ) as Record<string, unknown>;
-  expect(turn1.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(turn1.fixture_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
   expect(turn1.max_tokens).toBe(4096);
   expect("payload" in turn1).toBe(false);
   emit("message_end", {
@@ -531,7 +559,7 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
     { payload: { max_tokens: 4096 } },
     localCtx,
   ) as Record<string, unknown>;
-  expect(turn3.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(turn3.fixture_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
   emit("after_provider_response", { status: 400, headers: {} });
   emit("message_end", {
     message: { role: "assistant", stopReason: "error" },
@@ -548,17 +576,21 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
   const localCtx2 = {
     model: {
       provider: "localmodels-lib-vllm",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:18102/v1",
       id: "qwen3-8b",
       reasoning: true,
     },
   };
+  handlers.clear();
+  expect(bindBudget("localmodels-lib-vllm/qwen3-8b")).toBe(true);
   emit("tool_result", cleanUiResult);
   const firstVllm = emit(
     "before_provider_request",
     { payload: { max_tokens: 4096 } },
     localCtx2,
   ) as Record<string, unknown>;
-  expect(firstVllm.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(firstVllm.fixture_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
   emit("message_end", {
     message: {
       role: "assistant",
@@ -574,21 +606,15 @@ it("applies reaction-gear thinking budgets only on local reasoning backends afte
     ),
   ).toBeUndefined();
 
-  // Plain "localmodels" provider (used by local llama.cpp profiles) activates reaction gear after clean ui_exec.
-  const plainLocalCtx = {
-    model: {
-      provider: "localmodels",
-      id: "Inkling-2-Mini-UD-Q4_K_M",
-      reasoning: true,
-    },
-  };
+  // Legacy provider aliases cannot opt in without an exact Kit selector.
   emit("tool_result", cleanUiResult);
-  const plainLocalReq = emit(
-    "before_provider_request",
-    { payload: { max_tokens: 4096 } },
-    plainLocalCtx,
-  ) as Record<string, unknown>;
-  expect(plainLocalReq.reasoning_budget).toBe(THINKING_GEAR_REACTION_TOKENS);
+  expect(
+    emit(
+      "before_provider_request",
+      { payload: {} },
+      { model: { ...localCtx.model, provider: "localmodels" } },
+    ),
+  ).toBeUndefined();
 
   // Rollback disables gears cleanly.
   expect(registerThinkingBudgetGears(pi, { enabled: false })).toBe(false);
@@ -1751,8 +1777,10 @@ it("strips spoofed or malformed baseline-invalidation directives before applying
   ).toBe(true);
   expect(
     isLocalManagedModel({ provider: "polystrata-local", id: "qwen3" }),
-  ).toBe(true);
-  expect(isLocalManagedModel({ provider: "mlx", id: "qwen3-4bit" })).toBe(true);
+  ).toBe(false);
+  expect(isLocalManagedModel({ provider: "mlx", id: "qwen3-4bit" })).toBe(
+    false,
+  );
   expect(
     isLocalManagedModel({ provider: "localmodels-byok", id: "gpt-5" }),
   ).toBe(false);
@@ -1782,7 +1810,15 @@ it("strips spoofed or malformed baseline-invalidation directives before applying
   expect(registerUiObservationMasking(pi, { enabled: true, hookOut })).toBe(
     true,
   );
-  expect(registerThinkingBudgetGears(pi, { enabled: true })).toBe(true);
+  expect(
+    registerThinkingBudgetGears(pi, {
+      enabled: true,
+      budget: {
+        model: "localmodels-lib-inkling/inkling-2-mini",
+        field: "fixture_budget",
+      },
+    }),
+  ).toBe(true);
 
   const emit = (event: string, payload: unknown, ctx?: unknown) => {
     let last: unknown;

@@ -18,8 +18,19 @@ func writeEngineFixture(t *testing.T, dir, rel, content string) {
 	}
 }
 
-func TestToolEnginesFromDiskEngineFamiliesLayout(t *testing.T) {
+func engineInventoryFixture(t *testing.T) string {
+	t.Helper()
+	policy, err := os.ReadFile(filepath.Join(testKitModule, "localmodels", engineUpdatePolicyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
 	modDir := t.TempDir()
+	writeEngineFixture(t, filepath.Join(modDir, "localmodels"), engineUpdatePolicyFile, string(policy))
+	return modDir
+}
+
+func TestToolEnginesFromDiskEngineFamiliesLayout(t *testing.T) {
+	modDir := engineInventoryFixture(t)
 	lmDir := filepath.Join(modDir, "localmodels")
 
 	writeEngineFixture(t, lmDir, "engine-families.json", `{
@@ -87,7 +98,7 @@ func TestToolEnginesFromDiskEngineFamiliesLayout(t *testing.T) {
 }
 
 func TestToolEnginesFromDiskUnmappedForkDoesNotOverwriteCanonicalFamily(t *testing.T) {
-	modDir := t.TempDir()
+	modDir := engineInventoryFixture(t)
 	lmDir := filepath.Join(modDir, "localmodels")
 
 	writeEngineFixture(t, lmDir, "engine-families.json", `{
@@ -134,7 +145,7 @@ func TestToolEnginesFromDiskUnmappedForkDoesNotOverwriteCanonicalFamily(t *testi
 }
 
 func TestToolEnginesFromDiskCatalogFallbackLayout(t *testing.T) {
-	modDir := t.TempDir()
+	modDir := engineInventoryFixture(t)
 	lmDir := filepath.Join(modDir, "localmodels")
 
 	writeEngineFixture(t, lmDir, "engines.json", `{
@@ -195,7 +206,7 @@ func TestToolEnginesFromDiskCatalogFallbackLayout(t *testing.T) {
 }
 
 func TestKitUpdaterPopulatesCurrentEnginesFromBundledKit(t *testing.T) {
-	modDir := t.TempDir()
+	modDir := engineInventoryFixture(t)
 	lmDir := filepath.Join(modDir, "localmodels")
 	writeEngineFixture(t, lmDir, "engine-families.json", `{
   "schema": "localmodels.engine-families/v1",
@@ -232,5 +243,25 @@ func TestKitUpdaterPopulatesCurrentEnginesFromBundledKit(t *testing.T) {
 	}
 	if !reflect.DeepEqual(st.CurrentEngines, want) {
 		t.Fatalf("KitUpdater.Status().CurrentEngines mismatch:\n got=%v\nwant=%v", st.CurrentEngines, want)
+	}
+}
+
+func TestEngineInventoryUsesPolicyAlongsideTheInspectedLocks(t *testing.T) {
+	tool := &Tool{ModuleDirectory: t.TempDir()}
+	dir := filepath.Join(tool.ModuleDirectory, "localmodels")
+	writeEngineFixture(t, dir, "engine-families.json", `{"families":{"preview":{"lock":"preview.json","source_repo":"Vendor/Runtime"}}}`)
+	writeEngineFixture(t, dir, "preview.json", `{"tag":"custom-v1.2.3"}`)
+	const policy = `{"schema":"localmodels.engine-update-policy/v1","default_runtime":"custom","repositories":{"vendor/runtime":"public-id"},"version_prefixes":["custom-"],"future":true}`
+	for _, bad := range []string{"", "{}", `{"schema":"localmodels.engine-update-policy/v2"}`, `{"schema":"localmodels.engine-update-policy/v1","default_runtime":"preview"}`} {
+		if bad != "" {
+			writeEngineFixture(t, dir, engineUpdatePolicyFile, bad)
+		}
+		if got := tool.EnginesFromDisk("linux-x64"); got != nil {
+			t.Fatalf("incomplete package must omit unverified names: %v", got)
+		}
+	}
+	writeEngineFixture(t, dir, engineUpdatePolicyFile, policy)
+	if got := tool.EnginesFromDisk("linux-x64"); !reflect.DeepEqual(got, map[string]string{"public-id": "1.2.3"}) {
+		t.Fatalf("ignored the inspected Kit's family or version mapping: %v", got)
 	}
 }

@@ -1564,8 +1564,13 @@ building a package.
   section, which the daemon's model library runs. Every `--resume` reports
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
-  the daemon knew the tool gains it. Non-local installs (BYOK / subscription)
-  skip downloading a missing `localmodels` kit during setup and resume; when
+  the daemon knew the tool gains it. Managed local setup and fast resume
+  wait for a usable Kit before Ready. Subscription and saved BYOK can resume
+  offline and stage the Kit in the background. Explicit BYOK discovery waits
+  for a Kit before starting the endpoint timeout. Require Kit `0.2.6rc1` or
+  later with a native adapter and `engine-update-policy.json`. The Daemon
+  validates both policies. Resolve an older pin through the signed Computer
+  updater when no compatible active Kit exists. When
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly
   pinned kit is not yet staged, `#adoptRuntime` preserves existing verified
   `LINGER_LOCALMODELS_*` paths on disk instead of wiping them (avoiding an

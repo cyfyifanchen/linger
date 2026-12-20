@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
@@ -110,7 +111,6 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		joinProvider()
 		compactionSpec := spec
 		d.applyLocalModelPiProfile(&compactionSpec)
-		compactionSpec.ContextWindow = d.resolveLocalModelContextWindow(compactionSpec.Provider, compactionSpec.Model, compactionSpec.ContextWindow)
 		d.executor.SyncPiCompactionSettings(compactionSpec)
 		markWarm, coldPromptTokens := d.inspectPiSessionCache(ctx, compactionSpec)
 		// Admission authority may have changed while MCP was preparing. Serialize
@@ -132,6 +132,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		// A prepared start rechecks its preparation-time authority. Any other
 		// start was resolved at acceptance; it resolves again only when a
 		// Registration or Agent Runner command ran since then.
+		var binding localmodels.PiModelBinding
+		resolved := false
 		if err == nil && (prepared != nil || d.authorityRevision != acceptedRevision) {
 			currentCommand := command
 			var current provider.OperationSpec
@@ -141,9 +143,15 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 				// sides so waking a standby local model never trips authority drift
 				// regardless of whether async runtime discovery finished first.
 				wantSpec := spec
-				d.applyLocalModelPiProfile(&wantSpec)
+				binding = d.resolvePiModel(spec.Provider, spec.Model)
+				resolved = true
+				applyPiBinding(&wantSpec, binding)
 				gotSpec := bindOperationSpec(currentCommand, current)
-				d.applyLocalModelPiProfile(&gotSpec)
+				if current.Provider == spec.Provider && current.Model == spec.Model {
+					applyPiBinding(&gotSpec, binding)
+				} else {
+					d.applyLocalModelPiProfile(&gotSpec)
+				}
 				want, fingerprintErr := operationPreparationFingerprint(wantSpec)
 				got, currentErr := operationPreparationFingerprint(gotSpec)
 				err = errors.Join(fingerprintErr, currentErr)
@@ -160,7 +168,10 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			err = errors.New(cleanupUnconfirmedMessage)
 		}
 		if err == nil {
-			d.applyLocalModelPiProfile(&spec)
+			if !resolved {
+				binding = d.resolvePiModel(spec.Provider, spec.Model)
+			}
+			applyPiBinding(&spec, binding)
 			spec.OnSessionStarted = markWarm
 			if coldPromptTokens > coldCacheRotatePromptTokens {
 				d.recordColdCacheRotatedSession(spec.ResumeSessionID)
@@ -174,7 +185,6 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			}
 		}
 		if err == nil {
-			spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence

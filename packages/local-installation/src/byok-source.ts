@@ -13,6 +13,9 @@ import {
 } from "./daemon-model-source.js";
 import {
   ensureLocalmodelsTool,
+  configuredDevTool,
+  resolveInferenceToolSource,
+  pinnedToolSource,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
   type runLocalmodels,
@@ -376,9 +379,40 @@ function parseToolJson(stdout: string): Record<string, unknown> | undefined {
   return lastJsonObject(stdout);
 }
 
+// One-shot commands run before the resident Computer can supply a Kit.
+// Resolve the same signed installation and pass paths, never credentials, in argv.
+async function inferenceToolArgs(
+  home: string,
+  signal: AbortSignal,
+  options: {
+    withState?: boolean;
+    onEvent?: (event: InstallerEvent) => void;
+  } = {},
+): Promise<string[]> {
+  const source = pinnedToolSource();
+  if (!source) return [];
+  if (!configuredDevTool())
+    await resolveInferenceToolSource(home, source, signal);
+  const tool = await ensureLocalmodelsTool(home, {
+    signal,
+    onEvent: options.onEvent,
+  });
+  return [
+    ...(options.withState
+      ? ["--state-dir", localmodelsStateDirectory(home)]
+      : []),
+    "--python",
+    tool.python,
+    "--module-dir",
+    tool.moduleDir,
+    "--base-dir",
+    localmodelsBaseDirectory(home),
+  ];
+}
+
 /** Sends one request to the endpoint's address from this computer. */
 export async function checkByokEndpoint(
-  _home: string,
+  home: string,
   config: ByokConfiguration,
   signal: AbortSignal,
   dependencies: {
@@ -392,7 +426,12 @@ export async function checkByokEndpoint(
   signal.throwIfAborted();
   const input = byokStdin(validated);
   const result = await (dependencies.runDaemon ?? runDaemonModelSource)(
-    ["check", "--config-stdin", "--json"],
+    [
+      "check",
+      "--config-stdin",
+      "--json",
+      ...(await inferenceToolArgs(home, signal, { withState: true })),
+    ],
     {
       signal,
       timeoutMs: 45_000,
@@ -437,7 +476,7 @@ export async function checkByokEndpoint(
 
 /** Lists the models the endpoint serves at baseUrl + path + /models. */
 export async function listByokModels(
-  _home: string,
+  home: string,
   endpoint: ByokEndpoint,
   signal: AbortSignal,
   dependencies: {
@@ -451,7 +490,12 @@ export async function listByokModels(
   signal.throwIfAborted();
   const input = byokStdin(validated);
   const result = await (dependencies.runDaemon ?? runDaemonModelSource)(
-    ["models", "--config-stdin", "--json"],
+    [
+      "models",
+      "--config-stdin",
+      "--json",
+      ...(await inferenceToolArgs(home, signal, { withState: true })),
+    ],
     {
       signal,
       timeoutMs: 30_000,
@@ -570,7 +614,13 @@ async function applySource(
   if (bundledPiExe) {
     runtimePathArgs.push("--bundled-pi-path", bundledPiExe);
   }
-  if (mode === "local") {
+  if (mode === "byok") {
+    baseDaemonArgs.push(
+      ...(await inferenceToolArgs(home, options.signal, {
+        onEvent: options.onEvent,
+      })),
+    );
+  } else if (mode === "local") {
     const tool = await ensureLocalmodelsTool(home, {
       signal: options.signal,
       onEvent: options.onEvent,

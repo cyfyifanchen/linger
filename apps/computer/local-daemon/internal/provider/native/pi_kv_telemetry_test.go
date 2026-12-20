@@ -61,41 +61,39 @@ func piDecodeEventFrame(t *testing.T, payload map[string]any) piEventFrame {
 
 func TestPiClassifyEngine(t *testing.T) {
 	cases := []struct {
-		name            string
-		provider        string
-		localEngine     string
-		baseURL         string
-		api             string
-		strataPinActive bool
-		want            string
+		name        string
+		provider    string
+		localEngine string
+		want        string
 	}{
-		{
-			name:            "strata_pin_active",
-			provider:        "localmodels",
-			localEngine:     "llama.cpp",
-			strataPinActive: true,
-			want:            "polystrata",
-		},
 		{
 			name:        "local_engine_polystrata_without_poly_slug",
 			provider:    "localmodels-lib-gemma-4-26b-q4-k-m",
 			localEngine: "polystrata",
-			baseURL:     "http://127.0.0.1:18100/v1",
-			api:         "openai-completions",
 			want:        "polystrata",
 		},
 		{
-			name:        "local_engine_strata_normalizes_to_polystrata",
+			name:        "managed_alias_without_kit_family",
 			provider:    "localmodels-lib-swift-1-5-iq3-s",
 			localEngine: "strata",
-			want:        "polystrata",
+			want:        "unknown",
+		},
+		{
+			name:        "managed_unknown_on_loopback",
+			provider:    "localmodels-lib-local",
+			localEngine: "unknown",
+			want:        "unknown",
+		},
+		{
+			name:        "managed_splash_on_loopback",
+			provider:    "localmodels-lib-local",
+			localEngine: "splash",
+			want:        "splash",
 		},
 		{
 			name:        "local_engine_mlx",
 			provider:    "localmodels-lib-qwen3-8b-mlx-4bit",
 			localEngine: "mlx",
-			baseURL:     "http://127.0.0.1:18100/v1",
-			api:         "openai-completions",
 			want:        "mlx",
 		},
 		{
@@ -109,44 +107,34 @@ func TestPiClassifyEngine(t *testing.T) {
 			want:     "polystrata",
 		},
 		{
-			name:     "strata_provider_normalizes_to_polystrata",
+			name:     "unmanaged_provider_is_not_an_engine",
 			provider: "strata",
-			want:     "polystrata",
+			want:     "strata",
 		},
 		{
 			name:        "llama_cpp_poly_coder_slug_is_not_polystrata",
 			provider:    "localmodels-lib-poly-coder-q4-k-m",
-			localEngine: "",
-			baseURL:     "http://127.0.0.1:18100/v1",
-			api:         "openai-completions",
+			localEngine: "llama.cpp",
 			want:        "llama.cpp",
 		},
 		{
-			name:     "localmodels_llama_cpp",
+			name:     "managed_missing_kit_family",
 			provider: "localmodels-lib-inkling-2-mini-ud-q4-k-m",
-			baseURL:  "http://127.0.0.1:18100/v1",
-			api:      "openai-completions",
-			want:     "llama.cpp",
+			want:     "unknown",
 		},
 		{
-			name:     "loopback_openai_completions",
+			name:     "custom_provider_is_not_an_engine",
 			provider: "custom-local",
-			baseURL:  "http://127.0.0.1:18199/v1",
-			api:      "openai-completions",
-			want:     "llama.cpp",
+			want:     "custom-local",
 		},
 		{
 			name:     "byok_loopback_path_proxy_stays_byok",
 			provider: "localmodels-byok",
-			baseURL:  "http://127.0.0.1:54321/v1",
-			api:      "openai-completions",
 			want:     "localmodels-byok",
 		},
 		{
 			name:     "cloud_provider",
 			provider: "anthropic",
-			baseURL:  "https://api.anthropic.com",
-			api:      "anthropic-messages",
 			want:     "anthropic",
 		},
 		{
@@ -156,9 +144,9 @@ func TestPiClassifyEngine(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := piClassifyEngine(tc.provider, tc.localEngine, tc.baseURL, tc.api, tc.strataPinActive)
+			got := piClassifyEngine(tc.provider, tc.localEngine)
 			if got != tc.want {
-				t.Fatalf("piClassifyEngine(%q, %q, %q, %q, %v) = %q, want %q", tc.provider, tc.localEngine, tc.baseURL, tc.api, tc.strataPinActive, got, tc.want)
+				t.Fatalf("piClassifyEngine(%q, %q) = %q, want %q", tc.provider, tc.localEngine, got, tc.want)
 			}
 		})
 	}
@@ -203,6 +191,7 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 		proc := &piProcess{sessionID: "sess-kv-ext", pending: map[string]chan piReply{}}
 		turn := newPiTurn(ctx, cancel, proc, false, releaseFence{}, logger)
 		turn.operationID = "op-kv-ext"
+		turn.localEngine = "llama.cpp"
 		if err := proc.bind(turn); err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +254,6 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			"turnIndex":           0,
 			"provider":            "localmodels-lib-poly-coder-q4-k-m",
 			"model":               "Poly-Coder-Q4_K_M",
-			"strataPinActive":     false,
 			"deferredToolsLoaded": false,
 		})
 		turn.apply(piDecodeEventFrame(t, map[string]any{
@@ -286,7 +274,6 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			"turnIndex":           1,
 			"provider":            "localmodels-lib-poly-coder-q4-k-m",
 			"model":               "Poly-Coder-Q4_K_M",
-			"strataPinActive":     false,
 			"deferredToolsLoaded": true,
 		})
 		turn.apply(piDecodeEventFrame(t, map[string]any{
@@ -308,7 +295,6 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			"turnIndex":           2,
 			"provider":            "localmodels-lib-poly-coder-q4-k-m",
 			"model":               "Poly-Coder-Q4_K_M",
-			"strataPinActive":     false,
 			"inputTokens":         800,
 			"cacheReadTokens":     7200,
 			"cacheWriteTokens":    0,
@@ -359,25 +345,13 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 	})
 
 	t.Run("rpc_frames_zero_match_tool_search_and_intra_run_agent_start_reset", func(t *testing.T) {
-		agentDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(`{
-  "providers": {
-    "loopback-llama": {
-      "baseUrl": "http://127.0.0.1:18199/v1",
-      "api": "openai-completions"
-    }
-  }
-}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		var logs piSyncBuffer
 		logger := slog.New(slog.NewJSONHandler(&logs, nil))
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 
 		proc := &piProcess{
-			sessionID:         "sess-kv-rpc",
-			providerEndpoints: piLoadProviderEndpoints(agentDir),
+			sessionID: "sess-kv-rpc",
 		}
 		turn := newPiTurn(ctx, cancel, proc, false, releaseFence{}, logger)
 		turn.operationID = "op-kv-rpc"
@@ -448,7 +422,7 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 		if len(records) != 3 {
 			t.Fatalf("records = %+v, want 3", records)
 		}
-		if records[0].TurnIndex != 0 || records[0].Engine != "llama.cpp" || records[0].PromptTokens != 1600 || records[0].DeferredToolsLoaded {
+		if records[0].TurnIndex != 0 || records[0].Engine != "loopback-llama" || records[0].PromptTokens != 1600 || records[0].DeferredToolsLoaded {
 			t.Fatalf("turn 0 record = %+v", records[0])
 		}
 		if records[1].TurnIndex != 1 || records[1].DeferredToolsLoaded {
@@ -519,12 +493,13 @@ func TestPiTurnKVCacheTelemetryMultiTurnAndEngines(t *testing.T) {
 			Program:             program,
 			ManagedMCPExtension: extPath,
 			TaskID:              "op-warmup-kv",
+			LocalEngine:         "polystrata",
 			Logger:              slog.New(slog.NewJSONHandler(&logs, nil)),
 			Env: map[string]string{
 				piFakeEnv: "prefix-warmup",
 			},
 		}
-		pin := StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: "ram"}
+		pin := fixtureWarmup("linger-meta", "ram")
 		if err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", "", pin, nil); err != nil {
 			t.Fatalf("WarmupPiPrefix: %v", err)
 		}

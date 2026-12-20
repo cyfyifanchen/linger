@@ -17,26 +17,33 @@ const (
 	maxCatalogManifestBytes = 8 << 20
 )
 
-var (
-	kitEngineGitHubSourcePattern = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/`)
+const engineUpdatePolicyFile = "engine-update-policy.json"
 
-	kitEngineFamilyByRepo = map[string]string{
-		"ggml-org/llama.cpp":        "llama.cpp",
-		"unslothai/llama.cpp":       "llama.cpp-mix",
-		"prismml-eng/llama.cpp":     "llama.cpp-prism",
-		"simplexai-labs/polystrata": "polystrata",
-		"niko1221/strata":           "strata",
-		"ggml-org/whisper.cpp":      "whisper.cpp",
-		"nyosegawa/speech.cpp":      "speech.cpp",
-	}
+var kitEngineGitHubSourcePattern = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/`)
 
-	kitEngineVersionStripPrefixes = []string{
-		"strata-poly-",
-		"strata-",
-		"whisper-",
-		"speechcpp-",
+// The offline updater runs before activation. Read the mapping beside the
+// locks so a staged or previously active Kit cannot reinterpret another Kit.
+type engineUpdatePolicy struct {
+	Schema          string            `json:"schema"`
+	DefaultRuntime  string            `json:"default_runtime"`
+	Repositories    map[string]string `json:"repositories"`
+	VersionPrefixes []string          `json:"version_prefixes"`
+}
+
+func readEngineUpdatePolicy(dir string) *engineUpdatePolicy {
+	var p engineUpdatePolicy
+	if !readRegularBoundedJSON(filepath.Join(dir, engineUpdatePolicyFile), maxEngineFamiliesBytes, &p) ||
+		p.Schema != "localmodels.engine-update-policy/v1" || p.DefaultRuntime == "" ||
+		len(p.Repositories) == 0 || len(p.VersionPrefixes) == 0 || slices.Contains(p.VersionPrefixes, "") {
+		return nil
 	}
-)
+	for repo, family := range p.Repositories {
+		if repo == "" || family == "" || sanitizeSafeASCIIEngine(family) != family {
+			return nil
+		}
+	}
+	return &p
+}
 
 type engineFamiliesDoc struct {
 	Families map[string]engineFamilySpec `json:"families"`
@@ -86,10 +93,14 @@ func (t *Tool) EnginesFromDisk(target string) map[string]string {
 		resolvedTarget = CurrentKitTarget()
 	}
 	locksDir := filepath.Join(filepath.Clean(modDir), "localmodels")
-	if engines := readEnginesFromFamilies(locksDir, resolvedTarget); len(engines) > 0 {
+	policy := readEngineUpdatePolicy(locksDir)
+	if policy == nil {
+		return nil
+	}
+	if engines := policy.readEnginesFromFamilies(locksDir, resolvedTarget); len(engines) > 0 {
 		return engines
 	}
-	return readEnginesFromCatalogLocks(locksDir, resolvedTarget)
+	return policy.readEnginesFromCatalogLocks(locksDir, resolvedTarget)
 }
 
 func readRegularBoundedJSON(path string, limit int64, dst any) bool {
@@ -115,9 +126,9 @@ func isSafeLocalLockFileName(name string) bool {
 	return filepath.Base(trimmed) == trimmed && strings.HasSuffix(trimmed, ".json")
 }
 
-func stripEngineVersion(tag string) string {
+func (p *engineUpdatePolicy) stripEngineVersion(tag string) string {
 	cleaned := strings.TrimSpace(tag)
-	for _, prefix := range kitEngineVersionStripPrefixes {
+	for _, prefix := range p.VersionPrefixes {
 		if strings.HasPrefix(cleaned, prefix) {
 			cleaned = strings.TrimPrefix(cleaned, prefix)
 			break
@@ -129,12 +140,12 @@ func stripEngineVersion(tag string) string {
 	return cleaned
 }
 
-func knownEngineFamilyFromRepo(repo string) string {
+func (p *engineUpdatePolicy) knownEngineFamilyFromRepo(repo string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(repo))
 	if trimmed == "" {
 		return ""
 	}
-	return kitEngineFamilyByRepo[trimmed]
+	return p.Repositories[trimmed]
 }
 
 func repoFromLock(lock engineLockDoc) string {
@@ -145,12 +156,12 @@ func repoFromLock(lock engineLockDoc) string {
 	return match[1]
 }
 
-func engineFamilyFromRepo(repo string) string {
+func (p *engineUpdatePolicy) engineFamilyFromRepo(repo string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(repo))
 	if trimmed == "" {
 		return ""
 	}
-	if mapped, ok := kitEngineFamilyByRepo[trimmed]; ok {
+	if mapped, ok := p.Repositories[trimmed]; ok {
 		return mapped
 	}
 	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 && idx+1 < len(trimmed) {
@@ -159,8 +170,8 @@ func engineFamilyFromRepo(repo string) string {
 	return trimmed
 }
 
-func engineFamilyFromLock(lock engineLockDoc) string {
-	return engineFamilyFromRepo(repoFromLock(lock))
+func (p *engineUpdatePolicy) engineFamilyFromLock(lock engineLockDoc) string {
+	return p.engineFamilyFromRepo(repoFromLock(lock))
 }
 
 func engineLockSupportsTarget(builds []engineLockBuildDoc, target string) bool {
@@ -182,7 +193,7 @@ func engineLockSupportsTarget(builds []engineLockBuildDoc, target string) bool {
 	return !hasPlatform
 }
 
-func readEnginesFromFamilies(locksDir, target string) map[string]string {
+func (p *engineUpdatePolicy) readEnginesFromFamilies(locksDir, target string) map[string]string {
 	var doc engineFamiliesDoc
 	if !readRegularBoundedJSON(filepath.Join(locksDir, "engine-families.json"), maxEngineFamiliesBytes, &doc) {
 		return nil
@@ -210,22 +221,22 @@ func readEnginesFromFamilies(locksDir, target string) map[string]string {
 		if !engineLockSupportsTarget(lock.Builds, target) {
 			continue
 		}
-		version := stripEngineVersion(lock.Tag)
+		version := p.stripEngineVersion(lock.Tag)
 		if version == "" {
 			continue
 		}
-		family := knownEngineFamilyFromRepo(spec.SourceRepo)
+		family := p.knownEngineFamilyFromRepo(spec.SourceRepo)
 		if family == "" {
-			family = knownEngineFamilyFromRepo(repoFromLock(lock))
+			family = p.knownEngineFamilyFromRepo(repoFromLock(lock))
 		}
 		if family == "" {
 			family = strings.TrimSpace(name)
 		}
 		if family == "" {
-			family = engineFamilyFromRepo(spec.SourceRepo)
+			family = p.engineFamilyFromRepo(spec.SourceRepo)
 		}
 		if family == "" {
-			family = engineFamilyFromLock(lock)
+			family = p.engineFamilyFromLock(lock)
 		}
 		if family == "" {
 			continue
@@ -244,7 +255,7 @@ type engineTagCandidate struct {
 	version   string
 }
 
-func readEnginesFromCatalogLocks(locksDir, target string) map[string]string {
+func (p *engineUpdatePolicy) readEnginesFromCatalogLocks(locksDir, target string) map[string]string {
 	var defaultLock engineLockDoc
 	if !readRegularBoundedJSON(filepath.Join(locksDir, "engines.json"), maxEngineLockBytes, &defaultLock) {
 		return nil
@@ -261,7 +272,7 @@ func readEnginesFromCatalogLocks(locksDir, target string) map[string]string {
 	tagSet := map[string]struct{}{defaultTag: {}}
 	for _, model := range catalog.Models {
 		runtimeName := strings.TrimSpace(model.Runtime)
-		if runtimeName == "" || runtimeName == "llama.cpp" {
+		if runtimeName == "" || runtimeName == p.DefaultRuntime {
 			tag := strings.TrimSpace(model.Engine)
 			if tag == "" {
 				tag = defaultTag
@@ -296,11 +307,11 @@ func readEnginesFromCatalogLocks(locksDir, target string) map[string]string {
 				continue
 			}
 		}
-		family := engineFamilyFromLock(lock)
+		family := p.engineFamilyFromLock(lock)
 		if family == "" || !engineLockSupportsTarget(lock.Builds, target) {
 			continue
 		}
-		version := stripEngineVersion(lock.Tag)
+		version := p.stripEngineVersion(lock.Tag)
 		if version == "" {
 			continue
 		}

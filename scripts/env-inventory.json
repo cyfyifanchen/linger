@@ -104,6 +104,7 @@
         "LINGER_OAUTH_CAPTURE_FILE",
         "LINGER_PI_PATH",
         "LINGER_PI_SESSION_ROOT",
+        "LINGER_PI_STREAM_FIELDS",
         "LINGER_TOOLS_NODE_PATH",
         "LINGER_WEB_ACCESS_CONFIG",
         "LINGER_WEB_URL",
@@ -159,6 +160,11 @@
         "XDG_DATA_HOME",
         "XDG_STATE_HOME"
       ]
+    },
+    "computer-kit-fixture": {
+      "owner": "out-of-env",
+      "description": "GitHub Actions supplies the runner identity for the Computer tests that verify and unpack the pinned Kit.",
+      "names": ["GITHUB_ACTIONS"]
     },
     "installer": {
       "owner": "out-of-env",

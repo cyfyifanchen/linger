@@ -20,7 +20,7 @@ const (
 
 type localModelSessionCache interface {
 	LoadedPiModel(piModel string) *localmodels.PiModelInstance
-	HasConversationCache(context.Context, *localmodels.PiModelInstance) bool
+	HasConversationCache(context.Context, *localmodels.PiModelInstance) (present, known bool)
 }
 
 type piSessionCache struct {
@@ -71,7 +71,11 @@ func (d *Daemon) inspectPiSessionCache(ctx context.Context, spec provider.Operat
 			}
 		}
 	}
-	if resume == "" || spec.ResumeAfterYield || cached || library.HasConversationCache(ctx, instance) {
+	if resume == "" || spec.ResumeAfterYield || cached {
+		return markWarm, 0
+	}
+	// Only a confirmed miss can justify replacing a conversation.
+	if present, known := library.HasConversationCache(ctx, instance); !known || present {
 		return markWarm, 0
 	}
 	home, err := localworkspace.RuntimeHomePath(d.executor.RuntimeHomeRoot, localworkspace.RuntimeHomeIdentity{

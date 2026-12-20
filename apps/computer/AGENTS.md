@@ -73,8 +73,8 @@
   connection without the feature uses working status at the retained sequence.
   An unsuccessful startup compaction retains its verdict until native handoff,
   where the Daemon publishes its recovery activity and outcome.
-- When `runner.welcome` advertises `activity_progress`, managed local PolyStrata
-  Pi sessions opt into per-request SSE progress (`X-Strata-Progress: 1`) and
+- When `runner.welcome` advertises `activity_progress`, managed local Pi sessions
+  use the loaded Kit's `prefill_progress` header and SSE event key and
   forward stage/total/percent updates over the local pipe to the Daemon, which
   owns `prefilling_context` projection with bounded structured `progress` fields
   until the first output delta arrives. To prevent UI flicker on fast cached
@@ -136,22 +136,52 @@
     effort while control discovery is pending. A listed choice of low and
     none requires verification of low with a streaming native schema before
     promoting a structured Live request.
-  - Loaded PolyStrata models get their serving concurrency on the same status
-    refresh from loopback `GET /v1/status`, with `GET /props` as a fallback
-    within the same 300 ms HTTP budget. The Daemon uses the deployment's
-    bearer key when present and caches the lookup for the loaded endpoint and
-    configuration. A valid slot count takes precedence over the discrete GPU
-    cap and effective posture. Unavailable slot metadata falls back to the
-    hardware cap, effective posture, and generation probe rules. Only a
-    pending generation probe overlays the loaded row as `loading` with
-    `concurrency_probing: true`.
-  - Managed models and private BYOK endpoints use PolyStrata `/v1/status`
-    for thinking control and XGrammar capabilities only when `service`
-    identifies PolyStrata. Native JSON Schema requires
-    `structured_output.constrained_decoding: true` and streaming also requires
-    explicit `stream_buffered: false`. BYOK falls back to its schema probe
-    for inconclusive status. Startup refresh preserves verified reasoning
-    budgets and leaves new streaming budgets for background verification.
+  - For managed models the Kit owns engine classification, structured
+    output support, thinking controls, prefill planning, and concurrency.
+    Consume the loaded row's `localmodels.serving/v1` runtime only for the
+    matching Pi selector and loopback endpoint. Read `runtime.pi_adapter`
+    or the matching `runtime-capabilities.json` projection for Pi compat,
+    effort mappings, structured thinking disable and the optional UI budget.
+    Never infer controls from provider names, URLs or a previous Pi profile.
+    After a clean `ui_exec`, use the negotiated field for 96 reaction tokens
+    on that model only. Skip planning, errors and warm-ups. HTTP 400 disables
+    the hint for that model in the process. Use `instance_id` to fence
+    asynchronous work, even when a reload reuses its endpoint. Pi session
+    identity and recovery follow the existing Daemon lifecycle. The Kit's
+    `session_lookup` is capability metadata only. On a cold resume, ask the
+    active Kit via `library conversation-cache` for a live model-wide disk
+    check. Only the Kit interprets cache directories and files. Only a
+    confirmed miss can trigger rotation above 6,144 estimated tokens.
+    When the query is unavailable, continue the resume. Never cache the
+    answer. New sessions, warm sessions and resumes after yield bypass
+    the query.
+    Only a valid `localmodels.prefix-warmup/v1` plan authorizes warm-up.
+    The Kit owns the additive request options. Linger supplies prefix IDs and
+    anchors, and Pi owns the static prompt, tools and session-free execution.
+    User leases preempt idle steps. Never infer opt-ins from engine names.
+  - If the row has a pending `runtime.probe_key`, run the Kit's
+    `library probe-concurrency` command in the background and refresh status.
+    Keep `loading` and `concurrency_probing: true` only while it runs. An
+    inconclusive attempt leaves capacity unknown for that load. Never
+    discover managed capabilities through direct status, props, or chat
+    requests. Deploy a Kit with the serving contract before this Daemon.
+  - Resolve a usable Kit before managed loads or explicit BYOK discovery.
+    Subscription and saved BYOK can resume offline using the Kit's exported
+    policy. Defer live probes until activation. Use the Kit's
+    `localmodels.inference/v1` exchange for BYOK metadata, model listings,
+    schema verification, telemetry, Room warm-up decisions and Pi policy.
+    The Kit supplies schema probe versions and per-profile reuse thresholds.
+    Key backfills by the active probe version. Keep catalog identities, display
+    names, recommendation reasons and legacy engine support in the Kit catalog
+    projection, separate from serving aliases.
+    The Daemon owns credentials, destination checks, HTTP and persistence.
+    Require a native inference Kit at or above `0.2.6rc1` for these operations.
+    Check both version and adapter before activation and rollback.
+    The Go inference tests consume a paired Kit checkout or the configured
+    development Kit. See the Daemon README for setup.
+    The Pi extension reads stream field names from the Kit and consumes events
+    locally. Startup refresh preserves verified reasoning budgets and leaves
+    new streaming budgets for background verification.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in
@@ -260,7 +290,8 @@
     installed per-engine runtime versions (`current_engines`, read from verified
     `active.json` manifest engines or passively from
     `<moduleDir>/localmodels/engine-families.json` / `catalog.json` +
-    `engines*.json` locks via `kit_engines.go`) only when
+    `engines*.json` locks via `kit_engines.go`, using only the adjacent
+    `engine-update-policy.json` for repository and version mappings) only when
     `local_models_kit_current_engines` is advertised, and includes silent
     auto-update preference/audit fields (`auto_update_enabled`,
     `auto_update_env_forced`, `auto_updated`, `auto_updated_at`,
@@ -283,8 +314,8 @@
     `activeLeases > 0` either initially (`defer_until_idle`) or if a Run arrives
     during staging (launching automatically when the final `AcquireUse` lease
     releases, and allowing `cancel` to clear a queued deferral), holds
-    `EnsureLoaded` during the `restarting` swap phase, invalidates
-    `concurrency_probe` and `prefix_warmup` caches, unconditionally calls
+    `EnsureLoaded` during the `restarting` swap phase, cancels
+    pending Kit probes and invalidates prefix warm-ups, unconditionally calls
     `Refresh` and `runtimeChanged()` on completion, and preserves
     `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
     rollback (clearing stale notices whenever `engine_update` is absent or no
@@ -489,21 +520,15 @@
   for non-workspace calls, and resident headless `ClaudeModelSessions` reuse for
   streaming/multi-turn `SessionKey` calls),
   Pi (`--model`, keeping `--system-prompt` purely static, injecting
-  `response_format: json_schema` via `before_provider_request` for managed local
-  `llama.cpp` models, capable PolyStrata deployments, and probed `openai-chat` BYOK endpoints that enforce it
-  — restricting streaming `stream_deltas: true` BYOK calls to endpoints verified
-  as `supported_streaming` so buffered servers keep low-TTFT token streaming,
-  promoting `reasoning_effort: "none"` to `"low"` on streaming `stream_deltas: true`
-  `openai-chat` BYOK endpoints verified as `reasoning_effort_none` when the
-  model allows `low`, or on private gateways explicitly listing `low` for the
-  model without a binary chat template, so compact reasoning stays out of
-  visible content and preserves silent tool-chaining rules,
-  adding `reasoning_budget_tokens: 16` only for this promotion when a private
-  endpoint accepted that combination with a streaming native schema,
-  and disabling thinking (`"none"`) on non-streaming `structured` calls where
-  native `json_schema` is active against probed llama.cpp thinking endpoints
-  (`reasoning_effort_none` or `qwen_chat_template`, gated on `"off"` being
-  allowed by the model's declared efforts) while leaving cloud BYOK
+  `response_format: json_schema` via `before_provider_request` for Kit-confirmed
+  managed deployments and probed `openai-chat` BYOK endpoints that enforce it.
+  Require streaming support for `stream_deltas: true` so buffered servers
+  keep low-TTFT token streaming. Streaming BYOK calls promote `none` to
+  `low` only where the profile and verified efforts allow it. Apply the Kit's
+  16-token voice option only on that promotion after a private endpoint
+  accepted the combination with a streaming native schema. Non-streaming
+  structured calls can switch thinking off when the active profile permits
+  it and Pi enforces the native schema, leaving cloud BYOK
   endpoints untouched, and falling back once to prompt-level schema instructions
   (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
   fails —
@@ -570,7 +595,7 @@
 - For every completed Pi assistant turn with usage data, the managed extension
   (`tools/pi-mcp.mjs`) emits fire-and-forget `linger.kv_cache` status telemetry
   and the Daemon logs `pi.turn.kv_cache` (`operation_id`, 0-based `turn_index`,
-  `provider`, `model`, `engine` distinguishing `polystrata`, `mlx`, `llama.cpp`, and
+  `provider`, `model`, `engine` distinguishing `polystrata`, `mlx`, `llama.cpp`, `splash`, and
   cloud/provider IDs, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`,
   `prompt_tokens`, `output_tokens`, `kv_hit_ratio`, and `deferred_tools_loaded`)
   without mutating prompts, tool declarations, or request routing.
@@ -588,26 +613,19 @@
   cold prepare, upgrading an in-flight prepare, and already-parked Pi residents;
   read-only `parkedOnly` compose resolves never hold a runtime home claim and
   are canceled and skipped immediately with zero join wait on `operation.start`
-  or `session.compact`) for a single-Agent PolyStrata Meta Room with no
+  or `session.compact`) for a single-Agent Meta Room on a Kit-supported engine with no
   persisted Pi session history (`Executor.PiSessionHasHistory`, failing closed
   on errors). Source builds reporting `dev` follow the current wire contract
   (upgrading together with Agent Service), while released Daemons `< 0.80.0`
   never receive `warm_prefix`.
-  After a 300 ms debounce it probes loopback `GET /v1/status` fresh before each
-  eligible cold-Room warm-up (affirmative capability probes are never cached;
-  negative/skip decisions are cached for 30 s and cleared on
-  `InvalidateRoomPrefixWarmups`), requires explicit
-  `ephemeral_transactional=true` so older PolyStrata servers (including
-  `poly.16` advertising only `ephemeral_non_evicting=true`) and unsupported
-  engines remain on Layer-1, applies deterministic hardware/offload gating
-  (`ShouldRunRoomPrefixWarmup`: skips `all_cached=true` or
-  `prompt_per_second >= 600`; runs on offloaded, `< 500 tok/s`, or `<= 24.5 GiB`
-  fallback), executes one prefill-only Pi turn with
-  `strata_pin: {name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: true}`
-  (Layer-1 `ram`/`disk` pins omit `require_transactional`, while Layer-2
-  includes it so a backend swapped between `GET /v1/status` and `POST` refuses
-  or skips atomically with zero eviction), deduplicates the latest warmed
-  fingerprint per model for 5 minutes (a warmed-fingerprint cache hit still
+  After a 300 ms debounce the Daemon asks the Kit for a `room_warmup` plan.
+  The Daemon executes one bounded metadata GET on the matching loaded loopback
+  endpoint and keeps credentials local. The Kit owns engine eligibility,
+  transactional support, offload and speed thresholds, RAM fallback and all
+  prefill request options. Recheck the load identity and execute at most one
+  prefill-only Pi turn. Only conclusive skips are cached for 30 s. Invalidation
+  clears them. Never reuse approval or cache a failed probe.
+  The Daemon deduplicates the latest warmed fingerprint per model for 5 minutes (a warmed-fingerprint cache hit still
   establishes the newest compose sequence and cancels any pending older warm-up,
   pre-admission skips keep the prior cached fingerprint intact, and admitting a
   different prefix to prefill retires that model's prior cached fingerprint so

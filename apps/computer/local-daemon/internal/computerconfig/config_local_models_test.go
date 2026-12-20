@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
 func TestLocalModelsConfigIsOptional(t *testing.T) {
@@ -190,5 +192,24 @@ func TestLocalModelsUpdateChannelPrecedenceAndPreservation(t *testing.T) {
 	}
 	if loadedUnknown.LocalModelsUpdateChannel != "stable" {
 		t.Fatalf("unknown LINGER_LOCALMODELS_UPDATE_CHANNEL -> %q, want stable", loadedUnknown.LocalModelsUpdateChannel)
+	}
+}
+
+func TestInstallLocalModelsToolPreservesConfiguredRuntime(t *testing.T) {
+	path, env := writeLocalModelsConfigFixture(t, `,"preferred_runtime":"pi"`)
+	dir := t.TempDir()
+	tool := &localmodels.Tool{Python: filepath.Join(dir, "python"), ModuleDirectory: dir, BaseDirectory: filepath.Join(dir, "models"), StateDirectory: filepath.Join(dir, "model-source")}
+	if err := InstallLocalModelsTool(path, tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallLocalModelsTool(path, tool); err == nil {
+		t.Fatal("overwrote a concurrent installation")
+	}
+	config, err := Load(path, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.PreferredRuntime != "pi" || config.LocalModels == nil || config.LocalModels.Python != tool.Python || config.LocalModels.StateDirectory != tool.StateDirectory || config.LocalModels.BaseDirectory != tool.BaseDirectory {
+		t.Fatal("installation did not preserve model-source state")
 	}
 }

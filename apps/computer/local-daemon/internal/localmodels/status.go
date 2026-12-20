@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -21,6 +22,7 @@ const (
 	statusSchema                 = "localmodels.library-status/v1"
 	eventSchema                  = "localmodels.library-event/v1"
 	upgradeEventSchema           = "localmodels.library-upgrade-event/v1"
+	maxLocalModelConcurrency     = uint64(64)
 	maxLocalModelsPools          = 65
 	maxLocalModelsSnapshotModels = 1024
 )
@@ -50,7 +52,6 @@ var (
 	families           = []string{"qwen", "gemma", "llama", "openai", "deepseek", "mistral", "phi", "glm", "kimi", "claude", "grok", "other"}
 	architectures      = []string{"dense", "moe"}
 	capabilities       = []string{"vision", "tool_use", "reasoning", "coding", "multilingual"}
-	engines            = []string{"llama.cpp", "polystrata", "strata", "mlx"}
 	kvCacheQuants      = []string{"f16", "q8_0", "q4_0"}
 	degradationReasons = []string{"reduced_slots", "reduced_context", "above_soft_budget", "oom_retry", "forced_overcommit"}
 	pressureLevels     = []string{"soft", "high"}
@@ -145,6 +146,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 // extensible display/diagnostic enums degrade forward-compatibly so a newer
 // localmodels catalog or diagnostic release never bricks the entire library.
 func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	catalog := kitpolicy.Current().Catalog
 	var status libraryStatus
 	if err := json.Unmarshal(encoded, &status); err != nil {
 		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library status: %w", err)
@@ -252,8 +254,8 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
-		applyCatalogMeta(&model, entry)
-		sanitizeModel(&model)
+		applyCatalogMeta(&model, entry, catalog)
+		sanitizeModel(&model, catalog)
 		if err := checkModel(model); err != nil {
 			slog.Warn("local_models.row_skipped_incompatible", "model_id", clip(strings.TrimSpace(model.ID), 160), "reason", err.Error())
 			continue
@@ -270,12 +272,12 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 			model.Endpoint = nil
 		} else {
 			var extra struct {
-				PiSpec *DirectPiModelSpec `json:"pi_spec"`
+				PiSpec     *DirectPiModelSpec `json:"pi_spec"`
+				InstanceID json.RawMessage    `json:"instance_id"`
+				Runtime    json.RawMessage    `json:"runtime"`
 			}
 			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
-				if model.Engine != "" {
-					extra.PiSpec.Engine = model.Engine
-				}
+				extra.PiSpec.applyServingRuntime(model, rawString(extra.InstanceID), extra.Runtime)
 				specs = append(specs, *extra.PiSpec)
 			}
 		}
@@ -412,7 +414,7 @@ func sanitizeReason(reason *wire.LocalModelAvailabilityReason) *wire.LocalModelA
 	return cleaned
 }
 
-func sanitizeModel(model *wire.LocalModel) {
+func sanitizeModel(model *wire.LocalModel, catalog kitpolicy.Catalog) {
 	model.Name = clip(strings.TrimSpace(model.Name), 200)
 	if model.Name == "" {
 		if model.DisplayName != "" {
@@ -435,11 +437,8 @@ func sanitizeModel(model *wire.LocalModel) {
 	model.License = clip(strings.TrimSpace(model.License), 120)
 	model.SourceURL = strings.TrimSpace(model.SourceURL)
 	rawEngine := strings.TrimSpace(model.Engine)
-	if normalized := normalizeEngineName(rawEngine); isPolyStrataEngine(normalized) {
-		rawEngine = normalized
-	}
 	model.EngineLabel = clip(strings.TrimSpace(model.EngineLabel), 120)
-	if rawEngine != "" && slices.Contains(engines, rawEngine) {
+	if rawEngine != "" && catalog.Engines[rawEngine] != "" {
 		model.Engine = rawEngine
 	} else {
 		if model.EngineLabel == "" {

@@ -41,6 +41,9 @@ import {
   clearResumeLocalModels,
   configuredDevTool,
   ensureLocalmodelsTool,
+  hasNativeInferenceKit,
+  resolveInferenceToolSource,
+  supportsInferenceKit,
   installedPinnedTool,
   localmodelsLegacyToolsMarkerFile,
   localmodelsResumeModelsFile,
@@ -4089,10 +4092,9 @@ test("ensureLocalmodelsTool reports changed=true on install and repair and chang
   // Tampering a kit file forces in-place repair and reports changed=true.
   const kitDir = path.dirname(installed.moduleDir);
   await reopenDirectories(kitDir);
-  await writeFile(
-    path.join(installed.moduleDir, "localmodels/__init__.py"),
-    "corrupt",
-  );
+  const entry = path.join(installed.moduleDir, "localmodels/__init__.py");
+  if (process.platform !== "win32") await chmod(entry, 0o600);
+  await writeFile(entry, "corrupt");
   const repaired = await ensureLocalmodelsTool(
     f.home,
     {},
@@ -4122,3 +4124,65 @@ test("ensureLocalmodelsTool reports changed=true on install and repair and chang
     expect(second.moduleDir).toBe(first.moduleDir);
   });
 });
+
+test("the native inference floor treats release candidates and stable versions consistently", async () => {
+  for (const version of [
+    undefined,
+    "invalid",
+    "0.2.4",
+    "0.2.5rc1",
+    "0.2.5-rc.1",
+    "0.2.5rc2",
+    "0.2.5",
+  ])
+    expect(supportsInferenceKit(version)).toBe(false);
+  for (const version of ["0.2.6rc1", "0.2.6-rc.1", "0.2.6"])
+    expect(supportsInferenceKit(version)).toBe(true);
+  const f = await fixture();
+  const modules = path.join(f.directory, "modules");
+  const entry = path.join(modules, "localmodels", "__init__.py");
+  await writeFile(entry, '__version__ = "0.2.6rc1"');
+  expect(await hasNativeInferenceKit(modules)).toBe(false);
+  await writeFile(
+    path.join(modules, "localmodels", "inference.py"),
+    "# adapter",
+  );
+  expect(await hasNativeInferenceKit(modules)).toBe(false);
+  const policy = path.join(modules, "localmodels", "engine-update-policy.json");
+  await writeFile(policy, "");
+  expect(await hasNativeInferenceKit(modules)).toBe(false);
+  await writeFile(policy, "{}");
+  expect(await hasNativeInferenceKit(modules)).toBe(true);
+  await writeFile(entry, '__version__ = "0.2.5rc1"');
+  expect(await hasNativeInferenceKit(modules)).toBe(false);
+});
+test.skipIf(process.platform === "win32")(
+  "an obsolete Desktop pin requests a signed upgrade and cannot be reused after an unsuccessful bootstrap",
+  async () => {
+    const f = await fixture();
+    const daemon = path.join(f.home, "daemon");
+    const log = path.join(f.home, "updates");
+    await writeFile(
+      daemon,
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/updates"\nexit 0\n',
+      { mode: 0o700 },
+    );
+    const resolve = (version: string) =>
+      resolveInferenceToolSource(
+        f.home,
+        { ...f.source, version },
+        new AbortController().signal,
+        {},
+        daemon,
+      );
+    await resolve("0.2.6rc1");
+    expect(existsSync(log)).toBe(false);
+    await expect(resolve("0.2.5")).rejects.toThrow("0.2.6rc1");
+    expect((await readFile(log, "utf8")).split("\n").slice(0, 4)).toEqual([
+      "localmodels",
+      "update",
+      "--offline",
+      "--apply",
+    ]);
+  },
+);

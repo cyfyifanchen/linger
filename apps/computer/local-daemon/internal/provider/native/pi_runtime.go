@@ -229,7 +229,7 @@ func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPla
 	}
 	turn := newPiTurn(runCtx, cancel, proc, true, plan.fence, p.profile.Logger)
 	turn.operationID = p.profile.TaskID
-	turn.strataPinActive = proc.strataPinActive
+	turn.progressEnabled = p.profile.Env[PiPrefillProgressEnvKey] != ""
 	turn.localEngine = normalizePiLocalEngine(p.profile.LocalEngine)
 	turn.contextWindow = liveWindow
 	if turn.contextWindow <= 0 {
@@ -342,8 +342,6 @@ func (p *piRuntime) launchProcess(ctx context.Context, plan piLaunchPlan, lock *
 	proc.agentDir = agentDir
 	proc.compactionSettings = piLoadCompactionSettings(agentDir)
 	proc.modelsDigest, _ = piFileFingerprint(filepath.Join(agentDir, "models.json"))
-	proc.providerEndpoints = piLoadProviderEndpoints(agentDir)
-	proc.strataPinActive = strings.TrimSpace(env[piStrataPinEnvKey]) != ""
 
 	proc.shape, proc.lock, proc.mcp, proc.front, proc.releaseTemp = plan.shape, lock, mcp, front, releaseTemp
 	proc.canSyncMCP = plan.canSyncMCP
@@ -364,7 +362,7 @@ func (p *piRuntime) spawn(ctx context.Context, plan piLaunchPlan, lock *os.File)
 	runCtx, cancel := budgetContext(ctx, spec.Budget)
 	turn := newPiTurn(runCtx, cancel, proc, false, plan.fence, p.profile.Logger)
 	turn.operationID = p.profile.TaskID
-	turn.strataPinActive = proc.strataPinActive
+	turn.progressEnabled = p.profile.Env[PiPrefillProgressEnvKey] != ""
 	turn.localEngine = normalizePiLocalEngine(p.profile.LocalEngine)
 	turn.contextWindow = spec.ContextWindow
 	turn.requestedThinking = plan.thinking

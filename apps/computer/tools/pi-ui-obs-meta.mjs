@@ -73,15 +73,20 @@ export function stripLeadingUiInvalidateBaselinesDirectives(code) {
   return code.replace(UI_INVALIDATE_BASELINES_LEADING_DIRECTIVES_RE, "");
 }
 
+export function isManagedLocalLibraryProviderId(provider) {
+  const normalized =
+    typeof provider === "string" ? provider.trim().toLowerCase() : "";
+  return normalized.startsWith("localmodels-lib-");
+}
+
 export function isLocalManagedModel(model) {
   const provider =
     typeof model?.provider === "string"
       ? model.provider.trim().toLowerCase()
       : "";
   const id = typeof model?.id === "string" ? model.id.trim().toLowerCase() : "";
-  // Cloud BYOK providers (OpenAI, Anthropic, etc.) are registered under
-  // "localmodels-byok" (or legacy "localmodels/localmodels-byok") and neither
-  // share the bounded local KV cache pool nor accept local reasoning budgets.
+  // The context cap accounts for the local cache pool. A BYOK endpoint
+  // may run the same engine without participating in that pool.
   if (
     provider === "localmodels-byok" ||
     provider.startsWith("localmodels-byok-") ||
@@ -93,16 +98,9 @@ export function isLocalManagedModel(model) {
   }
   return (
     provider === "localmodels" ||
-    provider.startsWith("localmodels-") ||
-    provider === "polystrata" ||
-    provider.startsWith("polystrata-") ||
-    provider === "strata" ||
-    provider.startsWith("strata-") ||
-    provider === "mlx" ||
-    provider.startsWith("mlx-") ||
-    provider === "llama.cpp" ||
-    provider === "llamacpp" ||
-    provider === "llama-cpp"
+    provider === "localmodels-library" ||
+    provider === "localmodels-llm" ||
+    isManagedLocalLibraryProviderId(provider)
   );
 }
 

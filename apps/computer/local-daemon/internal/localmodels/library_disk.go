@@ -23,12 +23,19 @@ const (
 	// welcomeSnapshotCacheTTL bounds how long a verified cached snapshot may be
 	// republished on Gateway reconnect without spawning a cold Python refresh.
 	welcomeSnapshotCacheTTL = 30 * time.Second
+	maxDeployRecordBytes    = 1 << 20
 	maxDiskModelFiles       = 256
 	maxSidecarRuntimeBytes  = 64 << 10
 	runtimeIndexFilename    = "runtime-index.json"
 	runtimeIndexSchemaV1    = "localmodels.runtime-index/v1"
 	maxRuntimeIndexBytes    = 1 << 20
 )
+
+var sanitizeModelIDRegexp = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func sanitizeModelFilename(id string) string {
+	return sanitizeModelIDRegexp.ReplaceAllString(id, "_")
+}
 
 var localPiProviderSlugRegexp = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -57,6 +64,7 @@ type diskModelRecord struct {
 	DeployDir        string
 	APIKeyFile       string
 	Engine           string
+	Progress         string
 	Pool             string
 	SlotsURL         string
 	MetricsURL       string
@@ -75,9 +83,11 @@ type diskScanResult struct {
 }
 
 type rawRuntimeIndex struct {
-	Schema   string                 `json:"schema"`
-	Models   []rawRuntimeIndexModel `json:"models"`
-	Sidecars *struct {
+	UpdatedAt   string                 `json:"updated_at"`
+	ToolVersion string                 `json:"tool_version"`
+	Schema      string                 `json:"schema"`
+	Models      []rawRuntimeIndexModel `json:"models"`
+	Sidecars    *struct {
 		Speech *rawRuntimeIndexSidecar `json:"speech"`
 		Tts    *rawRuntimeIndexSidecar `json:"tts"`
 	} `json:"sidecars"`
@@ -135,9 +145,8 @@ type rawDiskModelRecord struct {
 			ModelID     string `json:"model_id"`
 		} `json:"model"`
 		Launch *struct {
-			Window  any    `json:"window"`
-			Vision  any    `json:"vision"`
-			Runtime string `json:"runtime"`
+			Window any `json:"window"`
+			Vision any `json:"vision"`
 		} `json:"launch"`
 		Endpoint *struct {
 			BaseURL     string  `json:"base_url"`
@@ -151,7 +160,6 @@ type rawDiskModelRecord struct {
 		Placement *struct {
 			Pool string `json:"pool"`
 		} `json:"placement"`
-		Engine json.RawMessage `json:"engine"`
 	} `json:"plan"`
 	Registration *struct {
 		Kind       string `json:"kind"`
@@ -309,6 +317,7 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 		}
 		models = append(models, rec)
 	}
+	applyDiskCapabilities(stateDir, doc, models)
 	data := runtimeIndexData{
 		models:         models,
 		hadParseErrors: hadParseErrors,
@@ -347,7 +356,7 @@ func parseRuntimeIndexModel(doc rawRuntimeIndexModel) (diskModelRecord, bool) {
 		ID:         id,
 		State:      strings.TrimSpace(doc.State),
 		Pool:       strings.TrimSpace(doc.Pool),
-		Engine:     normalizeEngineName(doc.Engine),
+		Engine:     kitFamily(doc.Engine),
 		BaseURL:    strings.TrimSpace(doc.BaseURL),
 		HealthURL:  strings.TrimSpace(doc.HealthURL),
 		SlotsURL:   derefString(doc.SlotsURL),
@@ -535,11 +544,6 @@ func parseDiskModelRecord(raw []byte) (diskModelRecord, bool) {
 			rec.SlotsURL = derefString(doc.Plan.Endpoint.SlotsPath)
 			rec.MetricsURL = derefString(doc.Plan.Endpoint.MetricsPath)
 		}
-		launchRuntime := ""
-		if doc.Plan.Launch != nil {
-			launchRuntime = doc.Plan.Launch.Runtime
-		}
-		rec.Engine = engineFromPlan(doc.Plan.Engine, launchRuntime)
 		if doc.Plan.Placement != nil {
 			rec.Pool = strings.TrimSpace(doc.Plan.Placement.Pool)
 		}
@@ -681,9 +685,6 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 	}
 	if rec.PiSpec != nil {
 		spec := *rec.PiSpec
-		if rec.Engine != "" {
-			spec.Engine = rec.Engine
-		}
 		spec.BaseURL = strings.TrimSpace(spec.BaseURL)
 		if spec.BaseURL == "" {
 			spec.BaseURL = strings.TrimSpace(rec.BaseURL)
@@ -772,7 +773,6 @@ func (rec diskModelRecord) toDirectPiSpec() (DirectPiModelSpec, bool) {
 		Efforts:       efforts,
 		DefaultEffort: ResolveLocalDefaultEffort(efforts, ""),
 		APIKeyFile:    rec.APIKeyFile,
-		Engine:        rec.Engine,
 	}, true
 }
 
@@ -823,27 +823,14 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 	if entry.BaseURL != expectedBaseURL || entry.API != expectedAPI || entry.APIKey != expectedKey {
 		return false
 	}
-	thinkingControl := ""
-	if expectedAPI == "openai-completions" && len(spec.Efforts) > 0 {
-		thinkingControl = normalizePiThinkingControl(spec.ThinkingControl)
-		if thinkingControl == "" {
-			thinkingControl = inferExistingPiThinkingControl(entry, expectedBaseURL, expectedAPI, spec.Model)
-		}
-	}
-	expectedCompat := piModelCompatForEndpointWithThinking(expectedAPI, expectedBaseURL, thinkingControl)
-	expectedReasoning := len(normalizedLocalEfforts(spec.Efforts)) > 0
-	expectedMap := piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false)
-	expectedContextWindow := spec.ContextTokens
-	if expectedContextWindow == 0 {
-		expectedContextWindow = defaultLocalContext
-	}
+	caps := spec.PiCapabilities()
 	matchedModel := slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
 		return model.ID == spec.Model &&
-			model.ContextWindow == expectedContextWindow &&
-			model.MaxTokens == resolveManagedPiMaxTokens(expectedContextWindow, &model) &&
-			samePiModelCompat(model.Compat, expectedCompat) &&
-			model.Reasoning == expectedReasoning &&
-			thinkingLevelMapsEqual(model.ThinkingLevelMap, expectedMap)
+			model.ContextWindow == caps.ContextWindow &&
+			model.MaxTokens == caps.tokens.resolve(caps.ContextWindow, &model) &&
+			samePiModelCompat(model.Compat, caps.Adapter.Compat) &&
+			model.Reasoning == caps.Reasoning &&
+			thinkingLevelMapsEqual(model.ThinkingLevelMap, caps.Adapter.Levels)
 	})
 	if !matchedModel {
 		return false

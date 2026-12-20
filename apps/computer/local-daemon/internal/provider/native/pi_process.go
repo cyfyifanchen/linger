@@ -58,8 +58,6 @@ type piProcess struct {
 	agentDir                          string
 	compactionSettings                piCompactionSettings
 	modelsDigest                      string
-	providerEndpoints                 map[string]piProviderEndpointMeta
-	strataPinActive                   bool
 	shape                             *piShape
 	lock                              *os.File
 	mcp                               piMCPWiring

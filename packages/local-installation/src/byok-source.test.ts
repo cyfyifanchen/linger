@@ -27,6 +27,7 @@ async function makeHome(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     tempDirs
       .splice(0)
@@ -362,8 +363,10 @@ describe("BYOK daemon model-source integration", () => {
     expect(message).not.toContain("sk-boundary");
   });
 
-  it("passes BYOK secrets over stdin to daemon model-source check and never in argv", async () => {
+  it("passes Kit paths over argv and BYOK secrets over stdin to model-source check", async () => {
     const home = await makeHome();
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_PYTHON", process.execPath);
+    vi.stubEnv("LINGER_LOCALMODELS_DEV_MODULE_DIR", home);
     const calls: { args: string[]; input?: string }[] = [];
     const runDaemon = vi.fn(
       async (args: string[], options: { input?: string } = {}) => {
@@ -403,7 +406,19 @@ describe("BYOK daemon model-source integration", () => {
       contextWindow: 200_000,
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.args).toEqual(["check", "--config-stdin", "--json"]);
+    expect(calls[0]!.args).toEqual([
+      "check",
+      "--config-stdin",
+      "--json",
+      "--state-dir",
+      path.join(home, "runtime", "localmodels", "state"),
+      "--python",
+      process.execPath,
+      "--module-dir",
+      home,
+      "--base-dir",
+      expect.any(String),
+    ]);
     expect(calls[0]!.args.join(" ")).not.toContain("sk-private-secret");
     expect(JSON.parse(calls[0]!.input!)).toEqual({
       baseUrl: "https://api.example.com",

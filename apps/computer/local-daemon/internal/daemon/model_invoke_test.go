@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
@@ -1668,10 +1670,9 @@ func TestModelInvokeDisablesThinkingForNativeJSONSchemaLlamaEndpoints(t *testing
 		},
 	} {
 		library.mu.Lock()
+		adapter := kitpolicy.Preset(tc.thinkingControl, tc.efforts, false)
 		library.piSpecs[normalizedLocal] = localmodels.DirectPiModelSpec{
-			PiModel:         normalizedLocal,
-			Efforts:         tc.efforts,
-			ThinkingControl: tc.thinkingControl,
+			PiModel: normalizedLocal, Efforts: tc.efforts, Adapter: &adapter,
 		}
 		library.mu.Unlock()
 		cmd := modelInvokeCommand(tc.id, map[string]any{
@@ -2138,8 +2139,9 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 			defer source.Close()
 			d := &Daemon{modelSource: source}
 			const model = "localmodels-byok/demo"
-			schema := d.piSupportsNativeJSONSchema("pi", model, true)
-			got, budget := d.resolveModelInvokeThinkingLevel("pi", model, provider.ModelInvokeStructured, "none", true, schema)
+			caps := d.resolvePiModel("pi", model).PiCapabilities
+			schema := caps.SupportsNativeJSONSchema(true)
+			got, budget := caps.InvokeThinking("none", true, schema)
 			wantAttempts := []string{"low+budget", "low"}
 			if !tc.lowOK {
 				wantAttempts = append(wantAttempts, "none")
@@ -2149,9 +2151,52 @@ func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
 			if !schema || got != tc.want || budget != 0 || !slices.Equal(attempts, wantAttempts) {
 				t.Fatalf("attempts %v, Live schema=%v effort=%q budget=%d, want %v then %q without budget", attempts, schema, got, budget, wantAttempts, tc.want)
 			}
-			if text, _ := d.byokStreamingEffort(model, false); text != "low" {
+			if text, _ := caps.InvokeThinking("none", true, false); text != "low" {
 				t.Fatalf("schema restriction leaked into plain text: %q", text)
 			}
 		})
 	}
+}
+
+type countingByokSource struct {
+	fakeModelSourceManager
+	calls int
+}
+
+func (s *countingByokSource) ResolvePiModel(model string) localmodels.PiModelBinding {
+	s.calls++
+	if s.calls > 1 || model != "localmodels-byok/demo" {
+		return localmodels.PiModelBinding{}
+	}
+	return localmodels.PiModelBinding{Directory: "fixture-pi-home", PiCapabilities: localmodels.PiCapabilities{Engine: "polystrata", NativeSchema: true, StreamingSchema: true}}
+}
+
+func TestModelInvokeUsesOnePiCapabilitySnapshot(t *testing.T) {
+	invoker := newFakeModelInvoker()
+	close(invoker.release)
+	source := &countingByokSource{}
+	d := &Daemon{modelSource: source, modelInvoker: invoker}
+	d.invokeModelWithLease(t.Context(), nil, protocol.Command{RuntimeType: "pi"},
+		modelInvokeRequest{Model: "localmodels-byok/demo", Mode: provider.ModelInvokeStructured, StreamDeltas: true, TimeoutMS: 5000},
+		&modelInvoke{}, func() {})
+	if got := invoker.calls(); got != 1 {
+		t.Fatalf("invocations = %d, want 1", got)
+	}
+	request := invoker.lastRequest()
+	if request.Environment["PI_CODING_AGENT_DIR"] != "fixture-pi-home" {
+		t.Fatal("missing profile directory from selected model")
+	}
+	if source.calls != 1 || request.LocalEngine != "polystrata" || !request.PiNativeJSONSchema {
+		t.Fatalf("reads %d, engine %q, schema %v", source.calls, request.LocalEngine, request.PiNativeJSONSchema)
+	}
+}
+
+func TestMain(m *testing.M) {
+	python, module := kitfixture.Paths()
+	use, err := localmodels.PrepareInferenceKit(context.Background(), python, module)
+	if err != nil {
+		panic(err)
+	}
+	use()
+	os.Exit(m.Run())
 }

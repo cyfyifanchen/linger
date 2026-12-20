@@ -1,0 +1,106 @@
+package localmodels
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+)
+
+// RoomWarmupPlan authorizes a single prefill. Only a conclusive denial can be cached.
+type RoomWarmupPlan struct {
+	Probed  bool
+	Reason  string
+	Request *native.PiWarmupRequest
+}
+
+func (l *Library) roomWarmupTarget(model string) (runtimeObservation, string, uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.closed && l.current != nil && l.current.Available {
+		for _, row := range l.current.Models {
+			if row.ID != model && !sameLocalPiModel(row.PiModel, model) {
+				continue
+			}
+			o := l.runtimeByModel[row.ID]
+			if !o.matches(row) || !kitpolicy.SupportsRoomWarmup(o.engineFamily) {
+				break
+			}
+			var ram uint64
+			if l.current.Host != nil {
+				ram = l.current.Host.RamTotalBytes
+			}
+			for _, spec := range l.specs {
+				if sameLocalPiModel(spec.PiModel, row.PiModel) && sameEndpointRoot(spec.BaseURL, o.baseURL) {
+					return o, spec.APIKeyFile, ram
+				}
+			}
+		}
+	}
+	return runtimeObservation{}, "", 0
+}
+
+// ProbeRoomWarmup resolves credentials locally and fences the decision against a reload.
+func (l *Library) ProbeRoomWarmup(ctx context.Context, model string) RoomWarmupPlan {
+	o, keyFile, ram := l.roomWarmupTarget(model)
+	if o.instanceID == "" {
+		return RoomWarmupPlan{}
+	}
+	result := InspectRoomWarmup(ctx, o.engineFamily, o.baseURL, l.roomWarmupKey(o, keyFile), ram)
+	if current, _, _ := l.roomWarmupTarget(model); current.instanceID != o.instanceID || current.baseURL != o.baseURL {
+		return RoomWarmupPlan{}
+	}
+	return result
+}
+
+func (l *Library) roomWarmupKey(o runtimeObservation, keyFile string) string {
+	if key := readTelemetryAPIKey(keyFile); key != "" {
+		return key
+	}
+	tool := l.currentTool()
+	if tool == nil || tool.StateDirectory == "" {
+		return ""
+	}
+	if index, ok := readRuntimeIndex(tool.StateDirectory); ok {
+		if record, found := matchDiskModelByID(index.models, o.modelID); found && sameEndpointRoot(record.BaseURL, o.baseURL) {
+			if key := readTelemetryAPIKey(record.APIKeyFile); key != "" {
+				return key
+			}
+		}
+	}
+	for _, record := range scanLibraryModelFiles(tool.StateDirectory).records {
+		if record.ID == o.modelID && sameEndpointRoot(record.BaseURL, o.baseURL) {
+			return readTelemetryAPIKey(record.APIKeyFile)
+		}
+	}
+	return ""
+}
+
+// InspectRoomWarmup restricts the Kit's single metadata action to the selected loopback service.
+func InspectRoomWarmup(ctx context.Context, engine, baseURL, apiKey string, hostRAM uint64) RoomWarmupPlan {
+	var plan RoomWarmupPlan
+	if !kitpolicy.SupportsRoomWarmup(engine) || validatedLoopbackURL(baseURL) == "" {
+		return plan
+	}
+	const timeout = 2 * time.Second
+	requested := false
+	err := kitpolicy.Inspect(ctx, map[string]any{"op": "room_warmup", "engine": engine, "host_ram_bytes": hostRAM}, func(a kitpolicy.Action) (any, error) {
+		if requested || a.Action != "metadata" || !validProbePath(a.Path) {
+			return nil, errAdapterAction
+		}
+		requested = true
+		client := newDirectLoopbackStopClient(timeout)
+		defer client.CloseIdleConnections()
+		body, reason := readLoopbackResponse(ctx, client, loopbackEngineURL(baseURL, a.Path), apiKey, timeout)
+		if reason != "" || !json.Valid(body) {
+			return nil, errAdapterAction
+		}
+		return map[string]any{"doc": json.RawMessage(body)}, nil
+	}, &plan)
+	if err != nil || !requested || !plan.Probed || !optionName.MatchString(plan.Reason) || (plan.Request != nil && !validWarmupRequest(*plan.Request, "", true)) {
+		return RoomWarmupPlan{Reason: "unavailable"}
+	}
+	return plan
+}

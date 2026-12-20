@@ -85,7 +85,10 @@ import {
 } from "@linger/local-installation/account";
 import { tarCommand } from "@linger/local-installation/archive";
 import * as fsRetry from "@linger/local-installation/fs-retry";
-import { ensureLocalmodelsTool } from "@linger/local-installation/localmodels-tool";
+import {
+  ensureLocalmodelsTool,
+  localmodelsStateDirectory,
+} from "@linger/local-installation/localmodels-tool";
 import * as nativeProcess from "@linger/local-installation/native-process";
 import * as teamhubBinaries from "@linger/local-installation/teamhub-binaries";
 import * as verifiedStamps from "@linger/local-installation/verified-stamps";
@@ -5863,6 +5866,7 @@ describe("LocalServerModule after a restart", () => {
         localmodelsTool: bundledTool,
       }),
     );
+    withPreviousKit(f);
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     await f.module.stopLocalModelsOnQuit("/tmp/linger-daemon/state");
@@ -7676,7 +7680,15 @@ describe("LocalServerModule after a restart", () => {
     writeFileSync(path.join(pkg, "python", "python"), "py", { mode: 0o755 });
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "__init__.py"),
-      "kit",
+      '__version__ = "0.2.6"',
+    );
+    writeFileSync(
+      path.join(pkg, "modules", "localmodels", "inference.py"),
+      "# adapter",
+    );
+    writeFileSync(
+      path.join(pkg, "modules", "localmodels", "engine-update-policy.json"),
+      "{}",
     );
     const manifestBody = JSON.stringify({
       schemaVersion: 1,
@@ -7687,7 +7699,9 @@ describe("LocalServerModule after a restart", () => {
       moduleDir: "modules",
       assets: {
         "python/python": sha256Hex("py"),
-        "modules/localmodels/__init__.py": sha256Hex("kit"),
+        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.6"'),
+        "modules/localmodels/inference.py": sha256Hex("# adapter"),
+        "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
       },
     });
     writeFileSync(path.join(pkg, "tool.json"), manifestBody);
@@ -7966,144 +7980,207 @@ describe("LocalServerModule after a restart", () => {
     }
   });
 
-  it("stages a missing localmodelsTool in the background after Ready without blocking and emits computer.runtime", async () => {
-    const info = vi.spyOn(silentLog, "info");
-    try {
-      const root = tempDirectory();
-      const tool = buildLocalmodelsArchive(root);
-      const toolSource = {
-        url: "https://cdn.example/localmodels-bg.tgz",
-        sha256: tool.sha256,
-        bytes: tool.bytes.length,
-        sourceCommit: "a".repeat(40),
-        manifestSha256: tool.manifestSha256,
-      };
-      let releaseDownload!: () => void;
-      const downloadStarted = new Promise<void>((resolve) => {
-        const ready = resolve;
-        releaseDownload = ready;
-      });
-      let downloadGateResolve!: () => void;
-      const downloadGate = new Promise<void>((resolve) => {
-        downloadGateResolve = resolve;
-      });
-      let fetchCalls = 0;
-      const fetcher = (async (input: string | URL | Request) => {
-        const url = String(input instanceof Request ? input.url : input);
-        if (url === toolSource.url) {
-          fetchCalls += 1;
-          releaseDownload();
-          await downloadGate;
-          return new Response(tool.bytes, {
-            headers: { "content-length": String(tool.bytes.length) },
-          });
-        }
-        return new Response(null, { status: 404 });
-      }) as typeof fetch;
+  function savedModelSource(
+    home: string,
+    mode: "subscription" | "byok" | "local",
+  ) {
+    const state = localmodelsStateDirectory(home);
+    mkdirSync(state, { recursive: true });
+    writeFileSync(
+      path.join(state, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode,
+        runtime: mode === "subscription" ? "claude" : "pi",
+        environment: {},
+      }),
+      { mode: 0o600 },
+    );
+  }
 
-      const f = fixture(
-        { platform: process.platform, arch: process.arch, fetch: fetcher },
-        {
-          ...enrolled,
-          runtimeEnvironment: {
-            LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
-          },
-        },
-        (home) => {
-          writeFileSync(
-            path.join(path.dirname(home), "installer", "distribution.json"),
-            JSON.stringify({
-              platform: process.platform,
-              arch: process.arch,
-              nativeSources: [
-                { target: `${process.platform}-${process.arch}` },
-              ],
-              localmodelsTool: toolSource,
-            }),
-          );
-          mkdirSync(path.join(home, "desktop"), { recursive: true });
-          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
-          writeFileSync(
-            regionFile(home),
-            JSON.stringify({
-              schema: REGION_SCHEMA,
-              region: "global",
-              resolved_at: new Date().toISOString(),
-              method: "probe",
-            }),
-          );
-          writeFileSync(
-            path.join(home, "desktop", "local-server.json"),
-            JSON.stringify({
-              home,
-              repo: "/source",
-              origin: "http://localhost:3000",
-            }),
-          );
-        },
-      );
-      const runtimeEvents: number[] = [];
-      const offRuntime = f.bus.on("computer.runtime", () => {
-        runtimeEvents.push(Date.now());
-      });
+  function withPreviousKit(f: ReturnType<typeof fixture>) {
+    const previous = path.join(f.home, "tools", "localmodels", "1".repeat(64));
+    const python = path.join(previous, "python3");
+    const modules = path.join(previous, "modules");
+    mkdirSync(path.join(modules, "localmodels"), { recursive: true });
+    writeFileSync(
+      path.join(modules, "localmodels", "__init__.py"),
+      '__version__ = "0.2.6rc1"',
+    );
+    writeFileSync(
+      path.join(modules, "localmodels", "inference.py"),
+      "# adapter",
+    );
+    writeFileSync(
+      path.join(modules, "localmodels", "engine-update-policy.json"),
+      "{}",
+    );
+    writeFileSync(python, "#!/bin/sh\n", { mode: 0o700 });
+    writeFileSync(path.join(previous, "tool.json"), '{"schemaVersion":1}');
+    f.host.ctx.config.update({
+      runtimeEnvironment: {
+        ...f.host.ctx.config.get().runtimeEnvironment,
+        LINGER_LOCALMODELS_PYTHON: python,
+        LINGER_LOCALMODELS_MODULE_DIR: modules,
+        LINGER_LOCALMODELS_STATE: path.join(
+          f.home,
+          "runtime",
+          "localmodels",
+          "state",
+        ),
+        LINGER_LOCALMODELS_BASE_DIR: path.join(
+          f.home,
+          "runtime",
+          "localmodels",
+          "models",
+        ),
+      },
+    });
+    return { python, modules };
+  }
+
+  it.each(["missing", "below minimum"])(
+    "waits for a verified Kit before Ready when the installed Kit is %s",
+    async (state) => {
+      const info = vi.spyOn(silentLog, "info");
       try {
-        await f.host.start();
-        await waitForInstaller(() =>
-          expect(f.module.status().phase).toBe("ready"),
-        );
-        await downloadStarted;
-        // Ready already landed while the kit download is still held open.
-        expect(f.module.status().phase).toBe("ready");
-        expect(fetchCalls).toBe(1);
-        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
-          undefined,
-        );
+        const root = tempDirectory();
+        const tool = buildLocalmodelsArchive(root);
+        const toolSource = {
+          url: "https://cdn.example/localmodels-bg.tgz",
+          version: "0.2.6",
+          sha256: tool.sha256,
+          bytes: tool.bytes.length,
+          sourceCommit: "a".repeat(40),
+          manifestSha256: tool.manifestSha256,
+        };
+        let releaseDownload!: () => void;
+        const downloadStarted = new Promise<void>((resolve) => {
+          const ready = resolve;
+          releaseDownload = ready;
+        });
+        let downloadGateResolve!: () => void;
+        const downloadGate = new Promise<void>((resolve) => {
+          downloadGateResolve = resolve;
+        });
+        let fetchCalls = 0;
+        const fetcher = (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolSource.url) {
+            fetchCalls += 1;
+            releaseDownload();
+            await downloadGate;
+            return new Response(tool.bytes, {
+              headers: { "content-length": String(tool.bytes.length) },
+            });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch;
 
-        downloadGateResolve();
-        await waitForInstaller(() =>
-          expect(
-            f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
-          ).toBe(
-            path.join(
-              f.home,
-              "tools",
-              "localmodels",
-              toolSource.sha256,
-              "modules",
+        const f = fixture(
+          { platform: process.platform, arch: process.arch, fetch: fetcher },
+          {
+            ...enrolled,
+            runtimeEnvironment: {
+              LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+            },
+          },
+          (home) => {
+            savedModelSource(home, "local");
+            writeFileSync(
+              path.join(path.dirname(home), "installer", "distribution.json"),
+              JSON.stringify({
+                platform: process.platform,
+                arch: process.arch,
+                nativeSources: [
+                  { target: `${process.platform}-${process.arch}` },
+                ],
+                localmodelsTool: toolSource,
+              }),
+            );
+            mkdirSync(path.join(home, "desktop"), { recursive: true });
+            mkdirSync(path.dirname(regionFile(home)), { recursive: true });
+            writeFileSync(
+              regionFile(home),
+              JSON.stringify({
+                schema: REGION_SCHEMA,
+                region: "global",
+                resolved_at: new Date().toISOString(),
+                method: "probe",
+              }),
+            );
+            writeFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              JSON.stringify({
+                home,
+                repo: "/source",
+                origin: "http://localhost:3000",
+              }),
+            );
+          },
+        );
+        const previous =
+          state === "below minimum" ? withPreviousKit(f) : undefined;
+        if (previous) {
+          writeFileSync(
+            path.join(previous.modules, "localmodels", "__init__.py"),
+            '__version__ = "0.2.5rc1"',
+          );
+        }
+        const runtimeEvents: number[] = [];
+        const offRuntime = f.bus.on("computer.runtime", () => {
+          runtimeEvents.push(Date.now());
+        });
+        try {
+          await f.host.start();
+          await downloadStarted;
+          expect(f.module.status().phase).not.toBe("ready");
+          expect(fetchCalls).toBe(1);
+          expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON).toBe(
+            previous?.python,
+          );
+
+          downloadGateResolve();
+          await waitForInstaller(() =>
+            expect(
+              f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
+            ).toBe(
+              path.join(
+                f.home,
+                "tools",
+                "localmodels",
+                toolSource.sha256,
+                "modules",
+              ),
             ),
-          ),
-        );
-        expect(
-          f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
-        ).toBeTruthy();
-        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_STATE).toBe(
-          path.join(f.home, "runtime", "localmodels", "state"),
-        );
-        expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_BASE_DIR).toBe(
-          path.join(f.home, "runtime", "localmodels", "models"),
-        );
-        expect(f.config().runtimeEnvironment?.LINGER_PI_PATH).toBe(
-          "/home/runtime/bundled-pi/bin/pi",
-        );
-        expect(runtimeEvents.length).toBeGreaterThanOrEqual(1);
-        expect(info).toHaveBeenCalledWith(
-          "local_server.background_tool_ready",
-          expect.objectContaining({
-            sha256: toolSource.sha256.slice(0, 12),
-            origin: "bundled",
-            reason: "no_active_record",
-            retiredStale: false,
-          }),
-        );
+          );
+          expect(
+            f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+          ).toBeTruthy();
+          expect(f.config().runtimeEnvironment?.LINGER_LOCALMODELS_STATE).toBe(
+            path.join(f.home, "runtime", "localmodels", "state"),
+          );
+          expect(
+            f.config().runtimeEnvironment?.LINGER_LOCALMODELS_BASE_DIR,
+          ).toBe(path.join(f.home, "runtime", "localmodels", "models"));
+          expect(f.config().runtimeEnvironment?.LINGER_PI_PATH).toBe(
+            "/home/runtime/bundled-pi/bin/pi",
+          );
+          expect(runtimeEvents.length).toBeGreaterThanOrEqual(1);
+          await waitForInstaller(() =>
+            expect(f.module.status().phase).toBe("ready"),
+          );
+          expect(fetchCalls).toBe(1);
+        } finally {
+          offRuntime();
+          downloadGateResolve();
+          await f.host.stop("quit");
+        }
       } finally {
-        offRuntime();
-        downloadGateResolve();
-        await f.host.stop("quit");
+        info.mockRestore();
       }
-    } finally {
-      info.mockRestore();
-    }
-  });
+    },
+  );
 
   it("preserves existing verified BYOK localmodels kit paths across offline resume without extra daemon restarts", async () => {
     const info = vi.spyOn(silentLog, "info");
@@ -8115,7 +8192,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-new-offline.tgz",
         sha256: newSha,
         bytes: 128,
-        version: "0.2.1",
+        version: "0.2.6",
         sourceCommit: "a".repeat(40),
         manifestSha256: "c".repeat(64),
       };
@@ -8137,7 +8214,19 @@ describe("LocalServerModule after a restart", () => {
           const oldPy = path.join(oldKitDir, "python", "bin", "python3");
           const oldMod = path.join(oldKitDir, "modules");
           mkdirSync(path.dirname(oldPy), { recursive: true });
-          mkdirSync(oldMod, { recursive: true });
+          mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
+          writeFileSync(
+            path.join(oldMod, "localmodels", "__init__.py"),
+            '__version__ = "0.2.6rc1"',
+          );
+          writeFileSync(
+            path.join(oldMod, "localmodels", "inference.py"),
+            "# adapter",
+          );
+          writeFileSync(
+            path.join(oldMod, "localmodels", "engine-update-policy.json"),
+            "{}",
+          );
           writeFileSync(oldPy, "#!/bin/sh\n", { mode: 0o700 });
           writeFileSync(
             path.join(oldKitDir, "tool.json"),
@@ -8252,7 +8341,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-upgrade.tgz",
         sha256: newTool.sha256,
         bytes: newTool.bytes.length,
-        version: "0.2.1",
+        version: "0.2.6",
         sourceCommit: "a".repeat(40),
         manifestSha256: newTool.manifestSha256,
       };
@@ -8291,7 +8380,19 @@ describe("LocalServerModule after a restart", () => {
           const oldPy = path.join(oldKitDir, "python", "bin", "python3");
           const oldMod = path.join(oldKitDir, "modules");
           mkdirSync(path.dirname(oldPy), { recursive: true });
-          mkdirSync(oldMod, { recursive: true });
+          mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
+          writeFileSync(
+            path.join(oldMod, "localmodels", "__init__.py"),
+            '__version__ = "0.2.6rc1"',
+          );
+          writeFileSync(
+            path.join(oldMod, "localmodels", "inference.py"),
+            "# adapter",
+          );
+          writeFileSync(
+            path.join(oldMod, "localmodels", "engine-update-policy.json"),
+            "{}",
+          );
           writeFileSync(oldPy, "#!/bin/sh\n", { mode: 0o700 });
           writeFileSync(
             path.join(oldKitDir, "tool.json"),
@@ -8395,7 +8496,7 @@ describe("LocalServerModule after a restart", () => {
           expect.objectContaining({
             sha256: toolSource.sha256.slice(0, 12),
             origin: "bundled",
-            version: "0.2.1",
+            version: "0.2.6",
             reason: "no_active_record",
             retiredStale: false,
           }),
@@ -8410,7 +8511,7 @@ describe("LocalServerModule after a restart", () => {
     }
   });
 
-  it("repairs a corrupted localmodels kit at the target sha256 when resume omits tool paths", async () => {
+  it("repairs an incomplete Kit before Ready when resume omits tool paths", async () => {
     const info = vi.spyOn(silentLog, "info");
     const warn = vi.spyOn(silentLog, "warn");
     try {
@@ -8420,7 +8521,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-repair.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.2",
+        version: "0.2.6",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8448,6 +8549,7 @@ describe("LocalServerModule after a restart", () => {
         { platform: process.platform, arch: process.arch, fetch: fetcher },
         enrolled,
         (home) => {
+          savedModelSource(home, "local");
           // Pre-populate a damaged kit at the exact target sha256 where python,
           // modules, and tool.json exist on disk, but stamps/manifest are
           // corrupted so --resume's installedPinnedTool omitted the tool.
@@ -8537,17 +8639,13 @@ describe("LocalServerModule after a restart", () => {
         await f.host.start();
         await waitForInstaller(() => {
           expect(warn.mock.calls).toEqual([]);
-          expect(info).toHaveBeenCalledWith(
-            "local_server.background_tool_ready",
-            expect.objectContaining({
-              sha256: toolSource.sha256.slice(0, 12),
-              origin: "bundled",
-              version: "0.2.2",
-              repaired: true,
-            }),
-          );
+          expect(f.module.status().phase).toBe("ready");
         });
-        expect(fetchCalls).toBeGreaterThanOrEqual(1);
+        expect(info).not.toHaveBeenCalledWith(
+          "local_server.background_tool_ready",
+          expect.anything(),
+        );
+        expect(fetchCalls).toBe(1);
         expect(runtimeEvents).toHaveBeenCalledTimes(1);
         expect(
           readFileSync(targetPaths.LINGER_LOCALMODELS_PYTHON, "utf8"),
@@ -8572,7 +8670,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-valid-reuse.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.3",
+        version: "0.2.6",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8702,7 +8800,7 @@ describe("LocalServerModule after a restart", () => {
           url: `https://cdn.example/localmodels-${mode}.tgz`,
           sha256: archive.sha256,
           bytes: archive.bytes.length,
-          version: "0.2.4",
+          version: "0.2.6",
           sourceCommit: "a".repeat(40),
           manifestSha256: archive.manifestSha256,
         };
@@ -8798,6 +8896,7 @@ describe("LocalServerModule after a restart", () => {
             );
           },
         );
+        const previous = withPreviousKit(f);
         const runtimeEvents = vi.fn();
         const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
         let releaseSuspend: (() => void) | undefined;
@@ -8841,7 +8940,7 @@ describe("LocalServerModule after a restart", () => {
 
           expect(
             f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
-          ).toBeUndefined();
+          ).toBe(previous.modules);
           expect(runtimeEvents).not.toHaveBeenCalled();
           expect(
             info.mock.calls.filter(
@@ -8896,6 +8995,7 @@ describe("LocalServerModule after a restart", () => {
         },
       );
       try {
+        withPreviousKit(f);
         await f.host.start();
         await waitForInstaller(() => {
           expect(f.module.status().phase).toBe("ready");
@@ -8926,80 +9026,84 @@ describe("LocalServerModule after a restart", () => {
     }
   });
 
-  it("keeps phase ready and logs a warning when background localmodelsTool staging fails offline", async () => {
-    const warn = vi.spyOn(silentLog, "warn");
-    try {
-      const toolSource = {
-        url: "https://cdn.example/localmodels-offline.tgz",
-        sha256: "b".repeat(64),
-        bytes: 128,
-        sourceCommit: "a".repeat(40),
-        manifestSha256: "c".repeat(64),
-      };
-      const fetcher = (async (input: string | URL | Request) => {
-        const url = String(input instanceof Request ? input.url : input);
-        if (url === toolSource.url) {
-          return new Response("not found", { status: 404 });
-        }
-        return new Response(null, { status: 404 });
-      }) as typeof fetch;
+  it.each(["subscription", "byok", "local"] as const)(
+    "offline startup without a Kit for %s",
+    async (mode) => {
+      const warn = vi.spyOn(silentLog, "warn");
+      try {
+        const toolSource = {
+          url: "https://cdn.example/localmodels-offline.tgz",
+          version: "0.2.6",
+          sha256: "b".repeat(64),
+          bytes: 128,
+          sourceCommit: "a".repeat(40),
+          manifestSha256: "c".repeat(64),
+        };
+        const fetcher = (async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (url === toolSource.url) {
+            return new Response("not found", { status: 404 });
+          }
+          return new Response(null, { status: 404 });
+        }) as typeof fetch;
 
-      const f = fixture(
-        { platform: process.platform, arch: process.arch, fetch: fetcher },
-        enrolled,
-        (home) => {
-          writeFileSync(
-            path.join(path.dirname(home), "installer", "distribution.json"),
-            JSON.stringify({
-              platform: process.platform,
-              arch: process.arch,
-              nativeSources: [
-                { target: `${process.platform}-${process.arch}` },
-              ],
-              localmodelsTool: toolSource,
-            }),
-          );
-          mkdirSync(path.join(home, "desktop"), { recursive: true });
-          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
-          writeFileSync(
-            regionFile(home),
-            JSON.stringify({
-              schema: REGION_SCHEMA,
-              region: "global",
-              resolved_at: new Date().toISOString(),
-              method: "probe",
-            }),
-          );
-          writeFileSync(
-            path.join(home, "desktop", "local-server.json"),
-            JSON.stringify({
-              home,
-              repo: "/source",
-              origin: "http://localhost:3000",
-            }),
-          );
-        },
-      );
-      await f.host.start();
-      await waitForInstaller(() =>
-        expect(f.module.status().phase).toBe("ready"),
-      );
-      await waitForInstaller(() =>
-        expect(warn).toHaveBeenCalledWith(
-          "local_server.background_tool_failed",
-          expect.objectContaining({ error: expect.any(String) }),
-        ),
-      );
-      expect(f.module.status().phase).toBe("ready");
-      await f.host.stop("quit");
-    } finally {
-      warn.mockRestore();
-    }
-  });
+        const f = fixture(
+          { platform: process.platform, arch: process.arch, fetch: fetcher },
+          enrolled,
+          (home) => {
+            savedModelSource(home, mode);
+            writeFileSync(
+              path.join(path.dirname(home), "installer", "distribution.json"),
+              JSON.stringify({
+                platform: process.platform,
+                arch: process.arch,
+                nativeSources: [
+                  { target: `${process.platform}-${process.arch}` },
+                ],
+                localmodelsTool: toolSource,
+              }),
+            );
+            mkdirSync(path.join(home, "desktop"), { recursive: true });
+            mkdirSync(path.dirname(regionFile(home)), { recursive: true });
+            writeFileSync(
+              regionFile(home),
+              JSON.stringify({
+                schema: REGION_SCHEMA,
+                region: "global",
+                resolved_at: new Date().toISOString(),
+                method: "probe",
+              }),
+            );
+            writeFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              JSON.stringify({
+                home,
+                repo: "/source",
+                origin: "http://localhost:3000",
+              }),
+            );
+          },
+        );
+        await f.host.start();
+        await waitForInstaller(() =>
+          expect(f.module.status().phase).toBe(
+            mode === "local" ? "failed" : "ready",
+          ),
+        );
+        expect(
+          f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
+        ).toBeUndefined();
+        await f.host.stop("quit");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("cancels in-flight background localmodelsTool staging on stopLocalModelsOnQuit and server.changed", async () => {
     const toolSource = {
       url: "https://cdn.example/localmodels-cancel.tgz",
+      version: "0.2.6",
       sha256: "d".repeat(64),
       bytes: 128,
       sourceCommit: "a".repeat(40),
@@ -9079,7 +9183,8 @@ describe("LocalServerModule after a restart", () => {
           );
         },
       );
-      return { f, started };
+      const previous = withPreviousKit(f);
+      return { f, started, previous };
     };
 
     // 1) stopLocalModelsOnQuit aborts staging before host.stop("quit") runs.
@@ -9099,7 +9204,7 @@ describe("LocalServerModule after a restart", () => {
       expect(observedSignals[0]?.aborted).toBe(true);
       expect(
         quitCase.f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
-      ).toBe(undefined);
+      ).toBe(quitCase.previous.python);
       expect(quitRuntimeEvents).toHaveLength(0);
     } finally {
       offQuit();

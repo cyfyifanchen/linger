@@ -203,6 +203,7 @@ type KitUpdaterOptions struct {
 	MinimumRuntimeBaselines   map[string]string
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
+	PrepareInference          func(context.Context, string, string) (func(), error)
 	// UpdateChannel configures the release channel policy ("stable" or "next";
 	// Desktop "beta"/"canary" values map to "next"). Empty or unknown values
 	// fail closed to "stable" unless overridden by LINGER_LOCALMODELS_UPDATE_CHANNEL
@@ -343,6 +344,7 @@ type KitUpdater struct {
 	progressInterval          time.Duration
 	now                       func() time.Time
 	logger                    *slog.Logger
+	prepareInference          func(context.Context, string, string) (func(), error)
 
 	ctx  context.Context
 	stop context.CancelFunc
@@ -559,6 +561,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		logger:                    logger,
 		ctx:                       ctx,
 		stop:                      stop,
+		prepareInference:          opts.PrepareInference,
 	}
 
 	initialState := KitUpdateStateIdle
@@ -1587,6 +1590,16 @@ func (u *KitUpdater) commitActivationLocked(
 		}
 	}
 
+	// Refuse an incompatible inference API before publishing paths or touching live leases.
+	var activateInference func()
+	if u.prepareInference != nil {
+		activate, err := u.prepareInference(ctx, staged.Python, staged.ModuleDirectory)
+		if err != nil {
+			return u.failStatus("inference_check_failed", err.Error(), prevVersion, prevOrigin), err
+		}
+		activateInference = activate
+	}
+
 	// Capture any existing verified active.json record for previous rollback snapshot.
 	var (
 		hadPriorActive    bool
@@ -1802,6 +1815,9 @@ func (u *KitUpdater) commitActivationLocked(
 		return rollbackActivation("live_verify_failed", liveErr)
 	}
 	activateSwappedTool()
+	if activateInference != nil {
+		activateInference()
+	}
 
 	// Always clear any prior rejection entry once a release passes live verification.
 	_ = ClearRejectedKit(u.toolsRoot, cand.manifest.Version, cand.kit.SHA256)
@@ -2106,6 +2122,14 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		s.State = KitUpdateStateActivating
 	})
 
+	var activateInference func()
+	if u.prepareInference != nil {
+		activate, err := u.prepareInference(ctx, targetTool.Python, targetTool.ModuleDirectory)
+		if err != nil {
+			return u.failStatus("inference_check_failed", err.Error(), curVer, curOrig), err
+		}
+		activateInference = activate
+	}
 	if writePrevious != nil {
 		if err := WriteActiveKitRecord(u.toolsRoot, *writePrevious); err != nil {
 			return u.failStatus("active_write_failed", err.Error(), curVer, curOrig), err
@@ -2124,6 +2148,9 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 	}
 
 	u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
+	if activateInference != nil {
+		activateInference()
+	}
 	targetTool.ClearVersionCache()
 	u.speech.ResetKitCaches()
 	u.tts.ResetKitCaches()

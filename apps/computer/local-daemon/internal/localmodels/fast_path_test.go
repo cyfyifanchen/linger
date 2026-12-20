@@ -116,9 +116,9 @@ func TestEnsureLoadedColdCacheDiskFastPathZeroPython(t *testing.T) {
 		if entry.BaseURL != engine.URL+"/v1" || entry.APIKey != "secret-local-token" || len(entry.Models) != 1 || entry.Models[0].ID != "Qwen3-4B-Q4_K_M" {
 			t.Fatalf("unexpected synced provider entry: %+v", entry)
 		}
-		// ManagedPiDirFor must work even before l.current is populated.
-		if gotDir := library.ManagedPiDirFor(testPiModel); gotDir != ManagedPiDir(fake.state) {
-			t.Fatalf("ManagedPiDirFor = %q, want %q", gotDir, ManagedPiDir(fake.state))
+		// PiProfileDirectory must work even before l.current is populated.
+		if gotDir := library.ResolvePiModel(testPiModel).Directory; gotDir != ManagedPiDir(fake.state) {
+			t.Fatalf("PiProfileDirectory = %q, want %q", gotDir, ManagedPiDir(fake.state))
 		}
 	})
 

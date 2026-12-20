@@ -12,31 +12,21 @@ import (
 	"strings"
 )
 
-const piStrataPinEnvKey = "LINGER_PI_STRATA_PIN"
+const piWarmupEnvKey = "LINGER_PI_PREFIX_WARMUP"
 
-// StrataPinSpec describes the PolyStrata `strata_pin` payload attached to a
-// one-shot Pi prefix warm-up turn via LINGER_PI_STRATA_PIN. Resident uses the
-// canonical values "ram" (kept in host RAM), "disk" (persisted on SSD with
-// lazy on-demand loading), and "cache" (ephemeral KV cache fill with
-// prefill_only: true and no long-term pin slot). RequireTransactional is a
-// server-enforced precondition for resident "cache" that asks PolyStrata to
-// enforce transactional non-evicting semantics (rejecting or skipping
-// atomically on older backends with zero eviction); it is omitted when false.
-// Only fields accepted by PolyStrata's strict request validator are serialized.
-type StrataPinSpec struct {
-	Name                 string `json:"name"`
-	PrefillOnly          bool   `json:"prefill_only"`
-	Resident             string `json:"resident,omitempty"`
-	Anchor               string `json:"anchor,omitempty"`
-	RequireTransactional bool   `json:"require_transactional,omitempty"`
+// PiWarmupRequest holds the Kit's validated, additive options for one session-free prefill.
+type PiWarmupRequest struct {
+	Headers   map[string]string         `json:"headers"`
+	ExtraBody map[string]map[string]any `json:"extra_body"`
 }
 
 // PiPrefixWarmupOptions configures scratch files, Pi child working directory,
 // and optional skills directory for a one-shot Pi prefix warm-up turn.
 type PiPrefixWarmupOptions struct {
-	ScratchDir string
-	WorkDir    string
-	SkillsDir  string
+	AllowEffortClamp bool
+	ScratchDir       string
+	WorkDir          string
+	SkillsDir        string
 }
 
 // WarmupPiPrefix runs one tool-0-matching Pi RPC turn with prefill-only KV
@@ -45,11 +35,11 @@ type PiPrefixWarmupOptions struct {
 // --thinking level and reconciled against get_state before sending the warm-up
 // prompt. When mcpConfig configures managed MCP servers, Pi loads them and
 // exposes mcp__* tools in the warm-up turn's tool declarations.
-func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile, model, effort string, pin StrataPinSpec, mcpConfig json.RawMessage) error {
+func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile, model, effort string, request PiWarmupRequest, mcpConfig json.RawMessage) error {
 	_, err := WarmupPiPrefixWithResult(ctx, profile, PiPrefixWarmupOptions{
 		ScratchDir: dir,
 		WorkDir:    dir,
-	}, instructionsFile, model, effort, pin, mcpConfig)
+	}, instructionsFile, model, effort, request, mcpConfig)
 	return err
 }
 
@@ -61,7 +51,7 @@ func WarmupPiPrefixWithResult(
 	profile Profile,
 	opts PiPrefixWarmupOptions,
 	instructionsFile, model, effort string,
-	pin StrataPinSpec,
+	request PiWarmupRequest,
 	mcpConfig json.RawMessage,
 ) (int, error) {
 	if err := ctx.Err(); err != nil {
@@ -76,14 +66,8 @@ func WarmupPiPrefixWithResult(
 	if strings.TrimSpace(model) == "" || model == piDefaultModel {
 		return 0, errors.New("Pi prefix warm-up requires a resolved model")
 	}
-	if strings.TrimSpace(pin.Name) == "" {
-		return 0, errors.New("Pi prefix warm-up requires a pin name")
-	}
-	if pin.Resident == "cache" && !pin.PrefillOnly {
-		return 0, errors.New("Pi prefix warm-up resident \"cache\" requires prefill_only")
-	}
-	if pin.RequireTransactional && pin.Resident != "cache" {
-		return 0, errors.New("Pi prefix warm-up require_transactional requires resident \"cache\"")
+	if len(request.ExtraBody) == 0 {
+		return 0, errors.New("Pi prefix warm-up requires request options")
 	}
 	scratchDir := strings.TrimSpace(opts.ScratchDir)
 	if scratchDir == "" {
@@ -98,9 +82,9 @@ func WarmupPiPrefixWithResult(
 	if err != nil {
 		return 0, err
 	}
-	pinJSON, err := json.Marshal(pin)
+	options, err := json.Marshal(request)
 	if err != nil {
-		return 0, fmt.Errorf("encode Pi strata_pin payload: %w", err)
+		return 0, fmt.Errorf("encode Pi warm-up options: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -124,7 +108,9 @@ func WarmupPiPrefixWithResult(
 	for key, value := range profile.Env {
 		env[key] = value
 	}
-	env[piStrataPinEnvKey] = string(pinJSON)
+	delete(env, PiPrefillProgressEnvKey)
+	delete(env, PiUIBudgetEnvKey)
+
 	piExtensionNodePath(env, profile.ManagedMCPExtension)
 	hasWindowsGitBash := runtime.GOOS == "windows" && strings.TrimSpace(profile.WindowsGitBashPath) != ""
 	if hasWindowsGitBash {
@@ -151,15 +137,16 @@ func WarmupPiPrefixWithResult(
 	}
 	procCtx, stop := context.WithCancel(context.Background())
 	defer stop()
-	cmd := ownedCommand(procCtx, profileInvocation(program, nil, env), args...)
+	// Normal provider environments always discard warm-up options.
+	invocation := profileInvocation(program, nil, env)
+	invocation.Env = append(invocation.Env, piWarmupEnvKey+"="+string(options))
+	cmd := ownedCommand(procCtx, invocation, args...)
 	cmd.Dir, cmd.WaitDelay = workDir, piChildPipeDrain
 	proc, err := piLaunch(profile, cmd)
 	if err != nil {
 		return 0, err
 	}
 	proc.sessionDir, proc.cancel = scratchDir, stop
-	proc.strataPinActive = true
-	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
 	proc.res.bind(workDir, profile)
 	proc.run()
 	defer func() {
@@ -178,7 +165,7 @@ func WarmupPiPrefixWithResult(
 	}
 	var catalog piCatalogState
 	unmarshalErr := json.Unmarshal(state.Data, &catalog)
-	if thinking != "" && pin.Resident != "cache" {
+	if thinking != "" && !opts.AllowEffortClamp {
 		if unmarshalErr != nil {
 			cancelProbe()
 			return 0, fmt.Errorf("Pi prefix warm-up state could not be parsed for effort %q: %w", effort, unmarshalErr)
@@ -202,11 +189,10 @@ func WarmupPiPrefixWithResult(
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
 	turn.operationID = profile.TaskID
 	turn.oneShot = true
-	turn.strataPinActive = true
 	turn.localEngine = normalizePiLocalEngine(profile.LocalEngine)
 	// Prefill-only warm-up stops generation right after prefilling the static
 	// prefix, so backends may legitimately emit stopReason="length".
-	turn.prefillOnly = pin.PrefillOnly
+	turn.prefillOnly = true
 	if err := proc.bind(turn); err != nil {
 		return 0, err
 	}

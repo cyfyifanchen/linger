@@ -1,1357 +1,22 @@
 package localmodels
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"math"
-	"net"
 	"net/http"
-	"net/netip"
-	"net/url"
-	"os"
-	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const (
-	byokCredentialsSchema   = "localmodels.byok-credentials/v2"
-	byokCredentialsV1Schema = "localmodels.byok-credentials/v1"
-	byokCredentialsFileName = "byok.json"
-
-	defaultByokContextWindow = uint64(131072)
-	maxByokContextWindow     = uint64(2147483647)
-	minByokConcurrency       = uint64(1)
-	maxByokConcurrency       = uint64(32)
-	byokPropsProbeTimeout    = 2 * time.Second
-	maxByokURLBytes          = 2048
-	maxByokURLPathBytes      = 256
-	maxByokAPIKeyBytes       = 4096
-	maxByokProbeBytes        = 8 << 20
-	maxByokErrorBytes        = 64 << 10
-	maxByokListedModels      = 1000
-	byokAnthropicAPIVersion  = "2023-06-01"
-	byokUserAgent            = "linger-computer-daemon"
-
-	// Pi thinking-control modes from PolyStrata status or llama.cpp chat templates.
-	piThinkingControlReasoningEffortNone = "reasoning_effort_none"
-	piThinkingControlQwenChatTemplate    = "qwen_chat_template"
-	piThinkingControlNone                = "none"
-
-	// Probed support for OpenAI Chat Completions response_format: json_schema
-	// strict enforcement on BYOK endpoints. Empty means unknown/unprobed.
-	// "supported_streaming" proves the server both enforces json_schema and
-	// emits incremental SSE delta chunks; "supported_buffered" proves
-	// enforcement while buffering output until EOS; legacy "supported" is
-	// accepted on read and treated conservatively as buffered.
-	piNativeJSONSchemaSupportedStreaming = "supported_streaming"
-	piNativeJSONSchemaSupportedBuffered  = "supported_buffered"
-	piNativeJSONSchemaLegacySupported    = "supported"
-	piNativeJSONSchemaUnsupported        = "unsupported"
-
-	// Only private endpoints with a streaming schema and graduated reasoning
-	// need the budget check. Keep existing buffered and public results.
-	byokStreamingSchemaProbeVersion  = 2
-	byokPropsBudgetProbeVersion      = 3
-	byokNativeJSONSchemaProbeVersion = 4
-
-	// StreamingReasoningBudgetTokens is the limit probed for live speech.
-	StreamingReasoningBudgetTokens = 16
-
-	byokPolyStrataStatusTimeout  = 1500 * time.Millisecond
-	byokLlamaPropsTimeout        = 1500 * time.Millisecond
-	byokModelListTimeout         = 5 * time.Second
-	byokNativeSchemaProbeTimeout = 6 * time.Second
-	localLlamaPropsTimeout       = 300 * time.Millisecond
+	maxByokListedModels  = 1000
+	byokModelListTimeout = 5 * time.Second
 )
-
-var (
-	byokModelIDPattern = regexp.MustCompile(`^[-a-zA-Z0-9_./:@]{1,256}$`)
-	byokURLPathPattern = regexp.MustCompile(`^(?:/[^/?#\s\\]+)*$`)
-
-	byokProtocolEndpoints = map[string]string{
-		"openai-chat":      "/chat/completions",
-		"openai-responses": "/responses",
-		"anthropic":        "/messages",
-	}
-	byokProtocolReplyFields = map[string]string{
-		"openai-chat":      "choices",
-		"openai-responses": "output",
-		"anthropic":        "content",
-	}
-)
-
-// ByokCredentials holds validated BYOK endpoint settings persisted in
-// <state_dir>/byok.json with owner-only permissions.
-type ByokCredentials struct {
-	Schema                       string   `json:"schema"`
-	Protocol                     string   `json:"protocol"`
-	BaseURL                      string   `json:"base_url"`
-	Path                         string   `json:"path"`
-	Endpoint                     string   `json:"endpoint"`
-	APIKey                       string   `json:"api_key"`
-	ModelID                      string   `json:"model_id"`
-	ContextWindow                uint64   `json:"context_window"`
-	ExplicitContextWindow        bool     `json:"explicit_context_window"`
-	SupportedEfforts             []string `json:"supported_efforts,omitempty"`
-	Concurrency                  uint64   `json:"concurrency,omitempty"`
-	ProbedSlots                  uint64   `json:"probed_slots,omitempty"`
-	Engine                       string   `json:"engine,omitempty"`
-	ThinkingControl              string   `json:"thinking_control,omitempty"`
-	NativeJSONSchema             string   `json:"native_json_schema,omitempty"`
-	NativeJSONSchemaProbeVersion int      `json:"native_json_schema_probe_version,omitempty"`
-	ReasoningBudgetSupported     bool     `json:"reasoning_budget_supported,omitempty"`
-	StreamingLowSupported        bool     `json:"streaming_low_supported,omitempty"`
-	KeySaved                     bool     `json:"key_saved"`
-}
-
-// EffectiveConcurrency returns the operator-configured BYOK concurrency when
-// set, otherwise the slot count from private server metadata, or zero when
-// automatic dynamic scheduling applies.
-func (c *ByokCredentials) EffectiveConcurrency() uint64 {
-	if c == nil {
-		return 0
-	}
-	if c.Concurrency >= minByokConcurrency {
-		return min(c.Concurrency, maxByokConcurrency)
-	}
-	if c.ProbedSlots >= minByokConcurrency {
-		return min(c.ProbedSlots, maxByokConcurrency)
-	}
-	return 0
-}
-
-// ByokEndpoint is a validated BYOK target ready for probing, model listing, or
-// writing a Pi provider configuration.
-type ByokEndpoint struct {
-	BaseURL               string
-	Path                  string
-	Endpoint              string
-	Protocol              string
-	APIKey                string
-	ModelID               string
-	ContextWindow         uint64
-	ExplicitContextWindow bool
-	SupportedEfforts      []string
-	Concurrency           uint64
-	Private               bool
-}
-
-// The same model ID can resolve to different backends for different keys.
-func (e ByokEndpoint) matches(saved *ByokCredentials) bool {
-	return saved != nil && saved.ModelID == e.ModelID && saved.Protocol == e.Protocol &&
-		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
-}
-
-// RequestURL returns the concrete upstream URL where inference requests go.
-func (e ByokEndpoint) RequestURL() string {
-	return e.BaseURL + e.Path + e.Endpoint
-}
-
-// ModelsURL returns the concrete upstream URL that lists available models.
-func (e ByokEndpoint) ModelsURL() string {
-	return e.BaseURL + e.Path + "/models"
-}
-
-// RequestURL returns the concrete upstream URL where inference requests go.
-func (c ByokCredentials) RequestURL() string {
-	return c.BaseURL + c.Path + c.Endpoint
-}
-
-// ModelsURL returns the concrete upstream URL that lists available models.
-func (c ByokCredentials) ModelsURL() string {
-	return c.BaseURL + c.Path + "/models"
-}
-
-// ValidateByokURL validates an upstream base URL and reports whether its host
-// targets loopback or a private network.
-func ValidateByokURL(raw string) (cleaned string, private bool, err error) {
-	if strings.TrimSpace(raw) == "" || len(raw) > maxByokURLBytes {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL is required."}
-	}
-	value := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if strings.Contains(value, "#") {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
-	}
-	parsed, parseErr := url.Parse(value)
-	if parseErr != nil ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		parsed.Hostname() == "" ||
-		strings.HasSuffix(parsed.Host, ":") ||
-		parsed.User != nil ||
-		parsed.ForceQuery ||
-		parsed.RawQuery != "" ||
-		parsed.Fragment != "" {
-		return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
-	}
-	if _, pathErr := validateByokURLPath(parsed.Path, "Endpoint URL path"); pathErr != nil {
-		return "", false, pathErr
-	}
-	if portText := parsed.Port(); portText != "" {
-		port, portErr := strconv.Atoi(portText)
-		if portErr != nil || port < 1 || port > 65535 {
-			return "", false, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL port is invalid."}
-		}
-	}
-	private, err = classifyByokHost(parsed.Hostname())
-	if err != nil {
-		return "", false, err
-	}
-	if parsed.Scheme == "http" && !private {
-		return "", false, &ModelSourceError{
-			Code:    "BYOK_INVALID_CONFIG",
-			Message: "Plain HTTP is allowed only for localhost and private network endpoints.",
-		}
-	}
-	return value, private, nil
-}
-
-func mapByokNetguardError(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, netguard.ErrEmptyHost):
-		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL requires a hostname."}
-	case errors.Is(err, netguard.ErrMetadataHost):
-		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Metadata endpoints are not allowed."}
-	case errors.Is(err, netguard.ErrDisallowedIP):
-		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Link-local, multicast, metadata and unspecified addresses are not allowed."}
-	case errors.Is(err, netguard.ErrPlainHTTPPublic):
-		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Plain HTTP is allowed only for localhost and private network endpoints."}
-	default:
-		return err
-	}
-}
-
-func classifyByokHost(hostname string) (bool, error) {
-	private, err := netguard.ClassifyHost(hostname)
-	return private, mapByokNetguardError(err)
-}
-
-func validateByokURLPath(raw, label string) (string, error) {
-	if len(raw) > maxByokURLPathBytes || !byokURLPathPattern.MatchString(raw) {
-		return "", &ModelSourceError{
-			Code:    "BYOK_INVALID_CONFIG",
-			Message: fmt.Sprintf("%s must be empty or a path such as /v1.", label),
-		}
-	}
-	return raw, nil
-}
-
-func normalizePiThinkingControl(raw string) string {
-	switch strings.TrimSpace(raw) {
-	case piThinkingControlReasoningEffortNone:
-		return piThinkingControlReasoningEffortNone
-	case piThinkingControlQwenChatTemplate:
-		return piThinkingControlQwenChatTemplate
-	case piThinkingControlNone:
-		return piThinkingControlNone
-	default:
-		return ""
-	}
-}
-
-func normalizePiNativeJSONSchema(raw string) string {
-	switch strings.TrimSpace(raw) {
-	case piNativeJSONSchemaSupportedStreaming:
-		return piNativeJSONSchemaSupportedStreaming
-	case piNativeJSONSchemaSupportedBuffered:
-		return piNativeJSONSchemaSupportedBuffered
-	case piNativeJSONSchemaLegacySupported:
-		return piNativeJSONSchemaLegacySupported
-	case piNativeJSONSchemaUnsupported:
-		return piNativeJSONSchemaUnsupported
-	default:
-		return ""
-	}
-}
-
-func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
-	if creds.NativeJSONSchema == "" || creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported {
-		return true
-	}
-	if creds.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered {
-		return creds.NativeJSONSchemaProbeVersion < byokStreamingSchemaProbeVersion
-	}
-	if creds.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || !creds.schemaThinking().budget {
-		return false
-	}
-	// A verified budget already proves low. Older unbudgeted probes could
-	// have succeeded with none without ever checking low.
-	if creds.ReasoningBudgetSupported || (creds.ThinkingControl == piThinkingControlReasoningEffortNone && !creds.schemaThinking().verifyLow) {
-		return creds.NativeJSONSchemaProbeVersion < byokPropsBudgetProbeVersion
-	}
-	return creds.NativeJSONSchemaProbeVersion < byokNativeJSONSchemaProbeVersion
-}
-
-func polyStrataStatusURL(rawBaseURL string) string {
-	return byokMetadataURL(rawBaseURL, "/v1/status")
-}
-
-func llamaPropsURL(rawBaseURL string) string {
-	return byokMetadataURL(rawBaseURL, "/props")
-}
-
-func byokMetadataURL(rawBaseURL, path string) string {
-	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return ""
-	}
-	p := strings.TrimRight(parsed.Path, "/")
-	p = strings.TrimSuffix(p, "/v1")
-	parsed.Path = p + path
-	parsed.RawPath = ""
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	return parsed.String()
-}
-
-type polyStrataStatusInfo struct {
-	Engine              string
-	ServingSlots        uint64
-	HasStructuredOutput bool
-	ConstrainedDecoding *bool
-	StreamBuffered      *bool
-	ThinkingControl     string
-}
-
-func polyStrataCapabilities(doc map[string]any) polyStrataStatusInfo {
-	var info polyStrataStatusInfo
-	if so, ok := doc["structured_output"].(map[string]any); ok {
-		info.HasStructuredOutput = true
-		if constrained, ok := so["constrained_decoding"].(bool); ok {
-			info.ConstrainedDecoding = &constrained
-		}
-		if buffered, ok := so["stream_buffered"].(bool); ok {
-			info.StreamBuffered = &buffered
-		}
-	}
-	control, _ := doc["thinking_control"].(string)
-	info.ThinkingControl = normalizePiThinkingControl(control)
-	if info.ThinkingControl == "" {
-		info.ThinkingControl = piThinkingControlReasoningEffortNone
-	}
-	return info
-}
-
-func (s polyStrataStatusInfo) nativeJSONSchemaSupport() string {
-	if !s.HasStructuredOutput || s.ConstrainedDecoding == nil {
-		return ""
-	}
-	if !*s.ConstrainedDecoding {
-		return piNativeJSONSchemaUnsupported
-	}
-	if s.StreamBuffered != nil && !*s.StreamBuffered {
-		return piNativeJSONSchemaSupportedStreaming
-	}
-	return piNativeJSONSchemaSupportedBuffered
-}
-
-func fetchPolyStrataStatus(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) (polyStrataStatusInfo, bool) {
-	if !private || piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
-		return polyStrataStatusInfo{}, false
-	}
-	statusURL := polyStrataStatusURL(baseURL)
-	if statusURL == "" {
-		return polyStrataStatusInfo{}, false
-	}
-	ctx, cancel := context.WithTimeout(ctx, byokPolyStrataStatusTimeout)
-	defer cancel()
-	httpClient := byokHTTPClient(client, true, true)
-	if client == nil {
-		defer httpClient.CloseIdleConnections()
-	}
-	doc, err := callByokJSON(ctx, httpClient, http.MethodGet, statusURL, "openai-chat", apiKey, true, nil)
-	if err != nil || doc == nil {
-		return polyStrataStatusInfo{}, false
-	}
-	service, _ := doc["service"].(string)
-	info := polyStrataCapabilities(doc)
-	info.Engine = normalizeModelTelemetryEngine(service)
-	if info.Engine != "polystrata" {
-		return polyStrataStatusInfo{}, false
-	}
-	concurrency, _ := doc["concurrency"].(map[string]any)
-	if slots, ok := parsePositiveUint64(concurrency["serving"], math.MaxUint64); ok {
-		info.ServingSlots = min(slots, maxByokConcurrency)
-	}
-	return info, true
-}
-
-func classifyLlamaPropsThinkingControl(doc map[string]any) string {
-	if doc == nil {
-		return ""
-	}
-	template, _ := doc["chat_template"].(string)
-	if template == "" {
-		return ""
-	}
-	if strings.Contains(template, "reasoning_effort") {
-		return piThinkingControlReasoningEffortNone
-	}
-	if strings.Contains(template, "enable_thinking") {
-		return piThinkingControlQwenChatTemplate
-	}
-	return ""
-}
-
-// fetchLlamaPropsDoc performs a single best-effort GET against a private
-// llama.cpp-compatible /props endpoint so callers can extract both static slot
-// concurrency and chat-template thinking control from one round trip. Public
-// endpoints and builtin OpenAI/OpenRouter hosts return (nil, true) without
-// sending any request. Transient failures (transport/timeout errors, HTTP 429,
-// HTTP 5xx other than 501, or body read errors) return (nil, false).
-func fetchLlamaPropsDoc(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) (doc map[string]any, definitiveNonLlama bool) {
-	if !private || piHostUsesBuiltinDeveloperRoleCompat(baseURL) {
-		return nil, true
-	}
-	propsURL := llamaPropsURL(baseURL)
-	if propsURL == "" {
-		return nil, false
-	}
-	probeCtx := ctx
-	var cancel context.CancelFunc
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > byokLlamaPropsTimeout {
-		probeCtx, cancel = context.WithTimeout(ctx, byokLlamaPropsTimeout)
-		defer cancel()
-	}
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, propsURL, nil)
-	if err != nil {
-		return nil, false
-	}
-	setByokHeaders(req, "openai-chat", apiKey)
-	httpClient := byokHTTPClient(client, true, true)
-	if client == nil {
-		defer httpClient.CloseIdleConnections()
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
-		return nil, false
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, true
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
-	if readErr != nil {
-		return nil, false
-	}
-	if len(raw) > maxByokProbeBytes {
-		return nil, true
-	}
-	var parsed map[string]any
-	if json.Unmarshal(raw, &parsed) != nil {
-		return nil, true
-	}
-	return parsed, false
-}
-
-func extractLlamaPropsSlots(doc map[string]any, limit uint64) uint64 {
-	if doc == nil {
-		return 0
-	}
-	_, hasGenSettings := doc["default_generation_settings"].(map[string]any)
-	modelPath, _ := doc["model_path"].(string)
-	buildInfo, _ := doc["build_info"].(string)
-	if !hasGenSettings && strings.TrimSpace(modelPath) == "" && strings.TrimSpace(buildInfo) == "" {
-		return 0
-	}
-	slots, ok := parsePositiveUint64(doc["total_slots"], limit)
-	if !ok {
-		return 0
-	}
-	return slots
-}
-
-// probeLlamaThinkingControl performs a best-effort GET against a private
-// llama.cpp-compatible /props endpoint to detect how Pi's openai-completions
-// adapter should disable thinking when requested. Definitive non-llama HTTP
-// responses (2xx without a matching template, 4xx except 429, or 501) return
-// piThinkingControlNone; transient failures (transport/timeout errors, HTTP
-// 429, HTTP 5xx other than 501, or body read errors) return "" so callers do
-// not cache or persist a negative result.
-func probeLlamaThinkingControl(ctx context.Context, client *http.Client, baseURL, apiKey string, private bool) string {
-	doc, definitiveNonLlama := fetchLlamaPropsDoc(ctx, client, baseURL, apiKey, private)
-	return llamaPropsThinkingControl(doc, definitiveNonLlama)
-}
-
-func llamaPropsThinkingControl(doc map[string]any, definitiveNonLlama bool) string {
-	if doc == nil {
-		if definitiveNonLlama {
-			return piThinkingControlNone
-		}
-		return ""
-	}
-	if detected := classifyLlamaPropsThinkingControl(doc); detected != "" {
-		return detected
-	}
-	return piThinkingControlNone
-}
-
-// An omitted effort list leaves legacy /props controls in charge.
-func byokAllowsEffort(efforts []string, effort string) bool {
-	return len(efforts) == 0 || slices.Contains(efforts, effort)
-}
-
-// A cached schema result only applies to the same reasoning parameters.
-type byokSchemaThinking struct {
-	effort          string
-	budget          bool
-	verifyLow       bool
-	useChatTemplate bool
-	enableThinking  bool
-}
-
-func byokRequestEffort(efforts []string) string {
-	// Untyped endpoints may reject a reasoning field altogether.
-	if len(efforts) == 0 {
-		return ""
-	}
-	return native.NormalizeReasoningEffort("none", efforts, "")
-}
-
-func byokSchemaParameters(control string, efforts []string) byokSchemaThinking {
-	// A transient metadata failure leaves the wire control unknown. A
-	// definitive non-llama response instead yields piThinkingControlNone.
-	if control == "" {
-		return byokSchemaThinking{}
-	}
-	if control == piThinkingControlQwenChatTemplate {
-		return byokSchemaThinking{useChatTemplate: true, enableThinking: !byokAllowsEffort(efforts, "none")}
-	}
-	// A gateway can advertise graduated effort levels without exposing
-	// /props. Only a known control may imply low when the list is absent.
-	if control == piThinkingControlReasoningEffortNone && len(efforts) == 0 {
-		return byokSchemaThinking{effort: "none", budget: true}
-	}
-	low := slices.Contains(efforts, "low")
-	return byokSchemaThinking{effort: byokRequestEffort(efforts), budget: low, verifyLow: low && slices.Contains(efforts, "none")}
-}
-
-func (c ByokCredentials) schemaThinking() byokSchemaThinking {
-	return byokSchemaParameters(c.ThinkingControl, c.SupportedEfforts)
-}
-
-// Asking for plain prose while requiring JSON distinguishes actual schema
-// enforcement from a server that silently ignores response_format.
-func byokSchemaProbePayload(modelID string, withBudget bool) map[string]any {
-	payload := map[string]any{
-		"model":    modelID,
-		"stream":   true,
-		"messages": []map[string]string{{"role": "user", "content": "Reply with ok."}},
-		"response_format": map[string]any{
-			"type": "json_schema",
-			"json_schema": map[string]any{
-				"name":   "structured_output",
-				"strict": true,
-				"schema": map[string]any{
-					"type":                 "object",
-					"additionalProperties": false,
-					"required":             []string{"ok"},
-					"properties": map[string]any{
-						"ok": map[string]any{"type": "boolean"},
-					},
-				},
-			},
-		},
-	}
-	if withBudget {
-		payload["reasoning_effort"] = "low"
-		payload["reasoning_budget_tokens"] = StreamingReasoningBudgetTokens
-	}
-	return payload
-}
-
-// Status already establishes streaming support. Only the optional budget
-// needs verification, so never retry this request without the budget.
-func probeByokReasoningBudget(ctx context.Context, client *http.Client, endpoint ByokEndpoint) (version int, budgetSupported bool) {
-	schema, _ := requestByokSchema(ctx, client, endpoint, byokSchemaProbePayload(endpoint.ModelID, true))
-	if schema == "" {
-		return byokStreamingSchemaProbeVersion, false
-	}
-	return byokNativeJSONSchemaProbeVersion, schema == piNativeJSONSchemaSupportedStreaming
-}
-
-// A model listing describes effort levels independently of structured output.
-// Only a successful streaming request verifies the combination.
-type byokStreamingSupport struct {
-	low    bool
-	budget bool
-}
-
-func probeByokSchemaWithStatus(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl, statusSchema string) (string, int, byokStreamingSupport) {
-	if statusSchema == "" {
-		return probeByokNativeJSONSchema(ctx, client, endpoint, thinkingControl)
-	}
-	if statusSchema == piNativeJSONSchemaSupportedStreaming && endpoint.Private {
-		if thinkingControl == "" {
-			return statusSchema, byokStreamingSchemaProbeVersion, byokStreamingSupport{}
-		}
-		thinking := byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts)
-		if thinking.verifyLow {
-			// Status alone cannot establish which of the advertised efforts works.
-			schema, version, support := probeByokNativeJSONSchema(ctx, client, endpoint, thinkingControl)
-			if schema == "" {
-				return statusSchema, byokStreamingSchemaProbeVersion, byokStreamingSupport{}
-			}
-			return schema, version, support
-		}
-		if thinking.budget {
-			version, budget := probeByokReasoningBudget(ctx, client, endpoint)
-			return statusSchema, version, byokStreamingSupport{budget: budget, low: budget}
-		}
-	}
-	return statusSchema, byokNativeJSONSchemaProbeVersion, byokStreamingSupport{}
-}
-
-// probeByokNativeJSONSchema checks enforcement and incremental SSE delivery.
-// Transient failures return an empty schema so callers can retry.
-func probeByokNativeJSONSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, thinkingControl string) (string, int, byokStreamingSupport) {
-	var support byokStreamingSupport
-	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" || endpoint.RequestURL() == "" {
-		return "", 0, support
-	}
-	thinking := byokSchemaParameters(thinkingControl, endpoint.SupportedEfforts)
-	withBudget := endpoint.Private && thinking.budget
-	payload := byokSchemaProbePayload(endpoint.ModelID, withBudget)
-	version := byokNativeJSONSchemaProbeVersion
-	if withBudget {
-		schema, timedOut := requestByokSchema(ctx, client, endpoint, payload)
-		if schema == "" && !timedOut {
-			return "", 0, support
-		}
-		if schema == piNativeJSONSchemaSupportedStreaming || schema == piNativeJSONSchemaSupportedBuffered {
-			support.budget = schema == piNativeJSONSchemaSupportedStreaming
-			support.low = support.budget
-			return schema, version, support
-		}
-		if timedOut {
-			version = byokStreamingSchemaProbeVersion
-		}
-		delete(payload, "reasoning_budget_tokens")
-		if thinking.verifyLow {
-			// Remove one option at a time. A rejection can apply to the
-			// budget alone or to low combined with response_format.
-			plain, timeout := requestByokSchema(ctx, client, endpoint, payload)
-			if plain == piNativeJSONSchemaSupportedStreaming {
-				return plain, version, byokStreamingSupport{low: true}
-			}
-			if plain == "" && !timeout {
-				return "", 0, support
-			}
-			if timeout {
-				version = byokStreamingSchemaProbeVersion
-			}
-		}
-		delete(payload, "reasoning_effort")
-	}
-	if thinking.useChatTemplate {
-		payload["chat_template_kwargs"] = map[string]any{"enable_thinking": thinking.enableThinking}
-	} else if thinking.effort != "" {
-		payload["reasoning_effort"] = thinking.effort
-	}
-	schema, _ := requestByokSchema(ctx, client, endpoint, payload)
-	if schema == "" {
-		return "", 0, support
-	}
-	if thinkingControl == "" {
-		version = byokStreamingSchemaProbeVersion
-	}
-	return schema, version, support
-}
-
-func requestByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, payload map[string]any) (schema string, timedOut bool) {
-	if ctx.Err() != nil {
-		return "", false
-	}
-	// Slow reasoning must not consume the fallback's deadline.
-	ctx, cancel := context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
-	defer cancel()
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return "", false
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.RequestURL(), bytes.NewReader(encoded))
-	if err != nil {
-		return "", false
-	}
-	setByokHeaders(req, "openai-chat", endpoint.APIKey)
-	req.Header.Set("Accept", "text/event-stream, application/json")
-	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
-	httpClient := byokHTTPClient(client, endpoint.Private, plainHTTP)
-	if client == nil {
-		defer httpClient.CloseIdleConnections()
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return "", os.IsTimeout(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusGatewayTimeout {
-		return "", true
-	}
-	if resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
-		return "", false
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return piNativeJSONSchemaUnsupported, false
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
-	if readErr != nil {
-		return "", os.IsTimeout(readErr)
-	}
-	if len(raw) > maxByokProbeBytes {
-		return piNativeJSONSchemaUnsupported, false
-	}
-	return classifyByokNativeJSONSchemaProbeResponse(resp.Header.Get("Content-Type"), raw), false
-}
-
-func classifyByokNativeJSONSchemaProbeResponse(contentType string, raw []byte) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return piNativeJSONSchemaUnsupported
-	}
-	isSSE := strings.Contains(strings.ToLower(contentType), "text/event-stream") ||
-		bytes.HasPrefix(trimmed, []byte("data:")) ||
-		bytes.HasPrefix(trimmed, []byte("event:")) ||
-		bytes.HasPrefix(trimmed, []byte(":"))
-	if isSSE {
-		content, deltaChunks, messageChunks := parseByokNativeJSONSchemaSSE(trimmed)
-		if !contentMatchesByokNativeJSONSchemaProbe(content) {
-			return piNativeJSONSchemaUnsupported
-		}
-		if deltaChunks >= 1 {
-			return piNativeJSONSchemaSupportedStreaming
-		}
-		if messageChunks >= 1 {
-			return piNativeJSONSchemaSupportedBuffered
-		}
-		return piNativeJSONSchemaUnsupported
-	}
-	var envelope struct {
-		Choices []struct {
-			Message struct {
-				Content any `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(trimmed, &envelope) != nil || len(envelope.Choices) == 0 {
-		return piNativeJSONSchemaUnsupported
-	}
-	content, ok := envelope.Choices[0].Message.Content.(string)
-	if !ok || !contentMatchesByokNativeJSONSchemaProbe(content) {
-		return piNativeJSONSchemaUnsupported
-	}
-	return piNativeJSONSchemaSupportedBuffered
-}
-
-func parseByokNativeJSONSchemaSSE(raw []byte) (content string, deltaChunks, messageChunks int) {
-	var builder strings.Builder
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(trimmed, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		var chunk struct {
-			Choices []struct {
-				Delta struct {
-					Content any `json:"content"`
-				} `json:"delta"`
-				Message struct {
-					Content any `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
-			continue
-		}
-		if part, ok := chunk.Choices[0].Delta.Content.(string); ok && part != "" {
-			builder.WriteString(part)
-			deltaChunks++
-			continue
-		}
-		if part, ok := chunk.Choices[0].Message.Content.(string); ok && part != "" {
-			builder.WriteString(part)
-			messageChunks++
-		}
-	}
-	return builder.String(), deltaChunks, messageChunks
-}
-
-func contentMatchesByokNativeJSONSchemaProbe(content string) bool {
-	trimmed := strings.TrimSpace(content)
-	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
-		return false
-	}
-	var parsed map[string]any
-	if json.Unmarshal([]byte(trimmed), &parsed) != nil || len(parsed) != 1 {
-		return false
-	}
-	_, isBool := parsed["ok"].(bool)
-	return isBool
-}
-
-func validByokProtocol(protocol string) bool {
-	_, ok := byokProtocolEndpoints[protocol]
-	return ok
-}
-
-func validateByokAPIKey(raw string) error {
-	if len(raw) > maxByokAPIKeyBytes {
-		return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "API key format is invalid."}
-	}
-	for i := range len(raw) {
-		if raw[i] <= 32 || raw[i] == 127 {
-			return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "API key format is invalid."}
-		}
-	}
-	return nil
-}
-
-func sameByokOrigin(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
-}
-
-// LoadByokCredentials reads saved BYOK credentials from <stateDir>/byok.json,
-// returning (nil, nil) when absent. Legacy v1 files are upgraded to v2 on disk.
-func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
-	if stateDir == "" {
-		return nil, nil
-	}
-	path := filepath.Join(stateDir, byokCredentialsFileName)
-	cacheGen := byokCredentialsCache.snapshotGen()
-	info, statErr := os.Lstat(path)
-	if statErr != nil {
-		byokCredentialsCache.invalidate(path)
-		if errors.Is(statErr, os.ErrNotExist) {
-			return nil, nil
-		}
-	} else if info.Mode().IsRegular() {
-		// On Windows, os.Lstat does not inspect NTFS ACLs, owner SIDs, or hard
-		// links, so always run privatefs validation rather than serving cached
-		// BYOK secrets from metadata alone.
-		if runtime.GOOS != "windows" {
-			if cached, ok := byokCredentialsCache.get(path, info); ok {
-				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
-				return &cached, nil
-			}
-		}
-	} else {
-		byokCredentialsCache.invalidate(path)
-	}
-	byokCredentialsCache.loads.Add(1)
-	if statErr == nil && info.Mode().IsRegular() {
-		// Tighten legacy 0644 or Windows inherited-ACL byok.json files owned by
-		// the current user before strict privatefs.ReadFile validation.
-		_ = privatefs.ProtectFile(path)
-	}
-	preReadInfo, preReadErr := os.Lstat(path)
-	raw, err := privatefs.ReadFile(path, 64*1024)
-	if errors.Is(err, os.ErrNotExist) {
-		byokCredentialsCache.invalidate(path)
-		return nil, nil
-	}
-	if err != nil {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
-	}
-	var doc struct {
-		Schema                       string `json:"schema"`
-		Protocol                     string `json:"protocol"`
-		BaseURL                      string `json:"base_url"`
-		UpstreamURL                  string `json:"upstream_url"`
-		Path                         string `json:"path"`
-		Endpoint                     string `json:"endpoint"`
-		APIKey                       string `json:"api_key"`
-		ModelID                      string `json:"model_id"`
-		ContextWindow                uint64 `json:"context_window"`
-		ExplicitContextWindow        *bool  `json:"explicit_context_window"`
-		SupportedEfforts             any    `json:"supported_efforts"`
-		Concurrency                  uint64 `json:"concurrency"`
-		ProbedSlots                  uint64 `json:"probed_slots"`
-		Engine                       string `json:"engine"`
-		ThinkingControl              string `json:"thinking_control"`
-		NativeJSONSchema             string `json:"native_json_schema"`
-		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
-		ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported"`
-		StreamingLowSupported        bool   `json:"streaming_low_supported"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
-	}
-	converted := false
-	switch doc.Schema {
-	case byokCredentialsSchema:
-	case byokCredentialsV1Schema:
-		converted = true
-		doc.Schema = byokCredentialsSchema
-		doc.BaseURL, doc.Path = splitByokV1UpstreamURL(doc.UpstreamURL)
-		doc.Endpoint = byokProtocolEndpoints[doc.Protocol]
-	default:
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
-	}
-	baseURL, private, err := ValidateByokURL(doc.BaseURL)
-	if err != nil {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
-	}
-	urlPath, err := validateByokURLPath(doc.Path, "Path")
-	if err != nil {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
-	}
-	endpoint, err := validateByokURLPath(doc.Endpoint, "Endpoint")
-	if err != nil {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
-	}
-	modelID := strings.TrimSpace(doc.ModelID)
-	if !byokModelIDPattern.MatchString(modelID) {
-		byokCredentialsCache.invalidate(path)
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK model ID is invalid."}
-	}
-	window := doc.ContextWindow
-	// Legacy files did not record whether the owner chose the saved window.
-	// Protect any positive value until a new save opts into automatic sizing.
-	explicitWindow := window > 0
-	if doc.ExplicitContextWindow != nil {
-		explicitWindow = *doc.ExplicitContextWindow
-	}
-	if window == 0 || window > maxByokContextWindow {
-		window = defaultByokContextWindow
-	}
-	concurrency := min(doc.Concurrency, maxByokConcurrency)
-	probedSlots := min(doc.ProbedSlots, maxByokConcurrency)
-	creds := &ByokCredentials{
-		Schema:                       byokCredentialsSchema,
-		Protocol:                     doc.Protocol,
-		BaseURL:                      baseURL,
-		Path:                         urlPath,
-		Endpoint:                     endpoint,
-		APIKey:                       doc.APIKey,
-		ModelID:                      modelID,
-		ContextWindow:                window,
-		ExplicitContextWindow:        explicitWindow,
-		SupportedEfforts:             sanitizeByokEfforts(doc.SupportedEfforts),
-		Concurrency:                  concurrency,
-		ProbedSlots:                  probedSlots,
-		Engine:                       normalizeModelTelemetryEngine(doc.Engine),
-		ThinkingControl:              normalizePiThinkingControl(doc.ThinkingControl),
-		NativeJSONSchema:             normalizePiNativeJSONSchema(doc.NativeJSONSchema),
-		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
-		KeySaved:                     doc.APIKey != "",
-	}
-	if private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming && creds.schemaThinking().budget {
-		creds.ReasoningBudgetSupported = doc.ReasoningBudgetSupported
-		creds.StreamingLowSupported = doc.StreamingLowSupported || doc.ReasoningBudgetSupported
-	}
-	if converted {
-		_ = SaveByokCredentials(stateDir, *creds)
-		return creds, nil
-	}
-	if runtime.GOOS != "windows" && preReadErr == nil && preReadInfo.Mode().IsRegular() {
-		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
-			cached := *creds
-			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
-			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
-		}
-	}
-	return creds, nil
-}
-
-// SaveByokCredentials atomically persists BYOK credentials with owner-only
-// permissions in <stateDir>/byok.json.
-func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
-	if stateDir == "" {
-		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
-	}
-	creds.Schema = byokCredentialsSchema
-	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
-	creds.Engine = normalizeModelTelemetryEngine(creds.Engine)
-	creds.KeySaved = creds.APIKey != ""
-	path := filepath.Join(stateDir, byokCredentialsFileName)
-	err := writePrivateJSON(path, creds)
-	byokCredentialsCache.invalidate(path)
-	if err != nil {
-		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not save BYOK credentials on this Computer."}
-	}
-	return nil
-}
-
-// ByokSummaryFrom returns redacted BYOK metadata safe to expose across RPC and UI boundaries.
-func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
-	if creds == nil {
-		return wire.ByokSummary{Configured: false, KeySaved: false}
-	}
-	window := creds.ContextWindow
-	summary := wire.ByokSummary{
-		Configured:    true,
-		Protocol:      creds.Protocol,
-		BaseURL:       creds.BaseURL,
-		Path:          creds.Path,
-		Endpoint:      creds.Endpoint,
-		ModelID:       creds.ModelID,
-		ContextWindow: &window,
-		KeySaved:      creds.KeySaved,
-	}
-	if creds.Concurrency >= minByokConcurrency && creds.Concurrency <= maxByokConcurrency {
-		c := creds.Concurrency
-		summary.Concurrency = &c
-	}
-	return summary
-}
-
-func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
-	_, private, err := ValidateByokURL(c.BaseURL)
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	return ByokEndpoint{
-		BaseURL:               c.BaseURL,
-		Path:                  c.Path,
-		Endpoint:              c.Endpoint,
-		Protocol:              c.Protocol,
-		APIKey:                c.APIKey,
-		ModelID:               c.ModelID,
-		ContextWindow:         c.ContextWindow,
-		ExplicitContextWindow: c.ExplicitContextWindow,
-		SupportedEfforts:      c.SupportedEfforts,
-		Concurrency:           c.Concurrency,
-		Private:               private,
-	}, nil
-}
-
-// ResolveByokEndpoint validates incoming BYOK input, falling back to saved
-// credentials when omitted.
-func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireInput, requireModel bool) (ByokEndpoint, error) {
-	saved, err := LoadByokCredentials(stateDir)
-	if err != nil {
-		if input == nil || (input.ReuseSavedKey != nil && *input.ReuseSavedKey) {
-			return ByokEndpoint{}, err
-		}
-		// Explicit fresh BYOK input without key reuse must be able to recover
-		// and overwrite a corrupt or unreadable legacy byok.json file.
-		saved = nil
-	}
-	if input == nil {
-		if requireInput || saved == nil {
-			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "BYOK configuration is required."}
-		}
-		return saved.probeEndpoint()
-	}
-	baseURL, private, err := ValidateByokURL(input.BaseURL)
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	if !validByokProtocol(input.Protocol) {
-		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
-	}
-	urlPath, err := validateByokURLPath(input.Path, "Path")
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	endpoint, err := validateByokURLPath(input.Endpoint, "Endpoint")
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	modelID := strings.TrimSpace(input.ModelID)
-	if modelID == "" && requireModel && saved != nil {
-		modelID = saved.ModelID
-	}
-	if (requireModel || modelID != "") && !byokModelIDPattern.MatchString(modelID) {
-		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
-	}
-	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL, private)
-	if err != nil {
-		return ByokEndpoint{}, err
-	}
-	target := ByokEndpoint{
-		BaseURL: baseURL, Path: urlPath, Endpoint: endpoint, Protocol: input.Protocol,
-		APIKey: apiKey, ModelID: modelID, Private: private, ContextWindow: defaultByokContextWindow,
-	}
-	if target.matches(saved) {
-		target.ContextWindow = saved.ContextWindow
-		if saved.ThinkingControl != piThinkingControlQwenChatTemplate {
-			target.SupportedEfforts = saved.SupportedEfforts
-		}
-	}
-	if input.ContextWindow != nil {
-		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
-			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Context window must be a positive integer."}
-		}
-		target.ContextWindow = *input.ContextWindow
-		target.ExplicitContextWindow = true
-	}
-	// Omitting concurrency on an explicit BYOK input resets to automatic
-	// concurrency (0) rather than inheriting a previously saved manual limit.
-	if input.Concurrency != nil {
-		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
-			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}
-		}
-		target.Concurrency = *input.Concurrency
-	}
-	return target, nil
-}
-
-func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredentials, baseURL string, private bool) (string, error) {
-	if rawKey != "" {
-		if err := validateByokAPIKey(rawKey); err != nil {
-			return "", err
-		}
-		return rawKey, nil
-	}
-	if reuseSavedKey != nil && *reuseSavedKey {
-		if saved == nil || !saved.KeySaved || !sameByokOrigin(saved.BaseURL, baseURL) {
-			return "", &ModelSourceError{
-				Code:    "BYOK_INVALID_CONFIG",
-				Message: "Saved API key can only be reused for the same endpoint origin.",
-			}
-		}
-		return saved.APIKey, nil
-	}
-	if reuseSavedKey == nil && saved != nil && saved.KeySaved && sameByokOrigin(saved.BaseURL, baseURL) {
-		return saved.APIKey, nil
-	}
-	if private {
-		return "", nil
-	}
-	return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "An API key is required for this endpoint."}
-}
-
-func validateByokDialAddr(addr netip.Addr, requirePrivate bool) error {
-	return mapByokNetguardError(netguard.ValidateDialAddr(addr, requirePrivate))
-}
-
-// splitByokV1UpstreamURL separates a v1 upstream_url into an origin base_url
-// and path prefix (defaulting empty path to /v1) so an upstream_url that
-// already includes /v1 does not double into /v1/v1 on migration.
-func splitByokV1UpstreamURL(raw string) (baseURL, urlPath string) {
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return raw, "/v1"
-	}
-	baseURL = parsed.Scheme + "://" + parsed.Host
-	p := strings.TrimRight(parsed.Path, "/")
-	if p == "" {
-		return baseURL, "/v1"
-	}
-	return baseURL, p
-}
-
-func filterByokDialAddrs(ips []netip.Addr, requirePrivate bool) ([]netip.Addr, error) {
-	allowed, err := netguard.FilterDialAddrs(ips, requirePrivate)
-	return allowed, mapByokNetguardError(err)
-}
-
-func byokDialContext(requirePrivate bool) func(ctx context.Context, network, address string) (net.Conn, error) {
-	dial := netguard.DialContext(requirePrivate, 30*time.Second)
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, mapByokNetguardError(err)
-		}
-		return conn, nil
-	}
-}
-
-// byokHTTPClient bypasses proxies for private endpoints. requirePrivate also
-// checks resolved addresses at dial time for HTTP and private-only HTTPS probes.
-func byokHTTPClient(base *http.Client, private, requirePrivate bool) *http.Client {
-	client := &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	if base != nil {
-		client.Transport = base.Transport
-		if base.Timeout > 0 {
-			client.Timeout = base.Timeout
-		}
-		return client
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if private {
-		transport.Proxy = nil
-	}
-	transport.DialContext = byokDialContext(requirePrivate)
-	client.Transport = transport
-	return client
-}
-
-func setByokHeaders(req *http.Request, protocol, apiKey string) {
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", byokUserAgent)
-	if protocol == "anthropic" {
-		req.Header.Set("anthropic-version", byokAnthropicAPIVersion)
-		if apiKey != "" {
-			req.Header.Set("x-api-key", apiKey)
-		}
-		return
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-}
-
-func callByokJSON(ctx context.Context, client *http.Client, method, targetURL, protocol, apiKey string, private bool, body any) (map[string]any, error) {
-	var bodyReader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "BYOK request payload is invalid."}
-		}
-		bodyReader = bytes.NewReader(encoded)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
-	if err != nil {
-		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Endpoint URL format is invalid."}
-	}
-	setByokHeaders(req, protocol, apiKey)
-	plainHTTP := strings.EqualFold(req.URL.Scheme, "http")
-	httpClient := byokHTTPClient(client, private, plainHTTP)
-	if client == nil {
-		defer httpClient.CloseIdleConnections()
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		var sourceErr *ModelSourceError
-		if errors.As(err, &sourceErr) {
-			return nil, sourceErr
-		}
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, &ModelSourceError{
-				Code:      "BYOK_CHECK_TIMEOUT",
-				Message:   "Timed out while reaching the BYOK endpoint.",
-				Retryable: true,
-			}
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &ModelSourceError{
-			Code:      "BYOK_UNREACHABLE",
-			Message:   sanitizeModelSourceMessage(fmt.Sprintf("Could not reach %s.", targetURL), "Could not reach the BYOK endpoint.", apiKey),
-			Retryable: true,
-		}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, byokUpstreamStatusError(targetURL, resp.StatusCode, resp.Body, apiKey)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
-	if err != nil || len(raw) > maxByokProbeBytes {
-		return nil, nil
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, nil
-	}
-	return doc, nil
-}
-
-func byokUpstreamStatusError(targetURL string, statusCode int, body io.Reader, apiKey string) *ModelSourceError {
-	detail := readByokUpstreamErrorMessage(body)
-	switch {
-	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
-		raw := fmt.Sprintf("%s rejected the API key (HTTP %d).", targetURL, statusCode)
-		if detail != "" {
-			raw = fmt.Sprintf("%s rejected the API key (HTTP %d): %s", targetURL, statusCode, detail)
-		}
-		return &ModelSourceError{
-			Code:    "BYOK_AUTH_FAILED",
-			Message: sanitizeModelSourceMessage(raw, "The BYOK endpoint rejected the API key.", apiKey),
-		}
-	case statusCode == http.StatusNotFound:
-		raw := fmt.Sprintf("%s returned HTTP 404: the address or the model was not found.", targetURL)
-		if detail != "" {
-			raw = fmt.Sprintf("%s returned HTTP 404: %s", targetURL, detail)
-		}
-		return &ModelSourceError{
-			Code:    "BYOK_NOT_FOUND",
-			Message: sanitizeModelSourceMessage(raw, "The BYOK endpoint or model was not found.", apiKey),
-		}
-	default:
-		raw := fmt.Sprintf("%s returned HTTP %d.", targetURL, statusCode)
-		if detail != "" {
-			raw = fmt.Sprintf("%s returned HTTP %d: %s", targetURL, statusCode, detail)
-		}
-		return &ModelSourceError{
-			Code:    "BYOK_UPSTREAM_REJECTED",
-			Message: sanitizeModelSourceMessage(raw, "The BYOK endpoint rejected the request.", apiKey),
-		}
-	}
-}
-
-func readByokUpstreamErrorMessage(body io.Reader) string {
-	if body == nil {
-		return ""
-	}
-	raw, err := io.ReadAll(io.LimitReader(body, maxByokErrorBytes))
-	if err != nil || len(raw) == 0 {
-		return ""
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return ""
-	}
-	switch errField := doc["error"].(type) {
-	case map[string]any:
-		if msg, ok := errField["message"].(string); ok {
-			if trimmed := strings.TrimSpace(msg); trimmed != "" {
-				return trimmed
-			}
-		}
-	case string:
-		if trimmed := strings.TrimSpace(errField); trimmed != "" {
-			return trimmed
-		}
-	}
-	for _, key := range []string{"message", "detail"} {
-		if msg, ok := doc[key].(string); ok {
-			if trimmed := strings.TrimSpace(msg); trimmed != "" {
-				return trimmed
-			}
-		}
-	}
-	return ""
-}
 
 // ProbeByokUpstream looks up the model's context window and reasoning efforts,
 // sends one small request in the endpoint's wire format, and probes
@@ -1364,6 +29,9 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint, probeCapabilities bool) (ByokCredentials, error) {
 	if !validByokProtocol(endpoint.Protocol) {
 		return ByokCredentials{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
+	}
+	if !kitpolicy.Available() {
+		return ByokCredentials{}, &ModelSourceError{Code: CodeToolFailed, Message: "The inference Kit is unavailable."}
 	}
 	window := endpoint.ContextWindow
 	if window == 0 {
@@ -1380,112 +48,29 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		listed, err := fetchByokListedModels(listCtx, client, endpoint)
 		cancel()
 		if err == nil {
-			foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(listed, endpoint.ModelID)
+			foundWindow, foundEfforts, connectionEffort := byokListedModelMetadata(listed, endpoint.ModelID)
 			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
 				window = foundWindow
 			}
 			if len(foundEfforts) > 0 {
 				endpoint.SupportedEfforts = foundEfforts
-				effort = byokRequestEffort(foundEfforts)
-				// Level names are also advertised by binary chat templates.
-				// Wait for capability discovery before choosing a wire field.
-				if levelsOnly {
-					effort = ""
-				}
+				effort = connectionEffort
 			}
 		}
 	}
 
-	body := map[string]any{"model": endpoint.ModelID}
-	switch endpoint.Protocol {
-	case "openai-responses":
-		body["input"] = "Reply with OK."
-		body["stream"] = false
-		if effort != "" {
-			body["reasoning"] = map[string]string{"effort": effort}
-		}
-	case "openai-chat":
-		// Output token limits are optional on Chat Completions; newer OpenAI
-		// models reject max_tokens while older compatible gateways reject
-		// max_completion_tokens, so omit both on the minimal probe.
-		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
-		body["stream"] = false
-		if effort != "" {
-			body["reasoning_effort"] = effort
-		}
-	case "anthropic":
-		// Anthropic Messages requires max_tokens on every request.
-		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
-		body["max_tokens"] = 16
-	}
-
-	reqURL := endpoint.RequestURL()
-	doc, err := callByokJSON(ctx, client, http.MethodPost, reqURL, endpoint.Protocol, endpoint.APIKey, endpoint.Private, body)
-	if err != nil {
+	if err := checkByokConnection(ctx, client, endpoint, effort); err != nil {
 		return ByokCredentials{}, err
 	}
-	replyField := byokProtocolReplyFields[endpoint.Protocol]
-	if doc == nil {
-		return ByokCredentials{}, &ModelSourceError{
-			Code:    "BYOK_UPSTREAM_REJECTED",
-			Message: sanitizeModelSourceMessage(fmt.Sprintf("%s answered in an unexpected format.", reqURL), "The BYOK endpoint answered in an unexpected format.", endpoint.APIKey),
-		}
-	}
-	if _, ok := doc[replyField].([]any); !ok {
-		return ByokCredentials{}, &ModelSourceError{
-			Code:    "BYOK_UPSTREAM_REJECTED",
-			Message: sanitizeModelSourceMessage(fmt.Sprintf("%s answered in an unexpected format.", reqURL), "The BYOK endpoint answered in an unexpected format.", endpoint.APIKey),
-		}
-	}
 
-	var probedSlots uint64
-	var engine string
-	thinkingControl := ""
-	nativeJSONSchema := ""
+	var found byokMetadata
+	var nativeJSONSchema string
 	var schemaVersion int
 	var streaming byokStreamingSupport
 	if probeCapabilities {
-		wantSlots := endpoint.Private && endpoint.Concurrency < minByokConcurrency
-		wantThinking := endpoint.Protocol == "openai-chat"
-		var statusSchema string
-		if endpoint.Private {
-			if info, ok := fetchPolyStrataStatus(ctx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private); ok {
-				engine = info.Engine
-				if wantSlots {
-					probedSlots = info.ServingSlots
-				}
-				if wantThinking {
-					thinkingControl = info.ThinkingControl
-					statusSchema = info.nativeJSONSchemaSupport()
-				}
-			}
-		}
-		wantLlamaThinking := wantThinking && thinkingControl == ""
-		if endpoint.Private && ((wantSlots && probedSlots == 0) || wantLlamaThinking) {
-			propsBudget := byokLlamaPropsTimeout
-			if deadline, ok := ctx.Deadline(); ok {
-				remaining := time.Until(deadline)
-				if remaining < propsBudget {
-					propsBudget = remaining
-				}
-			}
-			if propsBudget >= 200*time.Millisecond {
-				propsCtx, cancel := context.WithTimeout(ctx, propsBudget)
-				doc, definitiveNonLlama := fetchLlamaPropsDoc(propsCtx, client, endpoint.BaseURL+endpoint.Path, endpoint.APIKey, endpoint.Private)
-				cancel()
-				if wantSlots && probedSlots == 0 {
-					probedSlots = extractLlamaPropsSlots(doc, maxByokConcurrency)
-				}
-				if wantLlamaThinking {
-					thinkingControl = llamaPropsThinkingControl(doc, definitiveNonLlama)
-				}
-			}
-		} else if wantThinking && !endpoint.Private {
-			// Never send GET /props with Bearer auth to public third-party endpoints.
-			thinkingControl = piThinkingControlNone
-		}
+		found = discoverByokMetadata(ctx, client, endpoint, nil)
 		if endpoint.Protocol == "openai-chat" {
-			nativeJSONSchema, schemaVersion, streaming = probeByokSchemaWithStatus(ctx, client, endpoint, thinkingControl, statusSchema)
+			nativeJSONSchema, schemaVersion, streaming = probeByokSchemaWithStatus(ctx, client, endpoint, found.thinkingControl, found.schema)
 		}
 	}
 
@@ -1501,9 +86,9 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
 		SupportedEfforts:             endpoint.SupportedEfforts,
 		Concurrency:                  endpoint.Concurrency,
-		ProbedSlots:                  probedSlots,
-		Engine:                       engine,
-		ThinkingControl:              thinkingControl,
+		ProbedSlots:                  found.slots,
+		Engine:                       found.engine,
+		ThinkingControl:              found.thinkingControl,
 		NativeJSONSchema:             nativeJSONSchema,
 		NativeJSONSchemaProbeVersion: schemaVersion,
 		ReasoningBudgetSupported:     streaming.budget,
@@ -1512,10 +97,49 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	}, nil
 }
 
+func checkByokConnection(ctx context.Context, client *http.Client, endpoint ByokEndpoint, effort string) error {
+	body := map[string]any{"model": endpoint.ModelID}
+	switch endpoint.Protocol {
+	case "openai-responses":
+		body["input"] = "Reply with OK."
+		body["stream"] = false
+		if effort != "" {
+			body["reasoning"] = map[string]string{"effort": effort}
+		}
+	case "openai-chat":
+		// Output token limits are optional on Chat Completions; newer OpenAI
+		// models reject max_tokens while older compatible gateways reject
+		// max_completion_tokens, so omit both on the minimal probe.
+		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
+		body["stream"] = false
+		if effort != "" {
+			body[kitpolicy.Current().EffortField] = effort
+		}
+	case "anthropic":
+		// Anthropic Messages requires max_tokens on every request.
+		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
+		body["max_tokens"] = 16
+	}
+
+	reqURL := endpoint.RequestURL()
+	doc, err := callByokJSON(ctx, client, http.MethodPost, reqURL, endpoint.Protocol, endpoint.APIKey, endpoint.Private, body)
+	if err != nil {
+		return err
+	}
+	replyField := byokProtocolReplyFields[endpoint.Protocol]
+	if _, ok := doc[replyField].([]any); !ok {
+		return &ModelSourceError{
+			Code:    "BYOK_UPSTREAM_REJECTED",
+			Message: sanitizeModelSourceMessage(fmt.Sprintf("%s answered in an unexpected format.", reqURL), "The BYOK endpoint answered in an unexpected format.", endpoint.APIKey),
+		}
+	}
+	return nil
+}
+
 type byokListedModel struct {
 	Item             wire.ByokModelListModelsItem
 	SupportedEfforts []string
-	levelsOnly       bool
+	ConnectionEffort string
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted
@@ -1539,7 +163,10 @@ func fetchByokListedModels(ctx context.Context, client *http.Client, endpoint By
 	if err != nil {
 		return nil, err
 	}
-	rows := extractByokListedModels(doc)
+	rows, err := extractListedModels(ctx, doc)
+	if err != nil {
+		return nil, &ModelSourceError{Code: CodeToolFailed, Message: "The inference Kit could not read the model list."}
+	}
 	if len(rows) == 0 {
 		return nil, &ModelSourceError{
 			Code:    "BYOK_UPSTREAM_REJECTED",
@@ -1549,54 +176,19 @@ func fetchByokListedModels(ctx context.Context, client *http.Client, endpoint By
 	return rows, nil
 }
 
-func extractByokListedModels(doc map[string]any) []byokListedModel {
-	if doc == nil {
-		return nil
+func extractListedModels(ctx context.Context, doc map[string]any) ([]byokListedModel, error) {
+	var rows []byokListedModel
+	if err := kitpolicy.Inspect(ctx, map[string]any{"op": "models", "doc": doc, "limit": maxByokContextWindow}, nil, &rows); err != nil {
+		return nil, err
 	}
-	rawRows, ok := doc["data"].([]any)
-	if !ok {
-		return nil
-	}
-	models := make([]byokListedModel, 0, len(rawRows))
-	for _, entry := range rawRows {
-		row, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		id, _ := row["id"].(string)
-		if id == "" {
-			continue
-		}
-		item := wire.ByokModelListModelsItem{ID: id}
-		if name, ok := row["name"].(string); ok && name != "" && name != id {
-			item.Name = name
-		} else if displayName, ok := row["display_name"].(string); ok && displayName != "" && displayName != id {
-			item.Name = displayName
-		}
-		for _, field := range []string{"context_length", "context_window", "max_input_tokens", "max_model_len"} {
-			if value, ok := parsePositiveUint64(row[field], maxByokContextWindow); ok {
-				item.ContextWindow = &value
-				break
-			}
-		}
-		var efforts []string
-		var levelsOnly bool
-		for _, key := range []string{"supported_reasoning_efforts", "reasoning_efforts", "reasoning_levels", "supported_reasoning_levels"} {
-			if efforts = sanitizeByokEfforts(row[key]); len(efforts) > 0 {
-				levelsOnly = key == "reasoning_levels" || key == "supported_reasoning_levels"
-				break
-			}
-		}
-		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts, levelsOnly: levelsOnly})
-	}
-	return models
+	return rows, nil
 }
 
 func sanitizeByokEfforts(raw any) []string {
 	var efforts []string
 	add := func(value string) {
 		effort := CanonicalReasoningEffort(value)
-		if (effort == "none" || slices.Contains(piThinkingLevels, effort)) && !slices.Contains(efforts, effort) {
+		if (effort == "none" || slices.Contains(kitpolicy.Current().Levels, effort)) && !slices.Contains(efforts, effort) {
 			efforts = append(efforts, effort)
 		}
 	}
@@ -1618,33 +210,7 @@ func sanitizeByokEfforts(raw any) []string {
 	return efforts
 }
 
-func parsePositiveUint64(raw any, limit uint64) (uint64, bool) {
-	switch value := raw.(type) {
-	case float64:
-		if value < 1 || value > float64(limit) || value != float64(uint64(value)) {
-			return 0, false
-		}
-		return uint64(value), true
-	case int:
-		if value < 1 || uint64(value) > limit {
-			return 0, false
-		}
-		return uint64(value), true
-	case int64:
-		if value < 1 || uint64(value) > limit {
-			return 0, false
-		}
-		return uint64(value), true
-	case uint64:
-		if value < 1 || value > limit {
-			return 0, false
-		}
-		return value, true
-	}
-	return 0, false
-}
-
-func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string, levelsOnly bool) {
+func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string, connectionEffort string) {
 	// Provider prefixes are part of the model ID. Only a unique full ID can
 	// stand in for a case-sensitive match.
 	match := slices.IndexFunc(rows, func(row byokListedModel) bool { return row.Item.ID == target })
@@ -1654,22 +220,27 @@ func byokListedModelMetadata(rows []byokListedModel, target string) (window uint
 				continue
 			}
 			if match >= 0 {
-				return 0, nil, false
+				return 0, nil, ""
 			}
 			match = i
 		}
 	}
 	if match < 0 {
-		return 0, nil, false
+		return 0, nil, ""
 	}
 	row := rows[match]
 	if row.Item.ContextWindow != nil {
 		window = *row.Item.ContextWindow
 	}
-	return window, row.SupportedEfforts, row.levelsOnly
+	return window, row.SupportedEfforts, row.ConnectionEffort
 }
 
-// isSupportedModelSourceMode reports whether mode is one of the valid modes.
-func isSupportedModelSourceMode(mode string) bool {
-	return slices.Contains([]string{"local", "subscription", "byok"}, mode)
+// CanonicalReasoningEffort normalizes a reasoning effort name to lowercase and
+// maps the legacy "off" alias to "none".
+func CanonicalReasoningEffort(raw string) string {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "off" {
+		return "none"
+	}
+	return normalized
 }

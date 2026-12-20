@@ -2,39 +2,28 @@ package native
 
 import (
 	"encoding/json"
-	"io"
 	"log/slog"
 	"math"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 // piKVCacheStatusKey names the fire-and-forget extension status update carrying
 // per-turn KV prefix telemetry from pi-mcp.mjs before message_end settles.
 const piKVCacheStatusKey = "linger.kv_cache"
 
-const (
-	piTurnKVCacheEvent       = "pi.turn.kv_cache"
-	piModelsConfigReadBudget = 512 << 10
-)
+const piTurnKVCacheEvent = "pi.turn.kv_cache"
 
 type piKVCacheMeta struct {
 	TurnIndex           *int   `json:"turnIndex"`
 	Provider            string `json:"provider"`
 	Model               string `json:"model"`
-	StrataPinActive     bool   `json:"strataPinActive"`
 	InputTokens         *int64 `json:"inputTokens"`
 	CacheReadTokens     *int64 `json:"cacheReadTokens"`
 	CacheWriteTokens    *int64 `json:"cacheWriteTokens"`
 	OutputTokens        *int64 `json:"outputTokens"`
 	DeferredToolsLoaded *bool  `json:"deferredToolsLoaded"`
-}
-
-type piProviderEndpointMeta struct {
-	BaseURL string `json:"baseUrl"`
-	API     string `json:"api"`
 }
 
 type piTurnKVCacheObservation struct {
@@ -54,22 +43,7 @@ type piTurnKVCacheObservation struct {
 }
 
 func normalizePiLocalEngine(engine string) string {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case "polystrata", "strata", "strata-poly":
-		return "polystrata"
-	case "mlx", "mlx-lm":
-		return "mlx"
-	case "llama.cpp", "llamacpp", "llama-cpp", "llama":
-		return "llama.cpp"
-	default:
-		return ""
-	}
-}
-
-// IsPolyStrataLocalEngine reports whether engine identifies a managed
-// PolyStrata local serving backend.
-func IsPolyStrataLocalEngine(engine string) bool {
-	return normalizePiLocalEngine(engine) == "polystrata"
+	return kitpolicy.Family(engine)
 }
 
 func piSaturatingAddInt64(a, b int64) int64 {
@@ -83,43 +57,6 @@ func piSaturatingAddInt64(a, b int64) int64 {
 		return math.MaxInt64
 	}
 	return a + b
-}
-
-// piLoadProviderEndpoints snapshots non-secret provider endpoint metadata from
-// Pi's models.json at launch so local loopback OpenAI-compatible endpoints are
-// classified without mid-turn file reads.
-func piLoadProviderEndpoints(agentDir string) map[string]piProviderEndpointMeta {
-	agentDir = strings.TrimSpace(agentDir)
-	if agentDir == "" {
-		return nil
-	}
-	file, err := os.Open(filepath.Join(agentDir, "models.json"))
-	if err != nil {
-		return nil
-	}
-	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, piModelsConfigReadBudget+1))
-	if err != nil || len(raw) > piModelsConfigReadBudget {
-		return nil
-	}
-	var doc struct {
-		Providers map[string]piProviderEndpointMeta `json:"providers"`
-	}
-	if json.Unmarshal(raw, &doc) != nil || len(doc.Providers) == 0 {
-		return nil
-	}
-	out := make(map[string]piProviderEndpointMeta, len(doc.Providers))
-	for id, meta := range doc.Providers {
-		normalized := strings.ToLower(strings.TrimSpace(id))
-		if normalized == "" {
-			continue
-		}
-		out[normalized] = piProviderEndpointMeta{
-			BaseURL: strings.TrimSpace(meta.BaseURL),
-			API:     strings.TrimSpace(meta.API),
-		}
-	}
-	return out
 }
 
 func piSplitProviderModel(rawProvider, rawModel, fallbackQualified string) (string, string) {
@@ -150,61 +87,19 @@ func IsByokPiProvider(provider string) bool {
 	return provider == "localmodels-byok" || strings.HasPrefix(provider, "localmodels-byok-")
 }
 
-func piIsLoopbackBaseURL(rawURL string) bool {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return false
+// A provider label or loopback address cannot establish an engine family.
+func piClassifyEngine(provider, localEngine string) string {
+	if family := normalizePiLocalEngine(localEngine); family != "" {
+		return family
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return false
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if piIsLocalModelsProvider(provider) {
+		return "unknown"
 	}
-	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
-func piIsOpenAICompatibleAPI(api string) bool {
-	api = strings.ToLower(strings.TrimSpace(api))
-	return api == "" || api == "openai-completions" || api == "openai-responses"
-}
-
-// piClassifyEngine classifies the serving engine purely from structured runtime
-// fields: active strata_pin, library-reported localEngine, explicit provider
-// IDs, and models.json loopback OpenAI endpoint metadata.
-func piClassifyEngine(provider, localEngine, baseURL, api string, strataPinActive bool) string {
-	if strataPinActive {
-		return "polystrata"
-	}
-	if normalizedLocal := normalizePiLocalEngine(localEngine); normalizedLocal != "" {
-		return normalizedLocal
-	}
-	normalizedProvider := strings.ToLower(strings.TrimSpace(provider))
-	if IsByokPiProvider(normalizedProvider) {
-		return normalizedProvider
-	}
-	switch {
-	case normalizedProvider == "polystrata" ||
-		normalizedProvider == "strata-poly" ||
-		normalizedProvider == "strata" ||
-		strings.HasPrefix(normalizedProvider, "polystrata-") ||
-		strings.HasPrefix(normalizedProvider, "strata-poly-") ||
-		strings.HasPrefix(normalizedProvider, "strata-"):
-		return "polystrata"
-	case normalizedProvider == "mlx" ||
-		normalizedProvider == "mlx-lm" ||
-		strings.HasPrefix(normalizedProvider, "mlx-"):
-		return "mlx"
-	case normalizedProvider == "llama.cpp" ||
-		normalizedProvider == "llamacpp" ||
-		normalizedProvider == "llama-cpp" ||
-		piIsLocalModelsProvider(normalizedProvider) ||
-		(piIsLoopbackBaseURL(baseURL) && piIsOpenAICompatibleAPI(api)):
-		return "llama.cpp"
-	case normalizedProvider != "":
-		return normalizedProvider
-	default:
+	if provider == "" {
 		return "cloud"
 	}
+	return provider
 }
 
 func piKVCacheHitRatio(cacheRead, promptTokens int64) float64 {
@@ -231,7 +126,7 @@ func (t *piTurn) observeKVCache(payload string) {
 // with any preceding pi-mcp.mjs linger.kv_cache snapshot. Callers must hold
 // t.mu and pass fallbackModel resolved before taking t.mu so p.mu -> t.mu lock
 // ordering is preserved.
-func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallbackModel string, endpoints map[string]piProviderEndpointMeta) (piTurnKVCacheObservation, bool) {
+func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallbackModel string) (piTurnKVCacheObservation, bool) {
 	kvMeta := t.pendingKVCache
 	t.pendingKVCache = nil
 	currentTurnIndex := t.turnIndex
@@ -299,16 +194,9 @@ func (t *piTurn) buildTurnKVCacheObservationLocked(message piWireMessage, fallba
 	}
 	provider, model := piSplitProviderModel(rawProvider, rawModel, fallbackModel)
 
-	strataPinActive := t.strataPinActive ||
-		(t.proc != nil && t.proc.strataPinActive) ||
-		(kvMeta != nil && kvMeta.StrataPinActive)
-	var endpoint piProviderEndpointMeta
-	if endpoints != nil {
-		endpoint = endpoints[strings.ToLower(provider)]
-	}
 	requestIndex := t.kvRequestIndex
 	t.kvRequestIndex++
-	engine := piClassifyEngine(provider, t.localEngine, endpoint.BaseURL, endpoint.API, strataPinActive)
+	engine := piClassifyEngine(provider, t.localEngine)
 	return piTurnKVCacheObservation{
 		operationID:         t.operationID,
 		turnIndex:           turnIndex,

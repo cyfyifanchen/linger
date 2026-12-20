@@ -30,13 +30,14 @@ type localModelsUpdateCLIResponse struct {
 }
 
 type localModelsUpdateCLIHooks struct {
+	prepareInference   func(context.Context, string, string) (func(), error)
 	publicKeys         map[string]ed25519.PublicKey
 	httpClient         *http.Client
 	disableNpmFallback bool
 }
 
 func runLocalModelsUpdateCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
-	return runLocalModelsUpdateCLIWithHooks(ctx, args, environment, stdout, localModelsUpdateCLIHooks{})
+	return runLocalModelsUpdateCLIWithHooks(ctx, args, environment, stdout, localModelsUpdateCLIHooks{prepareInference: localmodels.PrepareInferenceKit})
 }
 
 func runLocalModelsUpdateCLIWithHooks(
@@ -274,6 +275,7 @@ func runLocalModelsUpdateCLIWithHooks(
 		UpdateChannel:        configuredChannel,
 		DisableNpmFallback:   hooks.disableNpmFallback,
 		DisableAutoCheck:     true,
+		PrepareInference:     hooks.prepareInference,
 	})
 	defer updater.Close()
 

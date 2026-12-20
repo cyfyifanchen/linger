@@ -1,19 +1,17 @@
 package localmodels
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 const (
@@ -27,11 +25,9 @@ const (
 	// EngineTelemetryBasisLibraryRecord means slots and metrics paths came from
 	// a library model plan.endpoint.
 	EngineTelemetryBasisLibraryRecord = "library-record"
-	// EngineTelemetryBasisDerivedLlama means /slots and /metrics were derived
-	// for llama.cpp because the on-disk plan omitted them.
-	EngineTelemetryBasisDerivedLlama = "derived-llama"
 
 	engineTelemetryScrapeTimeout = 500 * time.Millisecond
+	maxDeployAPIKeyBytes         = 64 << 10
 	maxEngineTelemetryBody       = 1 << 20
 	maxEngineTelemetrySlots      = 64
 	maxEngineTelemetryModels     = 32
@@ -110,7 +106,7 @@ type engineTelemetryTarget struct {
 
 // ScrapeEngineTelemetry reads loaded engine endpoints from runtime-index.json,
 // falling back to library/models/*.json, and scrapes loopback /slots and
-// /metrics. It never spawns Python, never retains prompt text, and returns a
+// /metrics. The Kit filters the raw responses. Return a
 // partial snapshot when an engine does not expose those routes.
 func (l *Library) ScrapeEngineTelemetry(ctx context.Context) (EngineTelemetrySnapshot, error) {
 	snapshot := EngineTelemetrySnapshot{
@@ -238,13 +234,8 @@ func buildEngineTelemetryTarget(id, engine, pool, basis, baseURL, healthURL, slo
 		}
 		target.healthURL = validatedLoopbackURL(health)
 	}
-	derive := engine == "llama.cpp" || engine == ""
-	if engine == "" {
-		target.engine = "llama.cpp"
-		derive = true
-	}
-	slotsURL, slotsReject := resolveTelemetryEndpoint(base, baseHost, slots, "/slots", derive && slots == "")
-	metricsURL, metricsReject := resolveTelemetryEndpoint(base, baseHost, metrics, "/metrics", derive && metrics == "")
+	slotsURL, slotsReject := resolveTelemetryEndpoint(base, baseHost, slots)
+	metricsURL, metricsReject := resolveTelemetryEndpoint(base, baseHost, metrics)
 	if slotsReject != "" || metricsReject != "" {
 		target.skipReason = slotsReject
 		if target.skipReason == "" {
@@ -256,9 +247,6 @@ func buildEngineTelemetryTarget(id, engine, pool, basis, baseURL, healthURL, slo
 	target.metricsURL = metricsURL
 	if target.slotsURL == "" && target.metricsURL == "" && target.skipReason == "" {
 		target.skipReason = "not_exposed"
-	}
-	if (slots == "" && slotsURL != "") || (metrics == "" && metricsURL != "") {
-		target.basis = EngineTelemetryBasisDerivedLlama
 	}
 	if strings.TrimSpace(keyFile) != "" {
 		target.apiKey = readTelemetryAPIKey(keyFile)
@@ -277,7 +265,7 @@ func loopbackSameHost(raw, baseHost string) bool {
 	return strings.EqualFold(parsed.Host, baseHost)
 }
 
-func resolveTelemetryEndpoint(base, baseHost, explicit, derivePath string, derive bool) (string, string) {
+func resolveTelemetryEndpoint(base, baseHost, explicit string) (string, string) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
 		if strings.Contains(explicit, "://") {
@@ -298,17 +286,7 @@ func resolveTelemetryEndpoint(base, baseHost, explicit, derivePath string, deriv
 		}
 		return resolved, ""
 	}
-	if !derive {
-		return "", ""
-	}
-	resolved := loopbackEngineURL(base, derivePath)
-	if resolved == "" {
-		if strings.TrimSpace(base) == "" {
-			return "", ""
-		}
-		return "", "non_loopback"
-	}
-	return resolved, ""
+	return "", ""
 }
 
 func loopbackEngineURL(base, path string) string {
@@ -352,69 +330,58 @@ func scrapeEngineTarget(ctx context.Context, client *http.Client, target engineT
 		model.MetricsReason = target.skipReason
 		return model
 	}
-	var slotsPiece, metricsPiece telemetryPiece
+	read := func(url string) (string, string) {
+		if url == "" {
+			return "", "not_exposed"
+		}
+		body, reason := readLoopbackResponse(ctx, client, url, target.apiKey, engineTelemetryScrapeTimeout)
+		return string(body), reason
+	}
+	var slots, metrics string
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		slotsPiece = scrapeSlots(ctx, client, target)
+		slots, model.SlotsReason = read(target.slotsURL)
 	}()
 	go func() {
 		defer wg.Done()
-		metricsPiece = scrapeMetrics(ctx, client, target)
+		metrics, model.MetricsReason = read(target.metricsURL)
 	}()
 	wg.Wait()
-	model.SlotsAvailable = slotsPiece.available
-	model.SlotsReason = slotsPiece.reason
-	model.Slots = slotsPiece.slots
-	model.MetricsAvailable = metricsPiece.available
-	model.MetricsReason = metricsPiece.reason
-	model.Metrics = metricsPiece.metrics
+	if model.SlotsReason != "" && model.MetricsReason != "" {
+		return model
+	}
+	// Keep the two HTTP reads independent but decode both in a single Kit process.
+	var result struct {
+		Slots   *EngineSlotsSnapshot
+		Metrics *EngineMetricsSnapshot
+	}
+	err := kitpolicy.Inspect(ctx, map[string]any{
+		"op": "telemetry", "slots": slots, "metrics": metrics, "limit": maxEngineTelemetrySlots,
+	}, nil, &result)
+	if model.SlotsReason == "" {
+		if err != nil || result.Slots == nil {
+			model.SlotsReason = "parse_error"
+		} else {
+			model.SlotsAvailable, model.Slots = true, result.Slots
+		}
+	}
+	if model.MetricsReason == "" {
+		if err != nil || result.Metrics == nil {
+			model.MetricsReason = "parse_error"
+		} else {
+			model.MetricsAvailable, model.Metrics = true, result.Metrics
+		}
+	}
 	return model
 }
 
-type telemetryPiece struct {
-	available bool
-	reason    string
-	slots     *EngineSlotsSnapshot
-	metrics   *EngineMetricsSnapshot
-}
-
-func scrapeSlots(ctx context.Context, client *http.Client, target engineTelemetryTarget) telemetryPiece {
-	if target.slotsURL == "" {
-		return telemetryPiece{reason: "not_exposed"}
-	}
-	body, reason := scrapeLoopback(ctx, client, target.slotsURL, target)
-	if reason != "" {
-		return telemetryPiece{reason: reason}
-	}
-	slots, ok := parseSlotsBody(body)
-	if !ok {
-		return telemetryPiece{reason: "parse_error"}
-	}
-	return telemetryPiece{available: true, slots: &slots}
-}
-
-func scrapeMetrics(ctx context.Context, client *http.Client, target engineTelemetryTarget) telemetryPiece {
-	if target.metricsURL == "" {
-		return telemetryPiece{reason: "not_exposed"}
-	}
-	body, reason := scrapeLoopback(ctx, client, target.metricsURL, target)
-	if reason != "" {
-		return telemetryPiece{reason: reason}
-	}
-	metrics, ok := parseLlamaMetrics(body)
-	if !ok {
-		return telemetryPiece{reason: "parse_error"}
-	}
-	return telemetryPiece{available: true, metrics: &metrics}
-}
-
-func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, target engineTelemetryTarget) ([]byte, string) {
+func readLoopbackResponse(ctx context.Context, client *http.Client, rawURL, apiKey string, timeout time.Duration) ([]byte, string) {
 	if _, ok := parseLoopbackHTTPURL(rawURL, true); !ok {
 		return nil, "non_loopback"
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, engineTelemetryScrapeTimeout)
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -422,8 +389,8 @@ func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, tar
 	}
 	request.Header.Set("Accept", "application/json, text/plain")
 	request.Header.Set("User-Agent", "linger-computer-daemon")
-	if target.apiKey != "" {
-		request.Header.Set("Authorization", "Bearer "+target.apiKey)
+	if apiKey != "" {
+		request.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -452,177 +419,6 @@ func scrapeLoopback(ctx context.Context, client *http.Client, rawURL string, tar
 	return body, ""
 }
 
-func parseSlotsBody(body []byte) (EngineSlotsSnapshot, bool) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || trimmed[0] == 'n' {
-		return EngineSlotsSnapshot{}, false
-	}
-	if trimmed[0] == '[' {
-		var slots []rawEngineSlot
-		if err := json.Unmarshal(trimmed, &slots); err != nil {
-			return EngineSlotsSnapshot{}, false
-		}
-		return slotsSnapshot(slots, nil, nil, nil), true
-	}
-	if trimmed[0] != '{' {
-		return EngineSlotsSnapshot{}, false
-	}
-	var doc struct {
-		TotalSlots *int            `json:"total_slots"`
-		BusySlots  *int            `json:"busy_slots"`
-		IdleSlots  *int            `json:"idle_slots"`
-		Slots      []rawEngineSlot `json:"slots"`
-	}
-	if err := json.Unmarshal(trimmed, &doc); err != nil {
-		return EngineSlotsSnapshot{}, false
-	}
-	if doc.Slots == nil && doc.TotalSlots == nil {
-		return EngineSlotsSnapshot{}, false
-	}
-	return slotsSnapshot(doc.Slots, doc.TotalSlots, doc.BusySlots, doc.IdleSlots), true
-}
-
-type rawEngineSlot struct {
-	ID               any      `json:"id"`
-	IsProcessing     bool     `json:"is_processing"`
-	NCtx             *float64 `json:"n_ctx"`
-	NPast            *float64 `json:"n_past"`
-	NDecoded         *float64 `json:"n_decoded"`
-	TTokenGeneration *float64 `json:"t_token_generation"`
-}
-
-func slotsSnapshot(raw []rawEngineSlot, total, busy, idle *int) EngineSlotsSnapshot {
-	if len(raw) > maxEngineTelemetrySlots {
-		raw = raw[:maxEngineTelemetrySlots]
-	}
-	slots := make([]EngineSlotSnapshot, 0, len(raw))
-	computedBusy := 0
-	for i, slot := range raw {
-		item := EngineSlotSnapshot{
-			ID:           slotID(slot.ID, i),
-			IsProcessing: slot.IsProcessing,
-			NCtx:         floatToIntPtr(slot.NCtx),
-			NPast:        floatToIntPtr(slot.NPast),
-			NDecoded:     floatToIntPtr(slot.NDecoded),
-		}
-		if slot.TTokenGeneration != nil && !math.IsNaN(*slot.TTokenGeneration) && !math.IsInf(*slot.TTokenGeneration, 0) {
-			copied := *slot.TTokenGeneration
-			item.TTokenGeneration = &copied
-		}
-		if item.IsProcessing {
-			computedBusy++
-		}
-		slots = append(slots, item)
-	}
-	snapshot := EngineSlotsSnapshot{
-		TotalSlots: len(slots),
-		BusySlots:  computedBusy,
-		IdleSlots:  len(slots) - computedBusy,
-		Slots:      slots,
-	}
-	if total != nil && *total >= 0 {
-		snapshot.TotalSlots = *total
-	}
-	if busy != nil && *busy >= 0 {
-		snapshot.BusySlots = *busy
-	}
-	if idle != nil && *idle >= 0 {
-		snapshot.IdleSlots = *idle
-	}
-	return snapshot
-}
-
-func parseLlamaMetrics(body []byte) (EngineMetricsSnapshot, bool) {
-	text := string(body)
-	if strings.TrimSpace(text) == "" {
-		return EngineMetricsSnapshot{}, false
-	}
-	var metrics EngineMetricsSnapshot
-	found := false
-	for _, line := range strings.Split(text, "\n") {
-		name, value, ok := parsePrometheusSample(line)
-		if !ok {
-			continue
-		}
-		if assignLlamaMetric(&metrics, name, value) {
-			found = true
-		}
-	}
-	if !found {
-		return EngineMetricsSnapshot{}, false
-	}
-	return metrics, true
-}
-
-func parsePrometheusSample(line string) (string, float64, bool) {
-	line = strings.TrimSpace(strings.TrimRight(line, "\r"))
-	if line == "" || strings.HasPrefix(line, "#") {
-		return "", 0, false
-	}
-	nameEnd := 0
-	for nameEnd < len(line) {
-		c := line[nameEnd]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':' {
-			nameEnd++
-			continue
-		}
-		break
-	}
-	if nameEnd == 0 || line[0] >= '0' && line[0] <= '9' {
-		return "", 0, false
-	}
-	name := line[:nameEnd]
-	rest := strings.TrimSpace(line[nameEnd:])
-	if strings.HasPrefix(rest, "{") {
-		end := strings.IndexByte(rest, '}')
-		if end < 0 {
-			return "", 0, false
-		}
-		rest = strings.TrimSpace(rest[end+1:])
-	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return "", 0, false
-	}
-	value, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-		return "", 0, false
-	}
-	return name, value, true
-}
-
-func assignLlamaMetric(metrics *EngineMetricsSnapshot, name string, value float64) bool {
-	switch name {
-	case "llamacpp:requests_processing":
-		setFloat(&metrics.RequestsProcessing, value)
-	case "llamacpp:requests_deferred":
-		setFloat(&metrics.RequestsDeferred, value)
-	case "llamacpp:prompt_tokens_total":
-		setFloat(&metrics.PromptTokensTotal, value)
-	case "llamacpp:tokens_predicted_total":
-		setFloat(&metrics.TokensPredictedTotal, value)
-	case "llamacpp:prompt_seconds_total":
-		setFloat(&metrics.PromptSecondsTotal, value)
-	case "llamacpp:tokens_predicted_seconds_total":
-		setFloat(&metrics.TokensPredictedSecondsTotal, value)
-	case "llamacpp:kv_cache_usage_ratio":
-		setFloat(&metrics.KVCacheUsageRatio, value)
-	case "llamacpp:n_busy_slots_per_decode":
-		setFloat(&metrics.NBusySlotsPerDecode, value)
-	default:
-		return false
-	}
-	return true
-}
-
-func setFloat(dst **float64, value float64) {
-	if *dst != nil {
-		return
-	}
-	copied := value
-	*dst = &copied
-}
-
 func targetToModelTelemetry(target engineTelemetryTarget) EngineModelTelemetry {
 	return EngineModelTelemetry{
 		ID:         target.id,
@@ -636,91 +432,9 @@ func targetToModelTelemetry(target engineTelemetryTarget) EngineModelTelemetry {
 	}
 }
 
-func engineFromPlan(raw json.RawMessage, launchRuntime string) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return engineFromLaunch(launchRuntime)
-	}
-	if trimmed[0] == '"' {
-		var name string
-		if err := json.Unmarshal(trimmed, &name); err == nil {
-			return normalizeEngineName(name)
-		}
-	}
-	var doc struct {
-		Build   string `json:"build"`
-		Binary  string `json:"binary"`
-		Runtime string `json:"runtime"`
-	}
-	if err := json.Unmarshal(trimmed, &doc); err != nil {
-		return engineFromLaunch(launchRuntime)
-	}
-	build := strings.ToLower(strings.TrimSpace(doc.Build))
-	switch {
-	case strings.HasPrefix(build, "strata-poly"):
-		return "polystrata"
-	case strings.HasPrefix(build, "strata"):
-		return "strata"
-	case strings.HasPrefix(build, "mlx") || strings.Contains(strings.ToLower(doc.Binary), "mlx"):
-		return "mlx"
-	}
-	if strings.TrimSpace(doc.Runtime) != "" {
-		return normalizeEngineName(doc.Runtime)
-	}
-	return engineFromLaunch(launchRuntime)
-}
-
-func engineFromLaunch(runtime string) string {
-	if strings.TrimSpace(runtime) == "" {
-		return "llama.cpp"
-	}
-	return normalizeEngineName(runtime)
-}
-
-func normalizeEngineName(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "llama.cpp", "llamacpp", "llama-cpp", "llama":
-		return "llama.cpp"
-	case "polystrata", "strata-poly":
-		return "polystrata"
-	case "strata":
-		return "strata"
-	case "mlx", "mlx-lm":
-		return "mlx"
-	default:
-		return strings.TrimSpace(raw)
-	}
-}
-
 func derefString(value *string) string {
 	if value == nil {
 		return ""
 	}
 	return strings.TrimSpace(*value)
-}
-
-func slotID(value any, fallback int) int {
-	switch typed := value.(type) {
-	case float64:
-		if typed >= 0 && typed <= float64(math.MaxInt) {
-			return int(typed)
-		}
-	case json.Number:
-		if parsed, err := typed.Int64(); err == nil && parsed >= 0 {
-			return int(parsed)
-		}
-	case string:
-		if parsed, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil && parsed >= 0 {
-			return parsed
-		}
-	}
-	return fallback
-}
-
-func floatToIntPtr(value *float64) *int {
-	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 {
-		return nil
-	}
-	converted := int(*value)
-	return &converted
 }

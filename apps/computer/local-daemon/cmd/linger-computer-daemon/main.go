@@ -241,12 +241,31 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithChannel(localModelsTool, computer.LocalModelsUpdateChannel, environment, true, nil)
+	// Unversioned source-only development runs have no release channel.
+	if localModelsTool != nil || transport.ReleaseVersion != "dev" || resolveKitFeedURL(environment) != "" {
+		bootCtx, stopBoot := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err = ensureInferenceKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle, localModelsTool)
+		stopBoot()
+		if err != nil {
+			return fmt.Errorf("prepare inference Kit: %w", err)
+		}
+	}
 	bundledLocalModelsTool := startupKitRes.BundledTool
 	if bundledLocalModelsTool == nil && localModelsTool != nil {
 		copied := *localModelsTool
 		bundledLocalModelsTool = &copied
 	}
-	reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
+	if selected := localModelsToolHandle.Current(); selected != nil {
+		if startupKitRes.Tool != nil && startupKitRes.Tool.ModuleDirectory == selected.ModuleDirectory {
+			reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
+		} else {
+			// A failed startup candidate cannot serve as the rollback baseline.
+			bundledLocalModelsTool = nil
+		}
+		localModelsTool = selected
+	} else {
+		localModelsTool, bundledLocalModelsTool = nil, nil
+	}
 	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
 	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
 	var activeModelSource atomic.Pointer[localmodels.ModelSource]
@@ -256,10 +275,9 @@ func run(args []string) (resultErr error) {
 	var warmupPrefixFn func(context.Context, localmodels.PrefixWarmupTarget) (bool, error)
 	localModels := localmodels.New(localmodels.Options{
 		ToolHandle: localModelsToolHandle, Environment: baseProviderEnvironment,
-		JobDirectory:        jobDir,
-		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
-		ManagedPiRoots:      managedPiRoots,
-		WithPiSettingsSync:  withPiSettingsSync,
+		JobDirectory:       jobDir,
+		ManagedPiRoots:     managedPiRoots,
+		WithPiSettingsSync: withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
@@ -699,27 +717,20 @@ func run(args []string) (resultErr error) {
 		Ledger: daemon.NewMemoryLedger(), Registrations: registrationStore, Assignments: assignmentStore, ContextViews: views,
 		LocalSkills: localSkills, LocalTools: toolBinder,
 		BrowserConnections: browserConnections, Owners: owners,
-		ComputerPermissions:      localtools.NewComputerPermissions(permissionOptions),
-		CLICredentials:           cliCredentials,
-		TeamHubCLIBin:            teamhubBin,
-		WindowsGitBash:           daemonWindowsGitBash,
-		LocalModels:              localModels,
-		DownloadSourceFile:       downloadSourceFile,
-		LegacyDownloadSourceFile: legacyDownloadSourceFile,
-		DownloadSourceEnv:        baseProviderEnvironment,
-		LocalSpeech:              localSpeech,
-		LocalTts:                 localTts,
-		ModelSource:              modelSource,
-		RuntimeSetup:             runtimeSetup,
-		WarmupRoomPrefix:         prefixWarmupRunner.WarmupRoomPrefix,
-		ProbeRoomWarmupCapabilities: func(probeCtx context.Context, model string) localmodels.PolyStrataWarmupCapabilities {
-			baseURL, apiKey, ok := localModels.PolyStrataWarmupEndpoint(model)
-			if !ok {
-				return localmodels.PolyStrataWarmupCapabilities{}
-			}
-			return localmodels.ProbePolyStrataWarmupCapabilities(probeCtx, nil, baseURL, apiKey)
-		},
-		HostRAMBytes: localModels.HostRAMBytes,
+		ComputerPermissions:         localtools.NewComputerPermissions(permissionOptions),
+		CLICredentials:              cliCredentials,
+		TeamHubCLIBin:               teamhubBin,
+		WindowsGitBash:              daemonWindowsGitBash,
+		LocalModels:                 localModels,
+		DownloadSourceFile:          downloadSourceFile,
+		LegacyDownloadSourceFile:    legacyDownloadSourceFile,
+		DownloadSourceEnv:           baseProviderEnvironment,
+		LocalSpeech:                 localSpeech,
+		LocalTts:                    localTts,
+		ModelSource:                 modelSource,
+		RuntimeSetup:                runtimeSetup,
+		WarmupRoomPrefix:            prefixWarmupRunner.WarmupRoomPrefix,
+		ProbeRoomWarmupCapabilities: localModels.ProbeRoomWarmup,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),
@@ -1227,6 +1238,7 @@ func buildDaemonKitUpdaterOptions(
 		// ApplyUnified hot-swaps.
 		DisableAutoCheck:      desktopManaged,
 		DisableAutoUpdate:     desktopManaged,
+		PrepareInference:      localmodels.PrepareInferenceKit,
 		AutoUpdateEnvOverride: autoUpdateOverride,
 		Logger:                slog.Default(),
 	}
@@ -1878,100 +1890,11 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
 	byokCreds, _ := localmodels.LoadByokCredentials(localModelsStateDir)
-	diagnostics := byokRuntimeCatalogs(result.Diagnostics, source, byokCreds)
-	diagnostics = piCatalog.Merge(diagnostics, source, snapshot)
+	diagnostics := piCatalog.Merge(result.Diagnostics, source, byokCreds.PiCapabilities(), snapshot)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,
 		Installations: provider.InstallationsFromDiagnostics(diagnostics),
 	}
-}
-
-// byokRuntimeCatalogs shapes Pi's BYOK catalog entries across every source mode
-// (display label, lowest available reasoning effort,
-// and effective manual or probed concurrency) so coexisting BYOK entries in
-// local or subscription modes never inherit an unsupported reasoning level and
-// carry their configured or probed concurrency. In BYOK mode it also marks the
-// active BYOK model default and preserves loaded local models alongside it.
-// External subscription Runtimes (Codex, Claude, Antigravity) are never
-// modified.
-func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState, byokCreds *localmodels.ByokCredentials) []provider.RuntimeDiagnostic {
-	byokConcurrency := min(int(byokCreds.EffectiveConcurrency()), provider.MaxRuntimeModelConcurrency)
-	shaped := append([]provider.RuntimeDiagnostic(nil), diagnostics...)
-	changed := false
-	for index, diagnostic := range shaped {
-		if diagnostic.Type != "pi" || len(diagnostic.Models) == 0 {
-			continue
-		}
-		if source != nil && source.Mode == "byok" && source.RuntimeModel != "" && source.ModelLabel != "" {
-			if i := slices.IndexFunc(diagnostic.Models, func(model provider.RuntimeModel) bool { return model.ID == source.RuntimeModel }); i >= 0 {
-				byokModel := diagnostic.Models[i]
-				byokModel.Label, byokModel.IsDefault = source.ModelLabel, true
-				byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort = byokReasoningEfforts(byokModel, byokCreds)
-				byokModel.Concurrency = byokConcurrency
-				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
-				models = append(models, byokModel)
-				for idx, model := range diagnostic.Models {
-					if idx == i || !localmodels.IsLocalRuntimeModel(model.ID) {
-						continue
-					}
-					model.IsDefault = false
-					models = append(models, model)
-				}
-				shaped[index].Models = models
-				changed = true
-				continue
-			}
-		}
-		var models []provider.RuntimeModel
-		for idx, model := range diagnostic.Models {
-			if !localmodels.IsByokRuntimeModel(model.ID) {
-				continue
-			}
-			if models == nil {
-				models = append([]provider.RuntimeModel(nil), diagnostic.Models...)
-			}
-			updated := model
-			if source != nil && source.Mode != "byok" {
-				updated.IsDefault = false
-			}
-			if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
-				updated.Label = source.ModelLabel
-			} else if suffix, ok := strings.CutPrefix(model.ID, "localmodels-byok/"); ok && suffix != "" {
-				updated.Label = suffix
-			}
-			updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated, byokCreds)
-			updated.Concurrency = byokConcurrency
-			models[idx] = updated
-		}
-		if models != nil {
-			shaped[index].Models = models
-			changed = true
-		}
-	}
-	if !changed {
-		return diagnostics
-	}
-	return shaped
-}
-
-// Keep the legacy implicit off option only when the endpoint did not
-// declare its own levels. Explicit profiles already disable unsupported levels.
-func byokReasoningEfforts(model provider.RuntimeModel, creds *localmodels.ByokCredentials) ([]string, string) {
-	allowed := model.AllowedReasoningEffort
-	if len(allowed) == 0 {
-		return allowed, model.DefaultReasoningEffort
-	}
-	if creds != nil && len(creds.SupportedEfforts) != 0 && model.ID == "localmodels-byok/"+creds.ModelID {
-		return allowed, native.NormalizeReasoningEffort("none", allowed, "")
-	}
-	i := slices.IndexFunc(allowed, func(effort string) bool {
-		effort = strings.ToLower(strings.TrimSpace(effort))
-		return effort == "none" || effort == "off"
-	})
-	if i >= 0 {
-		return allowed, allowed[i]
-	}
-	return append([]string{"none"}, allowed...), "none"
 }
 
 // resolveLocalModelsStateDir picks the shared state directory for model-source

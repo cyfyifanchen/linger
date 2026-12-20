@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 func readRawPiModelJSON(t *testing.T, piDir, providerID string) map[string]any {
@@ -284,7 +286,7 @@ func TestEnsureGatewayRewritesStaleModelsJSONMissingCompat(t *testing.T) {
 		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
 	})
 	// Simulate an existing pre-fix models.json entry lacking compat.
-	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions")
+	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions", nil)
 	staleEntry.Models[0].Compat = nil
 	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{
 		Providers: map[string]piProviderEntry{byokPiProviderID: staleEntry},
@@ -366,7 +368,7 @@ func TestPiMaxTokensDefaultAndTinyContextClamp(t *testing.T) {
 		{contextWindow: 131072, want: 32768},
 		{contextWindow: 262144, want: 32768},
 	} {
-		got := piMaxTokens(tc.contextWindow)
+		got := managedTokens.automatic(tc.contextWindow)
 		if got != tc.want {
 			t.Fatalf("piMaxTokens(%d) = %d, want %d", tc.contextWindow, got, tc.want)
 		}
@@ -695,7 +697,7 @@ func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *
 	releaseSync := make(chan struct{})
 	lib := &Library{
 		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
-		diskEngines: make(map[string]string),
+		diskEngines: make(map[string]piServingHints),
 		healthURLs:  make(map[string]cachedHealthEndpoint),
 		withPiSettingsSync: func(fn func()) {
 			close(enteredSync)
@@ -895,7 +897,7 @@ func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
 	releaseSync := make(chan struct{})
 	lib := &Library{
 		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
-		diskEngines: make(map[string]string),
+		diskEngines: make(map[string]piServingHints),
 		healthURLs:  make(map[string]cachedHealthEndpoint),
 		withPiSettingsSync: func(fn func()) {
 			close(enteredSync)
@@ -1185,7 +1187,7 @@ func TestBuildByokProviderEntryDisablesOffWhenSupportedEffortsExcludeNone(t *tes
 		ModelID:          "demo",
 		SupportedEfforts: []string{"low", "high"},
 		ThinkingControl:  piThinkingControlReasoningEffortNone,
-	}, "http://localhost:8000/v1", "openai-completions")
+	}, "http://localhost:8000/v1", "openai-completions", nil)
 	levels := entry.Models[0].ThinkingLevelMap
 	if off, present := levels["off"]; !present || off != nil {
 		t.Fatalf("expected explicit null for unsupported off, got %v", levels)
@@ -1234,7 +1236,7 @@ func TestWriteByokPiProfileSupportedEfforts(t *testing.T) {
 	if model["reasoning"] != true || levels["off"] != "none" {
 		t.Fatalf("Pi cannot send explicit none with %v", model)
 	}
-	for _, level := range piThinkingLevels {
+	for _, level := range kitpolicy.Current().Levels {
 		if value, present := levels[level]; !present || value != nil {
 			t.Fatalf("unexpected enabled level %q in %v", level, levels)
 		}
@@ -1375,20 +1377,25 @@ func TestWriteByokPiProfileThinkingControl(t *testing.T) {
 	})
 }
 
-func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
-	t.Run("local_without_none_keeps_off_disabled_and_preserves_qwen_template", func(t *testing.T) {
+func testPiAdapter(efforts []string, control string) *kitpolicy.Adapter {
+	a := kitpolicy.Preset(control, efforts, false)
+	return &a
+}
+
+func TestSyncLocalPiProfileAdapterAndReload(t *testing.T) {
+	t.Run("local_without_none_keeps_off_disabled_and_clears_stale_template", func(t *testing.T) {
 		stateDir := t.TempDir()
 		spec := DirectPiModelSpec{
-			Provider:        "localmodels-lib-inkling",
-			Model:           "inkling-2-mini",
-			PiModel:         "localmodels-lib-inkling/inkling-2-mini",
-			Name:            "Inkling 2 Mini",
-			API:             "openai-completions",
-			BaseURL:         "http://127.0.0.1:18080/v1",
-			ContextTokens:   65536,
-			Efforts:         []string{"low", "medium", "high"},
-			ThinkingControl: piThinkingControlReasoningEffortNone,
+			Provider:      "localmodels-lib-inkling",
+			Model:         "inkling-2-mini",
+			PiModel:       "localmodels-lib-inkling/inkling-2-mini",
+			Name:          "Inkling 2 Mini",
+			API:           "openai-completions",
+			BaseURL:       "http://127.0.0.1:18080/v1",
+			ContextTokens: 65536,
+			Efforts:       []string{"low", "medium", "high"},
 		}
+		spec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlReasoningEffortNone)
 		piDir, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, "")
 		if err != nil {
 			t.Fatalf("SyncLocalPiProfile: %v", err)
@@ -1402,10 +1409,8 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 			t.Fatal("managedPiMatchesLocalSpec = false after SyncLocalPiProfile, want true")
 		}
 
-		// Qwen chat-template thinking control is preserved across unknown ("") resyncs
-		// and cleared on explicit ThinkingControl="none", while off remains null.
 		qwenSpec := spec
-		qwenSpec.ThinkingControl = piThinkingControlQwenChatTemplate
+		qwenSpec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlQwenChatTemplate)
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{qwenSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(qwen): %v", err)
 		}
@@ -1420,24 +1425,20 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 		}
 
 		unknownSpec := spec
-		unknownSpec.ThinkingControl = ""
-		if !managedPiMatchesLocalSpec(stateDir, unknownSpec) {
-			t.Fatal("managedPiMatchesLocalSpec = false for unknown ThinkingControl matching existing qwen-chat-template, want true")
+		unknownSpec.Adapter = nil
+		if managedPiMatchesLocalSpec(stateDir, unknownSpec) {
+			t.Fatal("stale template was inferred from the old Pi profile")
 		}
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{unknownSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(unknown): %v", err)
 		}
 		model = readRawPiModelJSON(t, piDir, spec.Provider)
 		compatMap, _ = model["compat"].(map[string]any)
-		if got, _ := compatMap["thinkingFormat"].(string); got != "qwen-chat-template" {
-			t.Fatalf("compat.thinkingFormat lost on empty ThinkingControl resync: %#v", compatMap["thinkingFormat"])
+		if _, ok := compatMap["thinkingFormat"]; ok {
+			t.Fatal("stale template retained")
 		}
-
 		noneSpec := spec
-		noneSpec.ThinkingControl = piThinkingControlNone
-		if managedPiMatchesLocalSpec(stateDir, noneSpec) {
-			t.Fatal("managedPiMatchesLocalSpec = true when explicit ThinkingControl=none differs from qwen-chat-template, want false")
-		}
+		noneSpec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlNone)
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{noneSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(none): %v", err)
 		}
@@ -1455,16 +1456,16 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 	t.Run("local_with_explicit_none_honors_thinking_control", func(t *testing.T) {
 		stateDir := t.TempDir()
 		spec := DirectPiModelSpec{
-			Provider:        "localmodels-lib-legacy",
-			Model:           "legacy-none",
-			PiModel:         "localmodels-lib-legacy/legacy-none",
-			Name:            "Legacy None",
-			API:             "openai-completions",
-			BaseURL:         "http://127.0.0.1:18081/v1",
-			ContextTokens:   65536,
-			Efforts:         []string{"none", "low", "medium", "high"},
-			ThinkingControl: piThinkingControlReasoningEffortNone,
+			Provider:      "localmodels-lib-legacy",
+			Model:         "legacy-none",
+			PiModel:       "localmodels-lib-legacy/legacy-none",
+			Name:          "Legacy None",
+			API:           "openai-completions",
+			BaseURL:       "http://127.0.0.1:18081/v1",
+			ContextTokens: 65536,
+			Efforts:       []string{"none", "low", "medium", "high"},
 		}
+		spec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlReasoningEffortNone)
 		piDir, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{spec}, "")
 		if err != nil {
 			t.Fatalf("SyncLocalPiProfile: %v", err)
@@ -1476,7 +1477,7 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 		}
 
 		qwenSpec := spec
-		qwenSpec.ThinkingControl = piThinkingControlQwenChatTemplate
+		qwenSpec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlQwenChatTemplate)
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{qwenSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(qwen): %v", err)
 		}
@@ -1487,21 +1488,21 @@ func TestSyncLocalPiProfileThinkingControlAndPreservation(t *testing.T) {
 		}
 
 		unknownSpec := spec
-		unknownSpec.ThinkingControl = ""
-		if !managedPiMatchesLocalSpec(stateDir, unknownSpec) {
-			t.Fatal("managedPiMatchesLocalSpec = false for unknown ThinkingControl matching existing qwen-chat-template, want true")
+		unknownSpec.Adapter = nil
+		if managedPiMatchesLocalSpec(stateDir, unknownSpec) {
+			t.Fatal("stale template was inferred from the old Pi profile")
 		}
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{unknownSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(unknown): %v", err)
 		}
 		model = readRawPiModelJSON(t, piDir, spec.Provider)
 		levelMap, _ = model["thinkingLevelMap"].(map[string]any)
-		if _, hasOff := levelMap["off"]; hasOff {
-			t.Fatalf("thinkingLevelMap.off appeared after unknown resync: %#v", levelMap["off"])
+		if off := levelMap["off"]; off != "none" {
+			t.Fatalf("expected explicit off after clearing stale template: %#v", off)
 		}
 
 		noneSpec := spec
-		noneSpec.ThinkingControl = piThinkingControlNone
+		noneSpec.Adapter = testPiAdapter(spec.Efforts, piThinkingControlNone)
 		if _, _, err := SyncLocalPiProfile(stateDir, []DirectPiModelSpec{noneSpec}, ""); err != nil {
 			t.Fatalf("SyncLocalPiProfile(none): %v", err)
 		}

@@ -1384,7 +1384,7 @@ func TestWithPiSettingsSyncDrainsMissedSyncAfterApplyLock(t *testing.T) {
 	}
 }
 
-func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
+func TestModelSourcePiProfileDirectoryPureByokWithoutKit(t *testing.T) {
 	stateDir := t.TempDir()
 	ms := NewModelSource(ModelSourceOptions{
 		StateDirectory: stateDir,
@@ -1392,8 +1392,8 @@ func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
 	})
 	defer ms.Close()
 
-	if got := ms.ManagedPiDirFor("localmodels-byok/vendor/model"); got != "" {
-		t.Fatalf("without byok.json, ManagedPiDirFor = %q, want empty", got)
+	if got := ms.ResolvePiModel("localmodels-byok/vendor/model").Directory; got != "" {
+		t.Fatalf("without byok.json, PiProfileDirectory = %q, want empty", got)
 	}
 	if err := SaveByokCredentials(stateDir, ByokCredentials{
 		BaseURL:  "https://api.example.com",
@@ -1405,11 +1405,11 @@ func TestModelSourceManagedPiDirForPureByokWithoutKit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ms.ManagedPiDirFor("localmodels-byok/vendor/model"), ManagedPiDir(stateDir); got != want {
-		t.Fatalf("ManagedPiDirFor(byok) = %q, want %q", got, want)
+	if got, want := ms.ResolvePiModel("localmodels-byok/vendor/model").Directory, ManagedPiDir(stateDir); got != want {
+		t.Fatalf("PiProfileDirectory(byok) = %q, want %q", got, want)
 	}
-	if got := ms.ManagedPiDirFor("localmodels-lib-qwen3-4b/Qwen3-4B"); got != "" {
-		t.Fatalf("ManagedPiDirFor(local) on ModelSource = %q, want empty", got)
+	if got := ms.ResolvePiModel("localmodels-lib-qwen3-4b/Qwen3-4B").Directory; got != "" {
+		t.Fatalf("PiProfileDirectory(local) on ModelSource = %q, want empty", got)
 	}
 }
 
@@ -1647,7 +1647,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"xhigh":   "xhigh",
 		"max":     "xhigh",
 	} {
-		if got := ResolveLocalSpecThinkingLevel(qwen4, requested); got != want {
+		if got := resolveLocalThinkingLevel(qwen4.Efforts, qwen4.DefaultEffort, requested); got != want {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(qwen4, %q) = %q, want %q", requested, got, want)
 		}
 	}
@@ -1670,7 +1670,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"high":   "high",
 		"xhigh":  "high",
 	} {
-		if got := ResolveLocalSpecThinkingLevel(standard, requested); got != want {
+		if got := resolveLocalThinkingLevel(standard.Efforts, standard.DefaultEffort, requested); got != want {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(standard, %q) = %q, want %q", requested, got, want)
 		}
 	}
@@ -1682,7 +1682,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		PiModel:  "localmodels-lib-lfm2-5-24b-a2b/LFM2.5-24B-A2B",
 	}
 	for _, requested := range []string{"", "off", "none", "low", "high"} {
-		if got := ResolveLocalSpecThinkingLevel(nonThinking, requested); got != "" {
+		if got := resolveLocalThinkingLevel(nonThinking.Efforts, nonThinking.DefaultEffort, requested); got != "" {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(nonThinking, %q) = %q, want empty", requested, got)
 		}
 	}
@@ -1702,7 +1702,7 @@ func TestResolveLocalSpecAndAgentRuntimeModelQwen4Efforts(t *testing.T) {
 		"medium": "low",
 		"high":   "high",
 	} {
-		if got := ResolveLocalSpecThinkingLevel(legacyWithNone, requested); got != want {
+		if got := resolveLocalThinkingLevel(legacyWithNone.Efforts, legacyWithNone.DefaultEffort, requested); got != want {
 			t.Fatalf("ResolveLocalSpecThinkingLevel(legacyWithNone, %q) = %q, want %q", requested, got, want)
 		}
 	}
@@ -2027,9 +2027,9 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	if err := ms.EnsureGatewayForModel(t.Context(), "pi", runtimeModel); err != nil {
 		t.Fatalf("warm EnsureGatewayForModel: %v", err)
 	}
-	if ms.ManagedPiDirFor(runtimeModel) != piDir ||
-		!ms.SupportsByokReasoningEffortControl(runtimeModel, false) ||
-		!ms.SupportsByokNativeJSONSchema(runtimeModel, true) ||
+	if ms.ResolvePiModel(runtimeModel).Directory != piDir ||
+		!ms.ResolvePiModel(runtimeModel).SupportsStreamingLow(false) ||
+		!ms.ResolvePiModel(runtimeModel).SupportsNativeJSONSchema(true) ||
 		ms.GatewayMode("pi") != "byok" {
 		t.Fatal("warm hot-path checks returned unexpected results")
 	}
@@ -2049,13 +2049,13 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 				if err := ms.EnsureGatewayForModel(t.Context(), "pi", runtimeModel); err != nil {
 					t.Errorf("EnsureGatewayForModel: %v", err)
 				}
-				if gotDir := ms.ManagedPiDirFor(runtimeModel); gotDir != piDir {
-					t.Errorf("ManagedPiDirFor = %q, want %q", gotDir, piDir)
+				if gotDir := ms.ResolvePiModel(runtimeModel).Directory; gotDir != piDir {
+					t.Errorf("PiProfileDirectory = %q, want %q", gotDir, piDir)
 				}
-				if !ms.SupportsByokReasoningEffortControl(runtimeModel, false) {
+				if !ms.ResolvePiModel(runtimeModel).SupportsStreamingLow(false) {
 					t.Error("SupportsByokReasoningEffortControl = false, want true")
 				}
-				if !ms.SupportsByokNativeJSONSchema(runtimeModel, true) {
+				if !ms.ResolvePiModel(runtimeModel).SupportsNativeJSONSchema(true) {
 					t.Error("SupportsByokNativeJSONSchema = false, want true")
 				}
 				if gotMode := ms.GatewayMode("pi"); gotMode != "byok" {

@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
-	"strings"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -23,10 +23,14 @@ func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage,
 	if err := privatefs.EnsureDir(scratchDir); err != nil {
 		return "", err
 	}
+	var extra map[string]int
+	if reasoningBudget > 0 {
+		extra = map[string]int{kitpolicy.Current().VoiceBudgetField: reasoningBudget}
+	}
 	options, err := json.Marshal(struct {
-		Schema                json.RawMessage `json:"schema"`
-		ReasoningBudgetTokens int             `json:"reasoning_budget_tokens,omitempty"`
-	}{schema, reasoningBudget})
+		Schema json.RawMessage `json:"schema"`
+		Extra  map[string]int  `json:"extra_body,omitempty"`
+	}{schema, extra})
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +55,7 @@ func InvokePiModel(ctx context.Context, profile Profile, dir, scratchDir, instru
 
 // InvokePiModelWithExtension runs a single tool-free RPC turn on Pi and
 // optionally loads extensionFile (used to inject native response_format
-// json_schema for managed local llama.cpp models).
+// json_schema on capable endpoints).
 func InvokePiModelWithExtension(ctx context.Context, profile Profile, dir, scratchDir, instructionsFile, extensionFile, model, prompt, effort string) (outcome Outcome, reportedModel string, err error) {
 	return InvokePiModelStreaming(ctx, profile, dir, scratchDir, instructionsFile, extensionFile, model, prompt, effort, nil)
 }
@@ -108,8 +112,6 @@ func InvokePiModelStreaming(ctx context.Context, profile Profile, dir, scratchDi
 		residencyKey = dir
 	}
 	proc.sessionDir, proc.cancel, proc.releaseTemp = residencyKey, stop, releaseTemp
-	proc.providerEndpoints = piLoadProviderEndpoints(piAgentDirFromEnv(childEnvironment(env)))
-	proc.strataPinActive = strings.TrimSpace(env[piStrataPinEnvKey]) != ""
 	proc.res.bind(residencyKey, profile)
 	proc.run()
 	defer func() {
@@ -146,7 +148,6 @@ func InvokePiModelStreaming(ctx context.Context, profile Profile, dir, scratchDi
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
 	turn.operationID = profile.TaskID
-	turn.strataPinActive = proc.strataPinActive
 	turn.localEngine = normalizePiLocalEngine(profile.LocalEngine)
 	turn.oneShot = true
 	turn.contextWindow = piModelPositiveInt(catalog.Model.ContextWindow)

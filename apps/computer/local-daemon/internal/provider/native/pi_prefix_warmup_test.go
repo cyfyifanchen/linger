@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+func fixtureWarmup(name, storage string) PiWarmupRequest {
+	return PiWarmupRequest{Headers: map[string]string{"X-Fixture-Warmup": "1"}, ExtraBody: map[string]map[string]any{
+		"fixture_pin": {"name": name, "resident": storage, "prefill_only": true, "anchor": "<!-- LINGER_STATIC_PREFIX_END -->"},
+	}}
+}
+
 func TestWarmupPiPrefix(t *testing.T) {
 	program, err := os.Executable()
 	if err != nil {
@@ -31,12 +37,7 @@ func TestWarmupPiPrefix(t *testing.T) {
 	if err := os.WriteFile(instructionsPath, []byte("Static prefix\n\n<!-- LINGER_STATIC_PREFIX_END -->"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pin := StrataPinSpec{
-		Name:        "linger-meta",
-		PrefillOnly: true,
-		Resident:    "ram",
-		Anchor:      "<!-- LINGER_STATIC_PREFIX_END -->",
-	}
+	pin := fixtureWarmup("linger-meta", "ram")
 
 	baseTools := piBaseToolsFor(runtime.GOOS, false)
 	for _, tc := range []struct {
@@ -107,7 +108,7 @@ func TestWarmupPiPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			var record struct {
-				StrataPin         string `json:"strata_pin"`
+				Warmup            string `json:"warmup"`
 				NodePath          string `json:"node_path"`
 				InheritedNodePath string `json:"inherited_node_path"`
 				Prompt            string `json:"prompt"`
@@ -149,19 +150,9 @@ func TestWarmupPiPrefix(t *testing.T) {
 				}
 			}
 
-			var decodedPin map[string]any
-			if err := json.Unmarshal([]byte(record.StrataPin), &decodedPin); err != nil {
-				t.Fatal(err)
-			}
-			if _, hasPersist := decodedPin["persist"]; hasPersist {
-				t.Fatalf("strata_pin unexpectedly carried persist field: %s", record.StrataPin)
-			}
-			if _, hasRequireTx := decodedPin["require_transactional"]; hasRequireTx {
-				t.Fatalf("Layer-1 ram strata_pin unexpectedly carried require_transactional field: %s", record.StrataPin)
-			}
-			if decodedPin["name"] != "linger-meta" || decodedPin["prefill_only"] != true ||
-				decodedPin["resident"] != "ram" || decodedPin["anchor"] != "<!-- LINGER_STATIC_PREFIX_END -->" {
-				t.Fatalf("unexpected strata_pin payload: %#v", decodedPin)
+			expected, err := json.Marshal(pin)
+			if err != nil || string(expected) != record.Warmup {
+				t.Fatalf("warm-up options = %q, want %s", record.Warmup, expected)
 			}
 		})
 	}
@@ -196,11 +187,7 @@ func TestWarmupPiPrefixCancelsCleanly(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- WarmupPiPrefix(ctx, profile, temp, instructionsPath, "localmodels/test", "", StrataPinSpec{
-			Name:        "linger-meta",
-			PrefillOnly: true,
-			Resident:    "ram",
-		}, nil)
+		errCh <- WarmupPiPrefix(ctx, profile, temp, instructionsPath, "localmodels/test", "", fixtureWarmup("linger-meta", "ram"), nil)
 	}()
 
 	deadline := time.Now().Add(10 * time.Second)
@@ -236,7 +223,7 @@ func TestWarmupPiPrefixStopReasonHandling(t *testing.T) {
 	if err := os.WriteFile(instructionsPath, []byte("Static"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pin := StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: "ram"}
+	pin := fixtureWarmup("linger-meta", "ram")
 
 	t.Run("prefill_only_accepts_stop_reason_length", func(t *testing.T) {
 		profile := Profile{
@@ -288,12 +275,7 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 			piFakeRecordEnv: recordPath,
 		},
 	}
-	pin := StrataPinSpec{
-		Name:        "linger-meta-xhigh",
-		PrefillOnly: true,
-		Resident:    "disk",
-		Anchor:      "<!-- LINGER_STATIC_PREFIX_END -->",
-	}
+	pin := fixtureWarmup("linger-meta-xhigh", "disk")
 	if err := WarmupPiPrefix(t.Context(), profile, temp, instructionsPath, "localmodels/test-qwen", "xhigh", pin, nil); err != nil {
 		t.Fatalf("WarmupPiPrefix xhigh disk: %v", err)
 	}
@@ -311,7 +293,7 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var record struct {
-		StrataPin        string `json:"strata_pin"`
+		Warmup           string `json:"warmup"`
 		SetThinkingLevel string `json:"set_thinking_level"`
 	}
 	if err := json.Unmarshal(rawRecord, &record); err != nil {
@@ -320,15 +302,9 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 	if record.SetThinkingLevel != "xhigh" {
 		t.Fatalf("set_thinking_level = %q, want xhigh (reconciled when get_state starts at low)", record.SetThinkingLevel)
 	}
-	var decodedPin map[string]any
-	if err := json.Unmarshal([]byte(record.StrataPin), &decodedPin); err != nil {
-		t.Fatal(err)
-	}
-	if _, hasRequireTx := decodedPin["require_transactional"]; hasRequireTx {
-		t.Fatalf("Layer-1 disk strata_pin unexpectedly carried require_transactional field: %s", record.StrataPin)
-	}
-	if decodedPin["name"] != "linger-meta-xhigh" || decodedPin["resident"] != "disk" {
-		t.Fatalf("strata_pin = %#v, want name=linger-meta-xhigh resident=disk", decodedPin)
+	expected, err := json.Marshal(pin)
+	if err != nil || string(expected) != record.Warmup {
+		t.Fatalf("warm-up options = %q, want %s", record.Warmup, expected)
 	}
 
 	// Explicit-effort warm-up must fail closed when Pi clamps the effort (including
@@ -385,7 +361,7 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 					piFakeRecordEnv: recPath,
 				},
 			}
-			nonePin := StrataPinSpec{Name: "linger-meta-none", PrefillOnly: true, Resident: "disk"}
+			nonePin := fixtureWarmup("linger-meta-none", "disk")
 			if err := WarmupPiPrefix(t.Context(), okProfile, temp, instructionsPath, "localmodels/test-qwen", "none", nonePin, nil); err != nil {
 				t.Fatalf("WarmupPiPrefix(%s) error = %v, want nil", tc.name, err)
 			}
@@ -444,49 +420,23 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 		},
 	}
 
-	// resident="cache" requires prefill_only=true.
-	if _, err := WarmupPiPrefixWithResult(
-		t.Context(),
-		profile,
-		PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
-		instructionsPath,
-		"localmodels/test-qwen",
-		"",
-		StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: false, Resident: "cache"},
-		nil,
-	); err == nil {
-		t.Fatal("expected error when resident=cache without prefill_only=true")
-	}
-
-	// require_transactional=true requires resident="cache".
-	for _, invalidResident := range []string{"", "ram", "disk"} {
-		if _, err := WarmupPiPrefixWithResult(
-			t.Context(),
-			profile,
-			PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
-			instructionsPath,
-			"localmodels/test-qwen",
-			"",
-			StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: invalidResident, RequireTransactional: true},
-			nil,
-		); err == nil || !strings.Contains(err.Error(), "require_transactional") {
-			t.Fatalf("RequireTransactional with resident=%q err = %v, want require_transactional validation error", invalidResident, err)
-		}
-	}
-
 	mcpConfig := json.RawMessage(`{"mcpServers":{"computer":{"type":"http","url":"http://127.0.0.1:4321/mcp/warmup","tool_timeout_sec":600}}}`)
+	request := fixtureWarmup("linger-room-ephemeral", "cache")
+	if _, err := WarmupPiPrefixWithResult(t.Context(), profile, PiPrefixWarmupOptions{AllowEffortClamp: true, ScratchDir: scratchDir}, instructionsPath, "localmodels/test-qwen", "", PiWarmupRequest{}, nil); err == nil {
+		t.Fatal("expected missing options to fail")
+	}
 	tokens, err := WarmupPiPrefixWithResult(
 		t.Context(),
 		profile,
 		PiPrefixWarmupOptions{
-			ScratchDir: scratchDir,
-			WorkDir:    workDir,
-			SkillsDir:  skillsDir,
+			AllowEffortClamp: true, ScratchDir: scratchDir,
+			WorkDir:   workDir,
+			SkillsDir: skillsDir,
 		},
 		instructionsPath,
 		"localmodels/test-qwen",
 		"",
-		StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache", RequireTransactional: true},
+		request,
 		mcpConfig,
 	)
 	if err != nil {
@@ -511,7 +461,7 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 	}
 	var rec struct {
 		Cwd           string `json:"cwd"`
-		StrataPin     string `json:"strata_pin"`
+		Warmup        string `json:"warmup"`
 		MCPConfigPath string `json:"mcp_config_path"`
 	}
 	if err := json.Unmarshal(rawRec, &rec); err != nil {
@@ -531,19 +481,9 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 	if !strings.HasPrefix(rec.MCPConfigPath, scratchDir+string(os.PathSeparator)) {
 		t.Fatalf("mcp_config_path = %q, want inside scratchDir %q", rec.MCPConfigPath, scratchDir)
 	}
-	var decodedPin map[string]any
-	if err := json.Unmarshal([]byte(rec.StrataPin), &decodedPin); err != nil {
-		t.Fatal(err)
-	}
-	if decodedPin["require_transactional"] != true {
-		t.Fatalf("Layer-2 strata_pin JSON = %s, want require_transactional=true", rec.StrataPin)
-	}
-	var pin StrataPinSpec
-	if err := json.Unmarshal([]byte(rec.StrataPin), &pin); err != nil {
-		t.Fatal(err)
-	}
-	if pin != (StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache", RequireTransactional: true}) {
-		t.Fatalf("strata_pin = %+v", pin)
+	expected, err := json.Marshal(request)
+	if err != nil || rec.Warmup != string(expected) {
+		t.Fatalf("unexpected room request: %s", rec.Warmup)
 	}
 
 	t.Run("resident cache clamps unsupported or non-reasoning effort instead of failing closed", func(t *testing.T) {
@@ -569,11 +509,11 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 				gotTokens, gotErr := WarmupPiPrefixWithResult(
 					t.Context(),
 					clampProfile,
-					PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
+					PiPrefixWarmupOptions{AllowEffortClamp: true, ScratchDir: scratchDir, WorkDir: workDir},
 					instructionsPath,
 					"localmodels/test-qwen",
 					tc.effort,
-					StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache"},
+					request,
 					nil,
 				)
 				if gotErr != nil {
@@ -620,11 +560,11 @@ func TestWarmupPiPrefixWithResult(t *testing.T) {
 		gotTokens, gotErr := WarmupPiPrefixWithResult(
 			canceledCtx,
 			canceledProfile,
-			PiPrefixWarmupOptions{ScratchDir: canceledScratch, WorkDir: workDir, SkillsDir: skillsDir},
+			PiPrefixWarmupOptions{AllowEffortClamp: true, ScratchDir: canceledScratch, WorkDir: workDir, SkillsDir: skillsDir},
 			instructionsPath,
 			"localmodels/test-qwen",
 			"",
-			StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache"},
+			request,
 			mcpConfig,
 		)
 		if !errors.Is(gotErr, context.Canceled) {

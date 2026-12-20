@@ -5,6 +5,7 @@ import { isAbsolute, win32 } from "node:path";
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
+  isManagedLocalLibraryProviderId,
   isPlainRecord,
   positiveInt,
   stripLeadingUiInvalidateBaselinesDirectives,
@@ -43,18 +44,36 @@ delete process.env.LINGER_PI_SHELL_TEXT_HOOK;
 // child processes never inherit it and WSL System32\bash.exe cannot hijack Pi.
 const windowsGitBashPath = process.env.LINGER_PI_GIT_BASH_PATH;
 delete process.env.LINGER_PI_GIT_BASH_PATH;
-// One-shot prefix warm-up pin metadata consumed at extension load; cleared
+// One-shot prefix warm-up options consumed at extension load; cleared
 // immediately so child processes never observe it.
-const strataPinEnvRaw = process.env.LINGER_PI_STRATA_PIN;
-delete process.env.LINGER_PI_STRATA_PIN;
+const warmupEnvRaw = process.env.LINGER_PI_PREFIX_WARMUP;
+delete process.env.LINGER_PI_PREFIX_WARMUP;
 // Rollout toggles forwarded from the Daemon; consumed once at extension load
 // so child shells never inherit internal control variables.
 const uiFeaturesEnvRaw = process.env.LINGER_PI_UI_FEATURES;
 delete process.env.LINGER_PI_UI_FEATURES;
-// Opt-in flag forwarded from the Daemon only for foreground managed PolyStrata
+// Opt-in descriptor forwarded from the Daemon only for foreground managed local
 // Runs whose Runner Gateway advertised activity_progress.
+let streamFields;
+try {
+  streamFields = JSON.parse(process.env.LINGER_PI_STREAM_FIELDS ?? "{}");
+} catch {
+  // Standard Pi usage is still available if the optional projection is invalid.
+} finally {
+  delete process.env.LINGER_PI_STREAM_FIELDS;
+}
 const prefillProgressEnvRaw = process.env.LINGER_PI_PREFILL_PROGRESS;
 delete process.env.LINGER_PI_PREFILL_PROGRESS;
+let uiBudget;
+try {
+  if (process.env.LINGER_PI_UI_BUDGET) {
+    uiBudget = JSON.parse(process.env.LINGER_PI_UI_BUDGET);
+  }
+} catch {
+  // The optional hint cannot block the first turn.
+} finally {
+  delete process.env.LINGER_PI_UI_BUDGET;
+}
 
 const UI_FEATURE_KEYS = [
   "guide_v2",
@@ -1229,95 +1248,67 @@ export async function mountManagedMcp(
   });
 }
 
-const STRATA_PIN_NAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
-const STRATA_PIN_ALLOWED_KEYS = new Set([
-  "name",
-  "prefill_only",
-  "resident",
-  "anchor",
-  "require_transactional",
-]);
-
-/**
- * Validates and normalizes the PolyStrata `strata_pin` payload passed into
- * one-shot Pi warm-up turns via LINGER_PI_STRATA_PIN.
- */
-export function parseStrataPinConfig(raw) {
-  if (!raw || typeof raw !== "string") {
-    return undefined;
-  }
-  const parsed = JSON.parse(raw);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid LINGER_PI_STRATA_PIN payload");
-  }
-  for (const key of Object.keys(parsed)) {
-    if (!STRATA_PIN_ALLOWED_KEYS.has(key)) {
-      throw new Error(`Unsupported strata_pin field: ${key}`);
-    }
-  }
+// The Daemon binds host-owned strings before spawning this one-shot process.
+// Recheck the additive boundary before touching Pi's outbound request.
+export function parseWarmupRequest(raw) {
+  if (!raw) return undefined;
+  const request = JSON.parse(raw);
+  const headers = request?.headers;
+  const body = request?.extra_body;
   if (
-    typeof parsed.name !== "string" ||
-    parsed.name === "." ||
-    parsed.name === ".." ||
-    !STRATA_PIN_NAME_PATTERN.test(parsed.name)
-  ) {
-    throw new Error("Invalid strata_pin.name");
-  }
-  if (typeof parsed.prefill_only !== "boolean") {
-    throw new Error("Invalid strata_pin.prefill_only");
-  }
-  const resident = parsed.resident ?? "ram";
-  if (
-    resident !== "ram" &&
-    resident !== "disk" &&
-    !(resident === "cache" && parsed.prefill_only === true)
-  ) {
-    throw new Error("Invalid strata_pin.resident");
-  }
-  if (
-    parsed.anchor !== undefined &&
-    (typeof parsed.anchor !== "string" || parsed.anchor.length === 0)
-  ) {
-    throw new Error("Invalid strata_pin.anchor");
-  }
-  if (
-    parsed.require_transactional !== undefined &&
-    typeof parsed.require_transactional !== "boolean"
-  ) {
-    throw new Error("Invalid strata_pin.require_transactional");
-  }
-  if (parsed.require_transactional === true && resident !== "cache") {
-    throw new Error("Invalid strata_pin.require_transactional");
-  }
-  return {
-    name: parsed.name,
-    prefill_only: parsed.prefill_only,
-    resident,
-    ...(parsed.anchor !== undefined ? { anchor: parsed.anchor } : {}),
-    ...(parsed.require_transactional === true
-      ? { require_transactional: true }
-      : {}),
-  };
+    !isPlainRecord(headers) ||
+    Object.keys(headers).length > 1 ||
+    Object.entries(headers).some(
+      ([key, value]) =>
+        !/^x-[a-z0-9-]{1,40}-(params|warmup)$/i.test(key) ||
+        (value !== "true" && value !== "1"),
+    ) ||
+    !isPlainRecord(body) ||
+    Object.keys(body).length !== 1 ||
+    Object.entries(body).some(
+      ([key, options]) =>
+        !/^[a-z][a-z0-9_]{0,40}_(pin|warmup|cache_control)$/.test(key) ||
+        !isPlainRecord(options) ||
+        !Object.keys(options).length ||
+        Object.keys(options).length > 8 ||
+        Object.entries(options).some(
+          ([name, value]) =>
+            !/^[a-z][a-z0-9_]{0,40}$/.test(name) ||
+            name === "constructor" ||
+            name === "prototype" ||
+            (typeof value !== "string" && value !== true),
+        ),
+    )
+  )
+    throw new Error("Invalid prefix warm-up request");
+  return { headers, extraBody: body };
 }
 
-/**
- * Injects the Bifrost extra-param passthrough header and top-level `strata_pin`
- * object onto Pi provider requests during post-load prefix warm-up.
- */
-export function registerStrataPinHooks(pi, pinSpec) {
-  pi.on("before_provider_headers", (event) => {
-    if (event?.headers && typeof event.headers === "object") {
-      event.headers["x-bf-passthrough-extra-params"] = "true";
+function registerWarmupHooks(pi, request) {
+  const warmupFor = bindManagedOption(request);
+  getForegroundRequestGuard(pi).onHeaders((event, ctx) => {
+    if (!warmupFor(ctx?.model) || !isPlainRecord(event?.headers)) return;
+    for (const [key, value] of Object.entries(request.headers)) {
+      if (
+        !Object.keys(event.headers).some(
+          (name) => name.toLowerCase() === key.toLowerCase(),
+        )
+      ) {
+        event.headers[key] = value;
+      }
     }
   });
-  pi.on("before_provider_request", (event) => {
-    if (!event?.payload || typeof event.payload !== "object") {
+  pi.on("before_provider_request", (event, ctx) => {
+    if (!warmupFor(ctx?.model) || !isPlainRecord(event?.payload))
       return undefined;
+    if (
+      Object.keys(request.extraBody).some((key) =>
+        Object.hasOwn(event.payload, key),
+      )
+    ) {
+      throw new Error("Conflicting prefix warm-up option");
     }
-    return {
-      ...event.payload,
-      strata_pin: pinSpec,
-    };
+    return { ...event.payload, ...request.extraBody };
   });
 }
 
@@ -1550,8 +1541,17 @@ export const PREFILL_PROGRESS_STATUS_KEY = "linger.prefill_progress";
 
 const PREFILL_PROGRESS_MIN_INTERVAL_MS = 250;
 const PREFILL_PROGRESS_MIN_PERCENT_DELTA = 1;
-const STRATA_PROGRESS_HEADER = "X-Strata-Progress";
-const STRATA_PROGRESS_HEADER_LOWER = "x-strata-progress";
+const PROGRESS_HEADER = /^x-[a-z0-9-]{1,40}-progress$/i;
+function validProgressDescriptor(value) {
+  return (
+    isPlainRecord(value) &&
+    typeof value.header === "string" &&
+    PROGRESS_HEADER.test(value.header) &&
+    (value.value === "1" || value.value === "true") &&
+    typeof value.event === "string" &&
+    /^[a-z][a-z0-9_]{0,40}_progress$/.test(value.event)
+  );
+}
 
 function isIPv4Loopback(host) {
   const parts = host.split(".");
@@ -1590,13 +1590,7 @@ function isLoopbackHttpBaseUrl(rawUrl) {
   }
 }
 
-function isManagedLocalLibraryProviderId(provider) {
-  const normalized =
-    typeof provider === "string" ? provider.trim().toLowerCase() : "";
-  return normalized.startsWith("localmodels-lib-");
-}
-
-function isEligiblePrefillProgressModel(model, streamEvent) {
+function isManagedRequestModel(model, streamEvent) {
   if (!isPlainRecord(model)) {
     return false;
   }
@@ -1635,18 +1629,28 @@ function isEligiblePrefillProgressModel(model, streamEvent) {
   return true;
 }
 
-function stripStrataProgressHeader(headers, modelHeaders) {
-  if (!headers || typeof headers !== "object") {
-    return;
-  }
-  for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === STRATA_PROGRESS_HEADER_LOWER) {
-      headers[key] = null;
+// A descriptor authorizes a single feature. Recheck the loopback boundary
+// on every use because the resident process can change models between turns.
+function bindManagedOption(option, selector) {
+  return (model, event) => {
+    if (!option || !isManagedRequestModel(model, event)) return undefined;
+    if (
+      selector !== undefined &&
+      selector !== `${model.provider}/${String(model.id ?? "")}`
+    ) {
+      return undefined;
     }
-  }
-  if (modelHeaders && typeof modelHeaders === "object") {
-    for (const key of Object.keys(modelHeaders)) {
-      if (key.toLowerCase() === STRATA_PROGRESS_HEADER_LOWER) {
+    return option;
+  };
+}
+
+function stripProgressHeader(headers, modelHeaders, header) {
+  if (!headers || typeof headers !== "object") return;
+  const lower = header?.toLowerCase();
+  for (const source of [headers, modelHeaders]) {
+    if (!source || typeof source !== "object") continue;
+    for (const key of Object.keys(source)) {
+      if (lower ? key.toLowerCase() === lower : PROGRESS_HEADER.test(key)) {
         headers[key] = null;
       }
     }
@@ -1659,35 +1663,29 @@ function safeNonNegativeInt(value) {
     : undefined;
 }
 
-/**
- * Validates a PolyStrata opt-in `strata_progress` SSE event payload.
- * Returns normalized stage and progress fields, or undefined for unrelated events.
- */
-export function parseStrataProgressEvent(data) {
-  if (!isPlainRecord(data)) {
+// Only the Kit knows the field names and stage labels of an engine's SSE extension.
+export function parsePrefillProgressEvent(
+  data,
+  key,
+  fields = streamFields?.progress,
+) {
+  const raw = data?.[key];
+  if (!isPlainRecord(raw) || !fields) return undefined;
+  const value = raw[fields.stage];
+  const stage = typeof value === "string" ? value.trim() : "";
+  if (!stage || (stage !== fields.queued && stage !== fields.prefilling))
     return undefined;
-  }
-  const raw = isPlainRecord(data.strata_progress)
-    ? data.strata_progress
-    : undefined;
-  if (!raw) {
-    return undefined;
-  }
-  const stage = typeof raw.stage === "string" ? raw.stage.trim() : "";
-  if (stage !== "queued" && stage !== "prefilling") {
-    return undefined;
-  }
-  if (stage === "queued") {
+  if (stage === fields.queued) {
     return { stage: "queued" };
   }
   const cachedTokens =
-    raw.cached_tokens === undefined
+    raw[fields.cached] === undefined
       ? 0
-      : (safeNonNegativeInt(raw.cached_tokens) ?? 0);
+      : (safeNonNegativeInt(raw[fields.cached]) ?? 0);
   const prefillTotal =
-    raw.prefill_total === undefined ? 0 : safeNonNegativeInt(raw.prefill_total);
+    raw[fields.total] === undefined ? 0 : safeNonNegativeInt(raw[fields.total]);
   const prefillDoneRaw =
-    raw.prefill_done === undefined ? 0 : safeNonNegativeInt(raw.prefill_done);
+    raw[fields.done] === undefined ? 0 : safeNonNegativeInt(raw[fields.done]);
   if (
     prefillTotal === undefined ||
     prefillTotal === 0 ||
@@ -1703,11 +1701,11 @@ export function parseStrataProgressEvent(data) {
   const prefillDone = Math.min(prefillDoneRaw, prefillTotal);
   let percent;
   if (
-    typeof raw.percent === "number" &&
-    Number.isFinite(raw.percent) &&
-    raw.percent >= 0
+    typeof raw[fields.percent] === "number" &&
+    Number.isFinite(raw[fields.percent]) &&
+    raw[fields.percent] >= 0
   ) {
-    percent = Math.min(99, Math.max(0, Math.trunc(raw.percent)));
+    percent = Math.min(99, Math.max(0, Math.trunc(raw[fields.percent])));
   } else {
     percent = Math.min(
       99,
@@ -1723,17 +1721,14 @@ export function parseStrataProgressEvent(data) {
   };
 }
 
-/**
- * Applies request-scoped `X-Strata-Progress: 1` opt-in headers on eligible
- * foreground managed PolyStrata requests (stripping stray headers everywhere
- * else) and forwards per-request queue/prefill SSE progress until the first
- * output delta arrives.
- */
+// Scope opt-in headers and SSE updates to foreground requests until first output.
 export function registerPrefillProgressTelemetry(pi, options = {}) {
   if (typeof pi?.on !== "function") {
     return false;
   }
-  const enabled = Boolean(options?.enabled);
+  const descriptor = options.descriptor;
+  if (!validProgressDescriptor(descriptor)) return false;
+  const progressFor = bindManagedOption(options.enabled && descriptor);
   const nowFn =
     typeof options?.now === "function" ? options.now : () => Date.now();
   const minIntervalMs =
@@ -1775,14 +1770,14 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
     if (!event?.headers || typeof event.headers !== "object") {
       return;
     }
-    stripStrataProgressHeader(event.headers, ctx?.model?.headers);
-    if (enabled && isForeground && isEligiblePrefillProgressModel(ctx?.model)) {
-      event.headers[STRATA_PROGRESS_HEADER] = "1";
+    stripProgressHeader(event.headers, ctx?.model?.headers, descriptor.header);
+    if (isForeground && progressFor(ctx?.model)) {
+      event.headers[descriptor.header] = descriptor.value;
     }
   });
 
   guard.onForegroundRequest((_event, ctx) => {
-    if (!enabled || !isEligiblePrefillProgressModel(ctx?.model)) {
+    if (!progressFor(ctx?.model)) {
       resetProgress();
       return;
     }
@@ -1792,13 +1787,17 @@ export function registerPrefillProgressTelemetry(pi, options = {}) {
   });
 
   pi.on("provider_stream_event", (event, ctx) => {
-    if (!enabled || !inEligibleRequest || guard.state.sawFirstOutput) {
+    if (!inEligibleRequest || guard.state.sawFirstOutput) {
       return undefined;
     }
-    if (!isEligiblePrefillProgressModel(ctx?.model, event)) {
+    if (!progressFor(ctx?.model, event)) {
       return undefined;
     }
-    const parsed = parseStrataProgressEvent(event?.data);
+    const parsed = parsePrefillProgressEvent(
+      event?.data,
+      descriptor.event,
+      options.progressFields,
+    );
     if (!parsed) {
       return undefined;
     }
@@ -1915,8 +1914,8 @@ export function hasLoadedDeferredMcpTools(pi) {
 /**
  * Summarizes normalized Pi `usage` (`input` excludes `cacheRead` and
  * `cacheWrite`) into prompt token totals and `cacheRead / promptTokens` hit
- * ratio, falling back to `llama.cpp` SSE `timings.cache_n` / `timings.prompt_n`
- * when `prompt_tokens_details.cached_tokens` was omitted. Returns `undefined`
+ * ratio, using Kit-mapped stream counters when usage has no cache details.
+ * Returns `undefined`
  * when `promptTokens <= 0` so pre-response errors and aborted turns with
  * zeroed `AssistantMessage.usage` never emit bogus 0% KV telemetry.
  */
@@ -1934,10 +1933,10 @@ export function summarizeTurnKvUsage(usage, streamTimings) {
     cacheWriteTokens === 0 &&
     isPlainRecord(streamTimings)
   ) {
-    const timingsCacheN = Math.trunc(finiteNonNegative(streamTimings.cache_n));
+    const timingsCacheN = Math.trunc(finiteNonNegative(streamTimings.cached));
     if (timingsCacheN > 0) {
       const timingsPromptN = Math.trunc(
-        finiteNonNegative(streamTimings.prompt_n),
+        finiteNonNegative(streamTimings.uncached),
       );
       cacheReadTokens = timingsCacheN;
       promptTokens = Math.max(inputTokens, cacheReadTokens + timingsPromptN);
@@ -1977,11 +1976,10 @@ function splitQualifiedModel(rawProvider, rawModel) {
  * Emits fire-and-forget per-turn KV prefix telemetry via ctx.ui.setStatus
  * without mutating prompts, tools, payloads, or messages.
  */
-export function registerKvCacheTelemetry(pi, options = {}) {
+export function registerKvCacheTelemetry(pi, fields = streamFields?.usage) {
   if (typeof pi?.on !== "function") {
     return false;
   }
-  const configuredStrataPin = Boolean(options?.strataPinActive);
   let turnIndex = 0;
   let sawTurnStart = false;
   let assistantStreaming = false;
@@ -2024,8 +2022,6 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     pendingStreamTimings = undefined;
     pendingRequest = {
       deferredToolsLoaded: hasLoadedDeferredMcpTools(pi),
-      strataPinActive:
-        configuredStrataPin || isPlainRecord(event?.payload?.strata_pin),
       provider:
         typeof ctx?.model?.provider === "string"
           ? ctx.model.provider
@@ -2046,13 +2042,11 @@ export function registerKvCacheTelemetry(pi, options = {}) {
     if (!assistantStreaming && pendingRequest === undefined) {
       return undefined;
     }
-    const timings = isPlainRecord(event?.data?.timings)
-      ? event.data.timings
-      : undefined;
-    if (timings) {
+    const timings = fields && event?.data?.[fields.event];
+    if (isPlainRecord(timings)) {
       pendingStreamTimings = {
-        cache_n: timings.cache_n,
-        prompt_n: timings.prompt_n,
+        cached: timings[fields.cached],
+        uncached: timings[fields.uncached],
       };
     }
     return undefined;
@@ -2080,15 +2074,12 @@ export function registerKvCacheTelemetry(pi, options = {}) {
       message.provider ?? requestSnapshot?.provider ?? ctx?.model?.provider,
       message.model ?? requestSnapshot?.model ?? ctx?.model?.id,
     );
-    const strataPinActive =
-      configuredStrataPin || Boolean(requestSnapshot?.strataPinActive);
     ctx?.ui?.setStatus?.(
       KV_CACHE_STATUS_KEY,
       JSON.stringify({
         turnIndex: currentTurnIndex,
         provider,
         model,
-        strataPinActive,
         inputTokens: summary.inputTokens,
         cacheReadTokens: summary.cacheReadTokens,
         cacheWriteTokens: summary.cacheWriteTokens,
@@ -3734,6 +3725,8 @@ export function registerUiObservationMasking(pi, opts = {}) {
 
 export function registerThinkingBudgetGears(pi, opts = {}) {
   return registerThinkingBudgetGearsImpl(pi, opts, {
+    budget: uiBudget,
+    bindManagedOption,
     activeUiFeatures,
     extractRequestMaxTokens,
     extractStructuredFieldsFromText,
@@ -3753,19 +3746,29 @@ export default async function managedExtension(
 ) {
   registerWindowsPowerShellTool(pi, { platform });
   registerWindowsBashTool(pi, { platform });
-  const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
+  const warmupRequest = parseWarmupRequest(warmupEnvRaw);
   registerProviderRequestTelemetry(pi);
-  registerKvCacheTelemetry(pi, { strataPinActive: Boolean(strataPinConfig) });
+  registerKvCacheTelemetry(pi);
   registerCompactionGuard(pi);
-  // Always register so before_provider_headers strips any stray progress
-  // headers on pin, disabled, or ineligible runs; opt-in header injection and
-  // SSE progress forwarding activate only when explicitly enabled by the Daemon.
-  registerPrefillProgressTelemetry(pi, {
-    enabled: !strataPinConfig && prefillProgressEnvRaw === "1",
-  });
+  let descriptor;
+  if (!warmupRequest && prefillProgressEnvRaw) {
+    try {
+      descriptor = JSON.parse(prefillProgressEnvRaw);
+    } catch {
+      // Progress is optional and cannot prevent a foreground turn.
+    }
+  }
+  if (!registerPrefillProgressTelemetry(pi, { enabled: true, descriptor })) {
+    // Disabled runs and isolated warm-ups never inherit opt-ins from managed model defaults.
+    getForegroundRequestGuard(pi).onHeaders((event, ctx) => {
+      if (isManagedRequestModel(ctx?.model)) {
+        stripProgressHeader(event?.headers, ctx.model.headers);
+      }
+    });
+  }
   const uiMaskHooks = {};
-  if (strataPinConfig) {
-    registerStrataPinHooks(pi, strataPinConfig);
+  if (warmupRequest) {
+    registerWarmupHooks(pi, warmupRequest);
   } else {
     registerIncompleteResponseGuard(pi);
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
@@ -3780,7 +3783,7 @@ export default async function managedExtension(
     return cachedPowerShell51;
   };
   pi.on("tool_call", async (event, ctx) => {
-    if (strataPinConfig) {
+    if (warmupRequest) {
       return { block: true, reason: "prefix warmup does not execute tools" };
     }
     const blocked =
@@ -3831,7 +3834,7 @@ export default async function managedExtension(
         current,
       );
       current = next;
-      if (strataPinConfig) {
+      if (warmupRequest) {
         const missingDirect =
           hasDirect && !current.some((name) => name.startsWith("mcp__"));
         const missingDeferred = hasDeferred && !current.includes("tool_search");
