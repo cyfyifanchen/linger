@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "2bf335c693ff12ee94d452de0d3c8b400133bf98",
+  "upstreamCommit": "2fd7aa4fd9368860e2f9e5c7131a179d105ad9dc",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 119,
   "files": {
@@ -316,18 +316,18 @@
       "source": "packages/core/src/engine/instant-commands.ts"
     },
     "packages/open-skydive/src/engine/observation.test.ts": {
-      "bytes": 149332,
-      "sha256": "06f3a8cbc52350b503252d5b1fee531b566c7f5c1d510fd01814e80a4e513650",
+      "bytes": 152185,
+      "sha256": "3e731d9db19a293da055a1b7246ccedf3afec046b8448e836389825c1f15c43f",
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 202438,
-      "sha256": "1d9fcfd283d950aa343a6217144dfbf29d73487bfe41ff8d43c316d7ab1fb560",
+      "bytes": 203871,
+      "sha256": "05ef723dd26e4428b7a60059222435357affed084bca2ffe4a5be0ff8091acc7",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.ts": {
-      "bytes": 22485,
-      "sha256": "7b130c3f7dc17180542e6b7f94540a1c1487e6fb36d5ee94f3f0cfd6c949b9ee",
+      "bytes": 22566,
+      "sha256": "b00b59c4e3ca56564e42393ff5d45ad7235ac714e84dff73d32d37b7395e2452",
       "source": "packages/core/src/engine/single-activation.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
@@ -381,8 +381,8 @@
       "source": "packages/core/src/index.ts"
     },
     "packages/open-skydive/src/models/adapters.ts": {
-      "bytes": 133742,
-      "sha256": "b0b3996f03c1c58daf1560999a67b9dd76095f18380bdf8b4b73c2111a8621b8",
+      "bytes": 135320,
+      "sha256": "677abe44b2fadebbb01155df9a1a5a974ecc9615189e8ac6fd4475cf0aa977b4",
       "source": "packages/core/src/models/adapters.ts"
     },
     "packages/open-skydive/src/models/astra-stream.test.ts": {
