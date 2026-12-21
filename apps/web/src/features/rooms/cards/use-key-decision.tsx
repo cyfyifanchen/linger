@@ -1,7 +1,6 @@
 import {
   AlertCircleIcon,
   Cancel01Icon,
-  Clock01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -13,6 +12,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
 import { replaceLoadedRoomMessage } from "../chat/room-projection";
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import { CardActions, CardButton, CardDone, CardError } from "./card-shell";
 import { cardsMessages as m } from "./cards.messages";
 import { readDecisionMessage } from "./room-card-decision-controller";
@@ -91,8 +91,10 @@ export function useKeyDecision(props: RoomMessageCardProps) {
 }
 
 function keyReceipt(card: DecisionMessageCard, t: Translate) {
-  if (card.status === "expired")
-    return <CardDone icon={Clock01Icon} text={t(m.expired)} tone="muted" />;
+  if (card.status === "expired") {
+    const meta = expiredOutcomeMeta(card);
+    return <CardDone icon={meta.icon} text={t(meta.text)} tone={meta.tone} />;
+  }
   if (card.status === "denied")
     return <CardDone icon={Cancel01Icon} text={t(m.noKeyAdded)} tone="muted" />;
   if (card.answer?.decision !== "configured")

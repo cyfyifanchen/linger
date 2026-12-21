@@ -1,7 +1,6 @@
 import {
   AlertCircleIcon,
   Cancel01Icon,
-  Clock01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { lazy, Suspense, useState } from "react";
@@ -11,6 +10,7 @@ import chromeLogo from "@/features/local-computer/logos/chrome.svg";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import {
   CardActions,
   CardAppHeading,
@@ -149,7 +149,7 @@ function browserResult(card: DecisionMessageCard): {
         tone: "muted",
       };
     case "expired":
-      return { icon: Clock01Icon, text: cardsMessages.expired, tone: "muted" };
+      return expiredOutcomeMeta(card);
     default:
       return {
         icon: AlertCircleIcon,

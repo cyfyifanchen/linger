@@ -136,20 +136,20 @@ describe("web search in the language on screen", () => {
     const box = await screen.findByRole("region", {
       name: cards.labelSearchKey,
     });
-    expect(box).toHaveTextContent(cards.requested);
+    expect(box).toHaveTextContent(cards.addSearchKey);
     expect(box).toHaveTextContent(
       zhCN.cardPrompts.searchKeyRejected.replace("{backend}", "Tavily"),
     );
     expect(
       within(box).getByRole("button", { name: cards.notNow }),
     ).toBeVisible();
-    const picker = await within(box).findByRole("combobox", {
-      name: cards.searchProvider,
-    });
-    expect(picker).toHaveTextContent("Tavily");
-    fireEvent.click(picker);
     expect(
-      await screen.findByRole("option", { name: "Brave Search" }),
+      await within(box).findByRole("link", { name: new RegExp(cards.getKey) }),
     ).toBeVisible();
+    const field = within(box).getByPlaceholderText(cards.pasteApiKey);
+    fireEvent.change(field, { target: { value: "fc-zh-demo" } });
+    expect(box).toHaveTextContent(
+      cards.searchKeyDetected.replace("{backend}", "Firecrawl"),
+    );
   });
 });

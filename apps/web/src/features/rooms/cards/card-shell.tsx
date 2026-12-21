@@ -237,7 +237,7 @@ export function CardDone({
   );
   if (inline || !onCollapse) return line;
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 pt-3">
+    <div className="flex w-full min-w-0 flex-1 items-center justify-between gap-2 pt-3">
       {line}
       <button
         className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-xs font-medium text-app-muted transition-colors duration-150 hover:bg-muted/60 hover:text-app-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus motion-reduce:transition-none"
@@ -380,6 +380,66 @@ export function CardActions({
       {leading ? <div className="card-actions-leading">{leading}</div> : null}
       {children}
     </div>
+  );
+}
+
+/** Recessed 40px single-row key/value input with an embedded compact Save button. */
+export function CardDockedInput({
+  ariaLabel,
+  disabled = false,
+  invalid = false,
+  onChange,
+  onSubmit,
+  placeholder,
+  submitDisabled = false,
+  submitLabel,
+  submitLoading = false,
+  type = "password",
+  value,
+}: {
+  ariaLabel: string;
+  disabled?: boolean;
+  invalid?: boolean;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  placeholder?: string;
+  submitDisabled?: boolean;
+  submitLabel: string;
+  submitLoading?: boolean;
+  type?: "password" | "text";
+  value: string;
+}) {
+  return (
+    <form
+      className="card-docked-input"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!submitDisabled && !submitLoading && !disabled) onSubmit();
+      }}
+    >
+      <input
+        aria-invalid={invalid || undefined}
+        aria-label={ariaLabel}
+        autoComplete="off"
+        className="card-docked-field"
+        disabled={disabled || submitLoading}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        spellCheck={false}
+        type={type}
+        value={value}
+      />
+      <Button
+        className="card-docked-submit"
+        disabled={disabled || submitDisabled}
+        loading={submitLoading}
+        size="default"
+        tone="primary"
+        type="submit"
+      >
+        {submitLabel}
+      </Button>
+    </form>
   );
 }
 

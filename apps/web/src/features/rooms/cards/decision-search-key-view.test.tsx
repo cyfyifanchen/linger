@@ -83,20 +83,16 @@ describe("Web search key card", () => {
     const { decision, runtime, saved } = setup();
     const box = await findBox();
     expect(box).toHaveTextContent(
-      "Add a key for Tavily or another search provider.",
+      "Paste a Tavily, Firecrawl, Exa, or Brave key — auto-detected.",
     );
-    expect(within(box).getByText("Requested")).toBeVisible();
     expect(
-      await within(box).findByText(
-        "The real-time search engine for AI agents.",
-      ),
-    ).toBeVisible();
-    expect(
-      within(box).getByRole("link", { name: /app\.tavily\.com\/home/ }),
+      await within(box).findByRole("link", { name: /Get key/ }),
     ).toHaveAttribute("href", "https://app.tavily.com/home");
+    expect(within(box).getAllByRole("link")).toHaveLength(1);
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: " tvly-secret " } });
+    expect(within(box).getByText("Detected Tavily")).toBeVisible();
     fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
 
     await waitFor(() =>
@@ -107,7 +103,7 @@ describe("Web search key card", () => {
         },
       ]),
     );
-    await waitFor(() => expect(field).toHaveValue(""));
+    await waitFor(() => expect(field).not.toBeInTheDocument());
     expect(decision).not.toHaveBeenCalled();
     // The card reads only static backend text; it never asks for quota.
     const reads = runtime.server.requestsTo("GET", "/v0/web-search/backends");
@@ -176,36 +172,26 @@ describe("Web search key card", () => {
     },
   );
 
-  it("switches between key providers without carrying a secret into a different backend", async () => {
+  it("auto-detects Brave, Firecrawl, and Exa keys from prefix without manual switching", async () => {
     const { saved } = setup({
       ...card,
       search_key: { backend: "tavily", origin: "suggested", reason: "missing" },
     });
     const box = await findBox();
-    expect(within(box).getByText("Suggested")).toBeVisible();
-    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
-      target: { value: "not-for-brave" },
-    });
-    await within(box).findByText("The real-time search engine for AI agents.");
-    const choose = async (name: string) => {
-      fireEvent.click(within(box).getByRole("combobox", { name: "Provider" }));
-      const option = await screen.findByRole("option", { name });
-      expect(screen.getAllByRole("option")).toHaveLength(4);
-      expect(screen.queryByRole("option", { name: "You.com" })).toBeNull();
-      expect(screen.queryByRole("option", { name: "DuckDuckGo" })).toBeNull();
-      fireEvent.click(option);
-    };
-    await choose("Brave Search");
-    const field = within(box).getByLabelText("Brave Search API key");
-    expect(field).toHaveValue("");
-    expect(within(box).queryByLabelText("Tavily API key")).toBeNull();
-    fireEvent.change(field, { target: { value: "brave-key" } });
+    expect(within(box).queryByRole("combobox")).toBeNull();
+
+    const field = within(box).getByLabelText("Tavily API key");
+    fireEvent.change(field, { target: { value: "BSAdemo12345" } });
+    expect(await within(box).findByText("Detected Brave Search")).toBeVisible();
+    expect(within(box).getByLabelText("Brave Search API key")).toHaveValue(
+      "BSAdemo12345",
+    );
     fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
     await waitFor(() =>
       expect(saved).toEqual([
         {
           backend: "brave",
-          body: { api_key: "brave-key", decision_id: "search-1" },
+          body: { api_key: "BSAdemo12345", decision_id: "search-1" },
         },
       ]),
     );
@@ -214,15 +200,11 @@ describe("Web search key card", () => {
   it("auto-detects provider from pasted key prefix without clearing the pasted key", async () => {
     const { saved } = setup();
     const box = await findBox();
-    await within(box).findByText("The real-time search engine for AI agents.");
+    await within(box).findByRole("link", { name: /Get key/ });
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: "fc-detected-secret" } });
-    await waitFor(() =>
-      expect(
-        within(box).getByRole("combobox", { name: "Provider" }),
-      ).toHaveTextContent("Firecrawl"),
-    );
+    expect(await within(box).findByText("Detected Firecrawl")).toBeVisible();
     expect(within(box).getByLabelText("Firecrawl API key")).toHaveValue(
       "fc-detected-secret",
     );
@@ -262,9 +244,7 @@ describe("Web search key card", () => {
     expect(box).not.toHaveTextContent("This server cannot store");
     expect(within(box).getByRole("button", { name: "Not now" })).toBeEnabled();
     fireEvent.click(within(box).getByRole("button", { name: "Retry" }));
-    expect(
-      await within(box).findByRole("combobox", { name: "Provider" }),
-    ).toBeVisible();
+    expect(await within(box).findByLabelText(/API key$/)).toBeVisible();
     expect(within(box).queryByText("Providers offline")).toBeNull();
   });
 
@@ -274,29 +254,20 @@ describe("Web search key card", () => {
       search_key: { backend: "you", origin: "requested", reason: "missing" },
     });
     const box = await findBox();
-    const picker = await within(box).findByRole("combobox", {
-      name: "Provider",
-    });
+    expect(await within(box).findByLabelText(/API key$/)).toBeVisible();
     expect(box).toHaveTextContent("You.com");
     expect(within(box).queryByLabelText("You.com API key")).toBeNull();
-    fireEvent.click(picker);
-    expect(await screen.findAllByRole("option")).toHaveLength(4);
-    expect(screen.queryByRole("option", { name: "You.com" })).toBeNull();
   });
 
-  it("shows a rejected key under the row it was saved from", async () => {
+  it("shows a rejected key under the docked input", async () => {
     const { runtime } = setup();
     runtime.server.on("PUT", "/v0/web-search/backends/{backend}/key", () =>
       teamHubErrorResponse(400, "WEB_SEARCH_KEY_REJECTED"),
     );
     const box = await findBox();
-    await within(box).findByText("The real-time search engine for AI agents.");
-    fireEvent.click(within(box).getByRole("combobox", { name: "Provider" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Brave Search" }),
-    );
-    fireEvent.change(within(box).getByLabelText("Brave Search API key"), {
-      target: { value: "bad" },
+    await within(box).findByRole("link", { name: /Get key/ });
+    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+      target: { value: "BSAbadkey123" },
     });
     fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
 

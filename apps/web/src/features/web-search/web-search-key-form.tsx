@@ -118,6 +118,7 @@ export function WebSearchKeyForm({
           onChange={(event) => {
             const next = event.target.value;
             setApiKey(next);
+            if (mutation.error) mutation.reset();
             const detected = detectWebSearchBackendFromKey(next);
             if (detected && detected !== backend.id) {
               onDetectBackend?.(detected);

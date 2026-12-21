@@ -3,7 +3,10 @@ import type { Message } from "@/i18n/messages";
 import { formatBytes } from "@/lib/format-bytes";
 
 import { chatMessages } from "../chat/chat.messages";
-import { officePreviewMediaTypes } from "./office-preview-file-metadata";
+import {
+  getOfficePreviewExtension,
+  officePreviewMediaTypes,
+} from "./office-preview-file-metadata";
 
 const archiveExtensions = new Set([
   "7z",
@@ -212,4 +215,41 @@ function kindFromMediaType(
     return "archive";
   }
   return undefined;
+}
+
+export type WorkspaceFileIconKind =
+  | "archive"
+  | "audio"
+  | "code"
+  | "document"
+  | "image"
+  | "pdf"
+  | "presentation"
+  | "spreadsheet"
+  | "video"
+  | "word";
+
+/** Presentation icon kind shared by file list icons and chat file cover art. */
+export function resolveWorkspaceFileIconKind(
+  filename: string,
+  mediaType?: string,
+  explicitKind?: ArtifactFileKind,
+): WorkspaceFileIconKind {
+  if (/\.(doc|docx)$/i.test(filename)) return "word";
+  if (/\.(aiff|aif)$/i.test(filename)) return "audio";
+  if (/\.(3gp|rmvb)$/i.test(filename)) return "video";
+  const kind = explicitKind ?? artifactFileKind(filename, mediaType);
+  if (kind === "markdown" || kind === "html") return "code";
+  return kind === "workflow" ? "document" : kind;
+}
+
+/** Whether a file is an Excel spreadsheet (.xls / .xlsx) by extension or MIME. */
+export function isExcelFile(filename: string, mediaType?: string): boolean {
+  const extension = getOfficePreviewExtension(filename);
+  if (extension) return extension === "xls" || extension === "xlsx";
+  const mime = mediaType?.toLowerCase().split(";", 1)[0]?.trim();
+  return (
+    mime === officePreviewMediaTypes.xls ||
+    mime === officePreviewMediaTypes.xlsx
+  );
 }

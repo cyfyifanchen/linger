@@ -1,7 +1,6 @@
 import {
   AlertCircleIcon,
   Cancel01Icon,
-  Clock01Icon,
   Loading03Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -42,6 +41,7 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { ChannelBrandIcon } from "../channel-icon";
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import {
   CardActions,
   CardAppHeading,
@@ -181,7 +181,7 @@ export function WeChatConnectionBar({
           <Icon icon={Tick02Icon} size={13} />
           {t(cardsMessages.wechatConnectedBadge)}
         </span>
-      ) : (
+      ) : onRetry ? (
         <CardButton
           className="px-4"
           disabled={busy}
@@ -191,7 +191,7 @@ export function WeChatConnectionBar({
         >
           {t(cardsMessages.wechatRetry)}
         </CardButton>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -203,47 +203,32 @@ function ConnectionAuthCard({
   appKey,
   appName,
   card,
-  children,
   done,
   error,
   guide,
+  headerTrailing,
   heading,
-  onDismiss,
-  dismissDisabled = false,
+  title,
 }: {
   actions?: ReactNode;
   actionsLeading?: ReactNode;
   appKey: string;
   appName: string;
   card: DecisionMessageCard;
-  children?: ReactNode;
   done?: ReactNode;
   error?: string;
   /** Steps that replace the error when the Human can fix it themselves. */
   guide?: ReactNode;
+  headerTrailing?: ReactNode;
   heading?: string;
-  onDismiss?: () => void;
-  dismissDisabled?: boolean;
+  title?: string;
 }) {
   const t = useT();
   return (
     <CardBox
       context={
         <CardAppHeading
-          badge={
-            onDismiss ? (
-              <button
-                aria-label={t(commonMessages.close)}
-                className="card-hero-close"
-                data-voice-close=""
-                disabled={dismissDisabled}
-                onClick={onDismiss}
-                type="button"
-              >
-                <Icon icon={Cancel01Icon} size={15} />
-              </button>
-            ) : undefined
-          }
+          badge={headerTrailing}
           logo={
             <ConnectedAppIcon
               className="size-[22px] shrink-0 object-contain"
@@ -251,7 +236,7 @@ function ConnectionAuthCard({
               size={22}
             />
           }
-          title={t(cardsMessages.connectApp, { name: appName })}
+          title={title ?? t(cardsMessages.connectApp, { name: appName })}
           description={
             heading ??
             t(cardsMessages.allowAccountAccess, {
@@ -270,7 +255,6 @@ function ConnectionAuthCard({
           })}
         </p>
       ) : null}
-      {children}
       {done ??
         (card.status === "authorizing" ? (
           <CardDone
@@ -308,20 +292,7 @@ function authorizationResult(card: DecisionMessageCard): {
         tone: "muted",
       };
     case "expired":
-      return {
-        icon:
-          card.outcome_code === "withdrawn_by_agent" ||
-          card.outcome_code === "stopped_by_user"
-            ? Cancel01Icon
-            : Clock01Icon,
-        text:
-          card.outcome_code === "withdrawn_by_agent"
-            ? cardsMessages.withdrawn
-            : card.outcome_code === "stopped_by_user"
-              ? cardsMessages.stopped
-              : cardsMessages.expired,
-        tone: "muted",
-      };
+      return expiredOutcomeMeta(card);
     default:
       return {
         icon: AlertCircleIcon,
@@ -535,7 +506,10 @@ function ConnectionAuthorizationActions({
   const loadError = apps.error ?? connections.error ?? bound.error;
   const loading = !authorizing && (connections.isPending || apps.isPending);
   const showPicker =
-    !authorizing && !loading && (canConnectNew || available.length > 1);
+    !authorizing &&
+    !loading &&
+    available.length > 0 &&
+    (canConnectNew || available.length > 1);
   const activeSelected =
     !authorizing && selected?.status === "active" ? selected : undefined;
   const activeAccountLabel = activeSelected
@@ -545,7 +519,7 @@ function ConnectionAuthorizationActions({
       )
     : "";
   const activeHeading = activeSelected
-    ? activeAccountLabel
+    ? !showPicker && activeAccountLabel
       ? t(cardsMessages.allowConnectedAccountNamed, {
           account: activeAccountLabel,
           agent: agentName,
@@ -556,6 +530,9 @@ function ConnectionAuthorizationActions({
           app: appName,
         })
     : undefined;
+  const activeTitle = activeSelected
+    ? t(cardsMessages.allowApp, { name: appName })
+    : t(cardsMessages.connectApp, { name: appName });
   const canRememberActive =
     Boolean(activeSelected) &&
     Boolean(card.connection_auth?.can_remember_active);
@@ -714,13 +691,15 @@ function ConnectionAuthorizationActions({
           {primaryAction}
         </>
       }
-      actionsLeading={accountCapsule ?? rememberCheckbox}
+      actionsLeading={rememberCheckbox ?? accountCapsule}
       appKey={appKey}
       appName={appName}
       card={card}
-      dismissDisabled={busy}
+      headerTrailing={
+        accountCapsule && rememberCheckbox ? accountCapsule : undefined
+      }
       heading={activeHeading}
-      onDismiss={() => void respond("deny")}
+      title={activeTitle}
       guide={
         guideError ? (
           <FeishuConnectGuide className="mt-3" error={guideError} />
@@ -738,10 +717,6 @@ function ConnectionAuthorizationActions({
             : t(cardsMessages.accountsNotLoaded)
           : undefined)
       }
-    >
-      {accountCapsule && rememberCheckbox ? (
-        <div className="pt-3">{rememberCheckbox}</div>
-      ) : null}
-    </ConnectionAuthCard>
+    />
   );
 }

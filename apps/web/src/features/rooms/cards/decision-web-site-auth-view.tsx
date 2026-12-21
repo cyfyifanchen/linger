@@ -1,6 +1,5 @@
 import {
   Cancel01Icon,
-  Clock01Icon,
   Globe02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -10,6 +9,7 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import { DecisionActions } from "./approval-card-parts";
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import { decisionCardHeading } from "./card-prompts";
 import {
   CardBox,
@@ -119,7 +119,8 @@ function siteAuthResult(
     return { icon: Cancel01Icon, text: t(m.notAllowed), tone: "muted" };
   }
   if (card.status === "expired") {
-    return { icon: Clock01Icon, text: t(m.expired), tone: "muted" };
+    const expired = expiredOutcomeMeta(card);
+    return { icon: expired.icon, text: t(expired.text), tone: expired.tone };
   }
   return { icon: Cancel01Icon, text: t(m.notCompleted), tone: "muted" };
 }
