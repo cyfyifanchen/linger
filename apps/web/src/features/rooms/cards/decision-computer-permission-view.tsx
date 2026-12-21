@@ -269,11 +269,6 @@ export function ComputerPermissionDecision(
             />
           }
           iconVariant="system"
-          subtitle={
-            view?.reason?.trim()
-              ? t(cardsMessages.labelSystemPermission)
-              : undefined
-          }
           title={view?.reason?.trim() || t(cardsMessages.labelSystemPermission)}
         />
       }

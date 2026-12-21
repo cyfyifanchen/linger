@@ -2,7 +2,7 @@
    deliveries and rich embeds. Keep these defaults independent of chat copy and
    login typography. */
 :root {
-  --chat-card-compact-width: 366px;
+  --chat-card-compact-width: 420px;
   --chat-card-width: 500px;
   --chat-card-radius: 18px;
   --chat-card-padding: 16px 18px 16px;
@@ -140,6 +140,15 @@
   min-width: 0;
   align-items: flex-start;
   gap: 12px;
+}
+
+.card-hero.is-single {
+  align-items: center;
+}
+
+.card-hero.is-single .card-hero-text,
+.card-hero.is-single .card-hero-trailing {
+  padding-top: 0;
 }
 
 .card-hero-tile {
@@ -312,6 +321,7 @@
 .card-actions-leading {
   margin-right: auto;
   display: inline-flex;
+  flex: 1 1 80px;
   min-width: 0;
   max-width: 100%;
   align-items: center;

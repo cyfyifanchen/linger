@@ -219,6 +219,13 @@ export function QuestionDecision(props: DecisionProps) {
 
   if (!pending || !activeQuestion) return null;
   const title = decisionCardHeading(card, t);
+  const primaryPrompt = activeQuestion.prompt?.trim() || title;
+  const secondaryPrompt =
+    activeQuestion.prompt?.trim() &&
+    title.trim() &&
+    title.trim() !== activeQuestion.prompt.trim()
+      ? title
+      : undefined;
   const value = answers[activeQuestion.id];
   const checkbox = activeQuestion.input === "checkbox";
 
@@ -260,12 +267,8 @@ export function QuestionDecision(props: DecisionProps) {
             }
             icon={<Icon icon={Note01Icon} size={19} />}
             iconVariant="system"
-            subtitle={
-              title.trim() && title !== activeQuestion.prompt
-                ? title
-                : undefined
-            }
-            title={activeQuestion.prompt}
+            subtitle={secondaryPrompt}
+            title={primaryPrompt}
           />
           <CardFlushList className="mt-3">
             {(activeQuestion.options ?? []).map((option) => (

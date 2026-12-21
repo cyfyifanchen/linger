@@ -82,9 +82,7 @@ describe("Web search key card", () => {
   it("saves the requested backend's key from the card without answering it", async () => {
     const { decision, runtime, saved } = setup();
     const box = await findBox();
-    expect(box).toHaveTextContent(
-      "Paste a Tavily, Firecrawl, Exa, or Brave key — auto-detected.",
-    );
+    expect(box.querySelector(".card-subtitle")).toBeNull();
     expect(
       await within(box).findByRole("link", { name: /Get key/ }),
     ).toHaveAttribute("href", "https://app.tavily.com/home");
@@ -92,8 +90,7 @@ describe("Web search key card", () => {
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: " tvly-secret " } });
-    expect(within(box).getByText("Detected Tavily")).toBeVisible();
-    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
       expect(saved).toEqual([
@@ -156,7 +153,7 @@ describe("Web search key card", () => {
       fireEvent.change(within(box).getByLabelText("Tavily API key"), {
         target: { value: "example" },
       });
-      fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+      fireEvent.click(within(box).getByRole("button", { name: "Save" }));
       const retry = await within(box).findByRole("button", { name: "Retry" });
       expect(within(box).queryByRole("button", { name: "Not now" })).toBeNull();
       fireEvent.click(retry);
@@ -182,11 +179,10 @@ describe("Web search key card", () => {
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: "BSAdemo12345" } });
-    expect(await within(box).findByText("Detected Brave Search")).toBeVisible();
     expect(within(box).getByLabelText("Brave Search API key")).toHaveValue(
       "BSAdemo12345",
     );
-    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(saved).toEqual([
         {
@@ -204,11 +200,10 @@ describe("Web search key card", () => {
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: "fc-detected-secret" } });
-    expect(await within(box).findByText("Detected Firecrawl")).toBeVisible();
     expect(within(box).getByLabelText("Firecrawl API key")).toHaveValue(
       "fc-detected-secret",
     );
-    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(saved).toEqual([
         {
@@ -269,7 +264,7 @@ describe("Web search key card", () => {
     fireEvent.change(within(box).getByLabelText("Tavily API key"), {
       target: { value: "BSAbadkey123" },
     });
-    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
 
     expect(await within(box).findByRole("alert")).toHaveTextContent(
       "Brave Search rejected this key. Check it at api-dashboard.search.brave.com and paste it again.",

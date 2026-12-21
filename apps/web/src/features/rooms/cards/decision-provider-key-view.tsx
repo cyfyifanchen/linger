@@ -8,9 +8,9 @@ import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries
 import { connectorMessages } from "@/features/apps/connectors.messages";
 import { COMPOSIO_KEYS_URL } from "@/features/apps/provider-key-form";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
-import { decisionCardHeading } from "./card-prompts";
 import { CardBox, CardDockedInput, CardError, CardHeader } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import type { RoomMessageCardProps } from "./room-message-card-contract";
@@ -23,7 +23,6 @@ import { useKeyDecision } from "./use-key-decision";
  */
 export function ProviderKeyDecision(props: RoomMessageCardProps) {
   const {
-    card,
     canDecide,
     submitting: busy,
     error,
@@ -36,10 +35,6 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
   const queryClient = useQueryClient();
   const catalog = useQuery(externalAppsQueryOptions(client));
   const [apiKey, setApiKey] = useState("");
-  const appKey = card.provider_key?.app_key;
-  const appName = appKey
-    ? catalog.data?.apps.find((app) => app.key === appKey)?.display_name
-    : undefined;
 
   const mutation = useMutation({
     mutationFn: async (value: string) => {
@@ -89,7 +84,6 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
           }
           icon={<Icon icon={Key01Icon} size={19} />}
           iconVariant="system"
-          subtitle={decisionCardHeading(card, t, { app: appName })}
           title={t(cardsMessages.addComposioKey)}
         />
       }
@@ -117,7 +111,7 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
                 submitLabel={
                   mutation.isPending
                     ? t(connectorMessages.checkingKey)
-                    : t(connectorMessages.saveKey)
+                    : t(commonMessages.save)
                 }
                 submitLoading={mutation.isPending}
                 value={apiKey}

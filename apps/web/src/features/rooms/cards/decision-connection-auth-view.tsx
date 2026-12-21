@@ -237,13 +237,7 @@ function ConnectionAuthCard({
             />
           }
           title={title ?? t(cardsMessages.connectApp, { name: appName })}
-          description={
-            heading ??
-            t(cardsMessages.allowAccountAccess, {
-              agent: card.requester.display_name,
-              app: appName,
-            })
-          }
+          description={heading}
         />
       }
       label={t(cardsMessages.labelAppAuthorization)}
@@ -518,18 +512,10 @@ function ConnectionAuthorizationActions({
         activeSelected.identity_label,
       )
     : "";
-  const activeHeading = activeSelected
-    ? !showPicker && activeAccountLabel
-      ? t(cardsMessages.allowConnectedAccountNamed, {
-          account: activeAccountLabel,
-          agent: agentName,
-          app: appName,
-        })
-      : t(cardsMessages.allowConnectedAccount, {
-          agent: agentName,
-          app: appName,
-        })
-    : undefined;
+  const activeHeading =
+    activeSelected && !showPicker && activeAccountLabel
+      ? activeAccountLabel
+      : undefined;
   const activeTitle = activeSelected
     ? t(cardsMessages.allowApp, { name: appName })
     : t(cardsMessages.connectApp, { name: appName });

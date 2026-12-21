@@ -148,8 +148,13 @@ describe("web search in the language on screen", () => {
     ).toBeVisible();
     const field = within(box).getByPlaceholderText(cards.pasteApiKey);
     fireEvent.change(field, { target: { value: "fc-zh-demo" } });
-    expect(box).toHaveTextContent(
-      cards.searchKeyDetected.replace("{backend}", "Firecrawl"),
-    );
+    expect(
+      within(box).getByLabelText(
+        keyField.apiKey.replace("{backend}", "Firecrawl"),
+      ),
+    ).toHaveValue("fc-zh-demo");
+    expect(
+      within(box).getByRole("button", { name: zhCN.common.save }),
+    ).toBeEnabled();
   });
 });

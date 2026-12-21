@@ -65,7 +65,6 @@ export function BrowserConnectionDecision(
               <img alt="" className="size-[22px] shrink-0" src={chromeLogo} />
             }
             title={t(cardsMessages.connectApp, { name: "Chrome" })}
-            description={t(cardsMessages.everydayChrome)}
           />
         }
         label={t(cardsMessages.labelBrowserConnection)}
