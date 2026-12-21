@@ -3,6 +3,8 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
   existsSync,
+  lstatSync,
+  mkdirSync,
   openSync,
   readSync,
   rmSync,
@@ -23,6 +25,7 @@ import {
   SkydiveEngine,
   cleanupStaleSkydiveSocketDirs,
   createSkydiveSettingsState,
+  isLoopbackHostname,
   type ConnectorActionCatalog,
   type DelegationExecutionResult,
   type DelegationOperation,
@@ -47,6 +50,7 @@ import {
   type SkydiveStopReason,
 } from "@open-skydive/core";
 
+import type { SignedInHuman } from "./enrollment.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import type {
   SkydiveModelBridge,
@@ -62,6 +66,7 @@ export const LINGER_PROTECTED_MAC_BUNDLE_IDS: readonly string[] = [
 
 const COMPANION_CONNECT_TIMEOUT_MS = 3_000;
 const PERMISSIONS_QUERY_TIMEOUT_MS = 1_500;
+const ACCOUNT_LOOKUP_TIMEOUT_MS = 1_500;
 const STOP_TOTAL_BUDGET_MS = 1_800;
 const STOP_ENGINE_BUDGET_MS = 400;
 const STOP_GRACEFUL_MS = 700;
@@ -103,6 +108,10 @@ export interface SkydiveHostPermissions {
 
 export interface SkydiveModuleOptions {
   readonly sessionCookies?: Electron.Cookies;
+  readonly userData?: string;
+  readonly resolveSignedInHuman?: (
+    signal: AbortSignal,
+  ) => Promise<SignedInHuman | undefined>;
   readonly executablePath?: string | (() => string | undefined);
   readonly platform?: NodeJS.Platform;
   readonly transport?: SkydiveCompanionTransport;
@@ -342,7 +351,7 @@ export function resolveSkydiveExecutablePath(options: {
 function watchSessionBoundary(
   cookies: Electron.Cookies | undefined,
   server: () => string | undefined,
-  invalidate: () => void,
+  invalidate: (signedOut: boolean) => void,
 ): () => void {
   if (!cookies) return () => {};
   let previous: string | undefined;
@@ -379,7 +388,7 @@ function watchSessionBoundary(
       expiry = setImmediate(() => {
         previous = undefined;
         expiry = undefined;
-        invalidate();
+        invalidate(true);
       });
       return;
     }
@@ -389,7 +398,7 @@ function watchSessionBoundary(
       replaced === createHash("sha256").update(item.value).digest("hex")
     )
       return;
-    invalidate();
+    invalidate(removed);
   };
   cookies.on("changed", changed);
   return () => {
@@ -397,6 +406,39 @@ function watchSessionBoundary(
     if (expiry) clearImmediate(expiry);
     previous = undefined;
   };
+}
+
+function accountDirectory(
+  userData: string,
+  server: string,
+  human: SignedInHuman,
+): string {
+  const account = createHash("sha256")
+    .update(JSON.stringify([server, human.tenantId, human.actorId]))
+    .digest("hex");
+  const checkDirectory = (directory: string, disallowed: number) => {
+    const stat = lstatSync(directory);
+    if (
+      !stat.isDirectory() ||
+      stat.uid !== process.getuid?.() ||
+      (stat.mode & disallowed) !== 0
+    )
+      throw new Error("Unsafe Skydive storage directory");
+  };
+  // Electron owns the profile, which may be readable by other users.
+  // Only its owner can redirect Skydive's private subdirectories.
+  checkDirectory(userData, 0o022);
+  let directory = userData;
+  for (const part of ["skydive", account]) {
+    directory = path.join(directory, part);
+    try {
+      mkdirSync(directory, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    checkDirectory(directory, 0o077);
+  }
+  return directory;
 }
 
 export class SkydiveModule implements Module {
@@ -418,6 +460,8 @@ export class SkydiveModule implements Module {
     running?: Promise<boolean>;
   };
   #accountRevision = 0;
+  #accountLookup?: AbortController;
+  #signedOut = false;
   #switching = false;
   #resumeAfterExit: (() => void) | undefined;
   #accountTransition: Promise<void> = Promise.resolve();
@@ -444,6 +488,7 @@ export class SkydiveModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
     this.#stopping = false;
+    this.#signedOut = false;
     const account = () => {
       const { tenantId, ownerActorId, computerId, localServer, serverUrl } =
         ctx.config.get();
@@ -466,6 +511,7 @@ export class SkydiveModule implements Module {
         return;
       identity = next;
       const revision = ++this.#accountRevision;
+      this.#accountLookup?.abort();
       this.#switching = true;
       this.#resumeAfterExit = undefined;
       this.#openRevision++;
@@ -483,7 +529,7 @@ export class SkydiveModule implements Module {
             this.#emitStatus();
             return;
           }
-          await this.#startEngine(ctx, revision);
+          await this.#startEngine(ctx, revision, refresh);
         })
         .catch(async () => {
           await this.#stopEngine();
@@ -496,23 +542,113 @@ export class SkydiveModule implements Module {
         });
     };
     const offComputer = ctx.bus.on("computer.changed", () => refresh());
-    const offServer = ctx.bus.on("server.changed", () => refresh());
+    const serverChanged = () => {
+      this.#signedOut = false;
+      refresh(true);
+    };
+    const offServer = ctx.bus.on("server.changed", serverChanged);
+    const offMoved = ctx.bus.on("server.moved", serverChanged);
     const offSession = watchSessionBoundary(
       this.#options.sessionCookies,
       () => ctx.config.get().serverUrl,
-      () => refresh(true),
+      (signedOut) => {
+        this.#signedOut = signedOut;
+        refresh(true);
+      },
     );
     this.#offAccountChanged = () => {
       offComputer();
       offServer();
+      offMoved();
       offSession();
       this.#resumeAfterExit = undefined;
     };
-    this.#accountTransition = this.#startEngine(ctx, this.#accountRevision);
+    this.#accountTransition = this.#startEngine(
+      ctx,
+      this.#accountRevision,
+      refresh,
+    );
     await this.#accountTransition;
   }
 
-  async #startEngine(ctx: ModuleContext, revision: number): Promise<void> {
+  async #storagePath(
+    ctx: ModuleContext,
+    revision: number,
+  ): Promise<string | undefined> {
+    const { userData, resolveSignedInHuman, sessionCookies } = this.#options;
+    const { serverUrl, localServer, tenantId } = ctx.config.get();
+    if (
+      this.#platform !== "darwin" ||
+      !userData ||
+      !path.isAbsolute(userData) ||
+      !sessionCookies ||
+      !resolveSignedInHuman ||
+      this.#signedOut ||
+      !serverUrl ||
+      this.#stopping ||
+      revision !== this.#accountRevision
+    )
+      return undefined;
+    const url = new URL(serverUrl);
+    const loopback = isLoopbackHostname(url.hostname);
+    if (
+      url.username ||
+      url.password ||
+      (localServer && !loopback) ||
+      (url.protocol !== "https:" && !(loopback && url.protocol === "http:"))
+    )
+      return undefined;
+
+    // A slow server or delayed cookie lookup must not resurrect a previous
+    // account, hold up logout, or prevent startup with an in-memory ledger.
+    const lookup = new AbortController();
+    this.#accountLookup = lookup;
+    const timer = setTimeout(() => lookup.abort(), ACCOUNT_LOOKUP_TIMEOUT_MS);
+    try {
+      const cancelled = new Promise<undefined>((resolve) => {
+        lookup.signal.addEventListener("abort", () => resolve(undefined), {
+          once: true,
+        });
+      });
+      const human = await Promise.race([
+        resolveSignedInHuman(lookup.signal),
+        cancelled,
+      ]);
+      const current = ctx.config.get();
+      if (
+        lookup.signal.aborted ||
+        this.#stopping ||
+        revision !== this.#accountRevision ||
+        current.serverUrl !== serverUrl ||
+        current.localServer !== localServer ||
+        current.tenantId !== tenantId ||
+        !human?.tenantId ||
+        !human.actorId ||
+        human.tenantId.trim() !== human.tenantId ||
+        human.actorId.trim() !== human.actorId ||
+        (tenantId !== undefined && tenantId !== human.tenantId)
+      )
+        return undefined;
+      return accountDirectory(
+        userData,
+        localServer ? "local" : url.origin,
+        human,
+      );
+    } catch {
+      ctx.log.warn("skydive.account_storage_unavailable");
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+      lookup.abort();
+      if (this.#accountLookup === lookup) this.#accountLookup = undefined;
+    }
+  }
+
+  async #startEngine(
+    ctx: ModuleContext,
+    revision: number,
+    refresh: (force: boolean) => void,
+  ): Promise<void> {
     this.#lastError = undefined;
 
     for (const bundleId of LINGER_PROTECTED_MAC_BUNDLE_IDS) {
@@ -552,6 +688,15 @@ export class SkydiveModule implements Module {
       await this.#refreshVoiceProxyUrl();
     }
 
+    let waitingForLocalIdentity = Boolean(
+      this.#options.resolveSignedInHuman &&
+      !this.#signedOut &&
+      ctx.config.get().localServer &&
+      (await this.#isLocalServerStarting()),
+    );
+    const storagePath = waitingForLocalIdentity
+      ? undefined
+      : await this.#storagePath(ctx, revision);
     if (this.#stopping || revision !== this.#accountRevision) return;
     if (this.#platform === "darwin") {
       cleanupStaleSkydiveSocketDirs({
@@ -563,7 +708,7 @@ export class SkydiveModule implements Module {
       enabled,
       awaitCommandResults: true,
       // Preserve action receipts even outside a persisted account profile.
-      dbPath: ":memory:",
+      ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
       transport: this.#options.transport,
       baseDir: this.#options.socketBaseDir,
       idleCaptureHibernateMs: this.#options.idleCaptureHibernateMs ?? 15_000,
@@ -667,8 +812,23 @@ export class SkydiveModule implements Module {
     if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
       this.#persistSettingsFromEngine();
     }
+    const serverReady = async () => {
+      if (await this.#isLocalServerStarting()) return;
+      if (
+        this.#stopping ||
+        revision !== this.#accountRevision ||
+        this.#engine !== engine
+      )
+        return;
+      if (waitingForLocalIdentity) {
+        waitingForLocalIdentity = false;
+        refresh(true);
+        return;
+      }
+      await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
+    };
     this.#offLocalServerChanged = ctx.bus.on("local-server.changed", () => {
-      void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
+      void serverReady().catch(() => undefined);
     });
     this.#offVoiceWindowChanged = ctx.bus.on(
       "voice_window.changed",
@@ -682,9 +842,7 @@ export class SkydiveModule implements Module {
     if (this.#platform === "darwin" || this.#options.transport !== undefined) {
       this.#socketPath = await engine.start();
     }
-    if (!(await this.#isLocalServerStarting())) {
-      void this.#syncSharedVoiceKeysAndMaybeAutoEnable().catch(() => undefined);
-    }
+    void serverReady().catch(() => undefined);
     this.#emitStatus();
   }
 
@@ -692,6 +850,7 @@ export class SkydiveModule implements Module {
     this.#stopping = true;
     this.#openRevision++;
     this.#accountRevision++;
+    this.#accountLookup?.abort();
     this.#offAccountChanged?.();
     this.#offAccountChanged = undefined;
     this.#offComputerUseChanged?.();

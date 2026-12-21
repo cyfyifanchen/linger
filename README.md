@@ -173,6 +173,8 @@ No second time needed. Name the kind and it changes whether you are told; name t
 ### More features
 
 - **[Featured Plugin: Linger-Skydive](https://github.com/simplexai-labs/linger-skydive) (macOS native screen overlay):** Press `Option+Space` anywhere on macOS 14+ to open a floating capsule that sees your screen, coaches with live visual ink (`Guide` mode), or drives apps alongside you with instant takeover pause and `Esc` twice to stop.
+  Desktop restores Skydive history and unresolved actions from a private directory under `<electronUserData>/skydive/` for each verified server, workspace and human actor.
+  Signing out closes that account's store. Sessions without a verified identity keep their history in memory only.
 - **[Desktop and browser](docs/desktop-and-browser.md):** Your apps, your Chrome, already signed in. Agents open the apps on your Mac, Windows PC or Linux desktop and click and type the way you do, and on a Mac or Windows PC they work in your everyday Chrome with the sign-ins you already have.
 - **[Agent teams](docs/team-md.md):** One plan for every agent. When a job needs more than one agent, Another Me brings in the agents you have, creates the ones it is missing, and writes one `team.md` that they all follow.
 - **[Task delegation](docs/task-delegation.md):** Long work runs in the background while the chat stays with you. An agent hands long work to background copies of itself and keeps talking with you while the work runs.

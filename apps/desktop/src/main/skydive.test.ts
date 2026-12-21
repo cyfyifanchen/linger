@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -28,6 +29,7 @@ import {
   SkydiveEngine,
   SkydiveModelError,
   closeAllCodexAppServers,
+  createInMemoryCompanionTransportPair,
   createSkydiveSettingsState,
 } from "@open-skydive/core";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +38,7 @@ import { ComputerDaemonModule, type DaemonChild } from "./computer-daemon.js";
 import { CredentialStore } from "./computer-credential.js";
 import { ConfigStore, skydiveCodexRuntime } from "./config.js";
 import { collectDiagnostics, excludedFromDiagnostics } from "./diagnostics.js";
+import { EnrollmentModule } from "./enrollment.js";
 import { EventBus } from "./modules.js";
 import {
   LINGER_PROTECTED_MAC_BUNDLE_IDS,
@@ -1001,6 +1004,315 @@ describe("SkydiveModule", () => {
       manager.dispose();
     }
   }, 12000);
+
+  describe.skipIf(process.platform === "win32")(
+    "verified Skydive storage",
+    () => {
+      const actor = (id: string, tenant = "one") => ({
+        kind: "human",
+        id,
+        tenant_id: tenant,
+        account_id: "account-" + id,
+      });
+      const identity = (id: string, tenant = "one") => ({
+        account: { id: "account-" + id },
+        actors: [actor(id, tenant)],
+      });
+
+      function fixture(
+        userData: string,
+        current: () => unknown,
+        starting?: () => boolean,
+      ) {
+        const sessions = new EventEmitter();
+        const serverUrl = starting
+          ? "http://127.0.0.1:8111"
+          : "https://one.example";
+        const enrollment = new EnrollmentModule({
+          defaultDisplayName: "Fixture",
+          credentials: new CredentialStore(path.join(userData, "unused")),
+          sessionCookie: async () => "fixture",
+          fetch: async (input, init) => {
+            if (
+              new URL(String(input)).pathname !== "/v0/me" ||
+              init?.redirect !== "error"
+            )
+              throw new Error("Unexpected request");
+            const data = await current();
+            return data === undefined
+              ? new Response(null, { status: 401 })
+              : Response.json(data);
+          },
+        });
+        const skydive = new SkydiveModule({
+          platform: "darwin",
+          socketBaseDir: tempDirectory(),
+          transport: createInMemoryCompanionTransportPair().hostTransport,
+          modelBridge: new SkydiveModelBridge({
+            secretStore: new SkydiveSecretStore(
+              path.join(userData, "unused.enc"),
+              createFakeCipher(false),
+            ),
+            home: () => userData,
+            stateDir: () => userData,
+            codexHome: () => userData,
+          }),
+          userData,
+          sessionCookies: sessions as unknown as Electron.Cookies,
+          resolveSignedInHuman: (signal) => enrollment.signedInHuman(signal),
+          ...(starting ? { isLocalServerStarting: starting } : {}),
+        });
+        const host = testHost(
+          [
+            stubModule("Config"),
+            stubModule("PowerGuard", ["Config"]),
+            enrollment,
+            skydive,
+          ],
+          { serverUrl, tenantId: "one", localServer: Boolean(starting) },
+        );
+        const change = (removed: boolean) =>
+          sessions.emit(
+            "changed",
+            {},
+            {
+              name: "teamhub_session",
+              httpOnly: true,
+              domain: new URL(host.ctx.config.get().serverUrl!).hostname,
+            },
+            "explicit",
+            removed,
+          );
+        return { host, skydive, change };
+      }
+
+      function observeEngineStarts() {
+        const started = vi.spyOn(SkydiveEngine.prototype, "start");
+        return {
+          async engine(index: number) {
+            await vi.waitFor(() =>
+              expect(started).toHaveBeenCalledTimes(index + 1),
+            );
+            await started.mock.results[index]!.value;
+            return started.mock.contexts[index] as SkydiveEngine;
+          },
+          restore: () => started.mockRestore(),
+        };
+      }
+
+      it("reopens only the same signed-in Human across logout, account change and host restart", async () => {
+        const userData = tempDirectory();
+        let active = "alice";
+        const first = fixture(userData, () => identity(active));
+        const starts = observeEngineStarts();
+        const root = path.join(userData, "skydive");
+        try {
+          await first.host.start();
+          const a = (await starts.engine(0)).memory!;
+          const directory = path.dirname(a.path);
+          expect(path.dirname(directory)).toBe(root);
+          expect(path.basename(directory)).toMatch(/^[a-f0-9]{64}$/);
+          for (const item of [root, directory, a.path])
+            expect(lstatSync(item).mode & 0o077).toBe(0);
+          const turn = a.beginTurn("private task");
+          a.beforeDispatch("a-action", "click");
+          a.endTurn(turn, "incomplete");
+          a.files.write("root/task.txt", "private note");
+          a.saveAppNotes([
+            { displayName: "Editor", notes: ["private app note"] },
+          ]);
+          const release = await first.skydive.tryReserveHostMicrophone();
+          expect(release).toBeTypeOf("function");
+
+          // The request source still returns Alice during sign-out.
+          first.change(true);
+          const signedOut = (await starts.engine(1)).memory!;
+          expect(a.closed).toBe(true);
+          expect(() => a.files.write("root/task.txt", "late write")).toThrow();
+          expect(signedOut.path).toBe(":memory:");
+          expect(signedOut.history()).toEqual([]);
+          signedOut.files.write("root/task.txt", "guest");
+          active = "bob";
+          first.change(false);
+          const b = await starts.engine(2);
+          expect(signedOut.closed).toBe(true);
+          expect(b.memory!.path).not.toBe(a.path);
+          expect(b.memory!.path).not.toBe(":memory:");
+          expect(b.history()).toEqual([]);
+          expect(b.memory!.pendingActions()).toEqual([]);
+          expect(b.memory!.files.list()).toEqual([]);
+          expect(b.memory!.readAppNotes()).toEqual([]);
+          expect(await b.tryReserveHostMicrophone()).toBeUndefined();
+          release!();
+          const next = await first.skydive.tryReserveHostMicrophone();
+          expect(next).toBeTypeOf("function");
+          next!();
+          b.memory!.files.write("root/task.txt", "bob");
+          expect(
+            JSON.stringify(first.host.ctx.config.get().skydive),
+          ).not.toContain("private");
+          await first.host.stop("quit");
+
+          const restart = fixture(userData, () => identity("alice"));
+          try {
+            await restart.host.start();
+            const restored = (await starts.engine(3)).memory!;
+            expect(restored.path).toEqual(a.path);
+            expect(restored.history()).toMatchObject([
+              { userText: "private task" },
+            ]);
+            expect(restored.pendingActions()).toHaveLength(1);
+            expect(restored.files.read("root/task.txt")).toBe("private note");
+            expect(restored.readAppNotes()).toMatchObject([
+              { notes: ["private app note"] },
+            ]);
+            expect(readdirSync(root)).toHaveLength(2);
+          } finally {
+            await restart.host.stop("quit");
+          }
+        } finally {
+          await first.host.stop("quit");
+          starts.restore();
+        }
+      });
+
+      it("rejects an enrollment alone, incomplete or ambiguous identity, and stale lookups after logout", async () => {
+        const userData = tempDirectory();
+        let resolveLate!: (value: unknown) => void;
+        const blocked = new Promise<unknown>((resolve) => {
+          resolveLate = resolve;
+        });
+        let response: unknown;
+        const lookup = vi.fn(() => response);
+        const { host, change } = fixture(userData, lookup);
+        const starts = observeEngineStarts();
+        try {
+          await host.start();
+          expect((await starts.engine(0)).memory!.path).toBe(":memory:");
+          host.ctx.config.update({
+            ownerActorId: "alice",
+            computerId: "computer",
+          });
+          host.ctx.bus.emit("computer.changed", "computer");
+          expect((await starts.engine(1)).memory!.path).toBe(":memory:");
+          let index = 1;
+          for (response of [
+            { actors: [actor("alice")] },
+            { ...identity("alice"), actors: [actor("bob")] },
+            {
+              ...identity("alice"),
+              actors: [{ ...actor("alice"), kind: "agent" }],
+            },
+            { ...identity("alice"), actors: [{ ...actor("alice"), id: "" }] },
+            { ...identity("alice"), actors: [actor("alice"), actor("alice")] },
+            identity("alice", "other"),
+          ]) {
+            change(false);
+            expect((await starts.engine(++index)).memory!.path).toBe(
+              ":memory:",
+            );
+          }
+          const calls = lookup.mock.calls.length;
+          response = blocked;
+          change(false);
+          await vi.waitFor(() =>
+            expect(lookup).toHaveBeenCalledTimes(calls + 1),
+          );
+          change(true);
+          const guest = await starts.engine(++index);
+          resolveLate(identity("alice"));
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(guest.memory!.path).toBe(":memory:");
+          expect(existsSync(path.join(userData, "skydive"))).toBe(false);
+        } finally {
+          resolveLate(undefined);
+          await host.stop("quit");
+          starts.restore();
+        }
+      });
+
+      it("binds a restored session to its workspace and server even with identical actor IDs", async () => {
+        let tenant = "one";
+        const { host } = fixture(tempDirectory(), () =>
+          identity("alice", tenant),
+        );
+        const starts = observeEngineStarts();
+        try {
+          await host.start();
+          const first = (await starts.engine(0)).memory!;
+          first.files.write("root/id", "one");
+          tenant = "two";
+          host.ctx.config.update({ tenantId: tenant });
+          host.ctx.bus.emit("computer.changed", undefined);
+          const second = (await starts.engine(1)).memory!;
+          expect(second.path).not.toBe(first.path);
+          expect(second.files.list()).toEqual([]);
+          second.files.write("root/id", "two");
+          host.ctx.config.update({ serverUrl: "https://other.example" });
+          host.ctx.bus.emit("server.changed", "https://other.example");
+          const third = (await starts.engine(2)).memory!;
+          expect(third.path).not.toBe(second.path);
+          expect(third.files.list()).toEqual([]);
+          expect(third.path).not.toBe(":memory:");
+        } finally {
+          await host.stop("quit");
+          starts.restore();
+        }
+      });
+
+      it("waits for local TeamHub and revalidates the Human when its port moves", async () => {
+        let starting = true;
+        const lookup = vi.fn(() => identity("alice"));
+        const { host } = fixture(tempDirectory(), lookup, () => starting);
+        const starts = observeEngineStarts();
+        try {
+          await host.start();
+          expect((await starts.engine(0)).memory!.path).toBe(":memory:");
+          expect(lookup).not.toHaveBeenCalled();
+          starting = false;
+          host.ctx.bus.emit("local-server.changed");
+          const memory = (await starts.engine(1)).memory!;
+          expect(memory.path).not.toBe(":memory:");
+          memory.files.write("root/note", "local");
+          const moved = "http://127.0.0.1:8112";
+          host.ctx.config.update({ serverUrl: moved });
+          host.ctx.bus.emit("server.moved", "http://127.0.0.1:8111", moved);
+          expect((await starts.engine(2)).memory!.files.read("root/note")).toBe(
+            "local",
+          );
+          expect(lookup).toHaveBeenCalledTimes(2);
+        } finally {
+          await host.stop("quit");
+          starts.restore();
+        }
+      });
+
+      it.each(["userData", "skydive"])(
+        "does not follow a redirected %s root",
+        async (root) => {
+          const userData =
+            root === "userData"
+              ? path.join(tempDirectory(), "profile")
+              : tempDirectory();
+          const outside = tempDirectory();
+          symlinkSync(
+            outside,
+            root === "userData" ? userData : path.join(userData, "skydive"),
+          );
+          const { host } = fixture(userData, () => identity("alice"));
+          const starts = observeEngineStarts();
+          try {
+            await host.start();
+            expect((await starts.engine(0)).memory!.path).toBe(":memory:");
+            expect(readdirSync(outside)).toEqual([]);
+          } finally {
+            await host.stop("quit");
+            starts.restore();
+          }
+        },
+      );
+    },
+  );
 
   it("revokes snapshots immediately on logout and on a server change without enrollment, ignoring routine session renewal", async () => {
     const sessions = new EventEmitter();

@@ -297,6 +297,37 @@ export function humanTenant(value: unknown): string | undefined {
   return humanActor(value)?.tenantId;
 }
 
+export interface SignedInHuman {
+  readonly tenantId: string;
+  readonly actorId: string;
+}
+
+function verifiedHuman(
+  value: unknown,
+  tenantId?: string,
+): SignedInHuman | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { account, actors } = value as Partial<Schemas["CurrentIdentity"]>;
+  const valid = (id: unknown): id is string =>
+    typeof id === "string" && id !== "" && id === id.trim();
+  if (!valid(account?.id) || !Array.isArray(actors)) return undefined;
+  const candidates = actors.filter(
+    (actor) =>
+      actor?.kind === "human" &&
+      (tenantId === undefined || actor.tenant_id === tenantId),
+  );
+  const [human] = candidates;
+  if (
+    candidates.length !== 1 ||
+    !human ||
+    human.account_id !== account.id ||
+    !valid(human.tenant_id) ||
+    !valid(human.id)
+  )
+    return undefined;
+  return { tenantId: human.tenant_id, actorId: human.id };
+}
+
 // Reads the Daemon public key file and computes the same base64url SHA-256
 // Daemon ID the Go daemon computes; never reads or retains the private key.
 export function readDaemonId(file: string): string | undefined {
@@ -476,20 +507,37 @@ export class EnrollmentModule implements Module {
     return (await this.#identity()) !== undefined;
   }
 
+  // The enrolled computer may still belong to a previous session. Only
+  // the current server can attest which Human owns this session's data.
+  async signedInHuman(signal: AbortSignal): Promise<SignedInHuman | undefined> {
+    const config = this.#ctx?.config;
+    if (!config || signal.aborted) return undefined;
+    const { serverUrl, tenantId } = config.get();
+    const identity = await this.#identity(signal).catch(() => undefined);
+    const current = config.get();
+    if (
+      signal.aborted ||
+      current.serverUrl !== serverUrl ||
+      current.tenantId !== tenantId
+    )
+      return undefined;
+    return verifiedHuman(identity, tenantId);
+  }
+
   // The signed-in identity (/v0/me) on the configured server, or undefined
   // when signed out or unreachable.
-  async #identity(): Promise<unknown> {
+  async #identity(signal?: AbortSignal): Promise<unknown> {
     const serverUrl = this.#ctx!.config.get().serverUrl;
     if (!serverUrl) return undefined;
     const cookie = await this.#options.sessionCookie(serverUrl);
-    if (!cookie) return undefined;
+    if (!cookie || signal?.aborted) return undefined;
     try {
       const response = await (this.#options.fetch ?? fetch)(
         new URL("/v0/me", serverUrl),
         {
           headers: { accept: "application/json", cookie },
           redirect: "error",
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         },
       );
       return response.ok ? ((await response.json()) as unknown) : undefined;

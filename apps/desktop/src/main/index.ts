@@ -1061,8 +1061,20 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     path.join(userData, SKYDIVE_SECRETS_FILENAME),
     safeStorage,
   );
+  const enrollment = new EnrollmentModule({
+    defaultDisplayName,
+    credentials,
+    daemonIdentityFile: path.join(
+      daemonDirectory,
+      "state",
+      "daemon-identity.json",
+    ),
+    sessionCookie: webSessionCookie,
+  });
   const skydive = new SkydiveModule({
     sessionCookies: session.defaultSession.cookies,
+    userData,
+    resolveSignedInHuman: (signal) => enrollment.signedInHuman(signal),
     actuatorLeaseManager,
     delegationHandler: new SkydiveDelegationBridge({
       computerToolsDir: () => computerToolsDirectory(),
@@ -1171,16 +1183,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     bundleStore,
     healthWatchdog,
     language,
-    new EnrollmentModule({
-      defaultDisplayName,
-      credentials,
-      daemonIdentityFile: path.join(
-        daemonDirectory,
-        "state",
-        "daemon-identity.json",
-      ),
-      sessionCookie: webSessionCookie,
-    }),
+    enrollment,
     new WorkspaceGrantsModule({
       pickDirectory: async () => {
         const result = await dialog.showOpenDialog({
