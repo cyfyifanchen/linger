@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "85e4fcca4cbef3aa12e4faf9864847d0c273dff3",
+  "upstreamCommit": "3bec782aa8bc44890fd3a84277b89bffcde5de7b",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 119,
   "files": {
@@ -311,23 +311,23 @@
       "source": "packages/core/src/engine/index.ts"
     },
     "packages/open-skydive/src/engine/instant-commands.ts": {
-      "bytes": 21854,
-      "sha256": "10afefe5d8b939324e7eca174000472b9e52e3188e58ae7769516dac6007b38a",
+      "bytes": 23177,
+      "sha256": "9290cfbe4f4893815c7f824989e1ae1ccf3f57fd330c405b1e29c81ec92af01b",
       "source": "packages/core/src/engine/instant-commands.ts"
     },
     "packages/open-skydive/src/engine/observation.test.ts": {
-      "bytes": 144760,
-      "sha256": "c549e9dce9c90a691584f045542c52398de84326c83c818671449604436578df",
+      "bytes": 145920,
+      "sha256": "5c2978135a60f5724a2b52cdbdbac1bb85d02da6c2de8bb2ae0c04bd7cb8a2df",
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 202000,
-      "sha256": "22f7a47312973fd7d8a13734614e021d2909caad698a97c3da5f5d3e822795bb",
+      "bytes": 201503,
+      "sha256": "e46f6910dc1ef7896253c1b684dbf8c01858b53d25a75204961b981696070c52",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.ts": {
-      "bytes": 22407,
-      "sha256": "256a7ff2033ca52d121c681c7591f44bf977998e9958a0db1c01e6040ec70a78",
+      "bytes": 22485,
+      "sha256": "7b130c3f7dc17180542e6b7f94540a1c1487e6fb36d5ee94f3f0cfd6c949b9ee",
       "source": "packages/core/src/engine/single-activation.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
@@ -381,8 +381,8 @@
       "source": "packages/core/src/index.ts"
     },
     "packages/open-skydive/src/models/adapters.ts": {
-      "bytes": 127382,
-      "sha256": "a73eb70d79de36bb0427b872ed6c2d42a0b5c864b974200d45f2349a99fd5b1f",
+      "bytes": 130300,
+      "sha256": "82beacda2fcadf4819acfc31fdf20e9526bdf13e31c21ac4135aa43f9aa8a691",
       "source": "packages/core/src/models/adapters.ts"
     },
     "packages/open-skydive/src/models/astra-stream.test.ts": {
