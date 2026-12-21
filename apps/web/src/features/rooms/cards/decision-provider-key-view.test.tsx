@@ -86,16 +86,15 @@ describe("Composio key card", () => {
     const box = await screen.findByRole("region", {
       name: "Composio API key requested",
     });
-    expect(box).toHaveTextContent(
-      "This key connects Higgsfield for this deployment.",
-    );
+    expect(box).toHaveTextContent("Add a Composio key");
+    expect(box.querySelector(".card-subtitle")).toBeNull();
     expect(
       await within(box).findByLabelText("Composio API key"),
     ).toHaveAttribute("type", "password");
     fireEvent.change(await screen.findByLabelText("Composio API key"), {
       target: { value: " ak_secret " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(client.saveExternalProviderKey).toHaveBeenCalledWith("ak_secret"),
     );
@@ -115,11 +114,13 @@ describe("Composio key card", () => {
     );
   });
 
-  it("asks for the key for every app when the command named none", async () => {
+  it("asks for the key cleanly without extra filler when no app is named", async () => {
     setup({ ...card, provider_key: {} });
-    expect(
-      await screen.findByRole("region", { name: "Composio API key requested" }),
-    ).toHaveTextContent("This key enables connected apps for this deployment.");
+    const box = await screen.findByRole("region", {
+      name: "Composio API key requested",
+    });
+    expect(box).toHaveTextContent("Add a Composio key");
+    expect(box.querySelector(".card-subtitle")).toBeNull();
   });
 
   it("tells the owner how to set the key when TeamHub cannot store one", async () => {

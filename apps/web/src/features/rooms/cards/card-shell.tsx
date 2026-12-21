@@ -81,7 +81,7 @@ export function CardHeader({
   title: ReactNode;
 }) {
   return (
-    <div className={cn("card-hero", className)}>
+    <div className={cn("card-hero", !subtitle && "is-single", className)}>
       <span
         aria-hidden="true"
         className={cn(
@@ -133,7 +133,7 @@ export function CardAppHeading({
   badge?: ReactNode;
   logo: ReactNode;
   title: string;
-  description: string;
+  description?: string;
 }) {
   return (
     <CardHeader

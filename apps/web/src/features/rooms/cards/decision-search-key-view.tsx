@@ -131,17 +131,12 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
     ? describeSearchKeyError(mutation.error, target, t)
     : undefined;
   const showInteractive = canDecide && !notice;
-  const detectedSubtitle =
-    showInteractive && Boolean(detectedId)
-      ? t(m.searchKeyDetected, { backend: target.name })
-      : undefined;
   const subtitleText =
-    detectedSubtitle ??
-    (view.reason === "missing" && !retired
-      ? showInteractive
-        ? t(m.searchKeyAutoSubtitle)
-        : requested.name
-      : decisionCardHeading(card, t));
+    view.reason !== "missing" || retired
+      ? decisionCardHeading(card, t)
+      : !showInteractive
+        ? requested.name
+        : undefined;
 
   return (
     <CardBox
@@ -174,15 +169,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
           }
           icon={<Icon icon={Search01Icon} size={19} />}
           iconVariant="system"
-          subtitle={
-            detectedSubtitle ? (
-              <span className="font-medium text-app-success">
-                {detectedSubtitle}
-              </span>
-            ) : (
-              subtitleText
-            )
-          }
+          subtitle={subtitleText}
           title={t(m.addSearchKey)}
         />
       }
@@ -225,7 +212,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                 submitLabel={
                   mutation.isPending
                     ? t(webSearchMessages.checkingKey)
-                    : t(webSearchMessages.saveKey)
+                    : t(commonMessages.save)
                 }
                 submitLoading={mutation.isPending}
                 value={apiKey}

@@ -52,7 +52,6 @@ export function AgentChangeDecision(props: RoomMessageCardProps) {
         <CardHeader
           icon={<Icon icon={AiBrain01Icon} size={19} />}
           iconVariant="system"
-          subtitle={t(cardsMessages.agentChange)}
           title={decisionCardHeading(card, t)}
         />
       }

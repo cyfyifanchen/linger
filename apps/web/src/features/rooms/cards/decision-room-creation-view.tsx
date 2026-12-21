@@ -32,7 +32,6 @@ export function RoomCreationDecision(props: RoomMessageCardProps) {
         <CardHeader
           icon={<Icon icon={UserGroupIcon} size={19} />}
           iconVariant="system"
-          subtitle={t(cardsMessages.roomRequest)}
           title={decisionCardHeading(card, t)}
         />
       }

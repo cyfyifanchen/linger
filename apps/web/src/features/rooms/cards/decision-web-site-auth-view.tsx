@@ -59,30 +59,25 @@ export function WebSiteAuthDecision(props: DecisionProps) {
       {result ? (
         <CardDone icon={result.icon} text={result.text} tone={result.tone} />
       ) : canDecide ? (
-        <>
-          <p className="mt-2.5 text-xs text-app-muted">
-            {t(m.webSiteAuthDetail)}
-          </p>
-          <DecisionActions
-            reasonMode="none"
-            approveLabel={t(m.allowSiteOnce)}
-            approveRisk="confirm"
-            denyLabel={t(m.deny)}
-            denyRisk="confirm"
-            disabled={submitting}
-            loading={submitting}
-            onApprove={() =>
-              void submit({ decision: "approve", approvalScope: "once" })
-            }
-            onDeny={() => void submit({ decision: "deny" })}
-            remember={{
-              label: t(m.alwaysAllowSite, { site: view.site_domain }),
-              voiceRisk: "confirm",
-              onApprove: () =>
-                void submit({ decision: "approve", approvalScope: "always" }),
-            }}
-          />
-        </>
+        <DecisionActions
+          reasonMode="none"
+          approveLabel={t(m.allowSiteOnce)}
+          approveRisk="confirm"
+          denyLabel={t(m.deny)}
+          denyRisk="confirm"
+          disabled={submitting}
+          loading={submitting}
+          onApprove={() =>
+            void submit({ decision: "approve", approvalScope: "once" })
+          }
+          onDeny={() => void submit({ decision: "deny" })}
+          remember={{
+            label: t(m.alwaysAllowSite, { site: view.site_domain }),
+            voiceRisk: "confirm",
+            onApprove: () =>
+              void submit({ decision: "approve", approvalScope: "always" }),
+          }}
+        />
       ) : null}
       {error ? <CardError>{error}</CardError> : null}
     </CardBox>

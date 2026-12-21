@@ -271,13 +271,9 @@ describe("Chat connection authorization", () => {
       await screen.findByRole("heading", { level: 3, name: "Allow Notion" }),
     ).toBeVisible();
     expect(
-      await screen.findByText(
-        "Allow Project Writer to use your connected Notion account?",
-      ),
-    ).toBeVisible();
-    expect(
       await screen.findByRole("combobox", { name: "Notion account" }),
     ).toHaveTextContent("Alice's Notion");
+    expect(document.querySelector(".card-subtitle")).toBeNull();
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(screen.queryByText(/Asks you|Authorizing/)).not.toBeInTheDocument();
     fireEvent.click(await enabledButton("Allow Project Writer"));
@@ -311,11 +307,7 @@ describe("Chat connection authorization", () => {
     expect(
       await screen.findByRole("heading", { level: 3, name: "Connect Notion" }),
     ).toBeVisible();
-    expect(
-      screen.getByText(
-        "Allow alex.doe's AnotherMe to access your Notion account",
-      ),
-    ).toBeVisible();
+    expect(document.querySelector(".card-subtitle")).toBeNull();
     expect(screen.queryByText(prompt)).toBeNull();
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(
@@ -1206,13 +1198,9 @@ describe("Chat connection authorization", () => {
       await screen.findByRole("heading", { level: 3, name: "Allow Notion" }),
     ).toBeVisible();
     expect(
-      await screen.findByText(
-        "Allow Project Writer to use your connected Notion account?",
-      ),
-    ).toBeVisible();
-    expect(
       await screen.findByRole("combobox", { name: "Notion account" }),
     ).toHaveTextContent("Alice's Notion");
+    expect(document.querySelector(".card-subtitle")).toBeNull();
 
     const allowBtn = await enabledButton("Allow Project Writer");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "confirm");
@@ -1241,9 +1229,7 @@ describe("Chat connection authorization", () => {
     await setup(card, "alice", true, "active");
 
     expect(
-      await screen.findByText(
-        "Allow Project Writer to use your connected Notion account?",
-      ),
+      await screen.findByRole("heading", { level: 3, name: "Allow Notion" }),
     ).toBeVisible();
     expect(
       screen.queryByRole("checkbox", { name: /always allow writes/i }),

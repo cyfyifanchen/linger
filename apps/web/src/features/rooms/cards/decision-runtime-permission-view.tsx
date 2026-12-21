@@ -35,9 +35,9 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
   const title =
     app?.app_name ||
     app?.bundle_id ||
-    (permission.title === card.title.trim()
-      ? permission.tool
-      : permission.title);
+    (permission.title?.trim() && permission.title.trim() !== card.title.trim()
+      ? permission.title.trim()
+      : permission.tool);
 
   const pending = card.status === "pending";
   const scope = card.answer?.approval_scope;
@@ -155,8 +155,8 @@ function permissionDetail(view: RuntimePermissionView) {
 }
 
 /** Extracts a concise single-line shell command for the collapsed inset strip. */
-function extractShellCommand(input: string): string | undefined {
-  const trimmed = input.trim();
+function extractShellCommand(input?: string): string | undefined {
+  const trimmed = (input ?? "").trim();
   if (!trimmed) return undefined;
   try {
     const parsed: unknown = JSON.parse(trimmed);
