@@ -1776,18 +1776,28 @@ export class LocalServerModule implements Module {
     return this.begin(plan);
   }
 
-  // The disk a model picked in setup takes: its check's estimate, else
-  // its download size from the list.
+  // The disk a model picked in setup takes: its check's estimate, else the
+  // planned default's estimate when it matches, else its download size from
+  // the list. Explicit 0-byte estimates (already downloaded/reused weights)
+  // must be preserved instead of falling back to downloadBytes.
   #modelDiskBytes(plan: LocalServerPlan): number | undefined {
     const library = plan.runtime === "local" ? plan.localModel : undefined;
     if (!library) return undefined;
     const priced = this.#modelCheck;
-    if (priced?.library === library && priced.state === "checked")
-      if (priced.diskBytes) return priced.diskBytes;
-    return this.#check.state === "checked"
-      ? this.#check.models?.find((option) => option.library === library)
-          ?.downloadBytes
-      : undefined;
+    if (
+      priced?.library === library &&
+      priced.state === "checked" &&
+      typeof priced.diskBytes === "number"
+    )
+      return priced.diskBytes;
+    if (this.#check.state !== "checked") return undefined;
+    if (
+      this.#check.model?.library === library &&
+      typeof this.#check.model.diskBytes === "number"
+    )
+      return this.#check.model.diskBytes;
+    return this.#check.models?.find((option) => option.library === library)
+      ?.downloadBytes;
   }
 
   // Setup's subscription runtimes: their install and sign-in.

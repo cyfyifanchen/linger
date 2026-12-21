@@ -13730,6 +13730,93 @@ describe("LocalServerModule setup sources", () => {
     await f.host.stop("quit");
   });
 
+  it("preserves explicit zero diskBytes and planned diskBytes when catalog downloadBytes exceeds free disk", async () => {
+    const hugeDownloadModels = PICKER_MODELS.map((row) => ({
+      ...row,
+      downloadBytes: 9e15,
+    }));
+    const withHugePicker = (home: string) => {
+      checkout(home);
+      writeFileSync(
+        path.join(home, "library-model"),
+        "inkling-2-mini:UD-Q4_K_M",
+      );
+      writeFileSync(
+        path.join(home, "library-models"),
+        JSON.stringify(hugeDownloadModels),
+      );
+    };
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+          fits: true,
+          memoryBytes: 24e9,
+          downloadBytes: 9e15,
+          diskBytes: 0,
+          diskFreeBytes: 26e9,
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api.runtime.setupChoice = "local-models";
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withHugePicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+
+    // Default planned model (estimate.diskBytes = 1 MiB) must not fall back to
+    // the 9 PB catalog downloadBytes when passed as plan.localModel.
+    await f.module.beginSetup({
+      runtime: "local",
+      localModel: "inkling-2-mini:UD-Q4_K_M",
+    });
+    expect(f.api.created).toHaveLength(1);
+    await f.host.stop("quit");
+
+    // Picked sibling whose setup-check reports diskBytes: 0 must not treat 0 as
+    // falsy and fall back to the 9 PB catalog downloadBytes.
+    const api2 = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api2.runtime.setupChoice = "local-models";
+    const f2 = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withHugePicker,
+      api2,
+    );
+    await f2.host.start();
+    f2.module.inspect();
+    await waitForInstaller(() =>
+      expect(f2.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+    await f2.module.checkModel("inkling-2-mini-iq3xxs:UD-IQ3_XXS");
+    await f2.module.beginSetup({
+      runtime: "local",
+      localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+    });
+    expect(f2.api.created).toHaveLength(1);
+    await f2.host.stop("quit");
+  });
+
   it("reports a pick the kit refuses, and keeps an unlisted model out of the install", async () => {
     const commands = setupCommands({
       "--check-local-model": [

@@ -4350,6 +4350,86 @@ describe("setup page install location and free space", () => {
     expect(button("local-install").disabled).toBe(false);
   });
 
+  it("uses planned diskBytes and explicit zero modelCheck.diskBytes for already-downloaded models", async () => {
+    const prelinkedModels: SetupLocalModelsCheck = {
+      state: "checked",
+      eligible: true,
+      memoryBytes: 128 * GB,
+      diskFreeBytes: 26 * GB,
+      gpu: "AMD Radeon 8060S Graphics",
+      model: {
+        library: "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL",
+        name: "qwen4-35b-a3b-q4-poly",
+        downloadBytes: 40 * 1024 ** 2,
+        diskBytes: 80 * 1024 ** 2,
+        memoryBytes: 22 * GB,
+      },
+      models: [
+        {
+          library: "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL",
+          name: "Qwen4 35B-A3B (UD-Q4_K_XL) · PolyStrata",
+          displayName: "Qwen4 35B-A3B",
+          quant: "UD-Q4_K_XL",
+          downloadBytes: 36 * GB,
+          memoryBytes: 22 * GB,
+          fits: true,
+        },
+        {
+          library: "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          name: "Qwen4 35B-A3B (GSQ-RCO-IQ3_S) · PolyStrata",
+          displayName: "Qwen4 35B-A3B",
+          quant: "GSQ-RCO-IQ3_S",
+          downloadBytes: 28 * GB,
+          memoryBytes: 8 * GB,
+          fits: true,
+        },
+      ],
+      recommendation: "local-models",
+    };
+    const tightDisk = {
+      path: "~/.simplexai",
+      custom: false,
+      freeBytes: 26 * GB,
+      minFreeBytes: 6 * GB,
+    };
+
+    // Default planned model: 6 GB + 80 MB fits in 26 GB free even though
+    // option.downloadBytes is 36 GB.
+    const { push } = await openPage(
+      withLocation(prelinkedModels, tightDisk),
+      "welcome",
+    );
+    open("local");
+    expect($("location-sub").hidden).toBe(true);
+    expect($("location-sub").textContent).toBe("");
+    expect(button("settings-continue").disabled).toBe(false);
+
+    // Picked sibling model whose check returns diskBytes: 0 (reused on disk):
+    // 0 must not fall back via || to option.downloadBytes (28 GB).
+    const picked = document.querySelector<HTMLButtonElement>(
+      '.mrow[data-library="qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S"]',
+    );
+    expect(picked).not.toBeNull();
+    picked!.click();
+    push({
+      ...withLocation(prelinkedModels, tightDisk),
+      localServer: {
+        ...withLocation(prelinkedModels, tightDisk).localServer,
+        modelCheck: {
+          library: "qwen4-35b-a3b-gsq-iq3s-poly:GSQ-RCO-IQ3_S",
+          state: "checked",
+          fits: true,
+          downloadBytes: 28 * GB,
+          diskBytes: 0,
+          diskFreeBytes: 26 * GB,
+        },
+      },
+    });
+    expect($("location-sub").hidden).toBe(true);
+    expect($("location-sub").textContent).toBe("");
+    expect(button("settings-continue").disabled).toBe(false);
+  });
+
   it("puts the folder's error first and shows the folder it refused, with Reset", async () => {
     const errorMessage =
       "Linger can't write to this folder. Choose another one.";

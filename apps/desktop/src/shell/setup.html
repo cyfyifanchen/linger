@@ -8922,14 +8922,27 @@
         // services and the local model, is said inside the row.
         const location = local.location;
         const modelCheck = local.modelCheck;
+        const checkedModelDisk =
+          option?.library &&
+          modelCheck?.library === option.library &&
+          modelCheck.state === "checked" &&
+          typeof modelCheck.diskBytes === "number"
+            ? modelCheck.diskBytes
+            : undefined;
+        const plannedModelDisk =
+          option?.library &&
+          models.model?.library === option.library &&
+          typeof models.model.diskBytes === "number"
+            ? models.model.diskBytes
+            : undefined;
         const modelDisk =
           source !== "local" || !option
             ? 0
-            : (modelCheck?.library === option.library &&
-                modelCheck?.diskBytes) ||
-              option.diskBytes ||
-              option.downloadBytes ||
-              0;
+            : (checkedModelDisk ??
+              plannedModelDisk ??
+              option.diskBytes ??
+              option.downloadBytes ??
+              0);
         const neededBytes = (location.minFreeBytes ?? 0) + modelDisk;
         const spaceLow =
           !location.error &&
