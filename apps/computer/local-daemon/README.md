@@ -2325,6 +2325,34 @@ with its dependencies resolves its own jiti first. Node reads `NODE_PATH` at
 startup, so the extension then restores the value Pi inherited, and the
 commands Pi starts never resolve a package from the bundle.
 
+For a text-only model, `pi-vision-guard.mjs` replaces images in tool results before
+Pi records them and keeps accessible text and saved artifacts. Repeated
+visual calls stop on consecutive stalls across tools. Returning to a previous
+screen or taking a different UI action can advance the task. The Daemon
+publishes one image activity per operation.
+After payload hooks, the SDK fetch guard checks the serialized model, endpoint
+and image containers for Chat Completions, Responses and Anthropic Messages.
+The same fetch guard covers managed local models and both direct and
+custom-path BYOK providers. It rejects ambiguous wire keys and refuses
+image masks, generated images and interpreter image outputs on text-only
+targets while preserving opaque Anthropic tool arguments. Pi ties image
+acceptance to the target and credential digest plus the session entry,
+part and image digest.
+If a hook retains an ambiguous subset of identical images, Pi defers new
+receipts for that group. The guard reads complete SSE events, including
+multiline data. Advancing prefill, reasoning or model output extends the
+stream deadline on every managed request. Text turns and previously
+accepted images retain Pi's bounded retry policy on timeouts. After a rejection
+or stall, Pi can append context edits that replace each unaccepted image
+in place. This keeps receipt positions stable for accepted images and
+preserves the original evidence and prior tool results.
+Pi handles context overflow before image recovery runs.
+Cold resume estimates the projected prompt, charging one omission marker per
+adjacent group of images on text-only input. Idle compaction mirrors Pi's
+earlier cut-point decision on persisted session blocks after context edits.
+At that stage each native image counts as 1,200 tokens and wire-only image
+formats contribute zero.
+
 The same extension carries Pi's bash `pipefail` wrapper, permission review,
 dynamic MCP attachment (via `/linger-sync-mcp` and `before_agent_start`),
 lexicographic MCP tool-tail sorting, and the Windows PowerShell UTF-8

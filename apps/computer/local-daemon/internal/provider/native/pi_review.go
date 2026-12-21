@@ -98,6 +98,18 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if json.Unmarshal(frame, &request) != nil || request.ID == "" {
 		return
 	}
+	if request.Method == "setStatus" && request.StatusKey == "linger.image_input_omitted" {
+		var notice struct {
+			Reason string `json:"reason"`
+		}
+		if turn := p.boundTurn(); turn != nil && json.Unmarshal([]byte(request.StatusText), &notice) == nil {
+			switch notice.Reason {
+			case "text_only", "image_request_failed":
+				turn.emit(Event{Kind: EventImageOmitted, Status: notice.Reason})
+			}
+		}
+		return
+	}
 	if request.Method == "setStatus" && request.StatusKey == piProviderRequestStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeProviderRequest(request.StatusText)

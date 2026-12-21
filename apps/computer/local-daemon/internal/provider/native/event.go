@@ -20,6 +20,8 @@ const (
 	EventAwaitingModel EventKind = "awaiting-model"
 	// EventPrefillProgress reports per-request queue or context-prefill progress.
 	EventPrefillProgress EventKind = "prefill-progress"
+	// EventImageOmitted reports why a model did not receive image content.
+	EventImageOmitted EventKind = "image-omitted"
 	// EventReview identifies a remote review by ID and Title. Status closes it.
 	EventReview EventKind = "review"
 	// EventCompaction opens native context compaction or closes it with Status.

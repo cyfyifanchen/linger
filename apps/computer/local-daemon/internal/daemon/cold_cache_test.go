@@ -22,8 +22,13 @@ import (
 type coldCacheLibrary struct {
 	fakeLocalModels
 	instance *localmodels.PiModelInstance
+	vision   bool
 	disk     bool
 	checks   int
+}
+
+func (l *coldCacheLibrary) PiSpecForModel(model string) (localmodels.DirectPiModelSpec, bool) {
+	return localmodels.DirectPiModelSpec{Vision: l.vision}, l.LoadedPiModel(model) != nil
 }
 
 func (l *coldCacheLibrary) LoadedPiModel(model string) *localmodels.PiModelInstance {
@@ -228,6 +233,33 @@ func coldCacheResumeFixture(t *testing.T) (*Daemon, *coldCacheLibrary, provider.
 		Prompt: "next", ResumeSessionID: "session-1",
 	}
 	return d, lib, spec, writeColdCacheSession(t, root, workspace, spec.ResumeSessionID)
+}
+
+func TestColdCacheResumeImageBoundary(t *testing.T) {
+	d, lib, spec, file := coldCacheResumeFixture(t)
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := "a"
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("image%d", i)
+		body = fmt.Appendf(body, `{"type":"message","id":%q,"parentId":%q,"message":{"role":"toolResult","content":[{"type":"image"}]}}`+"\n", id, parent)
+		parent = id
+		if i < 5 {
+			continue
+		}
+		if err := os.WriteFile(file, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, vision := range []bool{true, false} {
+			lib.vision = vision
+			_, tokens := d.inspectPiSessionCache(t.Context(), spec)
+			if tokens == 0 || (tokens > coldCacheRotatePromptTokens) != (vision && i == 6) {
+				t.Fatalf("%d images, vision=%v, estimated %d tokens", i, vision, tokens)
+			}
+		}
+	}
 }
 
 func TestColdCacheShortResumeCountsSystemPromptOnce(t *testing.T) {

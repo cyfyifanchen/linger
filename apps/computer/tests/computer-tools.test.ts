@@ -1062,6 +1062,9 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
       stageTarget,
     );
     expect(validated).toContain("cli/computer-tools/manifest.json");
+    expect(validated).toContain(
+      "cli/computer-tools/extensions/pi-vision-guard.mjs",
+    );
     expect(manifest.assets.length).toBeLessThan(400);
     expect(manifest.packages).toEqual(
       expect.arrayContaining([

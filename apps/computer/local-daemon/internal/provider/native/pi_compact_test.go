@@ -1192,6 +1192,23 @@ func TestPiSessionCanCompactStructuralCases(t *testing.T) {
 		}
 	})
 
+	t.Run("wire-only images do not move the persisted cut point", func(t *testing.T) {
+		wire := filepath.Join(t.TempDir(), "wire.jsonl")
+		piWriteJSONLLines(t, wire, []map[string]any{
+			header,
+			msg("m1", "", "user", "look"),
+			{"type": "message", "id": "m2", "parentId": "m1",
+				"message": map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "image_url"},
+					map[string]any{"type": "input_image"},
+					map[string]any{"type": "resource", "resource": map[string]any{"mimeType": "image/png"}},
+				}}},
+		})
+		if can, err := piSessionCanCompact(wire, 12); err != nil || can {
+			t.Errorf("wire-only images triggered compaction: %v, %v", can, err)
+		}
+	})
+
 	t.Run("ID-less JSONL entries are not compactable", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "idless.jsonl")
 		piWriteJSONLLines(t, path, []map[string]any{

@@ -8,6 +8,20 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
+func TestImageOmissionActivityOncePerOperation(t *testing.T) {
+	projection := eventProjection{operationID: "operation"}
+	event := native.Event{Kind: native.EventImageOmitted, Status: "text_only"}
+	events := projection.project(event)
+	if len(events) != 2 || len(projection.project(event)) != 0 {
+		t.Fatalf("image notice should open and finish once: %+v", events)
+	}
+	start, finish := events[0].(map[string]any), events[1].(map[string]any)
+	if start["kind"] != "image" || start["activity_id"] != finish["activity_id"] ||
+		start["content"].([]map[string]any)[0]["content"] != `{"code":"image_input_omitted","reason":"text_only"}` {
+		t.Fatalf("unexpected image notice: %+v", events)
+	}
+}
+
 // Scripts Agents ran in Rooms, named the same for every Runtime's shell tool.
 func TestShellScriptsAreNamedByTheirSteps(t *testing.T) {
 	for _, test := range []struct {

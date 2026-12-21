@@ -58,7 +58,7 @@ func TestPiResumeTokensActiveBranchAndCompaction(t *testing.T) {
 		prompt string
 		want   int
 	}{{"", 6143}, {"abcd", 6144}, {"abcde", 6145}} {
-		if got, ok := EstimatePiResumeTokens(t.Context(), tc.prompt, spec); !ok || got != tc.want {
+		if got, ok := EstimatePiResumeTokens(t.Context(), tc.prompt, spec, true); !ok || got != tc.want {
 			t.Errorf("estimate with prompt %q = %d, %v, want %d, true", tc.prompt, got, ok, tc.want)
 		}
 	}
@@ -87,14 +87,25 @@ func TestPiResumeTokensEffectiveSystemPrompt(t *testing.T) {
 	}{{0, false}, {32768, false}, {32768, true}, {16384, true}} {
 		spec.ContextWindow, spec.DisableMicroPrefix = tc.window, tc.disable
 		want := piTextTokens(piEffectiveSystemPrompt(spec)) + piTextTokens("kept") + piTextTokens("next")
-		if got, ok := EstimatePiResumeTokens(t.Context(), "next", spec); !ok || got != want {
+		if got, ok := EstimatePiResumeTokens(t.Context(), "next", spec, true); !ok || got != want {
 			t.Errorf("window %d, disable micro prefix %t: got %d, %v, want %d, true", tc.window, tc.disable, got, ok, want)
 		}
 	}
 	spec.SystemPrompt, spec.ContextWindow = "", 0
 	want := piTextTokens(base) + piTextTokens(developer) + piTextTokens("kept")
-	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != want {
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, true); !ok || got != want {
 		t.Errorf("transcript system messages = %d, %v, want %d, true", got, ok, want)
+	}
+}
+
+func TestPiRawWireBlockAccounting(t *testing.T) {
+	msg := piContextMsg{Role: "user", Content: []byte(`[{"type":"image_url"},{"type":"input_image"}]`)}
+	if piResumeMessageTokens(msg, true) != 0 || piEstimateTokens(msg) != 0 {
+		t.Fatal("Pi ignores unconverted wire blocks for vision models")
+	}
+	want := piTextTokens("(image omitted: model does not support images)")
+	if piResumeMessageTokens(msg, false) != want {
+		t.Fatal("one text marker should replace adjacent image parts")
 	}
 }
 
@@ -106,7 +117,11 @@ func TestPiResumeTokensImages(t *testing.T) {
 	if err := os.WriteFile(file, []byte(header+lines), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != 7200 {
+	want := 2*piTextTokens("(image omitted: model does not support images)") + piTextTokens("(tool image omitted: model does not support images)")
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, false); !ok || got != want {
+		t.Errorf("omission markers = %d, %v, want %d, true", got, ok, want)
+	}
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, true); !ok || got != 7200 {
 		t.Errorf("six images = %d, %v, want 7200, true", got, ok)
 	}
 }
@@ -118,7 +133,7 @@ func TestPiResumeTokensLargeFinalLineWithoutNewline(t *testing.T) {
 	if err := os.WriteFile(file, []byte(header+line), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != size/4 {
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, true); !ok || got != size/4 {
 		t.Errorf("large tool result = %d, %v, want %d, true", got, ok, size/4)
 	}
 }
@@ -138,7 +153,7 @@ func TestPiResumeTokensCompactionKeepsEditedTurns(t *testing.T) {
 	}
 	want := piTextTokens("system instructions") + piTextTokens("summary") +
 		piTextTokens("kept") + piTextTokens("replacement") + piTextTokens("next question")
-	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != want {
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, true); !ok || got != want {
 		t.Errorf("estimate = %d, %v, want %d, true", got, ok, want)
 	}
 }
@@ -154,7 +169,7 @@ func TestPiResumeTokensUncompactedHistory(t *testing.T) {
 	if err := os.WriteFile(file, []byte(header+lines), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec); !ok || got != 8 {
+	if got, ok := EstimatePiResumeTokens(t.Context(), "", spec, true); !ok || got != 8 {
 		t.Errorf("estimate = %d, %v, want 8, true", got, ok)
 	}
 }
@@ -164,7 +179,7 @@ func TestPiResumeTokensUnverifiedTranscript(t *testing.T) {
 	spec.SystemPrompt = strings.Repeat("s", 30000)
 	assertInvalid := func(t *testing.T) {
 		t.Helper()
-		if got, ok := EstimatePiResumeTokens(t.Context(), "x", spec); ok || got != 0 {
+		if got, ok := EstimatePiResumeTokens(t.Context(), "x", spec, true); ok || got != 0 {
 			t.Fatalf("unverified transcript = %d, %v", got, ok)
 		}
 	}
@@ -214,6 +229,43 @@ func TestPiResumeTokensUnverifiedTranscript(t *testing.T) {
 			}
 			if err := os.Rename(path+".real", path); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPiProjectedImageMarkers(t *testing.T) {
+	for _, body := range []string{
+		`[{"image_url":"private"}]`,
+		`[{"type":"resource","resource":{"mimeType":"image/png","blob":"pixels"}}]`,
+		`[{"type":"text","text":"(image omitted: model does not support images)"},{"type":"image"}]`,
+	} {
+		msg := piContextMsg{Role: "user", Content: []byte(body)}
+		if resume := piResumeMessageTokens(msg, false); resume != 12 {
+			t.Errorf("%s: resume=%d, want one 12-token marker", body, resume)
+		}
+	}
+}
+
+func TestPiProjectedBlocksDecodeExactFieldsIndependently(t *testing.T) {
+	text := strings.Repeat("x", 4096)
+	for _, tc := range []struct {
+		name, content    string
+		textOnly, vision int
+	}{
+		{"metadata", `[{"type":"text","text":"` + text + `","IMAGE_URL":"metadata"}]`, 1024, 1024},
+		{"bad mime", `[{"type":"text","text":"` + text + `"},{"type":"resource","resource":{"mimeType":3}},{"type":"image"}]`, 1036, 2224},
+		{"malformed part", `[false,{"type":"text","text":"` + text + `"},{"type":"image","resource":false}]`, 1036, 2224},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := piContextMsg{Role: "user", Content: []byte(tc.content)}
+			if compact := piEstimateTokens(msg); compact != tc.vision {
+				t.Errorf("raw compaction=%d, want %d", compact, tc.vision)
+			}
+			for vision, want := range map[bool]int{true: tc.vision, false: tc.textOnly} {
+				if resume := piResumeMessageTokens(msg, vision); resume != want {
+					t.Errorf("vision=%v resume=%d, want %d", vision, resume, want)
+				}
 			}
 		})
 	}

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
+import { registerVisionGuard } from "./pi-vision-guard.mjs";
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
@@ -3771,6 +3772,10 @@ export default async function managedExtension(
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
+  registerVisionGuard(pi, {
+    classifyCompactionError,
+    parseStrataProgressEvent,
+  });
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
   const isPowerShell51 = () => {
