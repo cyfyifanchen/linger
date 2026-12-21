@@ -2,12 +2,12 @@
   "channel": "canary",
   "branch": "canary",
   "version": "0.1.0",
-  "iosBuild": "36",
-  "androidBuild": "20",
-  "commit": "4d5e8ee4e7ec747032e52c23ec42fd394295af7a",
-  "apkUrl": "https://expo.dev/artifacts/eas/KyTI14mHuCRNSZna6e5M_hPLlEWg7u4YwPsNUc_k-48.apk",
-  "easIosBuildId": "27a20f60-5930-4584-8e2e-445afec13e61",
-  "easAndroidBuildId": "3a0f7bb7-be91-480e-85fc-77468effcbc6",
+  "iosBuild": "37",
+  "androidBuild": "21",
+  "commit": "7377d36d16a5b04ee80a944808c21337973dbfda",
+  "apkUrl": "https://expo.dev/artifacts/eas/PR6gEJiLxMfdoTZEPbBxhKQ7gcjGGJYnw5DT3mH96bo.apk",
+  "easIosBuildId": "be7821d0-f601-4514-a4c5-89299d260823",
+  "easAndroidBuildId": "855850fc-c505-4e58-8b8c-8802ebaacafa",
   "includedPrs": [
     "#40",
     "#42",
@@ -20,7 +20,16 @@
     "#52",
     "#53",
     "#54",
-    "#55"
+    "#55",
+    "#56",
+    "#57",
+    "#58",
+    "#59",
+    "#60",
+    "#61",
+    "#62",
+    "#63",
+    "#64"
   ],
-  "notes": "Canary internal preview (4d5e8ee4, PR #55 rebuild): restores PR #45 top-right apricot meeting record button and bottom-right black live-call button (removes duplicate record item from attach menu), plus Craft Porcelain v4.1 message cards & sources card (WHI-1606, WHI-1616), warm-gray agent reply bubbles (Plan A), unified chat typography & 4pt alignment grid (WHI-1607, WHI-1610), live action capsule & noise filtering (WHI-1608, WHI-1618, WHI-1620), streamlined Room/Agent editing & 3-state WeChat card (WHI-1609, WHI-1617, WHI-1619), foreground catch-up & image/PPTX preview speedup (WHI-1587, WHI-1599..1602), Linger Canary amber icon & name."
+  "notes": "Canary internal preview (7377d36d, PR #56-#64): fixes live voice captions when switching back to chat (WHI-1779), adds Emoji 15 reactions, PPT fullscreen & resumable large file downloads (WHI-1780..1782), Chat UX v2 & 12-type GFM rendering with Grok Bot inline links (PR #57, #59, #60, #61), collapsible Channels drawer section & mobile pairing flow (PR #63), and P0/P1 live computer viewport supervision (PR #56, #62, #64), plus prior Canary PR #40/#42/#43/#47-#55."
 }
