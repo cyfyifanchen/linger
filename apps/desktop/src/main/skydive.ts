@@ -1500,6 +1500,7 @@ export class SkydiveModule implements Module {
         pending.executable,
         ["--verify-input-idle"],
         {
+          windowsHide: true,
           timeout: 8_000,
           maxBuffer: 256,
           env: companionEnvironment(),
