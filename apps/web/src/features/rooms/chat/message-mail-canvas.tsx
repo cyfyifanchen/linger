@@ -23,7 +23,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useWikiDocumentLinks } from "@/features/wiki/wiki-document-links";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import { CardRowDetails, MailCardContext } from "../cards/approval-card-parts";
+import { CardRowDetails, MailCardHeader } from "../cards/approval-card-parts";
 import { cardsMessages } from "../cards/cards.messages";
 import {
   CardActions,
@@ -81,49 +81,51 @@ export function MessageMailCanvas({
       wide={open}
       label={t(chatMessages.email)}
       context={
-        <MailCardContext
-          app={mail.app}
+        <MailCardHeader
           appKey={mail.mail.target ?? "gmail"}
           action={
             draft && !open ? (
               <button
                 type="button"
-                className="ml-auto flex items-center gap-1.5 text-xs font-medium text-app-ink hover:underline"
+                className="card-hero-badge cursor-pointer text-app-ink hover:bg-muted"
                 aria-controls={editorId}
                 onClick={() => setOpen(true)}
               >
-                <Icon icon={PencilEdit01Icon} size={14} />
+                <Icon icon={PencilEdit01Icon} size={12} />
                 {t(cardsMessages.editDraft)}
               </button>
             ) : null
           }
-          mode={draft ? "draft" : undefined}
           readOnly={!mail.canEdit}
+          subtitle={
+            !open ? (
+              <p
+                className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]"
+                title={to}
+              >
+                {to
+                  ? t(chatMessages.emailTo, { recipients: to })
+                  : t(chatMessages.emailNoRecipients)}
+              </p>
+            ) : undefined
+          }
+          title={
+            <h3>
+              <button
+                aria-controls={editorId}
+                aria-expanded={open}
+                className="card-title block w-full rounded-lg text-left"
+                onClick={() => setOpen((current) => !current)}
+                type="button"
+              >
+                {subject.trim() || t(chatMessages.emailNoSubject)}
+              </button>
+            </h3>
+          }
         />
       }
     >
-      <h3>
-        <button
-          aria-controls={editorId}
-          aria-expanded={open}
-          className="card-title block w-full rounded-lg text-left"
-          onClick={() => setOpen((current) => !current)}
-          type="button"
-        >
-          {subject.trim() || t(chatMessages.emailNoSubject)}
-        </button>
-      </h3>
       <div className="mt-1 flex min-w-0 items-center justify-end gap-1">
-        {!open ? (
-          <p
-            className="line-clamp-2 min-w-0 flex-1 text-sm text-app-muted [overflow-wrap:anywhere]"
-            title={to}
-          >
-            {to
-              ? t(chatMessages.emailTo, { recipients: to })
-              : t(chatMessages.emailNoRecipients)}
-          </p>
-        ) : null}
         <button
           aria-controls={editorId}
           aria-expanded={open}
@@ -300,44 +302,64 @@ function MailCardFooter({
     ) : null;
   // Only someone who may change the email decides it.
   if (!mail.canEdit) return receipt;
+  const senderCapsule =
+    mail.accounts.length > 1 && mail.account ? (
+      <Select
+        className="card-account-pill"
+        aria-label={t(chatMessages.emailSendFrom)}
+        onValueChange={mail.choose}
+        value={mail.account.id}
+        variant="pill"
+      >
+        {mail.accounts.map((account) => {
+          const label =
+            account.identity_label ||
+            t(chatMessages.mailAccount, { app: mail.app });
+          return (
+            <SelectItem
+              key={account.id}
+              triggerLabel={
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span aria-hidden="true" className="card-account-dot" />
+                  <span className="truncate">{label}</span>
+                </span>
+              }
+              value={account.id}
+            >
+              {label}
+            </SelectItem>
+          );
+        })}
+      </Select>
+    ) : undefined;
   return (
     <>
       {receipt}
-      {mail.accounts.length > 1 && mail.account ? (
-        <Select
-          className="mt-4 w-full"
-          aria-label={t(chatMessages.emailSendFrom)}
-          onValueChange={mail.choose}
-          value={mail.account.id}
-        >
-          {mail.accounts.map((account) => (
-            <SelectItem key={account.id} value={account.id}>
-              {account.identity_label ||
-                t(chatMessages.mailAccount, { app: mail.app })}
-            </SelectItem>
-          ))}
-        </Select>
-      ) : null}
-      <CardActions label={t(chatMessages.approvalActions)}>
-        <CardButton
-          data-voice-risk="never"
-          disabled={mail.declining}
-          onClick={mail.decline}
-          tone="subtle"
-        >
-          {t(chatMessages.emailDontSend)}
-        </CardButton>
-        <CardButton
-          data-voice-risk="never"
-          disabled={!mail.canSend || mail.declining}
-          onClick={mail.send}
-          tone="primary"
-        >
-          {status === "unknown"
-            ? t(chatMessages.emailSendAgain)
-            : t(chatMessages.emailSend)}
-        </CardButton>
-      </CardActions>
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-3.5">
+        {senderCapsule ? (
+          <div className="card-actions-leading">{senderCapsule}</div>
+        ) : null}
+        <CardActions className="pt-0" label={t(chatMessages.approvalActions)}>
+          <CardButton
+            data-voice-risk="never"
+            disabled={mail.declining}
+            onClick={mail.decline}
+            tone="subtle"
+          >
+            {t(chatMessages.emailDontSend)}
+          </CardButton>
+          <CardButton
+            data-voice-risk="never"
+            disabled={!mail.canSend || mail.declining}
+            onClick={mail.send}
+            tone="primary"
+          >
+            {status === "unknown"
+              ? t(chatMessages.emailSendAgain)
+              : t(chatMessages.emailSend)}
+          </CardButton>
+        </CardActions>
+      </div>
       {mail.note ? (
         <p className="mt-2 text-xs text-app-muted" role="status">
           {mail.note}

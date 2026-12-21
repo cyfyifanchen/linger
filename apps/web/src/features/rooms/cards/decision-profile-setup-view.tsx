@@ -59,9 +59,10 @@ import {
   CardActions,
   CardBox,
   CardButton,
-  CardContext,
   CardDone,
   CardError,
+  CardFlushList,
+  CardHeader,
 } from "./card-shell";
 import { cardPromptsMessages } from "./card-prompts.messages";
 import { cardsMessages } from "./cards.messages";
@@ -121,43 +122,41 @@ function SetupCard({
     : actions && !apps
       ? cardsMessages.setupSourcesHint
       : undefined;
+  const badge =
+    actions && connectedCount > 0 ? (
+      <span className="card-hero-badge is-success">
+        <Icon icon={CheckmarkCircle01Icon} size={13} />
+        {t(cardsMessages.connectedCount, { count: connectedCount })}
+      </span>
+    ) : actions && !apps ? (
+      <span className="card-hero-badge">{t(cardsMessages.optional)}</span>
+    ) : undefined;
   return (
     <CardBox
       context={
-        <CardContext>
-          <Icon icon={apps ? GridViewIcon : Link01Icon} size={17} />
-          <span className="tabular-nums">
-            {search
-              ? t(cardsMessages.webSearch)
-              : t(cardsMessages.setupStep, { step: apps ? 1 : 2 })}
-          </span>
-          {actions && connectedCount > 0 ? (
-            <span className="ml-auto flex items-center gap-1.5 text-xs text-app-success">
-              <Icon icon={CheckmarkCircle01Icon} size={15} />
-              {t(cardsMessages.connectedCount, { count: connectedCount })}
-            </span>
-          ) : null}
-          {actions && !apps ? (
-            <span className="ml-auto flex items-center gap-2 text-xs">
-              <span className="size-1.5 rounded-full bg-current" />
-              {t(cardsMessages.optional)}
-            </span>
-          ) : null}
-        </CardContext>
+        <CardHeader
+          badge={badge}
+          icon={<Icon icon={apps ? GridViewIcon : Link01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={
+            hint
+              ? t(hint)
+              : search
+                ? t(cardsMessages.webSearch)
+                : t(cardsMessages.setupStep, { step: apps ? 1 : 2 })
+          }
+          title={t(
+            apps
+              ? cardsMessages.setupAppsTitle
+              : search
+                ? cardsMessages.connectWebSearch
+                : cardsMessages.setupSourcesTitle,
+          )}
+        />
       }
-      heading={t(
-        apps
-          ? cardsMessages.setupAppsTitle
-          : search
-            ? cardsMessages.connectWebSearch
-            : cardsMessages.setupSourcesTitle,
-      )}
       label={t(cardsMessages.labelAnotherMeSetup)}
     >
-      {hint ? (
-        <p className="-mt-1.5 mb-4 text-sm text-app-muted">{t(hint)}</p>
-      ) : null}
-      {children}
+      <div className="mt-3">{children}</div>
       {done ? (
         <CardDone icon={done.icon} text={done.text} tone={done.tone} />
       ) : actions ? (
@@ -349,26 +348,25 @@ function ProfileSetupApps(props: Props) {
       card={card}
       error={decision.error}
     >
-      <section
-        aria-label={t(cardsMessages.connectYourApps)}
-        className="flex flex-col gap-[7px]"
-      >
-        {[...apps, ...(expanded ? moreApps : [])].map((key) => (
-          <SetupAppRow
-            app={catalogApp(key)}
-            appKey={key}
-            connections={(connections.data?.connections ?? []).filter(
-              (connection) => connection.provider === key,
-            )}
-            interactive={canDecide}
-            key={key}
-            catalogLoaded={catalog.isSuccess}
-            showConnections={canDecide}
-          />
-        ))}
+      <section aria-label={t(cardsMessages.connectYourApps)}>
+        <CardFlushList>
+          {[...apps, ...(expanded ? moreApps : [])].map((key) => (
+            <SetupAppRow
+              app={catalogApp(key)}
+              appKey={key}
+              connections={(connections.data?.connections ?? []).filter(
+                (connection) => connection.provider === key,
+              )}
+              interactive={canDecide}
+              key={key}
+              catalogLoaded={catalog.isSuccess}
+              showConnections={canDecide}
+            />
+          ))}
+        </CardFlushList>
         {moreApps.length > 0 && !expanded && card.status === "pending" ? (
           <button
-            className="mt-1 flex min-h-7 items-center gap-2 self-start rounded-md text-xs font-medium text-app-muted hover:text-app-ink"
+            className="mt-1.5 flex min-h-7 items-center gap-1.5 self-start rounded-md text-xs font-medium text-app-muted hover:text-app-ink"
             onClick={() => setExpanded(true)}
             type="button"
           >

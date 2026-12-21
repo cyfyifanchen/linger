@@ -19,6 +19,7 @@ import {
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import type { TeamHubExternalAppKey } from "@/features/teamhub/teamhub-types";
 
+import { ChannelBrandIcon } from "../channel-icon";
 import { isConnectedAppKey } from "./connected-app-names";
 
 const APP_ICONS: Record<TeamHubExternalAppKey, IconSvgElement | string> = {
@@ -52,6 +53,11 @@ export function ConnectedAppIcon({
   className?: string;
   size?: number;
 }) {
+  if (appKey === "wechat") {
+    return (
+      <ChannelBrandIcon channel="wechat" className={className} size={size} />
+    );
+  }
   const icon =
     appKey && isConnectedAppKey(appKey)
       ? (APP_ICONS[appKey] ?? Plug01Icon)

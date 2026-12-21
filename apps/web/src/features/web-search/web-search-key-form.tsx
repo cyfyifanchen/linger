@@ -11,7 +11,11 @@ import type { Translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
-import { webSearchKeySite, webSearchQueryKey } from "./web-search-backends";
+import {
+  detectWebSearchBackendFromKey,
+  webSearchKeySite,
+  webSearchQueryKey,
+} from "./web-search-backends";
 import { webSearchMessages as m } from "./web-search.messages";
 
 export interface WebSearchKeyTarget {
@@ -29,6 +33,7 @@ export interface WebSearchKeyTarget {
 export function WebSearchKeyForm({
   backend,
   decisionId,
+  onDetectBackend,
   onSaved,
   renderActions,
   renderProvider,
@@ -37,6 +42,7 @@ export function WebSearchKeyForm({
 }: {
   backend: WebSearchKeyTarget;
   decisionId?: string;
+  onDetectBackend?: (backendId: TeamHubWebSearchKeyBackend) => void;
   onSaved?: () => void;
   renderProvider?: (saving: boolean) => ReactNode;
   renderActions?: (submit: ReactNode, saving: boolean) => ReactNode;
@@ -109,7 +115,14 @@ export function WebSearchKeyForm({
           className={cn(fieldControlClassName, "min-w-0 flex-1")}
           disabled={mutation.isPending}
           id={inputId}
-          onChange={(event) => setApiKey(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value;
+            setApiKey(next);
+            const detected = detectWebSearchBackendFromKey(next);
+            if (detected && detected !== backend.id) {
+              onDetectBackend?.(detected);
+            }
+          }}
           spellCheck={false}
           type="password"
           value={apiKey}

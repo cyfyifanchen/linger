@@ -1,50 +1,94 @@
-/* Room cards share a surface across decisions, deliveries and rich embeds.
-   Keep these defaults independent of chat copy and login typography. */
+/* Room cards share a pure-white porcelain surface across decisions, receipts,
+   deliveries and rich embeds. Keep these defaults independent of chat copy and
+   login typography. */
 :root {
   --chat-card-compact-width: 366px;
   --chat-card-width: 500px;
-  --chat-card-radius: 26px;
-  --chat-card-padding: 21px clamp(15px, 6%, 22px) 20px;
+  --chat-card-radius: 18px;
+  --chat-card-padding: 16px 18px 16px;
   --chat-file-padding: 14px;
 
-  --chat-card-title-size: 19px;
-  --chat-card-text-size: 15px;
+  --chat-card-title-size: 15px;
+  --chat-card-text-size: 14px;
   --chat-card-label-size: 0.875rem;
-  --chat-card-meta-size: 0.75rem;
+  --chat-card-meta-size: 0.78125rem;
 
-  --chat-card-bg: hsl(var(--town-muted) / 0.7);
-  --chat-card-border: light-dark(#ffffff60, transparent);
-  --chat-card-row: light-dark(#ffffffab, #ffffff12);
-  --chat-card-line: hsl(var(--town-foreground) / 0.11);
-  --chat-card-shadow: var(--town-shadow-sm);
+  --chat-card-bg: light-dark(#ffffff, var(--app-surface));
+  --chat-card-border: transparent;
+  --chat-card-row: light-dark(#f6f6f2, #ffffff0f);
+  --chat-card-line: light-dark(
+    rgba(23, 23, 21, 0.065),
+    rgba(255, 255, 255, 0.1)
+  );
+  --chat-card-shadow:
+    0 0 0 1px rgba(23, 23, 21, 0.055), 0 2px 6px rgba(23, 23, 21, 0.03),
+    0 12px 28px -12px rgba(23, 23, 21, 0.09);
 
-  --chat-card-button-height: 40px;
-  --chat-card-button-gap: 10px;
+  --chat-card-button-height: 34px;
+  --chat-card-button-gap: 8px;
   --chat-card-button-radius: var(--app-pill-radius);
-  --chat-card-primary: var(--color-black);
-  --chat-card-button: light-dark(#ffffffd9, #ffffff19);
-  --chat-card-button-shadow: 0 2px 5px rgb(0 0 0 / 5%);
+  --chat-card-primary: #161614;
+  --chat-card-primary-bg: linear-gradient(180deg, #292926 0%, #161614 100%);
+  --chat-card-primary-shadow:
+    0 1px 2px rgba(23, 23, 21, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --chat-card-button: light-dark(#ffffff, #ffffff14);
+  --chat-card-button-shadow:
+    0 0 0 1px rgba(23, 23, 21, 0.1), 0 1px 2px rgba(23, 23, 21, 0.04);
+
+  --chat-card-tile-brand-bg: light-dark(#ffffff, #ffffff10);
+  --chat-card-tile-brand-shadow:
+    0 0 0 1px rgba(23, 23, 21, 0.06), 0 2px 6px rgba(23, 23, 21, 0.045);
+  --chat-card-tile-system-bg: light-dark(#f5f5f1, #ffffff12);
+
+  --chat-card-receipt-bg: light-dark(rgba(255, 255, 255, 0.88), #ffffff0a);
+  --chat-card-receipt-hover-bg: light-dark(#ffffff, #ffffff12);
+  --chat-card-receipt-shadow:
+    0 0 0 1px rgba(23, 23, 21, 0.06), 0 1px 3px rgba(23, 23, 21, 0.025);
+  --chat-card-receipt-hover-shadow:
+    0 0 0 1px rgba(23, 23, 21, 0.1), 0 2px 8px rgba(23, 23, 21, 0.045);
+
+  --chat-card-account-pill-bg: light-dark(#f7f7f4, #ffffff12);
+  --chat-card-account-pill-hover-bg: light-dark(#efefea, #ffffff1a);
+  --chat-card-account-pill-shadow: inset 0 0 0 1px rgba(23, 23, 21, 0.065);
+
+  --chat-card-ease-state: cubic-bezier(0.4, 0, 0.2, 1);
+  --chat-card-ease-spring: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-theme="dark"] {
+  --chat-card-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1), 0 4px 16px rgba(0, 0, 0, 0.36);
+  --chat-card-primary-bg: linear-gradient(180deg, #242422 0%, #111110 100%);
+  --chat-card-primary-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
+  --chat-card-button-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --chat-card-tile-brand-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --chat-card-receipt-shadow: 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --chat-card-receipt-hover-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
+  --chat-card-account-pill-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
 }
 
 .card-surface {
   --text-sm: var(--chat-card-label-size);
   --text-xs: var(--chat-card-meta-size);
-  --app-field-min-height: 42px;
-  --app-field-radius: 16px;
+  --app-field-min-height: 38px;
+  --app-field-radius: 11px;
   --app-field-surface: var(--chat-card-row);
   --app-field-border: var(--chat-card-line);
   --app-field-quiet-border: var(--chat-card-line);
-  --app-muted: hsl(var(--town-foreground) / 0.67);
+  --app-muted: light-dark(#7c776e, hsl(var(--town-foreground) / 0.67));
   --color-app-muted: var(--app-muted);
   --app-border: var(--chat-card-line);
-  --app-success: light-dark(#137048, #81d7ad);
+  --app-success: light-dark(#2f7d3c, #81d7ad);
   --color-app-success: var(--app-success);
   --color-app-border: var(--app-border);
   width: var(--chat-card-compact-width);
   font-family: var(--app-room-font);
+  letter-spacing: 0;
   color: var(--app-ink);
   max-width: 100%;
-  border: 1px solid var(--chat-card-border);
+  border: none;
   border-radius: var(--chat-card-radius);
   background: var(--chat-card-bg);
   box-shadow: var(--chat-card-shadow);
@@ -65,18 +109,14 @@
 }
 
 .card-file-error {
-  border-color: var(--app-danger-border);
+  box-shadow:
+    0 0 0 1px var(--app-danger-border),
+    var(--chat-card-shadow);
 }
 
 /* A delivery owns one surface. Its content can fill the available width. */
 .card-delivery-content {
   --chat-card-compact-width: 100%;
-  --chat-card-bg: transparent;
-  --chat-card-border: transparent;
-  --chat-card-shadow: none;
-  --chat-card-radius: 16px;
-  --chat-file-padding: 6px;
-  --chat-card-padding: 0;
   --folder-deck-inset: 0;
   --folder-rail-margin: -13px;
 }
@@ -96,37 +136,155 @@
   }
 }
 
+/* Unified Hero Row: 38x38 r=10 icon tile + title/subtitle + optional badge. */
+.card-hero {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.card-hero-tile {
+  display: flex;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--app-ink);
+}
+
+.card-hero-tile.is-brand {
+  background: var(--chat-card-tile-brand-bg);
+  box-shadow: var(--chat-card-tile-brand-shadow);
+}
+
+.card-hero-tile.is-system {
+  background: var(--chat-card-tile-system-bg);
+}
+
+.card-hero-tile.is-avatar {
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.card-hero-text {
+  min-width: 0;
+  flex: 1;
+  padding-top: 1px;
+  overflow-wrap: anywhere;
+}
+
+.card-hero-trailing {
+  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding-top: 1px;
+}
+
+.card-hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--app-muted);
+  background: light-dark(#f5f5f1, rgba(255, 255, 255, 0.08));
+  white-space: nowrap;
+}
+
+.card-hero-badge.is-success {
+  color: var(--app-success);
+  background: light-dark(#edf7f0, rgba(47, 125, 60, 0.2));
+}
+
+.card-hero-close {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: light-dark(#9a958c, var(--app-muted));
+  transition:
+    background-color 150ms var(--chat-card-ease-state),
+    color 150ms var(--chat-card-ease-state);
+}
+
+.card-hero-close:hover {
+  background: light-dark(rgba(23, 23, 21, 0.055), rgba(255, 255, 255, 0.08));
+  color: var(--app-ink);
+}
+
+.card-hero-close:focus-visible {
+  outline: 2px solid var(--app-focus);
+  outline-offset: 1px;
+}
+
 .card-context {
-  margin-bottom: 17px;
-  font-size: 13.5px;
-  line-height: 20px;
-  font-weight: 480;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
 }
 
 .card-title {
   font-size: var(--chat-card-title-size);
-  font-weight: 605;
-  line-height: 1.37;
-  letter-spacing: -0.032em;
+  font-weight: 590;
+  line-height: 20px;
+  letter-spacing: -0.015em;
   color: var(--app-ink);
+  overflow-wrap: anywhere;
+}
+
+.card-subtitle {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--app-muted);
   overflow-wrap: anywhere;
 }
 
 .card-inset {
   background: var(--chat-card-row);
-  border-radius: 16px;
-  padding: 12px 14px;
+  border-radius: 11px;
+  padding: 10px 13px;
+  box-shadow: inset 0 0 0 1px
+    light-dark(rgba(23, 23, 21, 0.05), rgba(255, 255, 255, 0.08));
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.card-command-strip {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-family: var(--app-font-mono);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--app-ink);
+}
+
+.card-command-prompt {
+  user-select: none;
+  color: light-dark(#9a958c, var(--app-muted));
+  flex: none;
 }
 
 .card-permission {
   display: grid;
   place-items: center;
   flex: none;
-  width: 35px;
-  height: 35px;
-  border-radius: 11px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   color: white;
   background: linear-gradient(#797989, #41455d);
   box-shadow:
@@ -142,41 +300,73 @@
   filter: invert(1);
 }
 
+/* Right-aligned compact pills with optional left control slot (account capsule
+   or remember checkbox). Never stretch pills into 50/50 full-width bricks. */
 .card-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--chat-card-button-gap);
-  padding-top: 19px;
+  padding-top: 14px;
 }
 
-.card-actions > * {
-  flex: 1 1 7rem;
+.card-actions-leading {
+  margin-right: auto;
+  display: inline-flex;
   min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
 }
 
-.card-action,
-.card-inline-action {
+.card-surface .card-action,
+.card-surface .card-inline-action,
+.card-wechat-bar .card-inline-action {
   height: auto;
   max-width: 100%;
-  min-height: 34px;
-  padding-block: 6px;
+  min-height: 30px;
+  padding-block: 0;
   border-radius: var(--chat-card-button-radius);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  transition:
+    background-color 150ms var(--chat-card-ease-state),
+    box-shadow 150ms var(--chat-card-ease-state),
+    transform 120ms var(--chat-card-ease-spring),
+    opacity 150ms var(--chat-card-ease-state);
 }
 
-.card-action {
+.card-surface .card-action {
+  height: var(--chat-card-button-height);
   min-height: var(--chat-card-button-height);
+  padding-inline: 16px;
+  font-size: 13.5px;
+  font-weight: 560;
+  line-height: 1;
+}
+
+.card-surface .card-inline-action,
+.card-wechat-bar .card-inline-action {
+  height: 30px;
+  min-height: 30px;
   padding-inline: 14px;
-  font-size: 14.5px;
-  font-weight: 540;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1;
+}
+
+.card-surface .card-action:active:not(:disabled),
+.card-surface .card-inline-action:active:not(:disabled),
+.card-wechat-bar .card-inline-action:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .card-action:focus-visible,
 .card-inline-action:focus-visible,
 .card-icon-action:focus-visible,
-.card-link:focus-visible {
+.card-link:focus-visible,
+.card-receipt:focus-visible,
+.card-account-pill:focus-visible {
   outline: 2px solid var(--app-focus);
   outline-offset: 2px;
 }
@@ -185,52 +375,71 @@
   outline-offset: -2px;
 }
 
-.card-secondary {
+.card-surface .card-secondary,
+.card-wechat-bar .card-secondary {
   color: var(--app-ink);
   box-shadow: var(--chat-card-button-shadow);
   background: var(--chat-card-button);
 }
 
-.card-secondary:hover,
+.card-surface .card-secondary:hover,
+.card-wechat-bar .card-secondary:hover,
 .folder-fan-trigger:hover .folder-fan-expand-cue {
-  background: var(--app-surface-soft);
+  background: light-dark(#faf9f6, #ffffff1f);
 }
 
 .card-actions > .card-action-row {
-  flex-basis: 100%;
+  flex: 1 0 100%;
 }
 
-/* The denial and optional reason share one pill and separate focus targets. */
+/* The denial and optional reason share one compact right-aligned pill. */
 .card-deny {
-  display: flex;
+  display: inline-flex;
+  height: var(--chat-card-button-height);
   min-height: var(--chat-card-button-height);
+  max-width: 100%;
+  align-items: stretch;
   border-radius: var(--chat-card-button-radius);
   background: var(--chat-card-button);
   box-shadow: var(--chat-card-button-shadow);
 }
 
+.card-deny-action {
+  transition:
+    background-color 150ms var(--chat-card-ease-state),
+    transform 120ms var(--chat-card-ease-spring);
+}
+
 .card-deny-action:hover {
-  background: hsl(var(--town-foreground) / 0.065);
+  background: light-dark(rgba(23, 23, 21, 0.045), rgba(255, 255, 255, 0.08));
 }
 
-/* Keep the primary action black in both themes, with an edge on dark cards. */
-.card-primary {
-  background: var(--chat-card-primary);
+.card-deny-action:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.card-deny-sep {
+  width: 1px;
+  margin-block: 7px;
+  background: light-dark(rgba(23, 23, 21, 0.09), rgba(255, 255, 255, 0.14));
+  flex: none;
+}
+
+/* Keep the primary action satin ink-black in both themes. */
+.card-surface .card-primary {
+  padding-inline: 18px;
+  background: var(--chat-card-primary-bg);
   color: var(--color-white);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 22%);
+  box-shadow: var(--chat-card-primary-shadow);
 }
 
-.card-primary:hover {
-  background: color-mix(
-    in srgb,
-    var(--chat-card-primary) 85%,
-    var(--color-white)
-  );
+.card-surface .card-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #353531 0%, #1f1f1d 100%);
 }
 
-.card-primary:disabled:not([aria-busy]) {
-  background: hsl(var(--town-foreground) / 0.065);
-  color: var(--app-muted);
+.card-surface .card-primary:disabled:not([aria-busy]) {
+  background: light-dark(rgba(23, 23, 21, 0.075), rgba(255, 255, 255, 0.1));
+  color: light-dark(#9a958c, var(--app-muted));
   box-shadow: none;
   opacity: 1;
 }
@@ -238,15 +447,87 @@
 .card-link {
   display: inline-flex;
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 30px;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   border-radius: var(--chat-card-button-radius);
-  padding: 6px 12px;
-  font-size: var(--chat-card-meta-size);
-  font-weight: 500;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 540;
   overflow-wrap: anywhere;
+}
+
+/* Bottom-left rounded light-gray account selector capsule. */
+.card-account-pill {
+  display: inline-flex;
+  height: 32px;
+  min-width: 0;
+  max-width: 196px;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: 999px;
+  padding: 0 10px 0 11px;
+  background: var(--chat-card-account-pill-bg);
+  box-shadow: var(--chat-card-account-pill-shadow);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--app-ink);
+  transition: background-color 150ms var(--chat-card-ease-state);
+}
+
+.card-account-pill:hover:not(:disabled) {
+  background: var(--chat-card-account-pill-hover-bg);
+}
+
+.card-account-dot {
+  width: 6.5px;
+  height: 6.5px;
+  flex: none;
+  border-radius: 999px;
+  background: #2f9e44;
+}
+
+.card-account-dot.is-warning {
+  background: #d97706;
+}
+
+.card-account-dot.is-muted {
+  background: light-dark(#a09b91, #78756e);
+}
+
+/* Single-line remember checkbox (15x15 r=4) inline on left of action row. */
+.card-remember-check {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--app-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.card-remember-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border-radius: 4px;
+  accent-color: var(--app-ink);
+  cursor: pointer;
+}
+
+/* Flush hairline list for questions, apps, permissions. */
+.card-flush-list {
+  display: flex;
+  flex-direction: column;
+  margin-inline: -6px;
+}
+
+.card-flush-list > * + * {
+  border-top: 1px solid var(--chat-card-line);
 }
 
 /* A question card's next step fades in while the card eases to its height. */
@@ -257,31 +538,31 @@
 }
 
 .card-step-in {
-  animation: card-step-in 0.15s var(--ease-town) both;
+  animation: card-step-in 0.15s var(--chat-card-ease-state) both;
 }
 
 .question-choice {
   display: flex;
   width: 100%;
-  min-height: 40px;
+  min-height: 42px;
   align-items: center;
   gap: 10px;
-  border-radius: 14px;
-  background: var(--chat-card-row);
-  padding: 8px 13px;
+  border-radius: 10px;
+  background: transparent;
+  padding: 9px 10px;
   color: var(--app-ink);
-  font-size: var(--chat-card-text-size);
-  line-height: 22px;
+  font-size: 14px;
+  line-height: 20px;
   text-align: left;
   overflow-wrap: anywhere;
-  transition: background-color 300ms var(--ease-town);
+  transition: background-color 150ms var(--chat-card-ease-state);
 }
 
 button.question-choice {
   cursor: pointer;
   transition:
-    background-color 300ms var(--ease-town),
-    transform 100ms var(--ease-town);
+    background-color 150ms var(--chat-card-ease-state),
+    transform 120ms var(--chat-card-ease-spring);
 }
 
 button.question-choice:active:not(:disabled) {
@@ -290,7 +571,7 @@ button.question-choice:active:not(:disabled) {
 
 button.question-choice:hover,
 .question-choice-writing {
-  background: hsl(var(--town-foreground) / 0.065);
+  background: light-dark(#faf9f6, rgba(255, 255, 255, 0.05));
 }
 
 button.question-choice:focus-visible {
@@ -300,15 +581,47 @@ button.question-choice:focus-visible {
 
 .question-choice-selected,
 .question-choice-writing:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--app-ink);
-  font-weight: 500;
+  background: light-dark(#faf9f6, rgba(255, 255, 255, 0.07));
+  font-weight: 540;
+}
+
+.question-choice-indicator {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1.5px solid light-dark(#d4d1c9, rgba(255, 255, 255, 0.28));
+  background: transparent;
+  transition:
+    border-color 150ms var(--chat-card-ease-state),
+    background-color 150ms var(--chat-card-ease-state);
+}
+
+.question-choice-indicator.is-checkbox {
+  border-radius: 4.5px;
+}
+
+.question-choice-selected .question-choice-indicator {
+  border-color: var(--app-ink);
+  background: var(--app-ink);
+  color: var(--app-surface);
+}
+
+.question-choice-indicator-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 .question-choice-check {
   margin-left: auto;
   flex-shrink: 0;
   color: var(--app-ink);
-  animation: question-choice-check-in 150ms var(--ease-town-out) both;
+  animation: question-choice-check-in 150ms var(--chat-card-ease-spring) both;
 }
 
 @keyframes question-choice-check-in {
@@ -326,10 +639,416 @@ button.question-choice:focus-visible {
   color: var(--app-muted);
 }
 
-/* A settled card keeps the chosen answers in ink on their tint; the rest
-   fade back. */
 .question-choice-readonly.question-choice-selected {
   color: var(--app-ink);
+}
+
+/* 40px translucent pure-white single-row terminal receipt. */
+.card-receipt {
+  display: flex;
+  min-height: 40px;
+  width: var(--chat-card-compact-width);
+  max-width: 100%;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  border-radius: 14px;
+  padding: 7px 12px 7px 10px;
+  background: var(--chat-card-receipt-bg);
+  box-shadow: var(--chat-card-receipt-shadow);
+  font-family: var(--app-room-font);
+  letter-spacing: 0;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--chat-card-ease-state),
+    box-shadow 150ms var(--chat-card-ease-state),
+    transform 120ms var(--chat-card-ease-spring);
+}
+
+.card-receipt:hover {
+  background: var(--chat-card-receipt-hover-bg);
+  box-shadow: var(--chat-card-receipt-hover-shadow);
+}
+
+.card-receipt:active {
+  transform: scale(0.99);
+}
+
+.card-receipt-icon {
+  position: relative;
+  display: flex;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  color: var(--app-ink);
+}
+
+.card-receipt-icon.is-brand {
+  background: light-dark(#ffffff, #ffffff12);
+}
+
+.card-receipt-icon.is-system {
+  background: light-dark(#f2f2ee, #ffffff14);
+}
+
+.card-receipt-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  display: flex;
+  width: 13px;
+  height: 13px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: #ffffff;
+  border: 1.5px solid light-dark(#ffffff, #141416);
+}
+
+.card-receipt-badge.is-success {
+  background: #2f7d3c;
+}
+
+.card-receipt-badge.is-muted {
+  background: #8e8980;
+}
+
+.card-receipt-badge.is-warning {
+  background: #d97706;
+}
+
+.card-receipt-badge.is-danger {
+  background: #b91c1c;
+}
+
+.card-receipt-body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.card-receipt-primary {
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 18px;
+  color: var(--app-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+
+.card-receipt-secondary {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
+  color: light-dark(#8e8980, var(--app-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 2;
+}
+
+.card-receipt-action {
+  margin-left: auto;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 460;
+  color: light-dark(#8e8980, var(--app-muted));
+  white-space: nowrap;
+}
+
+.card-receipt:hover .card-receipt-action {
+  color: var(--app-ink);
+}
+
+/* WeChat 64px single-row 3-state bar (Pending / Connected / Timed out). */
+.card-wechat-bar {
+  display: flex;
+  min-height: 64px;
+  width: var(--chat-card-compact-width);
+  max-width: 100%;
+  align-items: center;
+  gap: 12px;
+  border-radius: 16px;
+  padding: 12px 14px;
+  background: var(--chat-card-bg);
+  box-shadow: var(--chat-card-shadow);
+  font-family: var(--app-room-font);
+  letter-spacing: 0;
+}
+
+.card-wechat-bar.is-connected {
+  background: light-dark(#f2fbf6, rgba(47, 125, 60, 0.14));
+  box-shadow:
+    0 0 0 1px light-dark(#bce8ce, rgba(129, 215, 173, 0.28)),
+    0 2px 10px -4px rgba(47, 125, 60, 0.1);
+}
+
+.card-wechat-tile {
+  display: flex;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: light-dark(#f0faf4, rgba(7, 193, 96, 0.15));
+}
+
+.card-wechat-bar.is-timeout .card-wechat-tile {
+  background: light-dark(#f5f5f1, rgba(255, 255, 255, 0.08));
+  opacity: 0.6;
+}
+
+.card-wechat-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  border-radius: 999px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 540;
+  white-space: nowrap;
+}
+
+.card-wechat-pill.is-pending {
+  background: light-dark(#fff6eb, rgba(234, 138, 42, 0.18));
+  color: light-dark(#b85a12, #f6b977);
+}
+
+.card-wechat-pill.is-connected {
+  background: light-dark(#e3f7ec, rgba(47, 125, 60, 0.26));
+  color: light-dark(#1f7a42, #81d7ad);
+}
+
+.card-wechat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e6862a;
+}
+
+/* File Attachment Card: warm ivory + organic pastel watercolor washes +
+   tilted 2-page magazine cover illustration + floating circular actions. */
+.card-file-watercolor {
+  position: relative;
+  border-radius: 20px;
+  min-height: 104px;
+  background-color: light-dark(#f7f4f0, #19191c);
+  background-image:
+    radial-gradient(
+      95% 130% at 96% 42%,
+      light-dark(rgba(238, 204, 179, 0.72), rgba(210, 152, 112, 0.2)),
+      transparent 66%
+    ),
+    radial-gradient(
+      72% 110% at 54% 96%,
+      light-dark(rgba(220, 210, 236, 0.56), rgba(155, 136, 198, 0.16)),
+      transparent 68%
+    ),
+    radial-gradient(
+      60% 90% at 14% 12%,
+      light-dark(rgba(255, 253, 250, 0.85), rgba(255, 255, 255, 0.04)),
+      transparent 70%
+    );
+  box-shadow:
+    0 0 0 1px light-dark(rgba(23, 23, 21, 0.045), rgba(255, 255, 255, 0.09)),
+    0 3px 12px -4px light-dark(rgba(23, 23, 21, 0.07), rgba(0, 0, 0, 0.4));
+}
+
+.card-file-watercolor[data-file-tone="sage"] {
+  background-image:
+    radial-gradient(
+      95% 130% at 96% 42%,
+      light-dark(rgba(236, 206, 184, 0.68), rgba(196, 154, 122, 0.18)),
+      transparent 66%
+    ),
+    radial-gradient(
+      74% 115% at 54% 96%,
+      light-dark(rgba(218, 212, 234, 0.58), rgba(145, 140, 188, 0.16)),
+      transparent 68%
+    ),
+    radial-gradient(
+      65% 95% at 18% 15%,
+      light-dark(rgba(236, 241, 237, 0.65), rgba(114, 156, 128, 0.12)),
+      transparent 72%
+    );
+}
+
+.card-file-watercolor[data-file-tone="coral"] {
+  background-image:
+    radial-gradient(
+      95% 130% at 96% 42%,
+      light-dark(rgba(239, 202, 180, 0.78), rgba(215, 120, 96, 0.22)),
+      transparent 66%
+    ),
+    radial-gradient(
+      72% 110% at 52% 96%,
+      light-dark(rgba(224, 210, 236, 0.54), rgba(164, 134, 198, 0.16)),
+      transparent 68%
+    );
+}
+
+.card-file-watercolor[data-file-tone="mint"] {
+  background-image:
+    radial-gradient(
+      95% 130% at 96% 42%,
+      light-dark(rgba(212, 235, 220, 0.72), rgba(84, 166, 114, 0.2)),
+      transparent 66%
+    ),
+    radial-gradient(
+      72% 110% at 52% 96%,
+      light-dark(rgba(236, 214, 192, 0.45), rgba(188, 150, 112, 0.12)),
+      transparent 68%
+    );
+}
+
+.card-file-watercolor[data-file-tone="periwinkle"] {
+  background-image:
+    radial-gradient(
+      95% 130% at 96% 42%,
+      light-dark(rgba(214, 226, 246, 0.74), rgba(96, 140, 214, 0.22)),
+      transparent 66%
+    ),
+    radial-gradient(
+      72% 110% at 52% 96%,
+      light-dark(rgba(228, 214, 240, 0.5), rgba(154, 132, 198, 0.14)),
+      transparent 68%
+    );
+}
+
+.card-file-cover-stage {
+  position: relative;
+  width: 84px;
+  height: 82px;
+  flex: none;
+}
+
+.card-file-sheet-back {
+  position: absolute;
+  left: 4px;
+  top: 7px;
+  width: 60px;
+  height: 73px;
+  border-radius: 5px;
+  transform: rotate(-7deg);
+  box-shadow: 0 2px 6px rgba(23, 23, 21, 0.08);
+  transition: transform 220ms var(--chat-card-ease-spring);
+}
+
+.card-file-sheet-front {
+  position: absolute;
+  left: 12px;
+  top: 4px;
+  width: 64px;
+  height: 77px;
+  border-radius: 5px;
+  padding: 6px 6px 5px;
+  background: light-dark(#ffffff, #252529);
+  box-shadow:
+    0 0 0 1px light-dark(rgba(23, 23, 21, 0.06), rgba(255, 255, 255, 0.1)),
+    0 6px 14px -4px rgba(23, 23, 21, 0.14);
+  transform: rotate(-3deg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+  transition: transform 220ms var(--chat-card-ease-spring);
+}
+
+.card-file-watercolor:hover .card-file-sheet-back {
+  transform: rotate(-10deg) translateX(-2px);
+}
+
+.card-file-watercolor:hover .card-file-sheet-front {
+  transform: rotate(-1deg) translateY(-2px);
+}
+
+.card-file-cover-title {
+  font-size: 7px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: light-dark(#242320, #ecebe8);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+
+.card-file-cover-title::before {
+  content: attr(data-cover-title);
+}
+
+.card-file-cover-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: auto;
+}
+
+.card-file-cover-line {
+  height: 2px;
+  border-radius: 999px;
+  background: light-dark(#d8d5ce, rgba(255, 255, 255, 0.22));
+}
+
+.card-file-float-actions {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.card-file-watercolor .card-file-float-actions .ui-button-icon.card-icon-action,
+.card-online-doc .ui-button-icon.card-icon-action {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  background: light-dark(rgba(255, 255, 255, 0.94), rgba(32, 32, 36, 0.9));
+  box-shadow:
+    0 0 0 1px light-dark(rgba(23, 23, 21, 0.07), rgba(255, 255, 255, 0.12)),
+    0 2px 6px rgba(23, 23, 21, 0.08);
+}
+
+/* Native Online Document Card: pure-white full-width card + soft-blue tile + ›. */
+.card-online-doc {
+  width: var(--chat-card-width);
+  border-radius: 18px;
+  background: var(--chat-card-bg);
+  box-shadow: var(--chat-card-shadow);
+}
+
+.card-online-doc-tile {
+  display: flex;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  background: light-dark(#eef4ff, rgba(59, 130, 246, 0.16));
+  color: light-dark(#2563eb, #60a5fa);
+  box-shadow: inset 0 0 0 1px
+    light-dark(rgba(37, 99, 235, 0.1), rgba(96, 165, 250, 0.22));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -338,7 +1057,22 @@ button.question-choice:focus-visible {
     animation: none;
   }
 
-  .question-choice {
-    transition: none;
+  .card-action,
+  .card-inline-action,
+  .card-deny-action,
+  .card-receipt,
+  .question-choice,
+  .card-file-sheet-back,
+  .card-file-sheet-front {
+    transition: opacity 120ms ease;
+    transform: none;
+  }
+
+  .card-action:active:not(:disabled),
+  .card-inline-action:active:not(:disabled),
+  .card-deny-action:active:not(:disabled),
+  .card-receipt:active,
+  button.question-choice:active:not(:disabled) {
+    transform: none;
   }
 }

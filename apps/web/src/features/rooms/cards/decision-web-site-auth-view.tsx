@@ -13,9 +13,9 @@ import { DecisionActions } from "./approval-card-parts";
 import { decisionCardHeading } from "./card-prompts";
 import {
   CardBox,
-  CardContext,
   CardDone,
   CardError,
+  CardHeader,
   type ReceiptTone,
 } from "./card-shell";
 import { cardsMessages as m } from "./cards.messages";
@@ -44,24 +44,25 @@ export function WebSiteAuthDecision(props: DecisionProps) {
   return (
     <CardBox
       context={
-        <CardContext>
-          <Icon icon={Globe02Icon} size={16} />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            {view.site_domain}
-          </span>
-        </CardContext>
+        <CardHeader
+          icon={<Icon icon={Globe02Icon} size={19} />}
+          iconVariant="system"
+          subtitle={view.site_domain}
+          title={decisionCardHeading(card, t)}
+        />
       }
-      heading={decisionCardHeading(card, t)}
       label={t(m.labelWebSiteAuth)}
     >
-      <p className="mb-2 text-sm text-app-muted [overflow-wrap:anywhere]">
+      <p className="card-inset mt-3 font-mono text-xs text-app-muted [overflow-wrap:anywhere]">
         {formatUrlPreview(view.url)}
       </p>
       {result ? (
         <CardDone icon={result.icon} text={result.text} tone={result.tone} />
       ) : canDecide ? (
         <>
-          <p className="text-xs text-app-muted">{t(m.webSiteAuthDetail)}</p>
+          <p className="mt-2.5 text-xs text-app-muted">
+            {t(m.webSiteAuthDetail)}
+          </p>
           <DecisionActions
             reasonMode="none"
             approveLabel={t(m.allowSiteOnce)}
@@ -69,6 +70,7 @@ export function WebSiteAuthDecision(props: DecisionProps) {
             denyLabel={t(m.deny)}
             denyRisk="confirm"
             disabled={submitting}
+            loading={submitting}
             onApprove={() =>
               void submit({ decision: "approve", approvalScope: "once" })
             }

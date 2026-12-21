@@ -1,10 +1,14 @@
-import { Key01Icon, SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Key01Icon } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 
 import { Icon } from "@/components/ui/icon";
 import { ConnectorsNotConfiguredMessage } from "@/features/apps/connect-app-flow";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
-import { useComposioKeyForm } from "@/features/apps/provider-key-form";
+import {
+  COMPOSIO_KEYS_URL,
+  ProviderKeyLink,
+  useComposioKeyForm,
+} from "@/features/apps/provider-key-form";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -14,8 +18,8 @@ import {
   CardActions,
   CardBox,
   CardButton,
-  CardContext,
   CardError,
+  CardHeader,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import type { RoomMessageCardProps } from "./room-message-card-contract";
@@ -48,30 +52,32 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
   return (
     <CardBox
       context={
-        <CardContext>
-          <Icon icon={Key01Icon} size={16} />
-          {t(cardsMessages.deploymentSettings)}
-          <Icon className="ml-auto" icon={SquareLock02Icon} size={16} />
-        </CardContext>
+        <CardHeader
+          badge={
+            canDecide ? <ProviderKeyLink href={COMPOSIO_KEYS_URL} /> : undefined
+          }
+          icon={<Icon icon={Key01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={decisionCardHeading(card, t, { app: appName })}
+          title={t(cardsMessages.addComposioKey)}
+        />
       }
-      heading={t(cardsMessages.addComposioKey)}
       label={t(cardsMessages.labelComposioKey)}
     >
-      <p className="-mt-1.5 mb-4 text-sm text-app-muted">
-        {decisionCardHeading(card, t, { app: appName })}
-      </p>
       {notice ??
         (canDecide ? (
-          <KeyEntry
-            onSaved={onSaved}
-            busy={busy}
-            canSave={
-              catalog.data
-                ? catalog.data.provider_key.can_save !== false
-                : undefined
-            }
-            decline={() => void submit({ decision: "deny" })}
-          />
+          <div className="mt-3">
+            <KeyEntry
+              onSaved={onSaved}
+              busy={busy}
+              canSave={
+                catalog.data
+                  ? catalog.data.provider_key.can_save !== false
+                  : undefined
+              }
+              decline={() => void submit({ decision: "deny" })}
+            />
+          </div>
         ) : null)}
       {error ? <CardError>{error}</CardError> : null}
       {canDecide && catalog.isError ? (

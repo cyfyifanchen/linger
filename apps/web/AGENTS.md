@@ -653,15 +653,33 @@ computer` group. An absent model is downloadable unless the Computer refuses
   each answer to its Message and version, and leaves provider calls to the
   view. Check that the same decision and version are still active after an
   asynchronous lookup and before starting an external connection.
-- Room cards use `CardBox` for the surface and heading. Expanded approval,
-  mail, meeting summaries and folder views use the wider chat width, bounded by the column.
+- Room cards use `CardBox` (pure-white `#FFFFFF` porcelain surface with soft floating shadow and `18px` radius) and `CardHeader` (`38×38 r=10` icon-tile Hero Row with optional trailing business status badge). Expanded approval, mail, meeting summaries, online documents and folder views use the wider chat width (`500px`), bounded by the column, while compact decision cards and file attachments use `366px`.
   Files, folders and embedded HTML use the same `.card-surface` rules in
   `src/app/card.css`, imported once by `globals.css`. Edit the card tokens
   and shared rules there, and the shared markup in `card-shell.tsx`.
   Login, message copy, the composer and standalone editors keep their own
-  sizing and colors. Keep the affirmative action black in both themes.
+  sizing and colors. Action rows (`CardActions`) render right-aligned compact
+  pills (`34px` high, satin ink-black primary in both themes and porcelain
+  secondary) with an optional left slot for the rounded account selector
+  capsule (`connection_auth`, multi-account mail canvas) or single-line
+  remember checkbox (`can_remember_active`, `can_remember`, `approval_scope`).
   Place the alternative first in reading and tab order. A question selection
-  is a draft until Next or Send. Computer permissions share one request with
+  renders in a pure-white `CardFlushList` as a draft until Next or Send.
+  Search key cards auto-detect provider prefixes (`tvly-`, `exa-`, `fc-`,
+  `BSA`) while preserving the pasted key and clear the field on manual
+  provider switches. WeChat authorizations render as a 64px single-row 3-state
+  bar (`WeChatConnectionBar`: pending amber pill, connected mint surface,
+  timed-out Retry button). All other settled decision cards collapse in place
+  inside the author's message lane into a 40px translucent porcelain
+  `CardReceipt` (`SettledCardReceipt`) with a 24px icon, 12px status badge,
+  and `View ›` toggle that expands in place to restore the original card with
+  `CardDone` and `Collapse`. File attachment cards (`MessageFileItem`
+  `variant="attachment"`) use pastel watercolor washes with tilted 2-page cover
+  art (`FileCoverArt`) and top-right floating circular actions (preserving
+  desktop default-app open, download-to-reveal, and executable-file blocks),
+  while native collaborative online documents (`format === "blocknote"`,
+  `variant="online-document"`) use a pure-white full-width card with a
+  soft-blue document tile and trailing chevron. Computer permissions share one request with
   one step per permission. Decline only answers the request. Only TeamHub's
   computer status check confirms a grant. Chrome's checkbox selects whether
   skipping is remembered. Only the skip button submits that choice.

@@ -211,6 +211,32 @@ describe("Web search key card", () => {
     );
   });
 
+  it("auto-detects provider from pasted key prefix without clearing the pasted key", async () => {
+    const { saved } = setup();
+    const box = await findBox();
+    await within(box).findByText("The real-time search engine for AI agents.");
+
+    const field = within(box).getByLabelText("Tavily API key");
+    fireEvent.change(field, { target: { value: "fc-detected-secret" } });
+    await waitFor(() =>
+      expect(
+        within(box).getByRole("combobox", { name: "Provider" }),
+      ).toHaveTextContent("Firecrawl"),
+    );
+    expect(within(box).getByLabelText("Firecrawl API key")).toHaveValue(
+      "fc-detected-secret",
+    );
+    fireEvent.click(within(box).getByRole("button", { name: "Save key" }));
+    await waitFor(() =>
+      expect(saved).toEqual([
+        {
+          backend: "firecrawl",
+          body: { api_key: "fc-detected-secret", decision_id: "search-1" },
+        },
+      ]),
+    );
+  });
+
   it("retries a failed catalog read for a retired provider without claiming key storage is disabled", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.server.on(

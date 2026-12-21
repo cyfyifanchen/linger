@@ -90,7 +90,7 @@ import {
 } from "./message-reactions/reaction-state";
 import { applySearchTermHighlight } from "./search-term-highlight";
 import { settledCardNotice } from "../cards/card-notice";
-import { CardNoticeRows } from "./card-notice-rows";
+import { SettledCardReceipt } from "../cards/card-receipt";
 import type { PendingMessageFailure } from "./pending-message-failure";
 import { ReplyContext } from "./reply-context";
 import { RoomNoticeRow } from "./room-notice-row";
@@ -187,48 +187,8 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     );
   }
 
-  // A settled card reads as system lines: the card eases shut, then its line
-  // fades in. A card that was settled when it loaded just shows the line.
-  const card = knownRoomMessageCard(message.card);
-  const notice = card ? settledCardNotice(card, props.currentActorId) : null;
-  if (card) {
-    return (
-      <AnimatePresence initial={false} mode="wait">
-        {notice ? (
-          <motion.div
-            animate={{ opacity: 1 }}
-            initial={{ opacity: 0 }}
-            key="notice"
-            transition={{ duration: 0.18, ease: "easeOut" }}
-          >
-            <CardNotice notice={notice} props={props} />
-          </motion.div>
-        ) : (
-          <motion.div
-            exit={{ height: 0, opacity: 0, overflow: "hidden" }}
-            key="card"
-            transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-          >
-            <ConversationMessageRow {...props} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-    );
-  }
-
   return <ConversationMessageRow {...props} />;
 });
-
-/** A settled card's system line. */
-function CardNotice({
-  notice,
-  props,
-}: {
-  notice: NonNullable<ReturnType<typeof settledCardNotice>>;
-  props: MessageRowProps;
-}) {
-  return <CardNoticeRows notice={notice} tenantId={props.tenantId} />;
-}
 
 const EMPTY_MESSAGE_MENTIONS: TeamHubActorRef[] = [];
 const EMPTY_ATTACHMENTS: TeamHubPresentedAttachment[] = [];
@@ -527,6 +487,7 @@ function ConversationMessageRow({
             {...documentFile(block.segment.document_id, block.segment.content)}
             // A live Document opens in its editor rather than previewing.
             actionLabel={metadata?.format === "blocknote" ? "Open" : undefined}
+            isOnlineDocument={metadata?.format === "blocknote"}
             key={block.segment.document_id}
             mediaType={metadata?.version?.media_type ?? attachment?.mediaType}
             onOpen={() => onOpenMessageFile(block.segment)}
@@ -820,21 +781,62 @@ function ConversationMessageRow({
               })
             )}
 
-            {card ? (
-              <RoomMessageCard
-                actorDisplayNames={actorDisplayNames}
-                card={card}
-                currentActorId={currentActorId}
-                messageId={message.id}
-                onDecision={onCardDecision}
-                roomId={message.room_id}
-                roomMemberDecisionAllowed={
-                  message.author.kind === "agent" &&
-                  workspaceAgentIds.has(message.author.id)
-                }
-                tenantId={tenantId}
-              />
-            ) : null}
+            <AnimatePresence initial={false} mode="wait">
+              {card ? (
+                settledCardNotice(card, currentActorId) &&
+                !(
+                  card.kind === "connection_auth" &&
+                  card.connection_auth?.app_key === "wechat"
+                ) ? (
+                  <motion.div
+                    animate={{ opacity: 1 }}
+                    initial={{ opacity: 0 }}
+                    key="receipt"
+                    transition={{
+                      duration: 0.24,
+                      ease: [0.23, 1, 0.32, 1],
+                    }}
+                  >
+                    <SettledCardReceipt
+                      actorDisplayNames={actorDisplayNames}
+                      card={card}
+                      currentActorId={currentActorId}
+                      messageId={message.id}
+                      onDecision={onCardDecision}
+                      roomId={message.room_id}
+                      roomMemberDecisionAllowed={
+                        message.author.kind === "agent" &&
+                        workspaceAgentIds.has(message.author.id)
+                      }
+                      tenantId={tenantId}
+                    />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    key="card"
+                    transition={{
+                      duration: 0.24,
+                      ease: [0.23, 1, 0.32, 1],
+                    }}
+                  >
+                    <RoomMessageCard
+                      actorDisplayNames={actorDisplayNames}
+                      card={card}
+                      currentActorId={currentActorId}
+                      messageId={message.id}
+                      onDecision={onCardDecision}
+                      roomId={message.room_id}
+                      roomMemberDecisionAllowed={
+                        message.author.kind === "agent" &&
+                        workspaceAgentIds.has(message.author.id)
+                      }
+                      tenantId={tenantId}
+                    />
+                  </motion.div>
+                )
+              ) : null}
+            </AnimatePresence>
           </div>
           {bubbled ? null : messageSideMeta}
         </div>
@@ -1146,6 +1148,7 @@ export function PendingMessageRow({
                   attachment.sizeBytes,
                 )}
                 name={attachment.filename}
+                sourceFilename={attachment.filename}
                 visual={<FileTypeIcon filename={attachment.filename} />}
               />
             )}

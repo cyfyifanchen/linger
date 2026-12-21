@@ -8,7 +8,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
-import type { IconSvgElement } from "@/components/ui/icon";
+import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
 import {
   externalAppsQueryOptions,
@@ -39,7 +39,9 @@ import { commonMessages } from "@/i18n/common.messages";
 import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
+import { ChannelBrandIcon } from "../channel-icon";
 import {
   CardActions,
   CardAppHeading,
@@ -47,6 +49,7 @@ import {
   CardButton,
   CardDone,
   CardError,
+  CardRememberCheckbox,
   type ReceiptTone,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
@@ -65,7 +68,8 @@ const NEW_ACCOUNT = "__new_account__";
  * A connection authorization: the Human picks or connects an account of the
  * app the Agent needs. Approving records their consent to that Connection
  * before OAuth starts; TeamHub settles the card once the Connection is
- * active, and that wakes the Agent.
+ * active, and that wakes the Agent. WeChat uses a compact 64px single-row
+ * 3-state confirmation bar.
  */
 export function ConnectionAuthDecision(props: DecisionProps) {
   const decision = useCardDecision(props);
@@ -77,6 +81,21 @@ export function ConnectionAuthDecision(props: DecisionProps) {
   const appName =
     catalog.data?.apps.find((app) => app.key === appKey)?.display_name ??
     connectedAppDisplayName(appKey);
+
+  if (appKey === "wechat") {
+    return (
+      <WeChatConnectionBar
+        account={card.connection_auth?.account}
+        state={
+          card.status === "succeeded"
+            ? "connected"
+            : card.status === "pending" || card.status === "authorizing"
+              ? "pending"
+              : "timeout"
+        }
+      />
+    );
+  }
 
   if (card.status !== "pending" && card.status !== "authorizing") {
     const result = authorizationResult(card);
@@ -107,9 +126,80 @@ export function ConnectionAuthDecision(props: DecisionProps) {
   );
 }
 
-/** The Agent's ask, then the app, its account picker, and the actions. */
+/** 64px single-row 3-state WeChat confirmation bar (Pending / Connected / Timed out). */
+export function WeChatConnectionBar({
+  account,
+  busy = false,
+  onRetry,
+  state,
+}: {
+  account?: string;
+  busy?: boolean;
+  onRetry?: () => void;
+  state: "connected" | "pending" | "timeout";
+}) {
+  const t = useT();
+  const title =
+    state === "connected"
+      ? account?.trim()
+        ? t(cardsMessages.wechatAccountTitle, { account: account.trim() })
+        : t(cardsMessages.wechatTitle)
+      : state === "timeout"
+        ? t(cardsMessages.wechatTimedOutTitle)
+        : t(cardsMessages.wechatTitle);
+  const subtitle =
+    state === "connected"
+      ? t(cardsMessages.wechatConnectedHint)
+      : state === "timeout"
+        ? t(cardsMessages.wechatTimedOutHint)
+        : t(cardsMessages.wechatPendingHint);
+
+  return (
+    <section
+      aria-label={t(cardsMessages.labelAppAuthorization)}
+      className={cn(
+        "card-wechat-bar",
+        state === "connected" && "is-connected",
+        state === "timeout" && "is-timeout",
+      )}
+      data-wechat-state={state}
+    >
+      <span aria-hidden="true" className="card-wechat-tile">
+        <ChannelBrandIcon channel="wechat" size={24} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <h3 className="card-title truncate">{title}</h3>
+        <p className="card-subtitle truncate">{subtitle}</p>
+      </div>
+      {state === "pending" ? (
+        <span className="card-wechat-pill is-pending">
+          <span aria-hidden="true" className="card-wechat-dot" />
+          {t(cardsMessages.wechatPendingBadge)}
+        </span>
+      ) : state === "connected" ? (
+        <span className="card-wechat-pill is-connected">
+          <Icon icon={Tick02Icon} size={13} />
+          {t(cardsMessages.wechatConnectedBadge)}
+        </span>
+      ) : (
+        <CardButton
+          className="px-4"
+          disabled={busy}
+          inline
+          onClick={onRetry}
+          tone="subtle"
+        >
+          {t(cardsMessages.wechatRetry)}
+        </CardButton>
+      )}
+    </section>
+  );
+}
+
+/** The Agent's ask, then the app, its account capsule, and the actions. */
 function ConnectionAuthCard({
   actions,
+  actionsLeading,
   appKey,
   appName,
   card,
@@ -118,8 +208,11 @@ function ConnectionAuthCard({
   error,
   guide,
   heading,
+  onDismiss,
+  dismissDisabled = false,
 }: {
   actions?: ReactNode;
+  actionsLeading?: ReactNode;
   appKey: string;
   appName: string;
   card: DecisionMessageCard;
@@ -129,17 +222,33 @@ function ConnectionAuthCard({
   /** Steps that replace the error when the Human can fix it themselves. */
   guide?: ReactNode;
   heading?: string;
+  onDismiss?: () => void;
+  dismissDisabled?: boolean;
 }) {
   const t = useT();
   return (
     <CardBox
       context={
         <CardAppHeading
+          badge={
+            onDismiss ? (
+              <button
+                aria-label={t(commonMessages.close)}
+                className="card-hero-close"
+                data-voice-close=""
+                disabled={dismissDisabled}
+                onClick={onDismiss}
+                type="button"
+              >
+                <Icon icon={Cancel01Icon} size={15} />
+              </button>
+            ) : undefined
+          }
           logo={
             <ConnectedAppIcon
-              className="size-[37px] shrink-0 object-contain"
+              className="size-[22px] shrink-0 object-contain"
               appKey={appKey}
-              size={37}
+              size={22}
             />
           }
           title={t(cardsMessages.connectApp, { name: appName })}
@@ -155,7 +264,7 @@ function ConnectionAuthCard({
       label={t(cardsMessages.labelAppAuthorization)}
     >
       {card.connection_auth?.account ? (
-        <p className="pt-2 text-sm text-app-muted [overflow-wrap:anywhere]">
+        <p className="pt-2.5 text-xs text-app-muted [overflow-wrap:anywhere]">
           {t(cardsMessages.requestedAccount, {
             account: card.connection_auth.account,
           })}
@@ -170,7 +279,9 @@ function ConnectionAuthCard({
             tone="muted"
           />
         ) : null)}
-      {actions ? <CardActions>{actions}</CardActions> : null}
+      {actions ? (
+        <CardActions leading={actionsLeading}>{actions}</CardActions>
+      ) : null}
       {guide}
       {error ? <CardError>{error}</CardError> : null}
     </CardBox>
@@ -234,6 +345,7 @@ function ConnectionAuthorizationActions({
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState("");
+  const [rememberActive, setRememberActive] = useState(false);
   const [created, setCreated] = useState<TeamHubExternalConnection>();
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -419,6 +531,7 @@ function ConnectionAuthorizationActions({
       setBusy(false);
     }
   }
+
   const loadError = apps.error ?? connections.error ?? bound.error;
   const loading = !authorizing && (connections.isPending || apps.isPending);
   const showPicker =
@@ -446,6 +559,85 @@ function ConnectionAuthorizationActions({
   const canRememberActive =
     Boolean(activeSelected) &&
     Boolean(card.connection_auth?.can_remember_active);
+
+  const accountCapsule = showPicker ? (
+    <Select
+      aria-label={t(cardsMessages.appAccount, { app: appName })}
+      className="card-account-pill"
+      disabled={busy}
+      onValueChange={(id) => {
+        setSelectedId(id);
+        setRememberActive(false);
+        setFeishuError(undefined);
+        setError("");
+      }}
+      value={selected?.id ?? (canConnectNew ? NEW_ACCOUNT : "")}
+      variant="pill"
+    >
+      {available.map((connection) => {
+        const account =
+          accountIdentityText(connection.provider, connection.identity_label) ||
+          appName;
+        const label =
+          connection.status === "active"
+            ? account
+            : connection.status === "pending"
+              ? t(cardsMessages.accountPending, { account })
+              : t(cardsMessages.accountNeedsReconnecting, { account });
+        return (
+          <SelectItem
+            key={connection.id}
+            triggerLabel={
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "card-account-dot",
+                    connection.status !== "active" && "is-warning",
+                  )}
+                />
+                <span className="truncate">{label}</span>
+              </span>
+            }
+            value={connection.id}
+          >
+            {label}
+          </SelectItem>
+        );
+      })}
+      {canConnectNew ? (
+        <SelectItem
+          triggerLabel={
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span aria-hidden="true" className="card-account-dot is-muted" />
+              <span className="truncate">
+                {t(cardsMessages.connectNewAccount)}
+              </span>
+            </span>
+          }
+          value={NEW_ACCOUNT}
+        >
+          {t(cardsMessages.connectNewAccount)}
+        </SelectItem>
+      ) : null}
+    </Select>
+  ) : undefined;
+
+  const rememberCheckbox = canRememberActive ? (
+    <CardRememberCheckbox
+      ariaLabel={t(cardsMessages.allowAndAlwaysAllowAccount, {
+        account: activeAccountLabel || appName,
+        agent: agentName,
+        app: appName,
+      })}
+      checked={rememberActive}
+      disabled={busy || checkingSetup}
+      label={t(cardsMessages.rememberAuthorization)}
+      onChange={setRememberActive}
+      voiceRisk="never"
+    />
+  ) : undefined;
+
   const primaryAction = resumeUrl ? (
     <CardButton
       aria-label={t(cardsMessages.openAuthorizationWindow)}
@@ -470,44 +662,37 @@ function ConnectionAuthorizationActions({
       {t(connectorMessages.feishuCheckAgain)}
     </CardButton>
   ) : selected ? (
-    <>
-      <CardButton
-        aria-label={
-          selected.status === "active"
-            ? t(cardsMessages.allowAgent, { name: agentName })
-            : t(cardsMessages.connectApp, { name: appName })
-        }
-        data-voice-risk={selected.status === "active" ? "confirm" : undefined}
-        disabled={busy || checkingSetup}
-        onClick={() => void respond("selected")}
-        tone="primary"
-      >
-        {t(
-          selected.status === "active"
-            ? cardsMessages.allow
-            : cardsMessages.connect,
-        )}
-      </CardButton>
-      {canRememberActive ? (
-        <CardButton
-          aria-label={t(cardsMessages.allowAndAlwaysAllowAccount, {
-            account: activeAccountLabel || appName,
-            agent: agentName,
-            app: appName,
-          })}
-          data-voice-risk="never"
-          disabled={busy || checkingSetup}
-          onClick={() => void respond("selected", true)}
-          tone="subtle"
-        >
-          {t(cardsMessages.allowAndAlwaysAllow)}
-        </CardButton>
-      ) : null}
-    </>
+    <CardButton
+      aria-label={
+        selected.status === "active"
+          ? t(cardsMessages.allowAgent, { name: agentName })
+          : t(cardsMessages.connectApp, { name: appName })
+      }
+      data-voice-risk={
+        selected.status === "active"
+          ? rememberActive && canRememberActive
+            ? "never"
+            : "confirm"
+          : undefined
+      }
+      disabled={busy || checkingSetup}
+      loading={busy}
+      onClick={() =>
+        void respond("selected", canRememberActive && rememberActive)
+      }
+      tone="primary"
+    >
+      {t(
+        selected.status === "active"
+          ? cardsMessages.allow
+          : cardsMessages.connect,
+      )}
+    </CardButton>
   ) : loading || canConnectNew ? (
     <CardButton
       aria-label={t(cardsMessages.connectApp, { name: appName })}
       disabled={busy || loading || checkingSetup}
+      loading={busy}
       onClick={() => void respond("new")}
       tone="primary"
     >
@@ -529,10 +714,13 @@ function ConnectionAuthorizationActions({
           {primaryAction}
         </>
       }
+      actionsLeading={accountCapsule ?? rememberCheckbox}
       appKey={appKey}
       appName={appName}
       card={card}
+      dismissDisabled={busy}
       heading={activeHeading}
+      onDismiss={() => void respond("deny")}
       guide={
         guideError ? (
           <FeishuConnectGuide className="mt-3" error={guideError} />
@@ -551,45 +739,8 @@ function ConnectionAuthorizationActions({
           : undefined)
       }
     >
-      {showPicker ? (
-        <div className="pt-4">
-          <p className="mb-1.5 text-xs font-medium">
-            {t(cardsMessages.authorizeAccount)}
-          </p>
-          <Select
-            aria-label={t(cardsMessages.appAccount, { app: appName })}
-            className="w-full"
-            disabled={busy}
-            onValueChange={(id) => {
-              setSelectedId(id);
-              setFeishuError(undefined);
-              setError("");
-            }}
-            value={selected?.id ?? (canConnectNew ? NEW_ACCOUNT : "")}
-          >
-            {available.map((connection) => {
-              const account =
-                accountIdentityText(
-                  connection.provider,
-                  connection.identity_label,
-                ) || appName;
-              return (
-                <SelectItem key={connection.id} value={connection.id}>
-                  {connection.status === "active"
-                    ? account
-                    : connection.status === "pending"
-                      ? t(cardsMessages.accountPending, { account })
-                      : t(cardsMessages.accountNeedsReconnecting, { account })}
-                </SelectItem>
-              );
-            })}
-            {canConnectNew ? (
-              <SelectItem value={NEW_ACCOUNT}>
-                {t(cardsMessages.connectNewAccount)}
-              </SelectItem>
-            ) : null}
-          </Select>
-        </div>
+      {accountCapsule && rememberCheckbox ? (
+        <div className="pt-3">{rememberCheckbox}</div>
       ) : null}
     </ConnectionAuthCard>
   );

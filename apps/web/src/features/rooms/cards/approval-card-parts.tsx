@@ -11,7 +11,13 @@ import { cn } from "@/lib/cn";
 import { isImeComposition } from "@/lib/ime";
 
 import { ConnectedAppIcon } from "./connected-app-identity";
-import { CardActions, CardButton, CardContext } from "./card-shell";
+import {
+  CardActions,
+  CardButton,
+  CardContext,
+  CardHeader,
+  CardRememberCheckbox,
+} from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 
 export function MailCardContext({
@@ -50,14 +56,54 @@ export function MailCardContext({
         ) : null}
       </span>
       {readOnly ? (
-        <span className="ml-auto flex items-center gap-1 text-xs">
-          <Icon icon={SquareLock02Icon} size={14} />
+        <span className="card-hero-badge ml-auto">
+          <Icon icon={SquareLock02Icon} size={12} />
           {t(cardsMessages.readOnly)}
         </span>
       ) : (
         action
       )}
     </CardContext>
+  );
+}
+
+/** Hero Row for Gmail, Outlook, and Feishu Mail approval and draft cards. */
+export function MailCardHeader({
+  action,
+  appKey,
+  readOnly,
+  subtitle,
+  title,
+}: {
+  action?: ReactNode;
+  appKey: string;
+  readOnly: boolean;
+  subtitle?: ReactNode;
+  title: ReactNode;
+}) {
+  const t = useT();
+  const badge = readOnly ? (
+    <span className="card-hero-badge">
+      <Icon icon={SquareLock02Icon} size={12} />
+      {t(cardsMessages.readOnly)}
+    </span>
+  ) : (
+    action
+  );
+  return (
+    <CardHeader
+      badge={badge}
+      icon={
+        <ConnectedAppIcon
+          appKey={appKey}
+          className="size-[22px] shrink-0 object-contain"
+          size={22}
+        />
+      }
+      iconVariant="brand"
+      subtitle={subtitle}
+      title={title}
+    />
   );
 }
 
@@ -77,7 +123,7 @@ export function CardRowDetails({
   if (!shown) return null;
   return (
     <AutoHeight appear open={open}>
-      <div className="flex flex-col gap-2 pt-1 pb-2">{children}</div>
+      <div className="flex flex-col gap-2 pt-2 pb-1">{children}</div>
     </AutoHeight>
   );
 }
@@ -92,6 +138,7 @@ export function DecisionActions({
   denyLabel,
   denyRisk,
   disabled,
+  loading = false,
   onApprove,
   onDeny,
   reasonMode,
@@ -102,6 +149,7 @@ export function DecisionActions({
   denyLabel: string;
   denyRisk?: VoiceRisk;
   disabled: boolean;
+  loading?: boolean;
   onApprove: () => void;
   onDeny: (reason?: string) => void;
   reasonMode: "none" | "optional" | "required";
@@ -110,6 +158,7 @@ export function DecisionActions({
   const t = useT();
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [rememberChecked, setRememberChecked] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const reason = draft.trim();
@@ -162,6 +211,7 @@ export function DecisionActions({
         <CardButton
           data-voice-risk={denyRisk ?? "confirm"}
           disabled={disabled || !reason}
+          loading={loading}
           onClick={submitReason}
           tone="primary"
         >
@@ -171,13 +221,23 @@ export function DecisionActions({
     );
   }
 
+  const rememberControl = remember ? (
+    <CardRememberCheckbox
+      checked={rememberChecked}
+      disabled={disabled}
+      label={remember.label}
+      onChange={setRememberChecked}
+      voiceRisk={remember.voiceRisk ?? "never"}
+    />
+  ) : undefined;
+
   return (
-    <CardActions label={groupLabel}>
+    <CardActions label={groupLabel} leading={rememberControl}>
       {reasonMode === "optional" ? (
         <div className="card-deny">
           <button
             className={cn(
-              "card-deny-action min-w-0 flex-1 rounded-l-full px-2 text-sm font-medium [overflow-wrap:anywhere]",
+              "card-deny-action min-w-0 rounded-l-full pl-3.5 pr-2.5 text-[13.5px] font-medium whitespace-nowrap",
               subtleControl,
             )}
             data-voice-risk={denyRisk}
@@ -187,10 +247,11 @@ export function DecisionActions({
           >
             {denyLabel}
           </button>
+          <span aria-hidden="true" className="card-deny-sep" />
           <button
             aria-label={toggleLabel}
             className={cn(
-              "card-deny-action group/tip relative inline-flex w-9 shrink-0 items-center justify-center rounded-r-full",
+              "card-deny-action group/tip relative inline-flex w-8 shrink-0 items-center justify-center rounded-r-full",
               subtleControl,
               reason ? "text-app-ink" : "text-app-muted",
             )}
@@ -199,7 +260,7 @@ export function DecisionActions({
             ref={toggleRef}
             type="button"
           >
-            <Icon icon={PencilEdit01Icon} size={14} />
+            <Icon icon={PencilEdit01Icon} size={13} />
             {reason ? (
               <span
                 aria-hidden="true"
@@ -211,7 +272,6 @@ export function DecisionActions({
         </div>
       ) : (
         <CardButton
-          className="w-full"
           tone="subtle"
           data-voice-risk={denyRisk}
           disabled={disabled}
@@ -225,25 +285,20 @@ export function DecisionActions({
         </CardButton>
       )}
       <CardButton
-        className="w-full"
-        data-voice-risk={approveRisk}
+        data-voice-risk={
+          remember && rememberChecked
+            ? (remember.voiceRisk ?? "never")
+            : approveRisk
+        }
         disabled={disabled}
-        onClick={onApprove}
+        loading={loading}
+        onClick={() =>
+          remember && rememberChecked ? remember.onApprove() : onApprove()
+        }
         tone="primary"
       >
         {approveLabel}
       </CardButton>
-      {remember ? (
-        <CardButton
-          className="card-action-row w-full"
-          data-voice-risk={remember.voiceRisk ?? "never"}
-          disabled={disabled}
-          onClick={remember.onApprove}
-          tone="subtle"
-        >
-          {remember.label}
-        </CardButton>
-      ) : null}
     </CardActions>
   );
 }
@@ -273,7 +328,7 @@ export function DetailBlock({
   label: ReactNode;
 }) {
   return (
-    <section className="overflow-hidden rounded-lg border border-border">
+    <section className="overflow-hidden rounded-[11px] border border-app-border">
       <h4 className="bg-muted/50 px-3 py-1.5 [overflow-wrap:anywhere] text-xs font-medium text-muted-foreground">
         {label}
       </h4>

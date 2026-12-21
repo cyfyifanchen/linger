@@ -52,6 +52,7 @@ export function MessageFileAttachment({
   downloadFilename,
   filename,
   iconKind,
+  isOnlineDocument = false,
   mediaType,
   onOpen,
   previewEnabled = true,
@@ -69,6 +70,8 @@ export function MessageFileAttachment({
   /** The name people see, such as a Document's current title. */
   filename: string;
   iconKind?: ArtifactFileKind;
+  /** Native collaborative Online Document rendered as a pure-white card. */
+  isOnlineDocument?: boolean;
   mediaType?: string;
   onOpen: () => void;
   previewEnabled?: boolean;
@@ -146,7 +149,13 @@ export function MessageFileAttachment({
     </span>
   );
   const item = (
-    <div className="w-(--chat-card-compact-width) max-w-full">
+    <div
+      className={
+        isOnlineDocument
+          ? "w-(--chat-card-width) max-w-full"
+          : "w-(--chat-card-compact-width) max-w-full"
+      }
+    >
       <MessageFileItem
         actionLabel={
           actionLabel ?? (renderer === "download" ? "Open" : "Preview")
@@ -159,10 +168,14 @@ export function MessageFileAttachment({
         )}
         disabled={disabled}
         downloadState={download.state}
+        iconKind={iconKind}
+        mediaType={mediaType}
         name={filename}
         onCancelDownload={download.cancel}
         onDownload={download.start}
         onOpen={canOpen ? onOpen : undefined}
+        sourceFilename={sourceFilename}
+        variant={isOnlineDocument ? "online-document" : "attachment"}
         visual={icon}
       />
     </div>

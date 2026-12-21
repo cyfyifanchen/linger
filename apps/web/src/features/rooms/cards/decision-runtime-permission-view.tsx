@@ -12,7 +12,7 @@ import { DetailBlock, FullCallBlock } from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
 import { ApprovalDetails, ApprovalFooter } from "./approval-card";
 import { decisionCardHeading } from "./card-prompts";
-import { CardBox, CardContext } from "./card-shell";
+import { CardBox, CardHeader } from "./card-shell";
 import { useCardDecision } from "./use-card-decision";
 import type {
   DecisionMessageCard,
@@ -41,6 +41,10 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
 
   const pending = card.status === "pending";
   const scope = card.answer?.approval_scope;
+  const command =
+    !permission.patch && permission.kind !== "gui"
+      ? extractShellCommand(permission.input)
+      : undefined;
   const screenshot = permission.screenshot ? (
     <PermissionScreenshot
       canSee={owner}
@@ -52,30 +56,27 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
     <CardBox
       wide={open}
       label={t(cardsMessages.labelPermissionRequest)}
-      heading={decisionCardHeading(card, t)}
       context={
-        <CardContext>
-          <Icon
-            icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
-            size={17}
-          />
-          {t(cardsMessages.runtimeAccess)}
-        </CardContext>
+        <CardHeader
+          badge={
+            app ? (
+              <span className="card-hero-badge">
+                {t(cardsMessages.windowOnlyCapture)}
+              </span>
+            ) : undefined
+          }
+          icon={
+            <Icon
+              icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
+              size={19}
+            />
+          }
+          iconVariant="system"
+          subtitle={permission.rationale?.trim() || undefined}
+          title={decisionCardHeading(card, t)}
+        />
       }
     >
-      {app ? (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-            {t(cardsMessages.windowOnlyCapture)}
-          </span>
-        </div>
-      ) : null}
-      {permission.rationale?.trim() ? (
-        <p className="-mt-1.5 mb-3 text-sm text-app-muted [overflow-wrap:anywhere]">
-          {permission.rationale}
-        </p>
-      ) : null}
-
       <ApprovalDetails
         open={open}
         onOpenChange={setOpen}
@@ -86,18 +87,27 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
         }
         detail={
           app?.bundle_id ??
-          (detail === title || permission.patch ? undefined : detail)
+          (detail === title || permission.patch || command ? undefined : detail)
         }
         preview={
           permission.patch ? (
             <DiffBlock patch={permission.patch} compactLabel={title} />
+          ) : command ? (
+            <span className="card-inset card-command-strip mt-1 block">
+              <span aria-hidden="true" className="card-command-prompt">
+                $
+              </span>
+              <span className="min-w-0 truncate">{command}</span>
+            </span>
           ) : null
         }
       >
         {!pending ? screenshot : null}
         <RuntimePermissionDecisionView view={permission} />
       </ApprovalDetails>
-      {pending && screenshot ? <div className="pb-2">{screenshot}</div> : null}
+      {pending && screenshot ? (
+        <div className="pt-2 pb-1">{screenshot}</div>
+      ) : null}
       <ApprovalFooter
         decision={decision}
         reasonMode={app ? "none" : "optional"}
@@ -142,6 +152,28 @@ function permissionDetail(view: RuntimePermissionView) {
     }
   }
   return view.tool;
+}
+
+/** Extracts a concise single-line shell command for the collapsed inset strip. */
+function extractShellCommand(input: string): string | undefined {
+  const trimmed = input.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "command" in parsed &&
+      typeof (parsed as { command?: unknown }).command === "string"
+    ) {
+      const cmd = (parsed as { command: string }).command.trim();
+      if (cmd && !cmd.includes("\n") && !cmd.startsWith("***")) return cmd;
+    }
+    return undefined;
+  } catch {
+    if (!trimmed.includes("\n") && !trimmed.startsWith("{")) return trimmed;
+    return undefined;
+  }
 }
 
 /**
