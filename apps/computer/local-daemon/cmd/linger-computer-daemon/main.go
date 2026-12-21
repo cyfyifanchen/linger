@@ -569,6 +569,19 @@ func run(args []string) (resultErr error) {
 		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },
 	})
 	defer localTts.Close()
+	systemTelemetry := localmodels.NewTelemetryCollector(localmodels.TelemetryOptions{
+		ComputerID:   computer.ComputerID,
+		ComputerName: computer.DisplayName,
+		Library:      localModels,
+		Speech:       localSpeech,
+		Tts:          localTts,
+		Publish: func(update localmodels.TelemetryUpdate) {
+			if localDaemon != nil {
+				localDaemon.PublishSystemTelemetry(update)
+			}
+		},
+	})
+	defer systemTelemetry.Close()
 	antigravityExecutable := &antigravityExecutableTracker{path: antigravityExecutablePathFromDiscovery(discovered)}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
 		if antigravityExecutable.changed(next) && localDaemon != nil {
@@ -719,7 +732,8 @@ func run(args []string) (resultErr error) {
 			}
 			return localmodels.ProbePolyStrataWarmupCapabilities(probeCtx, nil, baseURL, apiKey)
 		},
-		HostRAMBytes: localModels.HostRAMBytes,
+		HostRAMBytes:    localModels.HostRAMBytes,
+		SystemTelemetry: systemTelemetry,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:            operationTempBase,
 			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),

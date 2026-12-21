@@ -106,6 +106,9 @@ type Options struct {
 	// HostRAMBytes returns host total RAM in bytes as a fallback when PolyStrata
 	// status omits hardware RAM metadata.
 	HostRAMBytes func() uint64
+	// SystemTelemetry runs on-demand live local model and hardware telemetry
+	// collection only while an Agent Service lease is active.
+	SystemTelemetry SystemTelemetryProvider
 }
 
 type OperationResolver interface {
@@ -314,8 +317,9 @@ type Daemon struct {
 	modelSource         ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
-	dialNetwork  func(ctx context.Context, network, address string) error
-	runtimeSetup RuntimeSetupManager
+	dialNetwork     func(ctx context.Context, network, address string) error
+	runtimeSetup    RuntimeSetupManager
+	systemTelemetry SystemTelemetryProvider
 	// localModelsMu orders runner.local_models sends with their revision.
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
@@ -332,8 +336,11 @@ type Daemon struct {
 	// localTtsMu orders runner.local_tts sends with their revision.
 	localTtsMu       sync.Mutex
 	localTtsRevision uint64
-	ttsStreamsMu     sync.Mutex
-	ttsStreams       map[string]context.CancelFunc
+	// systemTelemetryMu orders runner.system_telemetry sends with their revision.
+	systemTelemetryMu       sync.Mutex
+	systemTelemetryRevision uint64
+	ttsStreamsMu            sync.Mutex
+	ttsStreams              map[string]context.CancelFunc
 	// welcomeBootstrapMu serializes and cancels overlapping welcome capability
 	// refreshes so reconnects never launch a 3-way parallel Python startup burst.
 	welcomeBootstrapMu     sync.Mutex
@@ -394,8 +401,12 @@ type Daemon struct {
 	localSpeechStream transport.Stream
 	// localTtsStream is the live connection when its Agent Service
 	// accepts runner.local_tts; nil otherwise.
-	localTtsStream  transport.Stream
-	operationStream transport.Stream
+	localTtsStream transport.Stream
+	// systemTelemetryStream is the live connection when its Agent Service
+	// accepts runner.system_telemetry; nil otherwise.
+	systemTelemetryStream transport.Stream
+	systemTelemetryEpoch  uint64
+	operationStream       transport.Stream
 	// dispatcher is the live connection's command dispatcher. It is atomic so
 	// DrainIfIdle can read it under admissionMu without taking connectionMu.
 	dispatcher           atomic.Pointer[commandDispatcher]
@@ -481,6 +492,7 @@ func New(options Options) (*Daemon, error) {
 		warmupRoomPrefix:         options.WarmupRoomPrefix,
 		probeRoomWarmupCaps:      options.ProbeRoomWarmupCapabilities,
 		hostRAMBytesFn:           options.HostRAMBytes,
+		systemTelemetry:          options.SystemTelemetry,
 		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
 		contextDispatchLimit:     defaultContextDispatchLimit,
 		retryDelay:               defaultRetryDelay(options.RetryDelay),
