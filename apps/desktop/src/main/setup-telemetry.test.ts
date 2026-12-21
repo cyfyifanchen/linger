@@ -229,11 +229,12 @@ describe("SetupTelemetryController", () => {
     expect(await nextLaunch.getState()).toEqual({ eligible: false });
   });
 
-  it("persists prompted immediately on share and sends strictly five anonymous fields at most once", async () => {
+  it("persists prompted immediately on share and sends strictly six anonymous fields with X-Linger-Channel at most once", async () => {
     const received: {
       method?: string;
       url?: string;
       contentType?: string;
+      channelHeader?: string | string[];
       body?: Record<string, unknown>;
     }[] = [];
     const server = http.createServer((req, res) => {
@@ -244,6 +245,7 @@ describe("SetupTelemetryController", () => {
           method: req.method,
           url: req.url,
           contentType: req.headers["content-type"],
+          channelHeader: req.headers["x-linger-channel"],
           body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
             string,
             unknown
@@ -290,21 +292,133 @@ describe("SetupTelemetryController", () => {
       method: "POST",
       url: "/v1/setup-telemetry",
       contentType: "application/json",
+      channelHeader: "stable",
       body: {
         deployment_id: "550e8400-e29b-41d4-a716-446655440000",
         os_type: "macos",
         os_version: "14.6",
         ram_tier: "24G",
         app_version: "0.2.7",
+        channel: "stable",
       },
     });
     expect(Object.keys(received[0]!.body!).sort()).toEqual([
       "app_version",
+      "channel",
       "deployment_id",
       "os_type",
       "os_version",
       "ram_tier",
     ]);
+  });
+
+  it("tags explicit canary builds in both payload and X-Linger-Channel even if config.json still says stable", async () => {
+    const received: {
+      channelHeader?: string | string[];
+      body?: Record<string, unknown>;
+    }[] = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received.push({
+          channelHeader: req.headers["x-linger-channel"],
+          body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >,
+        });
+        res.writeHead(202).end();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve()),
+    );
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const endpoint = `http://127.0.0.1:${port}/v1/setup-telemetry`;
+
+    const file = path.join(tempDirectory(), "config.json");
+    const config = new ConfigStore(file);
+    config.update({
+      setupTelemetryUrl: endpoint,
+      setupTelemetryBaselineVersion: "0.2.7-canary.3",
+      updateChannel: "stable",
+    });
+    const log = { info: vi.fn(), warn: vi.fn() };
+
+    const controller = new SetupTelemetryController({
+      config,
+      currentVersion: async () => "0.2.8-canary.1",
+      channel: "canary",
+      hostedUrl: HOSTED,
+      platform: "linux",
+      systemVersion: () => undefined,
+      osRelease: () => "6.8.0-45-generic",
+      totalMemoryBytes: () => 16 * 1024 * 1024 * 1024,
+      randomUuid: () => "11111111-2222-4333-8444-555555555555",
+      log,
+    });
+
+    await controller.respond("share");
+    await controller.waitForPendingSend();
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toEqual({
+      channelHeader: "canary",
+      body: {
+        deployment_id: "11111111-2222-4333-8444-555555555555",
+        os_type: "linux",
+        os_version: "6.8",
+        ram_tier: "16G",
+        app_version: "0.2.8-canary.1",
+        channel: "canary",
+      },
+    });
+    expect(log.info).toHaveBeenCalledWith("setup_telemetry.sent", {
+      app_version: "0.2.8-canary.1",
+      channel: "canary",
+    });
+  });
+
+  it("falls back to config updateChannel when no explicit build channel is supplied", async () => {
+    const file = path.join(tempDirectory(), "config.json");
+    const config = new ConfigStore(file);
+    config.update({
+      setupTelemetryBaselineVersion: "0.2.6",
+      updateChannel: "beta",
+    });
+    const mockFetch = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 204 }),
+    );
+    const controller = new SetupTelemetryController({
+      config,
+      currentVersion: async () => "0.2.7-beta.1",
+      hostedUrl: HOSTED,
+      fetch: mockFetch,
+      platform: "win32",
+      systemVersion: () => "10.0.22631",
+      osRelease: () => "10.0.22631",
+      totalMemoryBytes: () => 32 * 1024 * 1024 * 1024,
+      randomUuid: () => "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    });
+
+    await controller.respond("share");
+    await controller.waitForPendingSend();
+
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const [, init] = mockFetch.mock.calls[0]!;
+    expect((init?.headers as Record<string, string>)["X-Linger-Channel"]).toBe(
+      "beta",
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      deployment_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      os_type: "windows",
+      os_version: "11",
+      ram_tier: "32G+",
+      app_version: "0.2.7-beta.1",
+      channel: "beta",
+    });
   });
 
   it("swallows network and HTTP errors silently without retrying or unsetting prompted", async () => {

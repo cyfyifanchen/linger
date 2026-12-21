@@ -871,8 +871,10 @@ Gateway and runs Agents. The daemon exits with the app.
   subsequent SemVer upgrade (`compareVersions(current, baseline) > 0`) with a
   configured receiver becomes eligible, and any decision immediately persists
   `setupTelemetryPrompted: true`. Clicking Share sends one fire-and-forget `POST`
-  with strictly five anonymous fields (`deployment_id`, `os_type`, `os_version`,
-  `ram_tier`, `app_version`).
+  with strictly six anonymous fields (`deployment_id`, `os_type`, `os_version`,
+  `ram_tier`, `app_version`, `channel`) and a matching `X-Linger-Channel` header
+  (using the explicit build-time `channel` option when supplied, else
+  `config.updateChannel` defaulting to `"stable"`).
 - `src/main/window-manager.ts`: one `BaseWindow` with two views, the title bar
   (`app://shell/titlebar`) and the SPA. macOS keeps native traffic lights,
   Windows uses `titleBarOverlay`, Linux draws its own controls. The title bar

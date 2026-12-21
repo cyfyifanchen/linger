@@ -1,10 +1,10 @@
 # Anonymous setup telemetry
 
 After a desktop user completes an update, Linger Desktop can ask once whether
-to share a five-field anonymous hardware and version snapshot so the team can
-optimize performance across devices. This page documents how the client decides
-when to prompt, how the receiver URL is injected at build time, and the exact
-HTTP contract a receiver implements on the same infrastructure as
+to share a six-field anonymous hardware, version, and release-channel snapshot
+so the team can optimize performance across devices. This page documents how the
+client decides when to prompt, how the receiver URL is injected at build time,
+and the exact HTTP contract a receiver implements on the same infrastructure as
 [diagnostics-upload.md](diagnostics-upload.md).
 
 ## In the app
@@ -46,27 +46,36 @@ One request. No authentication, no cookies, and no redirects (`redirect: "error"
 POST /v1/setup-telemetry HTTP/1.1
 Content-Type: application/json
 Accept: application/json
+X-Linger-Channel: stable
 
 {
   "deployment_id": "550e8400-e29b-41d4-a716-446655440000",
   "os_type": "macos",
   "os_version": "14.6",
   "ram_tier": "16G",
-  "app_version": "0.2.7"
+  "app_version": "0.2.7",
+  "channel": "stable"
 }
 ```
 
+### Headers
+
+- `X-Linger-Channel`: mirrors the payload `channel` (`"stable" | "beta" | "canary"`)
+  so reverse proxies, gateways, or receiver middleware can route, tag, or drop
+  non-`stable` traffic without parsing the JSON body.
+
 ### Fields
 
-The payload strictly contains only these five keys:
+The payload strictly contains only these six keys:
 
-| Field           | Format                                  | Notes                                                                    |
-| --------------- | --------------------------------------- | ------------------------------------------------------------------------ |
-| `deployment_id` | UUID v4 string                          | Fresh random anonymous ID generated at send time; unlinkable to accounts |
-| `os_type`       | `"macos" \| "windows" \| "linux"`       | Coarse OS family                                                         |
-| `os_version`    | `"14.6"`, `"11"`, `"10"`, `"6.8"`, etc. | Coarse major or `major.minor` version (no build hashes or hostnames)     |
-| `ram_tier`      | `"8G" \| "16G" \| "24G" \| "32G+"`      | Bucketed physical memory tier                                            |
-| `app_version`   | Semver string (e.g. `"0.2.7"`)          | Effective desktop app version (shell or active 2+1 bundle version)       |
+| Field           | Format                                  | Notes                                                                                     |
+| --------------- | --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `deployment_id` | UUID v4 string                          | Fresh random anonymous ID generated at send time; unlinkable to accounts                  |
+| `os_type`       | `"macos" \| "windows" \| "linux"`       | Coarse OS family                                                                          |
+| `os_version`    | `"14.6"`, `"11"`, `"10"`, `"6.8"`, etc. | Coarse major or `major.minor` version (no build hashes or hostnames)                      |
+| `ram_tier`      | `"8G" \| "16G" \| "24G" \| "32G+"`      | Bucketed physical memory tier                                                             |
+| `app_version`   | Semver string (e.g. `"0.2.7"`)          | Effective desktop app version (shell or active 2+1 bundle version)                        |
+| `channel`       | `"stable" \| "beta" \| "canary"`        | Release channel (explicit build-time channel when set, else `updateChannel` / `"stable"`) |
 
 No audio, transcripts, chats, account identifiers, error codes, crash stacks,
 or usage counts are ever collected or sent.
@@ -84,11 +93,18 @@ diagnostics upload receiver (`POST /v1/reports`) so internal dashboards can
 query install distributions over the intranet without exposing the receiver URL
 in open-source code:
 
-- Accept unauthenticated JSON payloads up to 1 KiB, validate the exact 5 keys
-  and enum values, and rate-limit per client address.
-- Store only the 5 fields plus a server-side `received_at` timestamp (do not
+- Accept unauthenticated JSON payloads up to 1 KiB, validate the exact 6 keys
+  and enum values (rejecting any request whose `X-Linger-Channel` header, when
+  present, disagrees with `channel` or is outside `"stable" | "beta" | "canary"`),
+  and rate-limit per client address.
+- Store only the 6 fields plus a server-side `received_at` timestamp (do not
   persist raw client IP addresses alongside `deployment_id`), deduplicating on
   `deployment_id`.
+- Isolate non-`stable` channels (`canary` and `beta`) from production `stable`
+  metrics: partition storage or filter production dashboards strictly on
+  `channel = "stable"` (or route/drop non-`stable` traffic at the gateway via
+  `X-Linger-Channel`) so internal Canary/Beta testing never pollutes stable
+  install distributions.
 - Set `LINGER_SETUP_TELEMETRY_URL` in GitHub repository Actions secrets so
   official release and test-pack workflows inject the URL at build time while
   keeping it masked in logs.
