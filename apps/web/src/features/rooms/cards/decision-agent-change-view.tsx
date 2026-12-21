@@ -9,7 +9,7 @@ import { AgentChangeFields } from "./agent-change-fields";
 import { cardsMessages } from "./cards.messages";
 import { ApprovalDetails, ApprovalFooter } from "./approval-card";
 import { decisionCardHeading } from "./card-prompts";
-import { CardBox, CardContext } from "./card-shell";
+import { CardBox, CardHeader } from "./card-shell";
 import { useCardDecision } from "./use-card-decision";
 import type {
   DecisionMessageCard,
@@ -48,12 +48,13 @@ export function AgentChangeDecision(props: RoomMessageCardProps) {
     <CardBox
       wide={open}
       label={t(cardsMessages.labelConfirmationRequest)}
-      heading={decisionCardHeading(card, t)}
       context={
-        <CardContext>
-          <Icon icon={AiBrain01Icon} size={17} />
-          {t(cardsMessages.agentChange)}
-        </CardContext>
+        <CardHeader
+          icon={<Icon icon={AiBrain01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={t(cardsMessages.agentChange)}
+          title={decisionCardHeading(card, t)}
+        />
       }
     >
       <ApprovalDetails

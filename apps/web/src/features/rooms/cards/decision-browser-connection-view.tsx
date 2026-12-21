@@ -18,6 +18,7 @@ import {
   CardButton,
   CardDone,
   CardError,
+  CardRememberCheckbox,
   type ReceiptTone,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
@@ -61,7 +62,7 @@ export function BrowserConnectionDecision(
         context={
           <CardAppHeading
             logo={
-              <img alt="" className="size-[37px] shrink-0" src={chromeLogo} />
+              <img alt="" className="size-[22px] shrink-0" src={chromeLogo} />
             }
             title={t(cardsMessages.connectApp, { name: "Chrome" })}
             description={t(cardsMessages.everydayChrome)}
@@ -76,42 +77,40 @@ export function BrowserConnectionDecision(
             tone={result.tone}
           />
         ) : canDecide ? (
-          <>
-            <label className="mt-4 flex items-center gap-2 text-sm text-app-muted">
-              <input
-                className="size-4 shrink-0 accent-app-ink"
-                type="checkbox"
+          <CardActions
+            leading={
+              <CardRememberCheckbox
                 checked={remember}
                 disabled={busy}
-                onChange={(event) => setRemember(event.target.checked)}
+                label={t(cardsMessages.rememberBrowser)}
+                onChange={setRemember}
               />
-              {t(cardsMessages.rememberBrowser)}
-            </label>
-            <CardActions>
-              <CardButton
-                disabled={busy}
-                onClick={() =>
-                  void submit({ decision: remember ? "skipped" : "deny" })
-                }
-                tone="subtle"
-              >
-                {t(
-                  remember
-                    ? cardsMessages.skipAndRemember
-                    : cardsMessages.skipOnce,
-                )}
-              </CardButton>
-              <CardButton
-                disabled={busy}
-                onClick={() => {
-                  if (isCurrent()) setOpen(true);
-                }}
-                tone="primary"
-              >
-                {t(cardsMessages.connectApp, { name: "Chrome" })}
-              </CardButton>
-            </CardActions>
-          </>
+            }
+          >
+            <CardButton
+              disabled={busy}
+              onClick={() =>
+                void submit({ decision: remember ? "skipped" : "deny" })
+              }
+              tone="subtle"
+            >
+              {t(
+                remember
+                  ? cardsMessages.skipAndRemember
+                  : cardsMessages.skipOnce,
+              )}
+            </CardButton>
+            <CardButton
+              disabled={busy}
+              loading={busy}
+              onClick={() => {
+                if (isCurrent()) setOpen(true);
+              }}
+              tone="primary"
+            >
+              {t(cardsMessages.connectApp, { name: "Chrome" })}
+            </CardButton>
+          </CardActions>
         ) : null}
         {error ? <CardError>{error}</CardError> : null}
       </CardBox>

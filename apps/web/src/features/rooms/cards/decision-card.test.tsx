@@ -195,7 +195,6 @@ describe("RoomMessageCard", () => {
       }),
     ).toBeVisible();
     expect(screen.getAllByText("Launch date")).toHaveLength(1);
-    expect(within(box).getByText("Gmail · Send approval")).toBeVisible();
     expect(within(box).getByText("Read only")).toBeVisible();
     expect(within(box).getByText(/The launch moves to Friday/)).toBeVisible();
     expect(screen.getAllByText(/bob@example.com/)).toHaveLength(1);
@@ -815,22 +814,23 @@ describe("RoomMessageCard", () => {
     expect(actions).toHaveClass("card-actions");
     expect(actions).not.toHaveClass("grid");
     const approveButton = screen.getByRole("button", { name: "Approve" });
-    const alwaysButton = screen.getByRole("button", {
+    const alwaysCheckbox = screen.getByRole("checkbox", {
       name: "Always allow Linear",
     });
-    expect(approveButton).toHaveClass("w-full");
-    expect(alwaysButton).toBeVisible();
-    expect(alwaysButton).toHaveClass("card-action-row", "w-full");
+    expect(alwaysCheckbox).toBeVisible();
+    expect(alwaysCheckbox).not.toBeChecked();
+    expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(screen.getByRole("button", { name: "Add a reason" }));
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Always allow Linear" }),
+      screen.queryByRole("checkbox", { name: "Always allow Linear" }),
     ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onDecision).not.toHaveBeenCalled();
     fireEvent.click(
-      screen.getByRole("button", { name: "Always allow Linear" }),
+      screen.getByRole("checkbox", { name: "Always allow Linear" }),
     );
+    fireEvent.click(approveButton);
     expect(onDecision).toHaveBeenCalledWith({
       decision: "approve",
       expectedVersion: 1,
@@ -854,11 +854,11 @@ describe("RoomMessageCard", () => {
       }),
     );
     expect(
-      screen.queryByRole("button", { name: "Always allow Linear" }),
+      screen.queryByRole("checkbox", { name: "Always allow Linear" }),
     ).not.toBeInTheDocument();
   });
 
-  it("renders a 3-button per-app desktop approval card with Window-only capture badge", async () => {
+  it("renders a per-app desktop approval card with remember checkbox and Window-only capture badge", async () => {
     const appCard = (
       overrides: Partial<DecisionMessageCard> = {},
       canRemember = true,
@@ -905,16 +905,14 @@ describe("RoomMessageCard", () => {
     const taskButton = screen.getByRole("button", {
       name: "Allow for this task",
     });
-    const alwaysButton = screen.getByRole("button", {
+    const alwaysCheckbox = screen.getByRole("checkbox", {
       name: "Always allow Safari",
     });
     const denyButton = screen.getByRole("button", { name: "Don't allow" });
     expect(taskButton).toBeVisible();
-    expect(alwaysButton).toBeVisible();
+    expect(alwaysCheckbox).toBeVisible();
+    expect(alwaysCheckbox).not.toBeChecked();
     expect(denyButton).toBeVisible();
-    expect(taskButton).toHaveClass("w-full");
-    expect(alwaysButton).toHaveClass("card-action-row", "w-full");
-    expect(denyButton).toHaveClass("w-full");
     expect(
       screen.queryByRole("button", { name: "Add a reason" }),
     ).not.toBeInTheDocument();
@@ -951,7 +949,10 @@ describe("RoomMessageCard", () => {
     const { onDecision: onAlwaysDecision, unmount: unmountAlways } =
       await renderCard(appCard());
     fireEvent.click(
-      screen.getByRole("button", { name: "Always allow Safari" }),
+      screen.getByRole("checkbox", { name: "Always allow Safari" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Allow for this task" }),
     );
     expect(onAlwaysDecision).toHaveBeenCalledWith({
       approvalScope: "always",
@@ -1003,7 +1004,7 @@ describe("RoomMessageCard", () => {
 
     await renderCard(appCard({}, false));
     expect(
-      screen.queryByRole("button", { name: "Always allow Safari" }),
+      screen.queryByRole("checkbox", { name: "Always allow Safari" }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Add a reason" }),

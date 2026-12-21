@@ -31,7 +31,7 @@ const pendingCard: DecisionMessageCard = {
 };
 
 describe("WebSiteAuthDecision", () => {
-  it("submits approval_scope once, always, or deny from its three buttons", async () => {
+  it("submits approval_scope once, always (via remember checkbox), or deny", async () => {
     const onDecision = vi.fn().mockResolvedValue(undefined);
     render(
       <RoomMessageCard
@@ -48,7 +48,8 @@ describe("WebSiteAuthDecision", () => {
     for (const button of screen.getAllByRole("button")) {
       expect(button).toHaveAttribute("data-voice-risk", "confirm");
     }
-    fireEvent.click(screen.getByRole("button", { name: "Allow once (1h)" }));
+    const allowButton = screen.getByRole("button", { name: "Allow once (1h)" });
+    fireEvent.click(allowButton);
     await waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith({
         approvalScope: "once",
@@ -59,9 +60,12 @@ describe("WebSiteAuthDecision", () => {
       }),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Always for github.com" }),
-    );
+    const alwaysCheckbox = screen.getByRole("checkbox", {
+      name: "Always for github.com",
+    });
+    expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "confirm");
+    fireEvent.click(alwaysCheckbox);
+    fireEvent.click(allowButton);
     await waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith({
         approvalScope: "always",

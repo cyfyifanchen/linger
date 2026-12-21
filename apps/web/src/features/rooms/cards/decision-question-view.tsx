@@ -22,10 +22,10 @@ import {
   CardActions,
   CardBox,
   CardButton,
-  CardContext,
   CardDone,
   CardError,
-  CardHeading,
+  CardFlushList,
+  CardHeader,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
 import type {
@@ -40,11 +40,10 @@ type InteractionQuestion = NonNullable<
 type AnswerMap = Record<string, string | string[]>;
 
 /**
- * A question card for its decision owner: the question as the card's bold
- * heading and its options as rows, one question at a time, with an "Other…"
- * row for an answer of their own. An open question is asked in a message
- * instead. Once settled,
- * the chat shows the answers as system lines and the card is gone.
+ * A question card for its decision owner: unified Hero Row + pure-white flush
+ * hairline option rows, select-then-send with a compact ink-black Send pill,
+ * and an "Other…" row for an answer of their own. Settled cards collapse to a
+ * 40px receipt in the timeline and expand read-only when `showSettled` is set.
  */
 export function QuestionDecision(props: DecisionProps) {
   const { language, t } = useTranslation();
@@ -99,11 +98,17 @@ export function QuestionDecision(props: DecisionProps) {
     });
   }
 
-  if (card.status === "expired")
+  if (card.status === "expired") {
     return (
       <CardBox
+        context={
+          <CardHeader
+            icon={<Icon icon={Note01Icon} size={19} />}
+            iconVariant="system"
+            title={activeQuestion?.prompt ?? decisionCardHeading(card, t)}
+          />
+        }
         label={t(cardsMessages.labelHumanInteraction)}
-        heading={activeQuestion?.prompt ?? decisionCardHeading(card, t)}
       >
         <CardDone
           icon={Clock01Icon}
@@ -112,25 +117,130 @@ export function QuestionDecision(props: DecisionProps) {
         />
       </CardBox>
     );
+  }
+
+  if (!pending && props.showSettled && questions.length > 0) {
+    const given = card.answer?.answers ?? {};
+    const first = displayAgentOpeningQuestion(card, questions[0]!, t);
+    const title = decisionCardHeading(card, t);
+    return (
+      <CardBox
+        context={
+          <CardHeader
+            icon={<Icon icon={Note01Icon} size={19} />}
+            iconVariant="system"
+            subtitle={
+              title.trim() && title !== first.prompt ? title : undefined
+            }
+            title={first.prompt}
+          />
+        }
+        label={t(cardsMessages.labelHumanInteraction)}
+      >
+        <div className="mt-3 space-y-3">
+          {questions.map((stored, index) => {
+            const localized = displayAgentOpeningQuestion(card, stored, t);
+            const chosenValue = given[localized.id];
+            const chosenList = Array.isArray(chosenValue)
+              ? chosenValue
+              : chosenValue
+                ? [chosenValue]
+                : [];
+            const chosenSet = new Set(chosenList);
+            const customAnswers = chosenList.filter(
+              (item) => !isOptionId(localized, item),
+            );
+            const checkbox = localized.input === "checkbox";
+            return (
+              <div key={localized.id}>
+                {index > 0 ? (
+                  <p className="mb-1.5 text-sm font-medium text-app-ink">
+                    {localized.prompt}
+                  </p>
+                ) : null}
+                <CardFlushList>
+                  {(localized.options ?? []).map((option) => (
+                    <ChoiceRow
+                      checkbox={checkbox}
+                      key={option.id}
+                      selected={chosenSet.has(option.id)}
+                    >
+                      {option.label}
+                    </ChoiceRow>
+                  ))}
+                  {customAnswers.map((custom) => (
+                    <ChoiceRow checkbox={checkbox} key={custom} selected>
+                      {custom}
+                    </ChoiceRow>
+                  ))}
+                </CardFlushList>
+              </div>
+            );
+          })}
+        </div>
+        <CardDone
+          icon={Tick02Icon}
+          text={t(cardsMessages.done)}
+          tone="success"
+        />
+      </CardBox>
+    );
+  }
+
   if (!pending || !activeQuestion) return null;
   const title = decisionCardHeading(card, t);
   const value = answers[activeQuestion.id];
   const checkbox = activeQuestion.input === "checkbox";
 
+  const leadingControl =
+    questions.length > 1 || checkbox ? (
+      <div className="flex items-center gap-1 text-xs text-app-muted">
+        {questions.length > 1 ? (
+          <>
+            <button
+              aria-label={t(cardsMessages.previousQuestion)}
+              className="inline-flex size-7 items-center justify-center rounded-full hover:bg-muted hover:text-app-ink disabled:opacity-35"
+              disabled={stepIndex === 0 || submitting}
+              onClick={() => goToStep(stepIndex - 1)}
+              type="button"
+            >
+              <Icon icon={ArrowLeft01Icon} size={14} />
+            </button>
+            <span className="tabular-nums">
+              {stepIndex + 1} / {questions.length}
+            </span>
+          </>
+        ) : (
+          <span>{t(cardsMessages.chooseAny)}</span>
+        )}
+      </div>
+    ) : undefined;
+
   return (
     <CardBox label={t(cardsMessages.labelHumanInteraction)}>
       <AutoHeight>
         <div className={stepped ? "card-step-in" : undefined} key={stepIndex}>
-          {title.trim() && title !== activeQuestion.prompt ? (
-            <CardContext>
-              <Icon icon={Note01Icon} size={17} />
-              <span className="[overflow-wrap:anywhere]">{title}</span>
-            </CardContext>
-          ) : null}
-          <CardHeading>{activeQuestion.prompt}</CardHeading>
-          <div className="flex flex-col gap-1">
+          <CardHeader
+            badge={
+              questions.length > 1 ? (
+                <span className="card-hero-badge tabular-nums">
+                  {stepIndex + 1}/{questions.length}
+                </span>
+              ) : undefined
+            }
+            icon={<Icon icon={Note01Icon} size={19} />}
+            iconVariant="system"
+            subtitle={
+              title.trim() && title !== activeQuestion.prompt
+                ? title
+                : undefined
+            }
+            title={activeQuestion.prompt}
+          />
+          <CardFlushList className="mt-3">
             {(activeQuestion.options ?? []).map((option) => (
               <ChoiceRow
+                checkbox={checkbox}
                 disabled={submitting || !canDecide}
                 key={option.id}
                 onSelect={
@@ -152,6 +262,7 @@ export function QuestionDecision(props: DecisionProps) {
             ))}
             {canDecide ? (
               <OtherRow
+                checkbox={checkbox}
                 disabled={submitting}
                 key={activeQuestion.id}
                 onWrite={(text) => writeAnswer(activeQuestion, text)}
@@ -159,35 +270,14 @@ export function QuestionDecision(props: DecisionProps) {
                 value={writtenAnswer(activeQuestion, value)}
               />
             ) : null}
-          </div>
+          </CardFlushList>
         </div>
         {canDecide ? (
-          <CardActions>
-            {questions.length > 1 || checkbox ? (
-              <div className="flex items-center gap-1 text-xs text-app-muted">
-                {questions.length > 1 ? (
-                  <>
-                    <button
-                      aria-label={t(cardsMessages.previousQuestion)}
-                      className="inline-flex size-8 items-center justify-center rounded-md hover:bg-muted hover:text-app-ink disabled:opacity-35"
-                      disabled={stepIndex === 0 || submitting}
-                      onClick={() => goToStep(stepIndex - 1)}
-                      type="button"
-                    >
-                      <Icon icon={ArrowLeft01Icon} size={14} />
-                    </button>
-                    <span className="tabular-nums">
-                      {stepIndex + 1} / {questions.length}
-                    </span>
-                  </>
-                ) : (
-                  <span>{t(cardsMessages.chooseAny)}</span>
-                )}
-              </div>
-            ) : null}
+          <CardActions leading={leadingControl}>
             <CardButton
               data-voice-risk={isFinalStep ? "never" : undefined}
               disabled={submitting || !hasAnswer(activeQuestion, value)}
+              loading={submitting}
               onClick={() => {
                 if (isFinalStep) {
                   void submit({
@@ -220,11 +310,13 @@ export function QuestionDecision(props: DecisionProps) {
  * answer once clicked, in place of a radio choice or beside checkbox picks.
  */
 function OtherRow({
+  checkbox,
   disabled,
   onWrite,
   question,
   value,
 }: {
+  checkbox: boolean;
   disabled?: boolean;
   onWrite: (text: string) => void;
   question: InteractionQuestion;
@@ -244,16 +336,32 @@ function OtherRow({
         onClick={() => setWriting(true)}
         type="button"
       >
-        {t(cardsMessages.other)}
         <span
           aria-hidden="true"
-          className="ml-auto size-4 shrink-0 rounded-full border border-app-border-strong"
+          className={cn("question-choice-indicator", checkbox && "is-checkbox")}
         />
+        <span>{t(cardsMessages.other)}</span>
       </button>
     );
   }
   return (
     <label className="question-choice question-choice-writing">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "question-choice-indicator",
+          checkbox && "is-checkbox",
+          value.trim() && "border-app-ink bg-app-ink text-app-surface",
+        )}
+      >
+        {value.trim() ? (
+          checkbox ? (
+            <Icon icon={Tick02Icon} size={10} />
+          ) : (
+            <span className="question-choice-indicator-dot" />
+          )
+        ) : null}
+      </span>
       <input
         aria-label={t(cardsMessages.ownAnswerTo, {
           question: question.prompt,
@@ -284,11 +392,13 @@ function writtenAnswer(
 }
 
 function ChoiceRow({
+  checkbox,
   children,
   disabled,
   onSelect,
   selected,
 }: {
+  checkbox: boolean;
   children: string;
   disabled?: boolean;
   onSelect?: () => void;
@@ -300,15 +410,19 @@ function ChoiceRow({
   );
   const content = (
     <>
-      <span className="min-w-0">{children}</span>
-      {selected ? (
-        <Icon className="question-choice-check" icon={Tick02Icon} size={16} />
-      ) : onSelect ? (
-        <span
-          aria-hidden
-          className="ml-auto size-4 shrink-0 rounded-full border border-app-border-strong"
-        />
-      ) : null}
+      <span
+        aria-hidden="true"
+        className={cn("question-choice-indicator", checkbox && "is-checkbox")}
+      >
+        {selected ? (
+          checkbox ? (
+            <Icon icon={Tick02Icon} size={10} />
+          ) : (
+            <span className="question-choice-indicator-dot" />
+          )
+        ) : null}
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
     </>
   );
   if (!onSelect) {

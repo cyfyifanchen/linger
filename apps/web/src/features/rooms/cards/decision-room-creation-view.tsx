@@ -8,7 +8,7 @@ import { cardsMessages } from "./cards.messages";
 import { CreationMessagePreview } from "./creation-message-preview";
 import { ApprovalFooter } from "./approval-card";
 import { decisionCardHeading } from "./card-prompts";
-import { CardBox, CardContext } from "./card-shell";
+import { CardBox, CardHeader } from "./card-shell";
 import { useCardDecision } from "./use-card-decision";
 import type {
   DecisionMessageCard,
@@ -28,18 +28,21 @@ export function RoomCreationDecision(props: RoomMessageCardProps) {
   return (
     <CardBox
       label={t(cardsMessages.labelRoomCreation)}
-      heading={decisionCardHeading(card, t)}
       context={
-        <CardContext>
-          <Icon icon={UserGroupIcon} size={17} />
-          {t(cardsMessages.roomRequest)}
-        </CardContext>
+        <CardHeader
+          icon={<Icon icon={UserGroupIcon} size={19} />}
+          iconVariant="system"
+          subtitle={t(cardsMessages.roomRequest)}
+          title={decisionCardHeading(card, t)}
+        />
       }
     >
-      <RoomCreationDecisionView
-        view={view}
-        actorDisplayNames={props.actorDisplayNames}
-      />
+      <div className="mt-3">
+        <RoomCreationDecisionView
+          view={view}
+          actorDisplayNames={props.actorDisplayNames}
+        />
+      </div>
       <ApprovalFooter
         decision={decision}
         reasonMode="required"

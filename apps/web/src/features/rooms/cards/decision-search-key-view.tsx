@@ -1,4 +1,4 @@
-import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import { Search01Icon } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
@@ -27,20 +27,18 @@ import {
   CardActions,
   CardBox,
   CardButton,
-  CardContext,
   CardError,
+  CardHeader,
 } from "./card-shell";
 import { cardsMessages as m } from "./cards.messages";
 import type { RoomMessageCardProps } from "./room-message-card-contract";
 import { useKeyDecision } from "./use-key-decision";
 
 /**
- * Asks the Agent's Human for a web search API key. The card shows the
- * backend the Agent named (Requested) or the one TeamHub picked for it
- * (Suggested). Changing provider resets the masked field. A key
- * goes from its field to TeamHub, never into the chat, and saving any
- * backend's key answers the card. The card reads the backend list without
- * quota, so it never calls a provider.
+ * Asks the Agent's Human for a web search API key. Pasting a recognizable
+ * key prefix (`tvly-`, `exa-`, `fc-`, `BSA`) auto-selects the matching
+ * provider while keeping the key; manually switching providers clears the
+ * masked field so secrets never cross providers.
  */
 export function SearchKeyDecision(props: RoomMessageCardProps) {
   const {
@@ -56,6 +54,8 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
   const { client } = useTeamHubRuntime();
   const list = useQuery(webSearchBackendInfoQueryOptions(client));
   const [selected, setSelected] = useState<TeamHubWebSearchKeyBackend>();
+  // Incremented only on manual provider switches so the form clears its draft.
+  const [manualSwitchKey, setManualSwitchKey] = useState(0);
   const view = card.search_key;
   if (!view) return null;
   const pending = card.status === "pending";
@@ -98,47 +98,56 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
       {submit}
     </CardActions>
   );
+
   return (
     <CardBox
       context={
-        <CardContext>
-          {logo ? (
-            <img
-              alt=""
-              src={logo}
-              className="size-5 rounded bg-white object-contain"
-            />
-          ) : null}
-          {t(m.webSearch)}
-          <Icon className="ml-auto" icon={SquareLock02Icon} size={16} />
-        </CardContext>
+        <CardHeader
+          badge={
+            canDecide && !notice && target.key_url ? (
+              <a
+                className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-link hover:underline"
+                href={target.key_url}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                {t(m.getKey)} <span aria-hidden="true">↗</span>
+              </a>
+            ) : undefined
+          }
+          icon={
+            logo ? (
+              <img
+                alt=""
+                src={logo}
+                className="size-[22px] rounded object-contain"
+              />
+            ) : (
+              <Icon icon={Search01Icon} size={19} />
+            )
+          }
+          iconVariant={logo ? "brand" : "system"}
+          subtitle={!retired ? decisionCardHeading(card, t) : undefined}
+          title={t(m.addSearchKey)}
+        />
       }
-      heading={t(m.addSearchKey)}
       label={t(m.labelSearchKey)}
     >
-      {!retired ? (
-        <p className="-mt-1.5 text-sm text-app-muted">
-          {decisionCardHeading(card, t)}
-        </p>
-      ) : null}
-      {!notice ? (
-        <div className="mt-4 flex items-center justify-between gap-2 text-xs font-medium">
-          {t(m.searchProvider)}
-          <span className="text-app-muted">
-            {requested.name} ·{" "}
-            <span>
-              {t(view.origin === "requested" ? m.requested : m.suggested)}
-            </span>
+      {!notice && !canChoose ? (
+        <div className="mt-3 flex items-center justify-between gap-2 text-xs text-app-muted">
+          <span className="font-medium text-app-ink">{requested.name}</span>
+          <span>
+            {t(view.origin === "requested" ? m.requested : m.suggested)}
           </span>
         </div>
       ) : null}
       {!notice && !canChoose ? (
-        <p className="text-xs text-app-muted">
+        <p className="mt-1 text-xs text-app-muted">
           {shown && webSearchBackendDescription(shown, t)}
         </p>
       ) : null}
       {canDecide && !notice && list.isError ? (
-        <div className="flex items-center justify-between gap-2">
+        <div className="mt-2 flex items-center justify-between gap-2">
           <CardError>{list.error.message}</CardError>
           <CardButton
             inline
@@ -153,28 +162,49 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
       {notice ??
         (canDecide ? (
           canSave ? (
-            <fieldset className="min-w-0 pt-1.5" disabled={busy}>
+            <fieldset className="min-w-0 pt-3" disabled={busy}>
               <WebSearchKeyForm
+                onDetectBackend={(detectedId) => {
+                  if (choices.some((item) => item.id === detectedId)) {
+                    setSelected(detectedId);
+                  }
+                }}
                 onSaved={onSaved}
                 submitClassName={cardButtonClassName("primary")}
-                key={target.id}
+                key={manualSwitchKey}
                 renderProvider={(saving) => (
-                  <div className="mb-2">
-                    <Select
-                      className="w-full"
-                      aria-label={t(m.searchProvider)}
-                      disabled={saving || busy}
-                      value={target.id}
-                      onValueChange={(id) =>
-                        setSelected(choices.find((item) => item.id === id)?.id)
-                      }
-                    >
-                      {choices.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </Select>
+                  <div className="mb-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Select
+                        className="card-account-pill max-w-full"
+                        aria-label={t(m.searchProvider)}
+                        disabled={saving || busy}
+                        value={target.id}
+                        variant="pill"
+                        onValueChange={(id) => {
+                          setSelected(
+                            choices.find((item) => item.id === id)?.id,
+                          );
+                          setManualSwitchKey((count) => count + 1);
+                        }}
+                      >
+                        {choices.map((item) => (
+                          <SelectItem key={item.id} value={item.id}>
+                            {item.name}
+                          </SelectItem>
+                        ))}
+                      </Select>
+                      <span className="shrink-0 text-xs text-app-muted">
+                        {requested.name} ·{" "}
+                        <span>
+                          {t(
+                            view.origin === "requested"
+                              ? m.requested
+                              : m.suggested,
+                          )}
+                        </span>
+                      </span>
+                    </div>
                     {active ? (
                       <p className="mt-1.5 text-xs text-app-muted">
                         {webSearchBackendDescription(active, t)}
@@ -188,7 +218,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
               />
             </fieldset>
           ) : (
-            <div className="px-2 text-xs">
+            <div className="pt-2 text-xs">
               {list.data?.can_save_keys === false ? (
                 <WebSearchKeysUnavailable />
               ) : null}

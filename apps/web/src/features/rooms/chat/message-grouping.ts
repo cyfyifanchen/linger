@@ -2,8 +2,6 @@ import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 import { formatLocale, type Translation } from "@/i18n/language";
 import { dateTimeFormat } from "@/lib/date-format";
 
-import { settledCardNotice } from "../cards/card-notice";
-import { knownRoomMessageCard } from "../cards/room-message-card-contract";
 import { chatMessages } from "./chat.messages";
 
 const messageTimeFormatters = new Map<
@@ -68,10 +66,9 @@ export function isTimelineMessage(message: TeamHubMessage) {
   );
 }
 
-/** A Room notice or a settled card's system line is a centered line, never
- * part of an author's group, so the next Message shows its author again. */
+/** A Room notice is a centered line, never part of an author's group, so the
+ * next Message shows its author again. Settled decision receipts stay left-aligned
+ * inside the author's message lane so consecutive receipts group cleanly. */
 export function isRoomNotice(message: TeamHubMessage) {
-  if (message.message_kind === "room_notice") return true;
-  const card = knownRoomMessageCard(message.card);
-  return Boolean(card && settledCardNotice(card, undefined));
+  return message.message_kind === "room_notice";
 }

@@ -1208,11 +1208,14 @@ describe("Chat connection authorization", () => {
     const allowBtn = await enabledButton("Allow Project Writer");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "confirm");
 
-    const alwaysBtn = await enabledButton(
-      "Allow Project Writer to use Notion (Alice's Notion) and always allow writes",
-    );
-    expect(alwaysBtn).toHaveAttribute("data-voice-risk", "never");
-    fireEvent.click(alwaysBtn);
+    const alwaysCheckbox = await screen.findByRole("checkbox", {
+      name: "Allow Project Writer to use Notion (Alice's Notion) and always allow writes",
+    });
+    expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "never");
+    expect(alwaysCheckbox).not.toBeChecked();
+    fireEvent.click(alwaysCheckbox);
+    expect(allowBtn).toHaveAttribute("data-voice-risk", "never");
+    fireEvent.click(allowBtn);
 
     await waitFor(() =>
       expect(decision).toHaveBeenCalledWith(
@@ -1234,7 +1237,7 @@ describe("Chat connection authorization", () => {
       ),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: /always allow writes/i }),
+      screen.queryByRole("checkbox", { name: /always allow writes/i }),
     ).toBeNull();
   });
 });

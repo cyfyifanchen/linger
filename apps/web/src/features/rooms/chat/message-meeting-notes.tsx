@@ -20,7 +20,7 @@ import type {
   TeamHubMessageMeetingNotesSegment,
 } from "@/features/teamhub/teamhub-types";
 
-import { CardBox, CardContext, CardHeading } from "../cards/card-shell";
+import { CardBox, CardHeader } from "../cards/card-shell";
 import { captureQuickNotesQueryKey } from "../room-queries";
 import { chatMessages } from "./chat.messages";
 
@@ -94,14 +94,28 @@ export function MessageMeetingNotes({
     );
   }
   return (
-    <CardBox wide label={t(chatMessages.meetingSummary)}>
-      <CardContext>
-        <Icon icon={Mic01Icon} size={17} />
-        {t(chatMessages.meetingSummary)}
-      </CardContext>
+    <CardBox
+      wide
+      label={t(chatMessages.meetingSummary)}
+      context={
+        <CardHeader
+          icon={<Icon icon={Mic01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={
+            notes?.state === "ready" && notes.title
+              ? t(chatMessages.meetingSummary)
+              : undefined
+          }
+          title={
+            notes?.state === "ready" && notes.title
+              ? notes.title
+              : t(chatMessages.meetingSummary)
+          }
+        />
+      }
+    >
       {notes?.state === "ready" && notes.title && notes.sections ? (
-        <div>
-          <CardHeading>{notes.title}</CardHeading>
+        <div className="mt-2">
           {notes.sections.map((section, index) => (
             <div key={`${index}:${section.heading}`}>
               <p className="mt-3 mb-1 text-xs font-medium text-app-muted">
@@ -121,7 +135,7 @@ export function MessageMeetingNotes({
           ))}
         </div>
       ) : (
-        <div role="status">
+        <div className="mt-3" role="status">
           <div className="h-[3px] overflow-hidden rounded-full bg-app-surface-soft">
             <div className="h-full w-2/5 animate-pulse rounded-full bg-app-ink" />
           </div>

@@ -45,20 +45,23 @@ export function ApprovalDetails({
         aria-expanded={open}
         data-voice-close={open ? "" : undefined}
         onClick={() => onOpenChange(!open)}
-        className="block w-full rounded-lg text-left text-sm text-app-muted [overflow-wrap:anywhere] hover:text-app-ink"
+        className="mt-3 block w-full rounded-lg text-left text-sm text-app-muted [overflow-wrap:anywhere] hover:text-app-ink"
       >
-        {detail ? <span className="block">{detail}</span> : null}
+        {detail ? <span className="block text-[13px]">{detail}</span> : null}
         {!open ? preview : null}
         <span
           className={cn(
-            "flex items-center gap-1 text-xs",
-            Boolean(detail || preview) && "mt-3",
+            "flex items-center gap-1 text-xs font-medium",
+            Boolean(detail || preview) && "mt-2.5",
           )}
         >
           <Icon
-            className={cn("shrink-0", open && "rotate-90")}
+            className={cn(
+              "shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+              open && "rotate-90",
+            )}
             icon={ArrowRight01Icon}
-            size={14}
+            size={13}
           />
           {title}
         </span>
@@ -110,6 +113,7 @@ export function ApprovalFooter({
           denyLabel={t(words.deny)}
           denyRisk={words.denyRisk}
           disabled={submitting}
+          loading={submitting}
           onApprove={() =>
             void submit({
               decision: "approve",

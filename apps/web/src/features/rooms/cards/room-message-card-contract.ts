@@ -54,6 +54,8 @@ export interface DecisionProps {
   messageId: string;
   onDecision: (decision: RoomCardDecision) => Promise<void> | void;
   roomMemberDecisionAllowed?: boolean;
+  /** When expanded from a collapsed 40px receipt, answered views stay visible. */
+  showSettled?: boolean;
 }
 
 export interface RoomMessageCardProps extends DecisionProps {

@@ -30,9 +30,10 @@ import { useT } from "@/i18n/use-translation";
 import {
   CardBox,
   CardButton,
-  CardContext,
   CardDone,
   CardError,
+  CardFlushList,
+  CardHeader,
   type ReceiptTone,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
@@ -249,24 +250,33 @@ export function ComputerPermissionDecision(
     <CardBox
       label={t(cardsMessages.labelSystemPermission)}
       role="group"
-      heading={view?.reason?.trim()}
       context={
-        <CardContext>
-          <img
-            alt=""
-            src="/card-logos/apple.svg"
-            className="card-apple size-5"
-          />
-          {t(cardsMessages.labelSystemPermission)}
-          {showProgress ? (
-            <span className="ml-auto shrink-0 tabular-nums">
-              {granted} / {rows.length}
-            </span>
-          ) : null}
-        </CardContext>
+        <CardHeader
+          badge={
+            showProgress ? (
+              <span className="card-hero-badge tabular-nums">
+                {granted} / {rows.length}
+              </span>
+            ) : undefined
+          }
+          icon={
+            <img
+              alt=""
+              src="/card-logos/apple.svg"
+              className="card-apple size-[20px]"
+            />
+          }
+          iconVariant="system"
+          subtitle={
+            view?.reason?.trim()
+              ? t(cardsMessages.labelSystemPermission)
+              : undefined
+          }
+          title={view?.reason?.trim() || t(cardsMessages.labelSystemPermission)}
+        />
       }
     >
-      <div className="flex flex-col gap-[7px]">
+      <CardFlushList className="mt-3">
         {rows.map(({ id, entry }) => {
           const copy = permissionCopy[id];
           const step =
@@ -278,12 +288,12 @@ export function ComputerPermissionDecision(
           return (
             <section
               aria-label={t(copy.label)}
-              className="flex min-h-12 flex-wrap items-center justify-end gap-2"
+              className="flex min-h-[54px] flex-wrap items-center justify-end gap-2 px-1.5 py-2"
               key={id}
             >
               <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-3">
                 <span className="card-permission" data-permission={id}>
-                  <Icon icon={copy.icon} size={18} />
+                  <Icon icon={copy.icon} size={17} />
                 </span>
                 <div className="min-w-0">
                   <h4 className="[overflow-wrap:anywhere] text-sm font-semibold text-app-ink">
@@ -317,7 +327,7 @@ export function ComputerPermissionDecision(
             </section>
           );
         })}
-      </div>
+      </CardFlushList>
       {finished ? (
         <CardDone
           icon={finished.icon}
@@ -326,7 +336,7 @@ export function ComputerPermissionDecision(
         />
       ) : null}
       {interactive ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-app-border pt-3 text-xs">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-app-border pt-3 text-xs">
           <span className="min-w-0 flex-[1_1_9rem] text-app-muted">
             {t(
               offline
@@ -334,18 +344,18 @@ export function ComputerPermissionDecision(
                 : cardsMessages.permissionHint,
             )}
           </span>
-          <button
-            type="button"
-            className="rounded-md py-1 font-semibold text-app-ink hover:underline disabled:opacity-50"
+          <CardButton
             data-voice-risk="confirm"
             disabled={busy}
+            inline
             onClick={() => {
               setError("");
               void submit({ decision: "deny" });
             }}
+            tone="subtle"
           >
             {t(cardsMessages.declineRequest)}
-          </button>
+          </CardButton>
         </div>
       ) : null}
       {interactive && (error || decisionError || statusError) ? (

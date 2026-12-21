@@ -325,4 +325,37 @@ export const cardsMessages = defineMessages("cards", {
   noticeApprovedUnknownWithOutcome:
     "{who} approved “{title}”; the result is unknown: {outcome}",
   noticeEnded: "“{title}” ended",
+
+  // Compact 40px expandable receipts and unified card controls.
+  view: "View",
+  collapse: "Collapse",
+  getKey: "Get key",
+  recommended: "Recommended",
+  rememberAuthorization: "Remember authorization",
+  receiptAuthorized: "Authorized {app}",
+  receiptSent: "Sent {title}",
+  receiptApproved: "Approved {title}",
+  receiptAllowed: "Allowed {title}",
+  receiptDeclined: "Declined {title}",
+  receiptWithdrawn: "Withdrawn {title}",
+  receiptStopped: "Stopped {title}",
+  receiptExpired: "Expired {title}",
+  receiptConfigured: "Configured {name}",
+  receiptAnswered: "Answered {title}",
+  receiptCompleted: "Completed {title}",
+  receiptSkipped: "Skipped {title}",
+  receiptCreated: "Created {name}",
+  receiptFailed: "Failed {title}",
+  receiptUnknown: "Uncertain {title}",
+
+  // WeChat 64pt single-row 3-state connection bar.
+  wechatTitle: "WeChat",
+  wechatAccountTitle: "WeChat · {account}",
+  wechatPendingBadge: "Pending",
+  wechatPendingHint: 'Tap "Confirm Login" in WeChat',
+  wechatConnectedBadge: "Connected",
+  wechatConnectedHint: "Connected · Disconnect anytime",
+  wechatTimedOutTitle: "WeChat confirmation timed out",
+  wechatTimedOutHint: "No response received. Try again.",
+  wechatRetry: "Retry",
 });
