@@ -4089,10 +4089,13 @@ test("ensureLocalmodelsTool reports changed=true on install and repair and chang
   // Tampering a kit file forces in-place repair and reports changed=true.
   const kitDir = path.dirname(installed.moduleDir);
   await reopenDirectories(kitDir);
-  await writeFile(
-    path.join(installed.moduleDir, "localmodels/__init__.py"),
-    "corrupt",
-  );
+  // Reopening a directory leaves the sealed file read-only on macOS.
+  // Restore the original mode so the repair must detect changed content.
+  const target = path.join(installed.moduleDir, "localmodels/__init__.py");
+  const mode = (await stat(target)).mode & 0o777;
+  if (process.platform !== "win32") await chmod(target, 0o600);
+  await writeFile(target, "corrupt");
+  if (process.platform !== "win32") await chmod(target, mode);
   const repaired = await ensureLocalmodelsTool(
     f.home,
     {},
