@@ -16,6 +16,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -133,6 +134,7 @@ func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
 }
 
 func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
+	useTestKit(t)
 	var bodiesMu sync.Mutex
 	receivedBodies := make(map[string]map[string]any)
 	receivedBody := func(path string) map[string]any {
@@ -282,6 +284,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 }
 
 func TestByokListedReasoningLevels(t *testing.T) {
+	useTestKit(t)
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(`{"data":[
 		{"id":"levels","reasoning_levels":["none","low","high","HIGH","bad",42]},
@@ -326,6 +329,7 @@ func TestByokListedLowRequiresPrivateEndpoint(t *testing.T) {
 }
 
 func TestByokListedModelMetadataRequiresFullModelID(t *testing.T) {
+	useTestKit(t)
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(`{"data":[
 		{"id":"a/demo","max_model_len":8192,"supported_reasoning_efforts":["low"]},
@@ -390,6 +394,7 @@ func TestByokEffortsSanitizedAndIsolatedOnReload(t *testing.T) {
 }
 
 func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name           string
 		status         int
@@ -617,6 +622,7 @@ func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
 }
 
 func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	saved := ByokCredentials{
 		BaseURL: "https://example.com", Path: "/v1", Protocol: "openai-responses",
@@ -675,6 +681,7 @@ func TestByokConnectionUsesEffectiveEfforts(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
+	useTestKit(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
@@ -1055,6 +1062,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 }
 
 func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
+	useTestKit(t)
 	var calls int
 	var body string
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -1097,6 +1105,7 @@ func TestFetchPolyStrataStatusGuardsAndSlots(t *testing.T) {
 }
 
 func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
+	useTestKit(t)
 	var calls int
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		calls++
@@ -1118,6 +1127,7 @@ func TestByokStreamingStatusSkipsInapplicableBudgetProbe(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
+	useTestKit(t)
 	const streaming = `{"constrained_decoding":true,"stream_buffered":false}`
 	for _, tc := range []struct {
 		name, output string
@@ -1193,6 +1203,7 @@ func TestProbeByokUpstreamPolyStrataSchemaAndBudget(t *testing.T) {
 }
 
 func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
+	useTestKit(t)
 	var propsHits int
 	propsBody := `{"total_slots":4,"default_generation_settings":{"n_ctx":8192}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1303,6 +1314,7 @@ func TestProbeByokUpstreamPrivatePropsSlots(t *testing.T) {
 }
 
 func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name              string
 		protocol          string
@@ -1464,6 +1476,7 @@ func TestProbeByokUpstreamDetectsLlamaThinkingControl(t *testing.T) {
 }
 
 func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
+	useTestKit(t)
 	sseStreaming := strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"{\"ok\":"}}]}`,
 		``,
@@ -1807,6 +1820,7 @@ func TestProbeByokUpstreamDetectsNativeJSONSchema(t *testing.T) {
 }
 
 func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
+	useTestKit(t)
 	for _, field := range []string{"reasoning_levels", "supported_reasoning_levels"} {
 		t.Run(field, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1861,11 +1875,7 @@ func TestByokBinaryTemplateWithListedLevels(t *testing.T) {
 
 func TestByokProbePolicySwapRechecksOnlyStalePrivateEvidence(t *testing.T) {
 	previous := kitpolicy.Current()
-	restore, err := kitpolicy.Prepare(t.Context(), testKitPython, testKitModule)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
+	t.Cleanup(kitpolicy.Snapshot().Activate)
 	saved := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ModelID: "sample",
 		ThinkingControl: piThinkingControlNone, SupportedEfforts: []string{"none", "low"},
@@ -1910,16 +1920,16 @@ def main():
 	}
 	delete(limits, kitpolicy.SchemaStreaming)
 	persist()
-	if _, err := kitpolicy.Prepare(t.Context(), testKitPython, dir); err == nil || kitpolicy.Current() != previous {
+	if _, err := kitpolicy.Prepare(t.Context(), kitfixture.Python(t), dir); err == nil || kitpolicy.Current() != previous {
 		t.Fatal("accepted incomplete probe policy")
 	}
 	limits[kitpolicy.SchemaStreaming] = candidate.SchemaProbe.Current
 	persist()
-	activate, err := kitpolicy.Prepare(t.Context(), testKitPython, dir)
+	prepared, err := kitpolicy.Prepare(t.Context(), kitfixture.Python(t), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	activate()
+	prepared.Activate()
 	if !source.needsByokNativeJSONSchemaBackfill(saved) {
 		t.Fatal("old process cache suppressed the new Kit's required probe")
 	}

@@ -524,6 +524,7 @@ func TestKitWarmupTargetBeginIdleStep(t *testing.T) {
 }
 
 func TestKitRoomWarmupProbe(t *testing.T) {
+	useTestKit(t)
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -548,6 +549,7 @@ func TestKitRoomWarmupProbe(t *testing.T) {
 }
 
 func TestRoomWarmupCredentialsAndReload(t *testing.T) {
+	useTestKit(t)
 	fake := newFakeTool(t)
 	library := New(Options{
 		Tool:         &fake.tool,

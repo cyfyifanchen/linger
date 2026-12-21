@@ -13,9 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 func TestModelInvokerPiResidentSession(t *testing.T) {
@@ -204,12 +201,6 @@ func TestModelInvokerPiResidentSessionRealCLI(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("install Computer's pinned Pi with pnpm install to run the local endpoint fixture")
 	}
-	python, module := kitfixture.Paths()
-	activate, err := kitpolicy.Prepare(t.Context(), python, module)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activate()
 	root := t.TempDir()
 	var reqCount atomic.Int32
 	payloads := make(chan string, 4)

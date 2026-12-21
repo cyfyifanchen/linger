@@ -146,7 +146,11 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 // extensible display/diagnostic enums degrade forward-compatibly so a newer
 // localmodels catalog or diagnostic release never bricks the entire library.
 func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
-	catalog := kitpolicy.Current().Catalog
+	return mapStatusWithPolicy(encoded, now, kitpolicy.Current())
+}
+
+func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	catalog := policy.Catalog
 	var status libraryStatus
 	if err := json.Unmarshal(encoded, &status); err != nil {
 		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library status: %w", err)
@@ -277,7 +281,7 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 				Runtime    json.RawMessage    `json:"runtime"`
 			}
 			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
-				extra.PiSpec.applyServingRuntime(model, rawString(extra.InstanceID), extra.Runtime)
+				extra.PiSpec.applyServingRuntime(policy, model, rawString(extra.InstanceID), extra.Runtime)
 				specs = append(specs, *extra.PiSpec)
 			}
 		}

@@ -47,7 +47,7 @@ type preset struct {
 }
 
 // View selects a fully resolved Kit record. Effort order has no wire significance.
-func (p *contract) View(control string, efforts []string, implicit bool) view {
+func (p *Policy) View(control string, efforts []string, implicit bool) view {
 	profile, ok := p.Profiles[control]
 	if !ok {
 		profile = p.Profiles[""]
@@ -68,7 +68,8 @@ func (p *contract) View(control string, efforts []string, implicit bool) view {
 	return profile.Views[strings.Join(slices.Compact(keys), ",")]
 }
 
-type contract struct {
+// Policy is the immutable projection of one Kit.
+type Policy struct {
 	PrefetchExclusions map[string][]string `json:"prefetch_exclusions"`
 	RoomWarmupEngines  []string            `json:"room_warmup_engines"`
 	SchemaProbe        schemaProbe         `json:"schema_probe"`
@@ -90,7 +91,7 @@ var (
 
 // Decode validates a live adapter before any values reach Pi. In particular,
 // JSON null is a disabled level, while an omitted off uses Pi's template.
-func Decode(raw json.RawMessage, efforts []string) *Adapter {
+func (p *Policy) Decode(raw json.RawMessage, efforts []string) *Adapter {
 	var wire struct {
 		Adapter
 		Disable *bool `json:"can_disable"`
@@ -106,13 +107,13 @@ func Decode(raw json.RawMessage, efforts []string) *Adapter {
 	if a.Compat.ThinkingFormat != "" && !token.MatchString(a.Compat.ThinkingFormat) || a.UIBudgetField != "" && !budgetName.MatchString(a.UIBudgetField) {
 		return nil
 	}
-	for _, name := range Current().Levels {
+	for _, name := range p.Levels {
 		if _, present := a.Levels[name]; !present {
 			return nil
 		}
 	}
 	for name, value := range a.Levels {
-		if name != "off" && !slices.Contains(Current().Levels, name) || value != nil && !token.MatchString(*value) {
+		if name != "off" && !slices.Contains(p.Levels, name) || value != nil && !token.MatchString(*value) {
 			return nil
 		}
 		if name != "off" && (value != nil) != slices.Contains(efforts, name) {
@@ -144,8 +145,8 @@ func (v view) copyAdapter() Adapter {
 }
 
 // Family accepts canonical Kit labels and never infers a backend from an address.
-func Family(name string) string {
-	if name == "unknown" || Current().EngineNames[name] == name {
+func (p *Policy) Family(name string) string {
+	if name == "unknown" || p.EngineNames[name] == name {
 		return name
 	}
 	return ""

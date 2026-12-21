@@ -172,6 +172,7 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 }
 
 func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testing.T) {
+	useTestKit(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -348,6 +349,7 @@ func TestModelSourceLocalApplySyncsDirectPiAndUnloadsOnSwitchToSubscription(t *t
 }
 
 func TestByokAndLocalModelsCoexistInUnifiedPiProfile(t *testing.T) {
+	useTestKit(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/chat/completions" {
@@ -1911,6 +1913,7 @@ func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
 }
 
 func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
+	useTestKit(t)
 	var chatCalls atomic.Int32
 	var schemaProbeCalls atomic.Int32
 	var propsCalls atomic.Int32

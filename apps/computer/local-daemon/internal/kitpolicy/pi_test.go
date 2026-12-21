@@ -15,7 +15,7 @@ func TestAdapterBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Decode(raw, efforts)
+		return Current().Decode(raw, efforts)
 	}
 	if a := decode(base); a == nil || a.UIBudgetField != base.UIBudgetField || a.CanDisable {
 		t.Fatalf("lost adapter: %+v", a)
@@ -28,7 +28,7 @@ func TestAdapterBoundaries(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"", "null", `{"schema":"localmodels.pi-adapter/v2"}`, `{"thinking_control":"unsupported"}`} {
-		if Decode([]byte(raw), efforts) != nil {
+		if Current().Decode([]byte(raw), efforts) != nil {
 			t.Fatalf("accepted %q", raw)
 		}
 	}
@@ -36,13 +36,13 @@ func TestAdapterBoundaries(t *testing.T) {
 	for _, value := range []any{nil, "false"} {
 		doc["can_disable"] = value
 		raw, _ := json.Marshal(doc)
-		if Decode(raw, efforts) != nil {
+		if Current().Decode(raw, efforts) != nil {
 			t.Fatal("accepted invalid can_disable")
 		}
 	}
 	delete(doc, "can_disable")
 	incomplete, _ := json.Marshal(doc)
-	if Decode(incomplete, efforts) != nil {
+	if Current().Decode(incomplete, efforts) != nil {
 		t.Fatal("accepted missing can_disable")
 	}
 	other := Preset("", []string{"high"}, false)
@@ -51,7 +51,7 @@ func TestAdapterBoundaries(t *testing.T) {
 	}
 	other.CanDisable = true
 	raw, _ := json.Marshal(other)
-	if Decode(raw, []string{"high"}) != nil {
+	if Current().Decode(raw, []string{"high"}) != nil {
 		t.Fatal("disabled thinking without off")
 	}
 	delete(base.Levels, "low")
@@ -74,7 +74,7 @@ func TestKitProfiles(t *testing.T) {
 		for _, efforts := range [][]string{{"low"}, {"none", "medium"}, {"none"}, nil} {
 			a := Preset(control, efforts, false)
 			raw, _ := json.Marshal(a)
-			if Decode(raw, efforts) == nil || a.UIBudgetField != "" {
+			if Current().Decode(raw, efforts) == nil || a.UIBudgetField != "" {
 				t.Fatalf("invalid native preset %s", raw)
 			}
 		}

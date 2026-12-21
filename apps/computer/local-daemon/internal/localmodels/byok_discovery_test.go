@@ -14,6 +14,7 @@ import (
 // A connection check and a save have different request budgets. In particular,
 // no public request may carry credentials to a private metadata route.
 func TestByokDiscoveryRequestBoundaries(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name                    string
 		private, save           bool
@@ -66,6 +67,7 @@ func TestByokDiscoveryRequestBoundaries(t *testing.T) {
 }
 
 func TestByokServingResponseContract(t *testing.T) {
+	useTestKit(t)
 	raw, err := os.ReadFile("testdata/pi-serving.json")
 	if err != nil {
 		t.Fatal(err)

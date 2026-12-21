@@ -2079,6 +2079,7 @@ func TestModelInvokeDeltaRespectsTimeoutAndNeverRacesAfterTerminal(t *testing.T)
 }
 
 func TestByokStreamingSchemaEffortAfterReload(t *testing.T) {
+	kitfixture.Activate(t, localmodels.PrepareInferenceKit)
 	for _, tc := range []struct {
 		name  string
 		lowOK bool
@@ -2189,14 +2190,4 @@ func TestModelInvokeUsesOnePiCapabilitySnapshot(t *testing.T) {
 	if source.calls != 1 || request.LocalEngine != "polystrata" || !request.PiNativeJSONSchema {
 		t.Fatalf("reads %d, engine %q, schema %v", source.calls, request.LocalEngine, request.PiNativeJSONSchema)
 	}
-}
-
-func TestMain(m *testing.M) {
-	python, module := kitfixture.Paths()
-	use, err := localmodels.PrepareInferenceKit(context.Background(), python, module)
-	if err != nil {
-		panic(err)
-	}
-	use()
-	os.Exit(m.Run())
 }

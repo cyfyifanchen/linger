@@ -1,7 +1,6 @@
 package localmodels
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,7 +14,10 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 )
 
-var testKitPython, testKitModule string
+func useTestKit(t *testing.T) {
+	t.Helper()
+	kitfixture.Activate(t, PrepareInferenceKit)
+}
 
 // The test binary doubles as a fake localmodels tool: a Library under test
 // runs os.Args[0] as its "python" with LOCALMODELS_FAKE_TOOL=1. The fake
@@ -31,12 +33,6 @@ func TestMain(m *testing.M) {
 	if os.Getenv("LOCALMODELS_FAKE_TOOL") == "1" {
 		os.Exit(runFakeTool(os.Args[1:]))
 	}
-	testKitPython, testKitModule = kitfixture.Paths()
-	use, err := PrepareInferenceKit(context.Background(), testKitPython, testKitModule)
-	if err != nil {
-		panic(err)
-	}
-	use()
 	os.Exit(m.Run())
 }
 

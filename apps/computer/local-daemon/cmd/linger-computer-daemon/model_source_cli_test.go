@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -34,7 +35,8 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 	defer upstream.Close()
 
 	stateDir := t.TempDir()
-	python, module := kitfixture.Paths()
+	python, module := kitfixture.Paths(t)
+	t.Cleanup(kitpolicy.Snapshot().Activate)
 	kit := []string{"--python", python, "--module-dir", module, "--base-dir", t.TempDir()}
 	stdinDoc, _ := json.Marshal(map[string]any{
 		"baseUrl":  upstream.URL,

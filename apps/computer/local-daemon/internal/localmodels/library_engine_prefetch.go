@@ -240,7 +240,8 @@ func (l *Library) StageDriftedEnginesBackground(
 
 // Only loaded executables are subject to the Kit's platform exclusions.
 func shouldSkipBackgroundPrefetchForModel(goos, state, engine string) bool {
-	return state == "loaded" && slices.Contains(kitpolicy.Current().PrefetchExclusions[goos], kitpolicy.EngineName(engine))
+	policy := kitpolicy.Current()
+	return state == "loaded" && slices.Contains(policy.PrefetchExclusions[goos], policy.EngineName(engine))
 }
 
 // Compile-time check that wire.LocalModel stays imported for snapshot fields.

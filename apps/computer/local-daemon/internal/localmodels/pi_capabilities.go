@@ -228,7 +228,7 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		// Pi only sends the mapped off value for reasoning models.
 		Reasoning: true,
 		Vision:    true,
-		Adapter:   kitpolicy.BYOK(piAPI, piBaseURL, kitpolicy.ThinkingControl(c.ThinkingControl), efforts),
+		Adapter:   kitpolicy.BYOK(piAPI, piBaseURL, kitpolicy.Current().ThinkingControl(c.ThinkingControl), efforts),
 	}
 	if c.Protocol != "openai-chat" {
 		return caps

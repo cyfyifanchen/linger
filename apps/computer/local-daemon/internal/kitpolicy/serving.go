@@ -19,14 +19,14 @@ type ServingStatus struct {
 }
 
 // EngineName resolves a saved alias or an advertised service name.
-func EngineName(raw string) string {
-	return Current().EngineNames[strings.ToLower(strings.TrimSpace(raw))]
+func (p *Policy) EngineName(raw string) string {
+	return p.EngineNames[strings.ToLower(strings.TrimSpace(raw))]
 }
 
 // ThinkingControl accepts only controls advertised by the active Kit.
-func ThinkingControl(raw string) string {
+func (p *Policy) ThinkingControl(raw string) string {
 	control := strings.TrimSpace(raw)
-	if _, known := Current().Profiles[control]; known {
+	if _, known := p.Profiles[control]; known {
 		return control
 	}
 	return ""

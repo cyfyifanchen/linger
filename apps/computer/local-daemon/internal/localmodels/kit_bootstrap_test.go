@@ -10,9 +10,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
-func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
+func signedBootstrapOptions(t *testing.T) (KitUpdaterOptions, *atomic.Int32) {
+	t.Helper()
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
 	arch := buildRunnableKitArchive(t, MinimumInferenceKitVersion, strings.Repeat("9", 40), fakeKitPythonConfig{})
 	raw, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 122, arch, nil, nil)
@@ -30,26 +34,67 @@ func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	opts := KitUpdaterOptions{ToolsRoot: filepath.Join(t.TempDir(), "tools", "localmodels"), StateDirectory: env.stateDir, BaseDirectory: env.baseDir, ComputerID: "comp-1", LingerVersion: "0.2.5", DaemonVersion: "0.75.0", UpdateChannel: KitChannelNext, PublicKeys: env.signer.publicKeys(), HTTPClient: newRoutedTLSClient(server), DisableNpmFallback: true}
-	opts.PrepareInference = func(context.Context, string, string) (func(), error) {
+	return opts, &requests
+}
+
+func TestOfflineKitRecoveryRestoresPolicyOnConfigFailure(t *testing.T) {
+	opts, _ := signedBootstrapOptions(t)
+	opts.ToolHandle = NewToolHandle(nil)
+	opts.Library = New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
+	defer opts.Library.Close()
+	previous := kitpolicy.Snapshot()
+	t.Cleanup(previous.Activate)
+	python, module := kitfixture.Paths(t)
+	candidate, err := PrepareInferenceKit(t.Context(), python, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
+		return candidate, nil
+	}
+	blocked := errors.New("config busy")
+	opts.UpdateComputerConfig = func(string, string) error {
+		if kitpolicy.Current() != candidate.Policy || opts.ToolHandle.Current() == nil {
+			t.Error("offline recovery persisted an unverified Kit")
+		}
+		return blocked
+	}
+	updater := NewKitUpdater(opts)
+	defer updater.Close()
+	if _, err := updater.Apply(t.Context(), KitApplyOptions{}); !errors.Is(err, blocked) {
+		t.Fatalf("expected config failure, got %v", err)
+	}
+	if kitpolicy.Current() != previous.Policy || opts.ToolHandle.Current() != nil {
+		t.Fatal("failed first install left the candidate active")
+	}
+	blocked = nil
+	if _, err := updater.Apply(t.Context(), KitApplyOptions{}); err != nil || kitpolicy.Current() != candidate.Policy || opts.ToolHandle.Current() == nil {
+		t.Fatalf("failed to recover after config became writable: %v", err)
+	}
+}
+
+func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
 		return nil, errors.New("unsupported inference version")
 	}
 	if _, err := BootstrapKit(t.Context(), opts); err == nil || requests.Load() == 0 {
 		t.Fatal("incompatible adapter accepted")
 	}
 	var published int
-	opts.PrepareInference = func(ctx context.Context, python, module string) (func(), error) {
+	opts.PrepareInference = func(ctx context.Context, python, module string) (*kitpolicy.Prepared, error) {
 		if !filepath.IsAbs(python) || !filepath.IsAbs(module) {
 			return nil, errors.New("missing candidate paths")
 		}
-		return func() { published++ }, nil
+		return &kitpolicy.Prepared{Policy: kitpolicy.Current(), Activate: func() { published++ }}, nil
 	}
 	tool, err := BootstrapKit(t.Context(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tool.StateDirectory != env.stateDir || tool.BaseDirectory != env.baseDir || !tool.installed() || published != 1 {
+	if tool.StateDirectory != opts.StateDirectory || tool.BaseDirectory != opts.BaseDirectory || !tool.installed() || published != 1 {
 		t.Fatal("missing initial binding")
 	}
 	n := requests.Load()

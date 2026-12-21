@@ -32,6 +32,7 @@ func writeActiveByokSource(t *testing.T, dir, model string) {
 }
 
 func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name       string
 		legacy     bool
@@ -160,6 +161,7 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 }
 
 func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	var lists int
 	periodic := false
@@ -212,6 +214,7 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 }
 
 func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name       string
 		efforts    string
@@ -296,6 +299,7 @@ func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		Protocol: "openai-responses", BaseURL: "http://192.168.1.2", Path: "/v1", Endpoint: "/responses", ModelID: "demo",
@@ -330,6 +334,7 @@ func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name, baseURL, schema string
 	}{
@@ -423,6 +428,7 @@ func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshClearsObsoleteBudget(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
@@ -488,6 +494,7 @@ func TestByokEngineForModel(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct{ mode, baseURL string }{
 		{"byok", "https://api.example.com"},
 		{"local", "http://localhost"},
@@ -523,6 +530,7 @@ func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
+	useTestKit(t)
 	for _, change := range []string{"endpoint", "model", "generation"} {
 		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
@@ -938,6 +946,7 @@ func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) 
 }
 
 func TestEnsureGatewayBackfillsLegacyPrivateByokThinkingControl(t *testing.T) {
+	useTestKit(t)
 	var propsCalls atomic.Int32
 	var seenAuth atomic.Value
 	propsGate := make(chan struct{})
@@ -1036,6 +1045,7 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokThinkingControl(t *testing.T) {
 }
 
 func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
+	useTestKit(t)
 	var propsCalls atomic.Int32
 	var schemaCalls atomic.Int32
 	var seenReasoningEffort atomic.Value
@@ -1199,6 +1209,7 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 }
 
 func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
+	useTestKit(t)
 	t.Run("concurrent_callers_share_singleflight_and_wait", func(t *testing.T) {
 		var propsCalls atomic.Int32
 		var schemaCalls atomic.Int32
@@ -1733,6 +1744,7 @@ func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
 }
 
 func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
@@ -1797,6 +1809,7 @@ func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
 }
 
 func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
+	useTestKit(t)
 	for _, tc := range []struct {
 		name       string
 		status     int
@@ -1892,6 +1905,7 @@ func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
 }
 
 func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
+	useTestKit(t)
 	synctest.Test(t, func(t *testing.T) {
 		var requests []string
 		var acceptBudget bool
@@ -1987,6 +2001,7 @@ func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
 }
 
 func TestByokBudgetProbeStopsOnParentCancellation(t *testing.T) {
+	useTestKit(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
@@ -2004,6 +2019,7 @@ func TestByokBudgetProbeStopsOnParentCancellation(t *testing.T) {
 }
 
 func TestApplyByokReasoningBudgetTimeoutPreservesOnlyMatchingStream(t *testing.T) {
+	useTestKit(t)
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1",
@@ -2060,6 +2076,7 @@ func TestApplyByokReasoningBudgetTimeoutPreservesOnlyMatchingStream(t *testing.T
 }
 
 func TestByokListedLowWaitsForThinkingControl(t *testing.T) {
+	useTestKit(t)
 	for _, binary := range []bool{false, true} {
 		name := "no template"
 		if binary {

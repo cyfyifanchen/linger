@@ -151,7 +151,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			writeModelSourceCLIError(stdout, "LOCAL_MODELS_UNAVAILABLE", "LocalModels Kit "+localmodels.MinimumInferenceKitVersion+" or later with a working inference adapter is required.")
 			return 1
 		}
-		use()
+		use.Activate()
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,

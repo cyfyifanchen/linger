@@ -30,6 +30,7 @@ import (
 
 	"golang.org/x/net/http/httpproxy"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/netguard"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
@@ -203,7 +204,7 @@ type KitUpdaterOptions struct {
 	MinimumRuntimeBaselines   map[string]string
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
-	PrepareInference          func(context.Context, string, string) (func(), error)
+	PrepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
 	// UpdateChannel configures the release channel policy ("stable" or "next";
 	// Desktop "beta"/"canary" values map to "next"). Empty or unknown values
 	// fail closed to "stable" unless overridden by LINGER_LOCALMODELS_UPDATE_CHANNEL
@@ -344,7 +345,7 @@ type KitUpdater struct {
 	progressInterval          time.Duration
 	now                       func() time.Time
 	logger                    *slog.Logger
-	prepareInference          func(context.Context, string, string) (func(), error)
+	prepareInference          func(context.Context, string, string) (*kitpolicy.Prepared, error)
 
 	ctx  context.Context
 	stop context.CancelFunc
@@ -1591,13 +1592,13 @@ func (u *KitUpdater) commitActivationLocked(
 	}
 
 	// Refuse an incompatible inference API before publishing paths or touching live leases.
-	var activateInference func()
+	var prepared *kitpolicy.Prepared
 	if u.prepareInference != nil {
-		activate, err := u.prepareInference(ctx, staged.Python, staged.ModuleDirectory)
+		candidate, err := u.prepareInference(ctx, staged.Python, staged.ModuleDirectory)
 		if err != nil {
 			return u.failStatus("inference_check_failed", err.Error(), prevVersion, prevOrigin), err
 		}
-		activateInference = activate
+		prepared = candidate
 	}
 
 	// Capture any existing verified active.json record for previous rollback snapshot.
@@ -1650,7 +1651,9 @@ func (u *KitUpdater) commitActivationLocked(
 		return u.failStatus("active_write_failed", err.Error(), prevVersion, prevOrigin), err
 	}
 
-	if u.updateComputerConfig != nil {
+	// With no usable predecessor there are no paths to restore on failure.
+	// Defer the first binding until live verification succeeds.
+	if prevTool != nil && u.updateComputerConfig != nil {
 		if err := u.updateComputerConfig(staged.Python, staged.ModuleDirectory); err != nil {
 			u.restoreActiveRecordBestEffort(hadPriorActive, priorActiveRecord)
 			return u.failStatus("config_update_failed", err.Error(), prevVersion, prevOrigin), err
@@ -1674,13 +1677,22 @@ func (u *KitUpdater) commitActivationLocked(
 		BaseDirectory:   baseDir,
 	}
 
+	policy := kitpolicy.Current()
+	if prepared != nil {
+		policy = prepared.Policy
+	}
+	var previous *kitpolicy.Prepared
 	swapped := false
 	activateSwappedTool := func() {
 		if swapped {
 			return
 		}
 		swapped = true
-		// Atomically hot-swap ToolHandle without restarting Daemon or touching active LLM leases.
+		// Publish the candidate before committing the snapshot and its Pi profiles.
+		if prepared != nil {
+			previous = kitpolicy.Snapshot()
+			prepared.Activate()
+		}
 		u.toolHandle.SwapWithOrigin(newTool, KitOriginActive)
 		newTool.ClearVersionCache()
 		u.speech.ResetKitCaches()
@@ -1699,6 +1711,9 @@ func (u *KitUpdater) commitActivationLocked(
 			"error", failureErr,
 		)
 		if swapped {
+			if previous != nil {
+				previous.Activate()
+			}
 			u.toolHandle.SwapWithOrigin(prevTool, prevOrigin)
 			if prevTool != nil {
 				prevTool.ClearVersionCache()
@@ -1811,13 +1826,15 @@ func (u *KitUpdater) commitActivationLocked(
 
 	// Live verification runs a single `library status` against newTool and only
 	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
-	if liveErr := u.verifyLiveSwap(ctx, newTool, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
+	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
 		return rollbackActivation("live_verify_failed", liveErr)
 	}
-	activateSwappedTool()
-	if activateInference != nil {
-		activateInference()
+	if prevTool == nil && u.updateComputerConfig != nil {
+		if err := u.updateComputerConfig(staged.Python, staged.ModuleDirectory); err != nil {
+			return rollbackActivation("config_update_failed", &liveVerifyAbortError{code: "config_update_failed", err: err})
+		}
 	}
+	activateSwappedTool()
 
 	// Always clear any prior rejection entry once a release passes live verification.
 	_ = ClearRejectedKit(u.toolsRoot, cand.manifest.Version, cand.kit.SHA256)
@@ -1920,6 +1937,7 @@ func (e *liveVerifyAbortError) Unwrap() error {
 func (u *KitUpdater) verifyLiveSwap(
 	ctx context.Context,
 	newTool *Tool,
+	policy *kitpolicy.Policy,
 	prevAvailable bool,
 	prevModelCount int,
 	stopGenBefore uint64,
@@ -1939,7 +1957,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	defer cancel()
 
 	if u.library != nil {
-		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, prevAvailable, prevModelCount, stopGenBefore, onVerified)
+		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, onVerified)
 	}
 
 	// Standalone CLI mode: validate live `library status` against real state/base dir.
@@ -1964,7 +1982,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	if exitCode != 0 {
 		return fmt.Errorf("post-swap live status exited %d: %s", exitCode, summarizeSmokeStderr(stderr))
 	}
-	if _, _, mapErr := mapStatusWithSpecs(stdout, u.now()); mapErr != nil {
+	if _, _, mapErr := mapStatusWithPolicy(stdout, u.now(), policy); mapErr != nil {
 		return fmt.Errorf("post-swap live status failed mapping: %w", mapErr)
 	}
 	return nil
@@ -2122,13 +2140,13 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		s.State = KitUpdateStateActivating
 	})
 
-	var activateInference func()
+	var prepared *kitpolicy.Prepared
 	if u.prepareInference != nil {
-		activate, err := u.prepareInference(ctx, targetTool.Python, targetTool.ModuleDirectory)
+		candidate, err := u.prepareInference(ctx, targetTool.Python, targetTool.ModuleDirectory)
 		if err != nil {
 			return u.failStatus("inference_check_failed", err.Error(), curVer, curOrig), err
 		}
-		activateInference = activate
+		prepared = candidate
 	}
 	if writePrevious != nil {
 		if err := WriteActiveKitRecord(u.toolsRoot, *writePrevious); err != nil {
@@ -2148,8 +2166,8 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 	}
 
 	u.toolHandle.SwapWithOrigin(targetTool, targetOrigin)
-	if activateInference != nil {
-		activateInference()
+	if prepared != nil {
+		prepared.Activate()
 	}
 	targetTool.ClearVersionCache()
 	u.speech.ResetKitCaches()

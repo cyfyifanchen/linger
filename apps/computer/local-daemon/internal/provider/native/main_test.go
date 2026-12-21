@@ -2,7 +2,6 @@ package native
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 // The test binary doubles as a fake CLI: a child started with
@@ -26,12 +22,6 @@ func TestMain(m *testing.M) {
 	if name := os.Getenv(fixtureEnvKey); name != "" {
 		os.Exit(runFixture(name, os.Args[1:]))
 	}
-	python, module := kitfixture.Paths()
-	use, err := kitpolicy.Prepare(context.Background(), python, module)
-	if err != nil {
-		panic(err)
-	}
-	use()
 	os.Exit(m.Run())
 }
 

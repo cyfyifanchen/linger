@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -1228,6 +1229,7 @@ func (l *Library) refreshForKitSwap(
 	callerCtx context.Context,
 	verifyCtx context.Context,
 	newTool *Tool,
+	policy *kitpolicy.Policy,
 	prevAvailable bool,
 	prevModelCount int,
 	stopGenBefore uint64,
@@ -1261,7 +1263,7 @@ func (l *Library) refreshForKitSwap(
 	if exitCode != 0 {
 		return fmt.Errorf("post-swap live status exited %d", exitCode)
 	}
-	snapshot, parsedSpecs, mapErr := mapStatusWithSpecs(stdout, l.now())
+	snapshot, parsedSpecs, mapErr := mapStatusWithPolicy(stdout, l.now(), policy)
 	if mapErr != nil {
 		return fmt.Errorf("post-swap live status failed mapping: %w", mapErr)
 	}

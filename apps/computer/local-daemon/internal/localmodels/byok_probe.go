@@ -185,10 +185,14 @@ func extractListedModels(ctx context.Context, doc map[string]any) ([]byokListedM
 }
 
 func sanitizeByokEfforts(raw any) []string {
+	return byokEffortsForPolicy(raw, kitpolicy.Current())
+}
+
+func byokEffortsForPolicy(raw any, policy *kitpolicy.Policy) []string {
 	var efforts []string
 	add := func(value string) {
 		effort := CanonicalReasoningEffort(value)
-		if (effort == "none" || slices.Contains(kitpolicy.Current().Levels, effort)) && !slices.Contains(efforts, effort) {
+		if (effort == "none" || slices.Contains(policy.Levels, effort)) && !slices.Contains(efforts, effort) {
 			efforts = append(efforts, effort)
 		}
 	}

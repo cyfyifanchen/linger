@@ -179,8 +179,8 @@
     The Daemon owns credentials, destination checks, HTTP and persistence.
     Require a native inference Kit at or above `0.2.6rc1` for these operations.
     Check both version and adapter before activation and rollback.
-    The Go inference tests consume a paired Kit checkout or the configured
-    development Kit. See the Daemon README for setup.
+    Native Go inference tests use the configured development Kit, a paired
+    checkout or the verified Desktop pin. See the Daemon README for setup.
     The Pi extension reads stream field names from the Kit and consumes events
     locally. Startup refresh preserves verified reasoning budgets and leaves
     new streaming budgets for background verification.

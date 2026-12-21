@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 )
 
 func TestLoadedPiModelInstance(t *testing.T) {
@@ -55,7 +57,7 @@ func TestLoadedPiModelInstance(t *testing.T) {
 
 func TestCacheReaderLifecycle(t *testing.T) {
 	fake := newFakeTool(t)
-	fake.tool.Python = testKitPython
+	fake.tool.Python = kitfixture.Python(t)
 	module := filepath.Join(fake.tool.ModuleDirectory, "localmodels")
 	if err := os.MkdirAll(module, 0o700); err != nil {
 		t.Fatal(err)

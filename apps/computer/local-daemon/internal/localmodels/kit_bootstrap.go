@@ -20,7 +20,7 @@ func supportsInferenceKit(version string) bool {
 
 // PrepareInferenceKit rejects obsolete and unversioned tools before executing Python.
 // A version alone cannot prove the package is intact or speaks the expected protocol.
-func PrepareInferenceKit(ctx context.Context, python, module string) (func(), error) {
+func PrepareInferenceKit(ctx context.Context, python, module string) (*kitpolicy.Prepared, error) {
 	tool := Tool{Python: python, ModuleDirectory: module}
 	if !supportsInferenceKit(tool.VersionFromDisk()) {
 		return nil, fmt.Errorf("localmodels Kit %s or later is required", MinimumInferenceKitVersion)
@@ -57,7 +57,7 @@ func BootstrapKit(ctx context.Context, opts KitUpdaterOptions) (*Tool, error) {
 		use, err := opts.PrepareInference(ctx, res.Tool.Python, res.Tool.ModuleDirectory)
 		if err == nil {
 			if use != nil {
-				use()
+				use.Activate()
 			}
 			return res.Tool, nil
 		}

@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 const testLoadID = "1234567890abcdef1234567890abcdef"
@@ -124,4 +127,61 @@ func TestKitAdapterDiskSnapshot(t *testing.T) {
 	if got == nil || !got.CanDisable || got.UIBudgetField != "fixture_budget" || !samePiModelCompat(got.Compat, adapter.Compat) || !thinkingLevelMapsEqual(got.Levels, adapter.Levels) {
 		t.Fatalf("unexpected adapter %+v", got)
 	}
+}
+
+func TestKitSwapUsesCandidatePolicyAndRevalidatesSavedCredentials(t *testing.T) {
+	previous := kitpolicy.Snapshot()
+	t.Cleanup(previous.Activate)
+	python, module := kitfixture.Paths(t)
+	candidate, err := kitpolicy.Prepare(t.Context(), python, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const family = "testnewfamily"
+	candidate.Policy.EngineNames[family] = family
+
+	state := t.TempDir()
+	raw := []byte(`{"schema":"localmodels.byok-credentials/v2","base_url":"https://example.com","path":"/v1","endpoint":"/responses","protocol":"openai-responses","model_id":"demo","engine":"testnewfamily","context_window":8192}`)
+	if err := os.WriteFile(filepath.Join(state, byokCredentialsFileName), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkEngine := func(want string) {
+		t.Helper()
+		creds, err := LoadByokCredentials(state)
+		if err != nil || creds == nil {
+			t.Fatalf("load credentials: %v", err)
+		}
+		if creds.Engine != want {
+			t.Fatalf("cached engine = %q, want %q", creds.Engine, want)
+		}
+	}
+	checkEngine("")
+	fake := newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := model(testModel, "loaded")
+	servingFixture(row)["engine_family"] = family
+	_, gen := lib.stopState()
+	verify := func() {
+		if kitpolicy.Current() != previous.Policy {
+			t.Fatal("published before status verification")
+		}
+		candidate.Activate()
+	}
+	refresh := func() error {
+		return lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, candidate.Policy, false, 0, gen, verify)
+	}
+	fake.write("status.json", map[string]any{"schema": "invalid"})
+	if err := refresh(); err == nil || kitpolicy.Current() != previous.Policy {
+		t.Fatal("invalid status must leave the previous policy active")
+	}
+	fake.write("status.json", status(row))
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := lib.ResolvePiModel(testPiModel).Engine; got != family {
+		t.Fatalf("first snapshot engine = %q", got)
+	}
+	checkEngine(family)
+	previous.Activate()
+	checkEngine("")
 }

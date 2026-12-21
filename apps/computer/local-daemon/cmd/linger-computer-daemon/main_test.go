@@ -25,7 +25,6 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/daemon"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/assignment"
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
@@ -535,12 +534,6 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 }
 
 func TestByokRuntimeCatalogsRespectExplicitEfforts(t *testing.T) {
-	python, module := kitfixture.Paths()
-	activate, err := localmodels.PrepareInferenceKit(t.Context(), python, module)
-	if err != nil {
-		t.Fatal(err)
-	}
-	activate()
 	creds := &localmodels.ByokCredentials{ModelID: "demo", SupportedEfforts: []string{"high", "low"}}
 	model := provider.RuntimeModel{ID: "localmodels-byok/demo", AllowedReasoningEffort: []string{"low", "high"}}
 	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{model}}}
@@ -3474,7 +3467,7 @@ func TestOfflineInferenceStartup(t *testing.T) {
 			}
 			tool := &localmodels.Tool{ModuleDirectory: filepath.Join(state, "obsolete"), StateDirectory: state}
 			h := localmodels.NewToolHandle(tool)
-			if err := ensureInferenceKit(t.Context(), computerconfig.Config{}, "", nil, state, h, tool); err != nil {
+			if err := ensureInferenceKit(t.Context(), computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}, "", nil, state, h); err != nil {
 				t.Fatal(err)
 			}
 			if h.Current() != nil {
@@ -3482,6 +3475,62 @@ func TestOfflineInferenceStartup(t *testing.T) {
 			}
 			if after, err := os.ReadFile(path); err != nil || string(after) != string(raw) {
 				t.Fatal("startup replaced saved source")
+			}
+		})
+	}
+}
+
+func TestOfflineKitUpdateRecovery(t *testing.T) {
+	for _, tc := range []string{"configured", "first install", "desktop"} {
+		t.Run(tc, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "model-source")
+			computer := computerconfig.Config{StateDirectory: root}
+			doc := map[string]any{"state_directory": root}
+			tools, base := filepath.Join(root, "tools", "localmodels"), filepath.Join(root, "models")
+			if tc == "configured" {
+				tools, base = filepath.Join(root, "custom-tools"), filepath.Join(root, "custom-base")
+				dir := filepath.Join(tools, strings.Repeat("a", 64))
+				computer.LocalModels = &computerconfig.LocalModels{Python: filepath.Join(dir, "python"), ModuleDirectory: filepath.Join(dir, "modules"), StateDirectory: state, BaseDirectory: base}
+				doc["local_models"] = map[string]any{"state_directory": state, "base_directory": base}
+			}
+			if tc == "desktop" {
+				computer.Desktop = &computerconfig.Desktop{}
+			}
+			path := filepath.Join(root, "computer.json")
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			h := localmodels.NewToolHandle(nil)
+			feed := ""
+			if tc == "first install" {
+				feed = "https://example.test"
+			}
+			opts := buildDaemonKitUpdaterOptions(computer, path, h, nil, state, "0.2.6", feed, nil, nil, nil, nil, nil)
+			if opts.ToolsRoot != tools || opts.BaseDirectory != base || opts.StateDirectory != state {
+				t.Fatalf("lost recovery paths: %q %q %q", opts.ToolsRoot, opts.BaseDirectory, opts.StateDirectory)
+			}
+			u := localmodels.NewKitUpdater(opts)
+			defer u.Close()
+			if u.Status().State == localmodels.KitUpdateStateDisabled || h.Current() != nil {
+				t.Fatal("offline recovery needs an enabled updater without a runnable Kit")
+			}
+			for _, version := range []string{"first", "second"} {
+				py, mod := filepath.Join(root, version, "python"), filepath.Join(root, version, "modules")
+				if err := opts.UpdateComputerConfig(py, mod); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(path)
+				var got struct {
+					LocalModels map[string]string `json:"local_models"`
+				}
+				if err != nil || json.Unmarshal(data, &got) != nil || got.LocalModels["python"] != py || got.LocalModels["module_directory"] != mod || got.LocalModels["state_directory"] != state || got.LocalModels["base_directory"] != base {
+					t.Fatal("incorrect installed Kit paths")
+				}
 			}
 		})
 	}

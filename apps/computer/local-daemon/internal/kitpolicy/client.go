@@ -20,7 +20,7 @@ const schema = "localmodels.inference/v1"
 
 type binding struct {
 	python, module string
-	policy         contract
+	policy         Policy
 }
 
 var active atomic.Pointer[binding]
@@ -30,13 +30,26 @@ func init() {
 }
 
 // Current returns the process's immutable policy. No CLI is started on a Pi turn.
-func Current() *contract { return &active.Load().policy }
+func Current() *Policy { return &active.Load().policy }
 
 // Available reports whether a running Kit was validated for this process.
 func Available() bool { return active.Load().python != "" }
 
+// Prepared pairs a validated policy with the operation that publishes its matching adapter.
+type Prepared struct {
+	Policy   *Policy
+	Activate func()
+}
+
+func (b *binding) prepared() *Prepared {
+	return &Prepared{Policy: &b.policy, Activate: func() { active.Store(b) }}
+}
+
+// Snapshot captures the current adapter and policy for rollback.
+func Snapshot() *Prepared { return active.Load().prepared() }
+
 // Prepare verifies a native projection before a daemon switches Kits.
-func Prepare(ctx context.Context, python, module string) (func(), error) {
+func Prepare(ctx context.Context, python, module string) (*Prepared, error) {
 	if !filepath.IsAbs(python) || !filepath.IsAbs(module) {
 		return nil, errors.New("missing Kit location")
 	}
@@ -55,10 +68,10 @@ func Prepare(ctx context.Context, python, module string) (func(), error) {
 	if err := validatePolicy(&b.policy); err != nil {
 		return nil, err
 	}
-	return func() { active.Store(b) }, nil
+	return b.prepared(), nil
 }
 
-func validatePolicy(p *contract) error {
+func validatePolicy(p *Policy) error {
 	if p.RoomWarmupEngines == nil || p.PrefetchExclusions == nil {
 		return errors.New("missing Kit engine capabilities")
 	}

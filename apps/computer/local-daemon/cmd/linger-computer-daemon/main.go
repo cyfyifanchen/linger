@@ -233,18 +233,11 @@ func run(args []string) (resultErr error) {
 	var localDaemon *daemon.Daemon
 	var activeDaemon atomic.Pointer[daemon.Daemon]
 	var controller *controlController
-	var localModelsTool *localmodels.Tool
-	if tool := computer.LocalModels; tool != nil {
-		localModelsTool = &localmodels.Tool{
-			Python: tool.Python, ModuleDirectory: tool.ModuleDirectory,
-			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
-		}
-	}
+	localModelsTool := configuredKit(computer)
 	localModelsToolHandle, startupKitRes := resolveStartupLocalModelsToolWithChannel(localModelsTool, computer.LocalModelsUpdateChannel, environment, true, nil)
-	// Unversioned source-only development runs have no release channel.
-	if localModelsTool != nil || transport.ReleaseVersion != "dev" || resolveKitFeedURL(environment) != "" {
+	if hasKitChannel(computer, resolveKitFeedURL(environment)) {
 		bootCtx, stopBoot := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err = ensureInferenceKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle, localModelsTool)
+		err = ensureInferenceKit(bootCtx, computer, absoluteConfig, environment, localModelsStateDir, localModelsToolHandle)
 		stopBoot()
 		if err != nil {
 			return fmt.Errorf("prepare inference Kit: %w", err)
@@ -255,16 +248,11 @@ func run(args []string) (resultErr error) {
 		copied := *localModelsTool
 		bundledLocalModelsTool = &copied
 	}
-	if selected := localModelsToolHandle.Current(); selected != nil {
-		if startupKitRes.Tool != nil && startupKitRes.Tool.ModuleDirectory == selected.ModuleDirectory {
-			reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
-		} else {
-			// A failed startup candidate cannot serve as the rollback baseline.
-			bundledLocalModelsTool = nil
-		}
-		localModelsTool = selected
+	if selected := localModelsToolHandle.Current(); selected != nil && startupKitRes.Tool != nil && startupKitRes.Tool.ModuleDirectory == selected.ModuleDirectory {
+		reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
 	} else {
-		localModelsTool, bundledLocalModelsTool = nil, nil
+		// A failed startup candidate cannot serve as the rollback baseline.
+		bundledLocalModelsTool = nil
 	}
 	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
 	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
@@ -676,12 +664,8 @@ func run(args []string) (resultErr error) {
 	antigravityModelSessions := &provider.AntigravitySessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "antigravity-sessions")}
 	piModelSessions := &provider.PiSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "pi-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
-	downloadSourceFile := ""
-	legacyDownloadSourceFile := ""
-	if localModelsTool != nil {
-		downloadSourceFile = localmodels.InstallerRegionFile(localModelsTool.StateDirectory)
-		legacyDownloadSourceFile = localmodels.LegacyRuntimeRegionFile(localModelsTool.StateDirectory)
-	}
+	downloadSourceFile := localmodels.InstallerRegionFile(localModelsStateDir)
+	legacyDownloadSourceFile := localmodels.LegacyRuntimeRegionFile(localModelsStateDir)
 	var daemonWindowsGitBash *bool
 	if runtime.GOOS == "windows" {
 		hasGitBash := resolvedGitBashPath != ""
@@ -1174,6 +1158,11 @@ func buildDaemonKitUpdater(
 	))
 }
 
+// Unversioned source-only development runs have no release channel.
+func hasKitChannel(computer computerconfig.Config, feedURL string) bool {
+	return computer.LocalModels != nil || computer.Desktop != nil || transport.ReleaseVersion != "dev" || feedURL != ""
+}
+
 func buildDaemonKitUpdaterOptions(
 	computer computerconfig.Config,
 	absoluteConfig string,
@@ -1188,15 +1177,25 @@ func buildDaemonKitUpdaterOptions(
 	speech *localmodels.SpeechLibrary,
 	tts *localmodels.TtsLibrary,
 ) localmodels.KitUpdaterOptions {
-	toolsRoot := localmodels.KitToolsRoot(toolHandle.Current())
-	if toolsRoot == "" {
-		toolsRoot = localmodels.KitToolsRoot(bundledTool)
+	// A disabled or missing executable must not discard its installation paths.
+	current := toolHandle.Current()
+	toolsRoot, baseDir := "", ""
+	for _, tool := range []*localmodels.Tool{current, bundledTool, configuredKit(computer)} {
+		if tool == nil {
+			continue
+		}
+		if toolsRoot == "" {
+			toolsRoot = localmodels.KitToolsRoot(tool)
+		}
+		if baseDir == "" {
+			baseDir = tool.BaseDirectory
+		}
 	}
-	baseDir := ""
-	if cur := toolHandle.Current(); cur != nil {
-		baseDir = cur.BaseDirectory
-	} else if bundledTool != nil {
-		baseDir = bundledTool.BaseDirectory
+	if toolsRoot == "" && filepath.IsAbs(computer.StateDirectory) && hasKitChannel(computer, feedBaseURL) {
+		toolsRoot = filepath.Join(computer.StateDirectory, "tools", "localmodels")
+	}
+	if baseDir == "" && filepath.IsAbs(computer.StateDirectory) {
+		baseDir = filepath.Join(computer.StateDirectory, "models")
 	}
 	daemonVersion := ""
 	if localmodels.IsValidSemver(transport.ReleaseVersion) {
@@ -1208,7 +1207,18 @@ func buildDaemonKitUpdaterOptions(
 	}
 	var updateConfig func(pythonPath, moduleDir string) error
 	if absoluteConfig != "" {
+		// Kit operations are serialized. Install once and keep the same directories on later swaps.
+		firstInstall := computer.LocalModels == nil && current == nil
 		updateConfig = func(pythonPath, moduleDir string) error {
+			if firstInstall {
+				if err := computerconfig.InstallLocalModelsTool(absoluteConfig, &localmodels.Tool{
+					Python: pythonPath, ModuleDirectory: moduleDir, StateDirectory: localModelsStateDir, BaseDirectory: baseDir,
+				}); err != nil {
+					return err
+				}
+				firstInstall = false
+				return nil
+			}
 			return computerconfig.UpdateLocalModelsTool(absoluteConfig, pythonPath, moduleDir)
 		}
 	}

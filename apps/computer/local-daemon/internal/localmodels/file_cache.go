@@ -87,7 +87,7 @@ func (c *statValidatedFileCache[T]) invalidate(path string) {
 }
 
 var (
-	byokCredentialsCache statValidatedFileCache[ByokCredentials]
+	byokCredentialsCache statValidatedFileCache[cachedByokCredentials]
 	overlayFileCache     statValidatedFileCache[*OverlayState]
 	managedPiModelsCache statValidatedFileCache[map[string]piProviderEntry]
 )

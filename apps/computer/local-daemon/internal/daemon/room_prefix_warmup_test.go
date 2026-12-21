@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	lingercontext "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/context"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
@@ -524,6 +525,7 @@ func TestRoomPrefixWarmupHardwareGateAndCacheInvalidation(t *testing.T) {
 }
 
 func TestRoomPrefixWarmupRequiresEphemeralTransactional(t *testing.T) {
+	kitfixture.Activate(t, localmodels.PrepareInferenceKit)
 	t.Run("skips poly.16-style /v1/status advertising only ephemeral_non_evicting without calling warmupRoomPrefix", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/v1/status" {
@@ -2864,6 +2866,7 @@ func TestRoomPrefixWarmupReplacingParkedOnlyComposeNeverBlocksOperationStart(t *
 }
 
 func TestRoomPrefixWarmupRollbackWithinProbeWindow(t *testing.T) {
+	kitfixture.Activate(t, localmodels.PrepareInferenceKit)
 	var rolledBack atomic.Bool
 	var probeHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

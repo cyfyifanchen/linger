@@ -17,6 +17,7 @@ const telemetryNextTokenSecret = "SECRET_NEXT_TOKEN_SHOULD_NOT_LEAK"
 const telemetryAPIKey = "telemetry-secret-key"
 
 func TestScrapeEngineTelemetryStripsPromptsAndParsesMetrics(t *testing.T) {
+	useTestKit(t)
 	var hits atomic.Int32
 	var authHits atomic.Int32
 	var missingAuth atomic.Int32
@@ -122,6 +123,7 @@ llamacpp:n_busy_slots_per_decode 1
 }
 
 func TestScrapeEngineTelemetryFailClosedAndFailOpen(t *testing.T) {
+	useTestKit(t)
 	t.Run("non_loopback", func(t *testing.T) {
 		fake := newFakeTool(t)
 		writeRuntimeIndex(t, fake.state, map[string]any{
@@ -212,6 +214,7 @@ func TestScrapeEngineTelemetryFailClosedAndFailOpen(t *testing.T) {
 }
 
 func TestScrapeEngineTelemetryUsesOnlyDeclaredPaths(t *testing.T) {
+	useTestKit(t)
 	var slotsHits atomic.Int32
 	var metricsHits atomic.Int32
 	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +304,7 @@ func TestScrapeEngineTelemetryKeyFileSendsAuthWhenRequiredFlagIsFalse(t *testing
 }
 
 func TestScrapeEngineTelemetryHostMismatchAndInvalidSlots(t *testing.T) {
+	useTestKit(t)
 	t.Run("host_mismatch", func(t *testing.T) {
 		var hits atomic.Int32
 		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

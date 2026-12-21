@@ -43,7 +43,7 @@ type piTurnKVCacheObservation struct {
 }
 
 func normalizePiLocalEngine(engine string) string {
-	return kitpolicy.Family(engine)
+	return kitpolicy.Current().Family(engine)
 }
 
 func piSaturatingAddInt64(a, b int64) int64 {

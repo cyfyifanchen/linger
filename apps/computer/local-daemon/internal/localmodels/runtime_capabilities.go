@@ -30,10 +30,10 @@ func (o runtimeObservation) matches(row wire.LocalModel) bool {
 }
 
 func kitFamily(raw string) string {
-	return kitpolicy.Family(raw)
+	return kitpolicy.Current().Family(raw)
 }
 
-func (spec *DirectPiModelSpec) applyServingRuntime(row wire.LocalModel, id string, raw json.RawMessage) {
+func (spec *DirectPiModelSpec) applyServingRuntime(policy *kitpolicy.Policy, row wire.LocalModel, id string, raw json.RawMessage) {
 	if !runtimeInstanceID.MatchString(id) || row.Endpoint == nil ||
 		!sameLocalPiModel(spec.PiModel, row.PiModel) || !sameEndpointRoot(spec.BaseURL, row.Endpoint.BaseURL) {
 		return
@@ -54,7 +54,7 @@ func (spec *DirectPiModelSpec) applyServingRuntime(row wire.LocalModel, id strin
 	if json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.serving/v1" {
 		return
 	}
-	o := runtimeObservation{modelID: row.ID, instanceID: id, piModel: spec.PiModel, baseURL: spec.BaseURL, engineFamily: kitFamily(rawString(doc.EngineFamily))}
+	o := runtimeObservation{modelID: row.ID, instanceID: id, piModel: spec.PiModel, baseURL: spec.BaseURL, engineFamily: policy.Family(rawString(doc.EngineFamily))}
 	if key := rawString(doc.ProbeKey); runtimeProbeKey.MatchString(key) {
 		o.probeKey = key
 	}
@@ -63,7 +63,7 @@ func (spec *DirectPiModelSpec) applyServingRuntime(row wire.LocalModel, id strin
 	o.warmup = decodeWarmup(doc.Warmup)
 	o.progress = decodeProgress(doc.Progress)
 	spec.libraryID, spec.runtime = row.ID, o
-	spec.Adapter = kitpolicy.Decode(doc.PiAdapter, normalizedLocalEfforts(spec.Efforts))
+	spec.Adapter = policy.Decode(doc.PiAdapter, normalizedLocalEfforts(spec.Efforts))
 }
 
 var (
@@ -238,7 +238,7 @@ func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []dis
 			rec.Engine = kitFamily(entry.Engine)
 			rec.Progress = decodeProgress(entry.Progress)
 			if rec.PiSpec != nil {
-				rec.PiSpec.Adapter = kitpolicy.Decode(entry.PiAdapter, normalizedLocalEfforts(rec.PiSpec.Efforts))
+				rec.PiSpec.Adapter = kitpolicy.Current().Decode(entry.PiAdapter, normalizedLocalEfforts(rec.PiSpec.Efforts))
 			}
 		}
 	}

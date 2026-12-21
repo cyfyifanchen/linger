@@ -632,9 +632,14 @@ a Run the Daemon can load the downloaded model that the Agent names.
   the same minimum and protocol requirements. Unconfigured source runs and
   offline subscription or saved BYOK startup can use the data-only policy
   exported by the Kit. This permits Pi to reuse existing settings while
-  probes are unavailable. Background upgrades still verify the native Kit.
+  probes are unavailable. An offline start retains the installer region and
+  installation paths for signed updates. Standalone Computers can recover
+  through the updater, and Desktop can still apply its unified update.
 - `internal/kitpolicy` loads `localmodels.inference/v1` from the selected Kit.
-  It validates the Pi policy before activation and swaps it after verification.
+  It decodes the candidate's live status with that candidate's policy, then
+  publishes the verified policy and tool before syncing Pi. Activation and
+  rollback cause the next read of saved BYOK capabilities to use the active
+  policy even when the credentials file has not changed.
   The Kit owns response parsing, engine aliases, capacity, probe bodies,
   evidence versions, catalog values and stream field mappings. For a cold
   Room, the Kit selects the status path, checks transactional prefill support
@@ -661,13 +666,15 @@ a Run the Daemon can load the downloaded model that the Agent names.
   or invalid policy prevents activation and yields no lock-derived inventory.
   The Kit owns drift detection. The Daemon still gates the upgrade on leases,
   tracks progress and reports rollback.
-- Go inference tests use Python 3.10 or later and a native Kit. For a paired
+- Offline policy tests and compile-only runs need no external Kit. Native
+  inference tests use Python 3.10 or later and a compatible Kit. For a paired
   checkout place `simplex-localmodels` beside `linger`, or set
   `LINGER_LOCALMODELS_DEV_MODULE_DIR` to an unpacked Kit module root and
-  `LINGER_LOCALMODELS_DEV_PYTHON` to its interpreter. Isolated GitHub runners
-  fetch the Desktop pin for their platform and verify the archive size and
-  digest before extracting the native Python modules and engine update
-  policy. Update the pins after the Kit is published and before merging
+  `LINGER_LOCALMODELS_DEV_PYTHON` to its interpreter. GitHub runners and
+  local checkouts without a sibling Kit use the platform's Desktop pin.
+  Tests try its URL and mirrors, verify archive size and SHA-256, and share
+  one unpack per digest in the runner temp directory or user cache.
+  Update the pins after the Kit is published and before merging
   Linger. To compare the shared fixtures, set `KIT_CHECKOUT` to the
   absolute checkout path and run
   from this Daemon directory.

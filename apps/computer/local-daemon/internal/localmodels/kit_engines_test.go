@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 )
 
 func writeEngineFixture(t *testing.T, dir, rel, content string) {
@@ -20,7 +22,8 @@ func writeEngineFixture(t *testing.T, dir, rel, content string) {
 
 func engineInventoryFixture(t *testing.T) string {
 	t.Helper()
-	policy, err := os.ReadFile(filepath.Join(testKitModule, "localmodels", engineUpdatePolicyFile))
+	_, module := kitfixture.Paths(t)
+	policy, err := os.ReadFile(filepath.Join(module, "localmodels", engineUpdatePolicyFile))
 	if err != nil {
 		t.Fatal(err)
 	}
