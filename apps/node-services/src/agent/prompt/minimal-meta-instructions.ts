@@ -5,6 +5,7 @@ import {
   type MetaInstructionsInput,
 } from "./meta-instructions.js";
 import {
+  LARGE_FILE_EDITING_RULE_MINIMAL,
   isWindowsShellDialect,
   type ShellDialect,
 } from "./environment-knowledge.js";
@@ -82,7 +83,7 @@ Keep files in ./playground/<room-id>/; ./playground/<task-id>/ holds read-only T
     isWindowsShellDialect(shellDialect)
       ? "Junctions: Get-ChildItem -LiteralPath './playground/<scope>/'. Packages in ./agent (npm --prefix ./agent, uv --directory ./agent; python/py -3); no global installs without consent."
       : "Symlinks: find -L or trailing /. Install local packages in ./agent (npm --prefix ./agent, uv --directory ./agent); never install globally without consent."
-  }
+  } ${LARGE_FILE_EDITING_RULE_MINIMAL}
 ${STATIC_COMMANDS(connectedApps, shellDialect)}`;
 
 const identity = (input: MetaInstructionsInput): string => {

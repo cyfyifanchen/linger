@@ -84,6 +84,7 @@ Your workspace
   - Python: uv --directory ./agent add <package>, then uv --directory ./agent run python ....
   - npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (apt, brew, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.
   - Extract archives with tar --no-same-owner.
+- When creating or editing a large file, split it into smaller files and edit each smaller file instead of writing or rewriting one large file in a single pass.
 
 TeamHub commands
 - Use the teamhub CLI through your shell for everything in the workspace. teamhub --help and teamhub <domain> <action> --help describe the commands; TeamHub checks your authority on every call, so help is not a permission list. Credentials are installed for you: never read, print, copy, or override them. Add --json when you need structured output.

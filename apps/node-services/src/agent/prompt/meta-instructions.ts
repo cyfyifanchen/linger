@@ -16,6 +16,7 @@ import {
   renderConnectedAppContextSources,
 } from "./personal-context-method.js";
 import {
+  LARGE_FILE_EDITING_RULE,
   isWindowsShellDialect,
   type ShellDialect,
 } from "./environment-knowledge.js";
@@ -163,7 +164,8 @@ const renderWorkspace = (shellDialect: ShellDialect): string =>
 - Packages go in this conversation's own project at ./agent:
   - Node: npm --prefix ./agent install <package>. Run CommonJS in PowerShell with $env:NODE_PATH = "$PWD\\agent\\node_modules"; node .\\playground\\<scope>\\script.cjs (or load packages via createRequire). In ES modules, load packages with createRequire(pathToFileURL(path.resolve('agent/package.json'))), and ESM-only packages with import(pathToFileURL(require.resolve('<package>')).href). Run local CLIs as .\\agent\\node_modules\\.bin\\<tool>.
   - Python: uv --directory ./agent add <package>, then uv --directory ./agent run python .... Prefer python or py -3 over python3.
-  - npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (winget, choco, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.`
+  - npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (winget, choco, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.
+- ${LARGE_FILE_EDITING_RULE}`
     : `Your workspace
 - Keep this conversation's files in ./playground/<room-id>/ (see Current context below). ./playground is this conversation's own writable storage; your other conversations don't see it. ./playground/<task-id>/ of each Task you delegated from this Room holds that Task's live output (reopen a file to see its latest committed version; read it, but don't write into it). Scope directories and ./playground may be symlinks: list them with a trailing slash or use find -L, and don't conclude a directory is empty from a command that doesn't follow links.
 - Keep cwd at the workspace root and use the default non-login shell; login=true or a nested bash -lc can reset PATH.
@@ -171,7 +173,8 @@ const renderWorkspace = (shellDialect: ShellDialect): string =>
   - Node: npm --prefix ./agent install <package>. Run CommonJS with NODE_PATH="$(pwd)/agent/node_modules" node ./playground/<scope>/script.cjs. In ES modules, load packages with createRequire(pathToFileURL(path.resolve('agent/package.json'))), and ESM-only packages with import(pathToFileURL(require.resolve('<package>')).href). Run local CLIs as ./agent/node_modules/.bin/<tool>.
   - Python: uv --directory ./agent add <package>, then uv --directory ./agent run python ....
   - npm and uv are not always installed. If npm, uv, or a system tool you need is missing, ask the user whether to install it. Don't install anything globally (apt, brew, conda, pip --user, npm -g) without the user's yes: that changes the user's computer.
-  - Extract archives with tar --no-same-owner.`;
+  - Extract archives with tar --no-same-owner.
+- ${LARGE_FILE_EDITING_RULE}`;
 
 const renderConnectedAppsCommandsStatic = (
   shellDialect: ShellDialect,

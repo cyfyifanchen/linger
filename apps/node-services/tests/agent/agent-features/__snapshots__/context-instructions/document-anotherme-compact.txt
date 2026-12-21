@@ -12,6 +12,7 @@ Use the thread ID from this input: teamhub docs comment get <thread-id> reads it
 - ./playground/<document-id>/ is your writable storage. Humans can't see your files; reply through the comment commands.
 - Install packages into ./agent: npm --prefix ./agent install <package>; uv --directory ./agent add <package> and uv --directory ./agent run python .... If npm, uv, or a system tool is missing, ask the user whether to install it; never install globally (apt, brew, conda, pip --user, npm -g) without their yes. Extract archives with tar --no-same-owner.
 - Directories may be symlinks: use find -L or a trailing slash.
+- When creating or editing a large file, split it into smaller files and edit each smaller file instead of writing or rewriting one large file in a single pass.
 </env-knowledge>
 
 <behavior-pattern>

@@ -52,6 +52,9 @@ function extractTruncatedToolNames(content) {
   return names;
 }
 
+export const LARGE_FILE_SPLIT_REMINDER =
+  "When creating or editing a large file, split it into smaller files and edit each smaller file instead of writing or rewriting one large file in a single pass.";
+
 export function buildIncompleteResponseRetryPrompt({
   attempt,
   maxRetries,
@@ -76,14 +79,14 @@ export function buildIncompleteResponseRetryPrompt({
       `No tool calls from that truncated response${namedTools} were executed.`,
     );
     lines.push(
-      "Keep your reasoning brief and concise, and split large file writes, edits, or tool payloads into smaller incremental calls instead of emitting everything in one response.",
+      `Keep your reasoning brief and concise. ${LARGE_FILE_SPLIT_REMINDER} Also split large tool payloads into smaller incremental calls instead of emitting everything in one response.`,
     );
   } else {
     lines.push(
       "No partial output or tool calls from that truncated response were applied.",
     );
     lines.push(
-      "Keep your reasoning brief and concise, give a shorter focused response, or break large file writes/edits into smaller incremental steps.",
+      `Keep your reasoning brief and concise, and give a shorter focused response. ${LARGE_FILE_SPLIT_REMINDER}`,
     );
   }
   if (

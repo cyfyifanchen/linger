@@ -6504,7 +6504,14 @@ it("recovers or stops and omits length-truncated Pi responses without executing 
         .filter((m) => m.role === "user" || m.role === "custom")
         .map((m) => (typeof m.content === "string" ? m.content : m.content.map((b) => b.text ?? "").join("")));
       assert.equal(observedContexts[1].some((m) => m.role === "assistant"), false);
-      assert.ok(retry1UserTexts.some((t) => t.includes("max_output_tokens") && t.includes("powershell")));
+      assert.ok(
+        retry1UserTexts.some(
+          (t) =>
+            t.includes("max_output_tokens") &&
+            t.includes("powershell") &&
+            t.includes("split it into smaller files and edit each smaller file"),
+        ),
+      );
       const retry2UserTexts = observedContexts[2]
         .filter((m) => m.role === "user" || m.role === "custom")
         .map((m) => (typeof m.content === "string" ? m.content : m.content.map((b) => b.text ?? "").join("")));
