@@ -1695,6 +1695,25 @@ func TestPiAmbiguousDenialLeavesBothExecutionsFailed(t *testing.T) {
 	}
 }
 
+func TestPiImageOmissionStatus(t *testing.T) {
+	turn := newTestPiTurn(t)
+	turn.proc.turn = turn
+	for _, reason := range []string{"text_only", "image_request_failed", "untrusted"} {
+		raw, err := json.Marshal(map[string]string{
+			"type": "extension_ui_request", "id": "notice", "method": "setStatus",
+			"statusKey": "linger.image_input_omitted", "statusText": `{"reason":"` + reason + `","url":"private"}`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn.proc.answerDialog(raw)
+	}
+	got := piDrainEmitted(turn)
+	if len(got) != 2 || got[0].Kind != EventImageOmitted || got[0].Status != "text_only" || got[1].Status != "image_request_failed" {
+		t.Fatalf("unexpected image notices: %+v", got)
+	}
+}
+
 func TestPiPrefillProgressStatusLifecycle(t *testing.T) {
 	turn := newTestPiTurn(t)
 	turn.proc.turn = turn

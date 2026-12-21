@@ -54,6 +54,7 @@ const piExtensionFiles = [
   "pi-ui-masking.mjs",
   "pi-think-gears.mjs",
   "pi-incomplete-response.mjs",
+  "pi-vision-guard.mjs",
 ];
 export const PI_EXTENSION_ASSETS = Object.freeze(
   piExtensionFiles.map((name) => `extensions/${name}`),

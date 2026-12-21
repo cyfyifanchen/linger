@@ -40,6 +40,7 @@ type eventProjection struct {
 	phases                        map[string]string
 	respondingDeadline            time.Time
 	respondingDelay               time.Duration
+	imageOmitted                  bool
 	pendingCompaction             bool
 	prestartCompactionOutcome     string
 	supportsPrestartRuntimeStages bool
@@ -138,6 +139,21 @@ func (projection *eventProjection) project(message native.Event) []any {
 		return append(events, projection.startPhase("awaiting_model", "response", "awaiting_model")...)
 	case native.EventPrefillProgress:
 		return append(events, projection.projectPrefillProgress(message)...)
+	case native.EventImageOmitted:
+		if projection.imageOmitted {
+			return events
+		}
+		projection.imageOmitted = true
+		title := "Image omitted. This model receives text only. Share a description or switch to a vision model."
+		if message.Status == "image_request_failed" {
+			title = "Image request failed. Continue with text or switch to a vision model."
+		}
+		id := stableEventID("activity", projection.operationID+"\x00image_omitted")
+		content, _ := json.Marshal(map[string]string{"code": "image_input_omitted", "reason": message.Status})
+		return append(events, map[string]any{
+			"type": "activity.started", "activity_id": id, "kind": "image", "title": title,
+			"content": []map[string]any{{"label": "Image input", "format": "json", "content": string(content)}},
+		}, map[string]any{"type": "activity.finished", "activity_id": id, "outcome": "succeeded"})
 	case native.EventReview:
 		if message.Status != "" {
 			return projection.finishPhase(message.ID, message.Status)

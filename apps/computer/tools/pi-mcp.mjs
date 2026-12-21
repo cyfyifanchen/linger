@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
 import { isAbsolute, win32 } from "node:path";
 import {
+  createBoundedSseEventParser,
+  registerVisionGuard,
+} from "./pi-vision-guard.mjs";
+import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
   isPlainRecord,
@@ -2179,7 +2183,6 @@ const RETRYABLE_ERROR_CODES = new Set([
 
 const DEFAULT_COMPACTION_RETRY_DELAY_MS = 1000;
 const MAX_COMPACTION_RETRY_DELAY_MS = 10_000;
-const MAX_SSE_EVENT_BUFFER_CHARS = 64 * 1024;
 const NO_CUSTOM_FETCH_APIS = new Set([
   "google-vertex",
   "google-generative-ai",
@@ -3113,21 +3116,7 @@ function isEventStreamContentType(headers) {
 }
 
 function createSseBlockObserver(onObservation) {
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let tailForDiscard = "";
-  let discardingOversized = false;
-
-  const processBlock = (block) => {
-    let eventName = "";
-    const dataLines = [];
-    for (const line of block.split(/\r?\n/u)) {
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
+  const push = createBoundedSseEventParser(({ eventName, dataLines }) => {
     if (dataLines.length === 0) {
       return;
     }
@@ -3161,54 +3150,15 @@ function createSseBlockObserver(onObservation) {
     } catch {
       // Non-JSON SSE data is forwarded unchanged.
     }
-  };
+  });
 
   return {
     push(chunk) {
-      const text =
-        typeof chunk === "string"
-          ? chunk
-          : decoder.decode(chunk, { stream: true });
-      if (!text) {
-        return;
-      }
-      if (discardingOversized) {
-        const combined = tailForDiscard + text;
-        const match = /\r?\n\r?\n/u.exec(combined);
-        if (!match) {
-          tailForDiscard = combined.slice(-4);
-          return;
-        }
-        discardingOversized = false;
-        tailForDiscard = "";
-        buffer = combined.slice(match.index + match[0].length);
-      } else {
-        buffer += text;
-      }
-      for (;;) {
-        const match = /\r?\n\r?\n/u.exec(buffer);
-        if (!match) {
-          break;
-        }
-        const block = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        processBlock(block);
-      }
-      if (buffer.length > MAX_SSE_EVENT_BUFFER_CHARS) {
-        discardingOversized = true;
-        tailForDiscard = buffer.slice(-4);
-        buffer = "";
-      }
+      if (chunk === undefined) return;
+      push(chunk);
     },
     flush() {
-      const tail = decoder.decode();
-      if (tail && !discardingOversized) {
-        buffer += tail;
-      }
-      if (!discardingOversized && buffer.trim()) {
-        processBlock(buffer);
-      }
-      buffer = "";
+      push(undefined);
     },
   };
 }
@@ -3771,6 +3721,10 @@ export default async function managedExtension(
     registerUiObservationMasking(pi, { hookOut: uiMaskHooks });
     registerThinkingBudgetGears(pi);
   }
+  registerVisionGuard(pi, {
+    classifyCompactionError,
+    parseStrataProgressEvent,
+  });
   const failureLoop = createFailureLoopTracker();
   let cachedPowerShell51;
   const isPowerShell51 = () => {

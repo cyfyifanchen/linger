@@ -38,11 +38,48 @@ type piContextMsg struct {
 }
 
 type piContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text"`
-	Thinking  string          `json:"thinking"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	HasImageURL  bool            `json:"-"`
+	ResourceMIME string          `json:"-"`
+	Type         string          `json:"type"`
+	Text         string          `json:"text"`
+	Thinking     string          `json:"thinking"`
+	Name         string          `json:"name"`
+	Arguments    json.RawMessage `json:"arguments"`
+}
+
+// Pi tests exact field names. Recover each optional field independently so
+// stray metadata cannot discard the other content in a session message.
+func (b *piContentBlock) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	*b = piContentBlock{}
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		return nil
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for key, value := range fields {
+		switch key {
+		case "type":
+			_ = json.Unmarshal(value, &b.Type)
+		case "text":
+			_ = json.Unmarshal(value, &b.Text)
+		case "thinking":
+			_ = json.Unmarshal(value, &b.Thinking)
+		case "name":
+			_ = json.Unmarshal(value, &b.Name)
+		case "arguments":
+			b.Arguments = value
+		case "image_url":
+			b.HasImageURL = true
+		case "resource":
+			var resource map[string]json.RawMessage
+			if json.Unmarshal(value, &resource) == nil {
+				_ = json.Unmarshal(resource["mimeType"], &b.ResourceMIME)
+			}
+		}
+	}
+	return nil
 }
 
 type piProjectedEntry struct {
@@ -465,6 +502,8 @@ func piEstimateTokens(msg piContextMsg) int {
 	return piCeilDiv4(chars)
 }
 
+// Pi chooses a cut point from persisted blocks and context edits before
+// streamSimple projects the prompt for a specific model.
 func piEstimateTextAndImageChars(content json.RawMessage) int {
 	trimmed := bytes.TrimSpace(content)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {

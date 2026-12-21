@@ -80,10 +80,15 @@ func (d *Daemon) inspectPiSessionCache(ctx context.Context, spec provider.Operat
 	if err != nil {
 		return markWarm, 0
 	}
+	vision := false
+	if specs, ok := d.localModels.(localModelPiSpecProvider); ok {
+		piSpec, found := specs.PiSpecForModel(model)
+		vision = found && piSpec.Vision
+	}
 	tokens, valid := native.EstimatePiResumeTokens(ctx, spec.Prompt, native.RunSpec{
 		RuntimeHome: home, Dir: spec.WorkingDirectory, ResumeID: resume,
 		SystemPrompt: spec.SystemPrompt, ContextWindow: spec.ContextWindow, DisableMicroPrefix: d.executor.DisableMicroPrefix,
-	})
+	}, vision)
 	if !valid {
 		return markWarm, 0
 	}
