@@ -29,6 +29,11 @@ import type {
   LocalTtsSynthesizeResult,
 } from "./runner-local-tts.js";
 import type {
+  LocalSystemTelemetrySnapshotEnvelope,
+  LocalSystemTelemetrySubscription,
+  LocalSystemTelemetryTarget,
+} from "./runner-system-telemetry.js";
+import type {
   BrowserConnectionStatus,
   ByokConfigInput,
   ByokModelList,
@@ -203,6 +208,11 @@ export function supportsProviderPrepareWarmPrefix(
   );
 }
 
+// The first release that decodes `capability.system_telemetry.subscribe` and
+// `capability.system_telemetry.unsubscribe` and emits zero-Python 1 Hz
+// `runner.system_telemetry` snapshots once welcomed with `system_telemetry`.
+export const FIRST_SYSTEM_TELEMETRY_COMPUTER_VERSION = "0.81.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -354,6 +364,14 @@ export interface LocalComputerManagement {
   runtimeSetup?(
     command: LocalRuntimeSetupCommand,
   ): Promise<LocalRuntimeSetupStatus>;
+
+  getSystemTelemetrySnapshot?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySnapshotEnvelope>;
+
+  subscribeSystemTelemetry?(
+    target: LocalSystemTelemetryTarget,
+  ): Promise<LocalSystemTelemetrySubscription>;
 
   /** Returns the placed model as the connected Computer reports it. */
   requireLocalPlacement(
