@@ -213,6 +213,9 @@ type Library struct {
 	activity map[string]*modelActivity
 	// piInstances keeps a stable identity for each continuous model load.
 	piInstances map[string]*PiModelInstance
+	// cacheGate serializes the reader's pipe without holding mu across I/O.
+	cacheGate   chan struct{}
+	cacheReader *cacheReader
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -338,6 +341,7 @@ func New(options Options) *Library {
 		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
 		piInstances:           make(map[string]*PiModelInstance),
+		cacheGate:             make(chan struct{}, 1),
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
@@ -513,6 +517,9 @@ func (l *Library) Close() {
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
 	l.wg.Wait()
+	l.cacheGate <- struct{}{}
+	l.stopCacheReader()
+	<-l.cacheGate
 }
 
 // track reserves n goroutines for Close to wait for, or reports false once
@@ -1034,6 +1041,7 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 	l.recordDiskEnginesLocked(records)
 	if rec, ok := matchDiskModelByPiModel(records, targetSpec.PiModel); ok {
 		l.observePiModelLocked(rec.ID, targetSpec.PiModel, targetSpec.BaseURL)
+		l.syncCacheReaderLocked()
 	}
 	// Merge only targetSpec (never pre-unload disk records) and do not bump
 	// specGen so an authoritative Refresh still prunes unloaded providers.
@@ -1594,6 +1602,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 			unloadedProviders[pid] = struct{}{}
 		}
 	}
+	l.syncCacheReaderLocked()
 	if l.current != nil {
 		for i := range l.current.Models {
 			row := &l.current.Models[i]
@@ -3760,6 +3769,7 @@ func (l *Library) syncLoadedActivityLocked(snapshot wire.LocalModelsSnapshot) {
 			delete(l.piInstances, id)
 		}
 	}
+	l.syncCacheReaderLocked()
 	for id, act := range l.activity {
 		if _, stillLoaded := loaded[id]; !stillLoaded && act.activeLeases == 0 {
 			delete(l.activity, id)

@@ -149,8 +149,10 @@
     asynchronous work, even when a reload reuses its endpoint. Pi session
     identity and recovery follow the existing Daemon lifecycle. The Kit's
     `session_lookup` is capability metadata only. On a cold resume, ask the
-    active Kit via `library conversation-cache` for a live model-wide disk
-    check. Only the Kit interprets cache directories and files. Only a
+    active Kit for a live model-wide disk check. Reuse the Kit's private
+    `library_cache_reader` pipe when installed. Earlier Kits expose the same
+    lookup through `library conversation-cache`. Only the Kit interprets
+    cache directories and files. Only a
     confirmed miss can trigger rotation above 6,144 estimated tokens.
     When the query is unavailable, continue the resume. Never cache the
     answer. New sessions, warm sessions and resumes after yield bypass

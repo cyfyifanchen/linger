@@ -13,11 +13,16 @@ import (
 // MinimumInferenceKitVersion is the first Kit with native inference support.
 const MinimumInferenceKitVersion = "0.2.6rc1"
 
+func supportsInferenceKit(version string) bool {
+	cmp, err := CompareKitVersion(version, MinimumInferenceKitVersion)
+	return err == nil && cmp >= 0
+}
+
 // PrepareInferenceKit rejects obsolete and unversioned tools before executing Python.
 // A version alone cannot prove the package is intact or speaks the expected protocol.
 func PrepareInferenceKit(ctx context.Context, python, module string) (func(), error) {
 	tool := Tool{Python: python, ModuleDirectory: module}
-	if cmp, err := CompareKitVersion(tool.VersionFromDisk(), MinimumInferenceKitVersion); err != nil || cmp < 0 {
+	if !supportsInferenceKit(tool.VersionFromDisk()) {
 		return nil, fmt.Errorf("localmodels Kit %s or later is required", MinimumInferenceKitVersion)
 	}
 	if readEngineUpdatePolicy(filepath.Join(module, "localmodels")) == nil {

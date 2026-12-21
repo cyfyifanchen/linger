@@ -59,6 +59,53 @@ func TestBootstrapKitSignedFirstInstallAndOfflineRestart(t *testing.T) {
 	}
 }
 
+func TestInferenceKitRollbackAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		bundled, previous string
+	}{
+		{"0.2.5", MinimumInferenceKitVersion},
+		{MinimumInferenceKitVersion, "0.2.5"},
+	} {
+		t.Run(tc.bundled, func(t *testing.T) {
+			env := setupKitUpdaterTestEnv(t, tc.bundled)
+			snapshot := func(version, digit string) (ActiveKitSnapshot, *Tool) {
+				sha, commit := strings.Repeat(digit, 64), strings.Repeat(digit, 40)
+				dir, py, module, digest := createFakeKitDir(t, env.toolsRoot, sha, version, commit)
+				raw, sig := buildSignedTestManifest(t, env.signer, KitChannelNext, version, sha, commit, digest, "0.2.2")
+				return ActiveKitSnapshot{
+					ManifestRaw: string(raw), Signature: sig, Target: CurrentKitTarget(),
+					KitDir: dir, UpdatedAt: "2026-12-06T01:02:03Z",
+				}, &Tool{Python: py, ModuleDirectory: module, StateDirectory: env.stateDir, BaseDirectory: env.baseDir}
+			}
+			current, tool := snapshot("0.2.7", "a")
+			prev, _ := snapshot(tc.previous, "b")
+			env.handle.SwapWithOrigin(tool, KitOriginActive)
+			updater := NewKitUpdater(KitUpdaterOptions{
+				ToolHandle: env.handle, BundledTool: env.bundled, ToolsRoot: env.toolsRoot,
+				StateDirectory: env.stateDir, BaseDirectory: env.baseDir,
+				LingerVersion: "0.2.5", DaemonVersion: "0.75.0", UpdateChannel: KitChannelNext,
+				PublicKeys: env.signer.publicKeys(), PrepareInference: PrepareInferenceKit, DisableAutoCheck: true,
+			})
+			defer updater.Close()
+			check := func(previous *ActiveKitSnapshot, want string) {
+				t.Helper()
+				if err := WriteActiveKitRecord(env.toolsRoot, ActiveKitRecord{
+					Schema: ActiveKitRecordSchema, ManifestRaw: current.ManifestRaw, Signature: current.Signature,
+					Target: current.Target, KitDir: current.KitDir, UpdatedAt: current.UpdatedAt, Previous: previous,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				st := updater.Status()
+				if st.RollbackAvailable != (want == MinimumInferenceKitVersion) || st.PreviousVersion != want {
+					t.Errorf("target %q: rollback available=%t, version=%q", want, st.RollbackAvailable, st.PreviousVersion)
+				}
+			}
+			check(nil, tc.bundled)
+			check(&prev, tc.previous)
+		})
+	}
+}
+
 func TestPrepareInferenceKitRejectsOldAndInvalidCandidates(t *testing.T) {
 	dir := t.TempDir()
 	pkg := filepath.Join(dir, "localmodels")

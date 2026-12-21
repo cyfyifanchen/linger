@@ -338,11 +338,19 @@ a Run the Daemon can load the downloaded model that the Agent names.
   Run start as before.
 - Cold Pi resumes. The Daemon tracks sessions from their first successful
   turn start or completion on a loaded local library model. Restarting
-  the Daemon or reloading the model clears that knowledge. A Task resuming
+  the Daemon or reloading the model clears that knowledge. A new Kit
+  `instance_id` counts as a reload even at the same endpoint. A Task resuming
   after a yield skips rotation because the Agent Service cannot retry it in
   a fresh session. New sessions and known warm sessions also skip the
   check. For other managed Pi resumes, the Daemon asks the active Kit once
-  via `library conversation-cache`. Only the Kit interprets model-wide
+  via a private stdin/stdout pipe to `localmodels.library_cache_reader`.
+  Discovery starts one reader per library in the background when it observes
+  a loaded model. A resume can start it on demand. Requests share the
+  interpreter and serialize within the 500 ms budget, including queue time.
+  The library discards a failed reader and fences replies across Kit swaps.
+  The reader stops on library close or idle discovery with no loaded models.
+  Kits without the reader use the single-call `library conversation-cache`
+  command. Only the Kit interprets model-wide
   cache files and excludes static prefix pins. The result is valid for
   this lookup only. The per-session `cache.session_lookup` capability is
   independent of this check. A hit allows the original resume. An unsupported
@@ -669,7 +677,7 @@ a Run the Daemon can load the downloaded model that the Agent names.
   ```
 
   Refresh the offline policy from that checkout whenever the export changes.
-  The Kit contract test compares its decoded content with the live policy.
+  `make check-computer-go` compares its decoded content with the live Kit policy.
 
   ```sh
   PYTHONPATH="$KIT_CHECKOUT" python3 -B -c '
@@ -709,8 +717,9 @@ in-place `KitUpdater` swaps), every boundary contract must remain safe across
 both `Old Linger + New kit` and `New Linger + Old kit`:
 
 - **Minimum Kit**. Old Daemons can ignore the new policy fields and file.
-  New releases must install a compatible Kit before startup. Activation
-  and rollback validate the version, native adapter and engine update policy.
+  New releases must install a compatible Kit before startup. The updater
+  hides rollback for targets below the minimum version. Activation and
+  rollback validate the version, native adapter and engine update policy.
   If a conversation cache query fails, resume without cold-cache rotation.
 - **Single-writer file ownership**: Linger never writes or deletes files owned
   by `localmodels` (`$LOCALMODELS_STATE/region.json`, `runtime-index.json`,

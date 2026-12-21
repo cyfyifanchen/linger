@@ -78,7 +78,10 @@ func TestRuntimeCacheControlsManagedWarmupAndResume(t *testing.T) {
 	row["engine"] = "future"
 	family = "polystrata"
 	refresh(testLoadID, "explicit", "localmodels.prefix-warmup/v1")
-	refresh(testLoadID, "explicit", "localmodels.prefix-warmup/v1")
+	lib.toolHandle.Swap(&fake.tool)
+	if refresh(testLoadID, "explicit", "localmodels.prefix-warmup/v1") != initial {
+		t.Fatal("swapping the Kit changed the identity of a still-running model")
+	}
 	if len(started) != 1 {
 		t.Fatalf("expected one plan execution, got %d", len(started))
 	}
@@ -87,8 +90,8 @@ func TestRuntimeCacheControlsManagedWarmupAndResume(t *testing.T) {
 		t.Fatalf("unexpected plan %+v", first.Plan)
 	}
 	next := refresh(strings.Repeat("d", 32), "explicit", "localmodels.prefix-warmup/v1")
-	if next != initial || len(started) != 1 {
-		t.Fatal("a Kit generation should refresh pins without resetting Pi session history")
+	if next == initial || len(started) != 1 {
+		t.Fatal("a new load at the same endpoint must refresh pins and invalidate warm sessions")
 	}
 	<-started
 	refresh(strings.Repeat("e", 32), "unknown", "")

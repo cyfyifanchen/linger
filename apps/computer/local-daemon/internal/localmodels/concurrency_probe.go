@@ -48,9 +48,14 @@ func (l *Library) reconcileProbes(ctx context.Context, snapshot *wire.LocalModel
 		}
 	}
 	for id, old := range l.runtimeByModel {
-		if observed[id].instanceID != old.instanceID {
+		if next := observed[id]; next.instanceID != old.instanceID {
 			replaced = true
 			l.cancelPrefixWarmupLocked(id)
+			// A replacement can reuse both the Pi selector and the endpoint.
+			delete(l.piInstances, id)
+			if next.instanceID != "" {
+				l.observePiModelLocked(id, next.piModel, next.baseURL)
+			}
 		}
 	}
 	l.runtimeByModel = observed

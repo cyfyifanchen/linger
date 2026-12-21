@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -52,6 +53,78 @@ func TestLoadedPiModelInstance(t *testing.T) {
 	}
 }
 
+func TestCacheReaderLifecycle(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.tool.Python = testKitPython
+	module := filepath.Join(fake.tool.ModuleDirectory, "localmodels")
+	if err := os.MkdirAll(module, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code := `import json, sys, time
+for line in sys.stdin:
+    model = line.strip()
+    if model == "exit":
+        sys.exit(1)
+    if model == "hang":
+        time.sleep(5)
+    if model == "large":
+        print(" " * 4097, flush=True)
+    print(json.dumps({"schema":"localmodels.conversation-cache/v1",
+        "model_id": "other" if model == "mismatch" else model, "present":model=="hit"}), flush=True)
+`
+	for name, body := range map[string]string{"__init__.py": "", "library_cache_reader.py": code} {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib := New(Options{Tool: &fake.tool, IdleUnloadTTL: -1, Environment: map[string]string{"PATH": os.Getenv("PATH")}})
+	t.Cleanup(lib.Close)
+	lookup := func(id string, known bool) {
+		t.Helper()
+		got, ok := lib.HasConversationCache(t.Context(), &PiModelInstance{id: id})
+		if ok != known || got != (id == "hit" && known) {
+			t.Errorf("%s: present=%t known=%t", id, got, ok)
+		}
+	}
+	lib.mu.Lock()
+	lib.observePiModelLocked(testModel, testPiModel, "http://127.0.0.1:18101/v1")
+	lib.syncCacheReaderLocked()
+	lib.mu.Unlock()
+	lib.wg.Wait()
+	first := lib.cacheReader
+	if first == nil {
+		t.Fatal("model discovery did not start the reader")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { lookup("hit", true) })
+		wg.Go(func() { lookup("miss", true) })
+	}
+	wg.Wait()
+	if first != lib.cacheReader {
+		t.Fatal("concurrent lookups did not share the reader")
+	}
+	lib.toolHandle.Swap(&fake.tool)
+	lookup("miss", true)
+	select {
+	case <-first.done:
+	default:
+		t.Fatal("Kit replacement retained the old process")
+	}
+	for _, id := range []string{"mismatch", "exit", "large", "hang"} {
+		lookup(id, false)
+		lookup("hit", true)
+	}
+	lib.markModelsUnloaded(map[string]struct{}{testModel: {}})
+	lib.wg.Wait()
+	if lib.cacheReader != nil {
+		t.Fatal("idle library kept the reader")
+	}
+	lookup("hit", true)
+	lib.Close()
+	lookup("miss", false)
+}
+
 func TestLoadedPiModelInstanceFromRuntimeIndex(t *testing.T) {
 	fake := newFakeTool(t)
 	library := newEnsureLibrary(t, fake, 0)
@@ -78,7 +151,9 @@ func TestLoadedPiModelInstanceFromRuntimeIndex(t *testing.T) {
 	if instance == nil || len(recordedCalls(fake)) != 0 {
 		t.Fatal("disk fast path did not establish load identity")
 	}
-	fake.write("status.json", status(model(testModel, "loaded")))
+	row := model(testModel, "loaded")
+	servingFixture(row)
+	fake.write("status.json", status(row))
 	library.Refresh(t.Context())
 	if library.LoadedPiModel(testPiModel) != instance {
 		t.Fatal("refresh after disk fast path changed load identity")

@@ -344,6 +344,10 @@ func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion st
 	if err != nil || active == nil {
 		return false, ""
 	}
+	// Status checks the version without launching Python. Rollback validates the adapter.
+	eligible := func(version string) bool {
+		return u.prepareInference == nil || supportsInferenceKit(version)
+	}
 	if active.Record.Previous != nil {
 		prevSnap := *active.Record.Previous
 		prevOpts := verifyOpts
@@ -355,7 +359,7 @@ func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion st
 		if _, _, _, err := verifyKitDirectory(u.toolsRoot, prevSnap.KitDir, prevSnap.Target, &prevKit); err != nil {
 			return false, ""
 		}
-		return true, prevManifest.Version
+		return eligible(prevManifest.Version), prevManifest.Version
 	}
 
 	bundledTarget := u.bundledTool
@@ -375,10 +379,11 @@ func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion st
 		return false, ""
 	}
 	ver := bundledTarget.VersionFromDisk()
+	available = eligible(ver)
 	if ver == "" {
 		ver = u.bundledVersion
 	}
-	return true, ver
+	return available, ver
 }
 
 func (u *KitUpdater) autoApplySkipReason(cand *verifiedKitCandidate, now time.Time) (reason string, lastErr string) {

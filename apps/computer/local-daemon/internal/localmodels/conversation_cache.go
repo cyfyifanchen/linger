@@ -1,8 +1,13 @@
 package localmodels
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -46,19 +51,41 @@ func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 // HasConversationCache asks the Kit for live model-wide disk evidence. An
 // unavailable or invalid answer cannot establish that the cache is cold.
 func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelInstance) (present, known bool) {
-	tool := l.currentTool()
-	if instance == nil || tool == nil || ctx.Err() != nil || tool.Python == "" ||
-		tool.StateDirectory == "" || !ValidModelID(instance.id) {
+	if l == nil || l.cacheGate == nil || instance == nil || ctx.Err() != nil || !ValidModelID(instance.id) {
 		return false, false
 	}
 	model := instance.id
 	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	const limit = 4096
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "conversation-cache", model, "--base-dir", tool.BaseDirectory, "--json"}
-	raw, _, code, err := tool.runBuffered(probe, l.environment, l.jobDirectory, "conversation-cache", limit+1, args, nil)
-	if err != nil || code != 0 || len(raw) > limit || probe.Err() != nil {
+	select {
+	case l.cacheGate <- struct{}{}:
+		defer func() { <-l.cacheGate }()
+	case <-probe.Done():
 		return false, false
+	}
+	tool, gen := l.toolHandle.Snapshot()
+	if probe.Err() != nil || l.ctx.Err() != nil || tool == nil || tool.Python == "" || tool.StateDirectory == "" {
+		return false, false
+	}
+	var raw []byte
+	if r := l.prepareCacheReader(tool, gen); r != nil {
+		stop := context.AfterFunc(probe, r.kill)
+		_, err := io.WriteString(r.input, model+"\n")
+		if err == nil {
+			raw, err = r.output.ReadSlice('\n')
+		}
+		if !stop() || err != nil || r.output.Buffered() != 0 {
+			l.stopCacheReader()
+			return false, false
+		}
+	} else {
+		// Kits predating the pipe still own the same live lookup.
+		args := []string{"-P", "-s", "-m", "localmodels", "library", "conversation-cache", model, "--base-dir", tool.BaseDirectory, "--json"}
+		data, _, code, err := tool.runBuffered(probe, l.environment, l.jobDirectory, "conversation-cache", cacheReplyLimit+1, args, nil)
+		if err != nil || code != 0 || len(data) > cacheReplyLimit {
+			return false, false
+		}
+		raw = data
 	}
 	var answer struct {
 		Schema  string `json:"schema"`
@@ -67,7 +94,110 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 	}
 	if json.Unmarshal(raw, &answer) != nil || answer.Schema != "localmodels.conversation-cache/v1" ||
 		answer.ModelID != model || answer.Present == nil {
+		l.stopCacheReader()
+		return false, false
+	}
+	if probe.Err() != nil || l.ctx.Err() != nil || l.toolHandle.Generation() != gen {
 		return false, false
 	}
 	return *answer.Present, true
+}
+
+const cacheReplyLimit = 4096
+
+// Start the interpreter during discovery, without scanning or waiting under mu.
+// An in-flight lookup owns its reader until it finishes.
+func (l *Library) syncCacheReaderLocked() {
+	if l.closed {
+		return
+	}
+	select {
+	case l.cacheGate <- struct{}{}:
+	default:
+		return
+	}
+	loaded := len(l.piInstances) > 0
+	if (!loaded && l.cacheReader == nil) ||
+		(loaded && l.cacheReader != nil && l.cacheReader.generation == l.toolHandle.Generation()) {
+		<-l.cacheGate
+		return
+	}
+	l.wg.Go(func() {
+		defer func() { <-l.cacheGate }()
+		if loaded {
+			l.prepareCacheReader(l.toolHandle.Snapshot())
+		} else {
+			l.stopCacheReader()
+		}
+	})
+}
+
+// One reader serves all loaded models in a Library. No answer survives a call.
+type cacheReader struct {
+	generation uint64
+	cmd        *exec.Cmd
+	input      io.WriteCloser
+	output     *bufio.Reader
+	pipe       *os.File
+	done       chan struct{}
+}
+
+func (r *cacheReader) kill() { _ = r.cmd.Process.Kill() }
+
+func (l *Library) stopCacheReader() {
+	if r := l.cacheReader; r != nil {
+		l.cacheReader = nil
+		r.kill()
+		_ = r.pipe.Close()
+		<-r.done
+	}
+}
+
+// Called with cacheGate held. A Kit swap invalidates even a reader whose
+// interpreter and module paths are unchanged.
+func (l *Library) prepareCacheReader(tool *Tool, gen uint64) *cacheReader {
+	if r := l.cacheReader; r != nil {
+		select {
+		case <-r.done:
+		default:
+			if gen == r.generation {
+				return r
+			}
+		}
+		l.stopCacheReader()
+	}
+	if tool == nil || tool.Python == "" || tool.StateDirectory == "" || tool.ModuleDirectory == "" {
+		return nil
+	}
+	info, err := os.Lstat(filepath.Join(tool.ModuleDirectory, "localmodels", "library_cache_reader.py"))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	cmd := tool.commandArgs(l.environment, []string{"-P", "-s", "-S", "-m", "localmodels.library_cache_reader", tool.BaseDirectory})
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return nil
+	}
+	// Own the read end so Wait can reap a failed reader even while idle.
+	pipe, out, err := os.Pipe()
+	if err != nil {
+		_ = input.Close()
+		return nil
+	}
+	defer out.Close()
+	cmd.Stdout = out
+	if err := cmd.Start(); err != nil {
+		_ = pipe.Close()
+		return nil
+	}
+	r := &cacheReader{
+		generation: gen, cmd: cmd, input: input, pipe: pipe,
+		output: bufio.NewReaderSize(pipe, cacheReplyLimit), done: make(chan struct{}),
+	}
+	l.cacheReader = r
+	go func() {
+		_ = cmd.Wait()
+		close(r.done)
+	}()
+	return r
 }
