@@ -61,7 +61,7 @@ describe("WebSiteAuthDecision", () => {
     );
 
     const alwaysCheckbox = screen.getByRole("checkbox", {
-      name: "Always for github.com",
+      name: "Always allow this site",
     });
     expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "confirm");
     fireEvent.click(alwaysCheckbox);

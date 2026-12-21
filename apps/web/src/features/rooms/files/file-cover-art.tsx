@@ -2,6 +2,7 @@ import {
   isExcelFile,
   resolveWorkspaceFileIconKind,
   type ArtifactFileKind,
+  type WorkspaceFileIconKind,
 } from "./artifact-file-kind";
 
 type CoverPaletteKey =
@@ -14,20 +15,28 @@ type CoverPaletteKey =
   | "pptx"
   | "xlsx";
 
-/** Maps a file name / MIME type to the matching Mobile `TiltedFileArtwork` palette token. */
-function coverPaletteKeyFor(name: string, mimeType?: string): CoverPaletteKey {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  const mime = (mimeType ?? "").toLowerCase();
-  if (ext === "pdf" || mime === "application/pdf") return "pdf";
-  if (ext === "pptx" || ext === "ppt" || ext === "key") return "pptx";
-  if (ext === "docx" || ext === "doc" || ext === "pages") return "docx";
-  if (ext === "xlsx" || ext === "xls" || ext === "csv" || ext === "numbers")
-    return "xlsx";
+/** Maps a resolved file kind, MIME type, and real extension to the Mobile `TiltedFileArtwork` palette token. */
+function coverPaletteKeyFor(
+  dataKind: WorkspaceFileIconKind,
+  sourceFilename: string,
+  mediaType?: string,
+): CoverPaletteKey {
+  if (dataKind === "pdf") return "pdf";
+  if (dataKind === "presentation") return "pptx";
+  if (dataKind === "word") return "docx";
+  if (dataKind === "spreadsheet") return "xlsx";
+  if (dataKind === "image") return "image";
+  if (dataKind === "audio") return "audio";
+  const mime = (mediaType ?? "").toLowerCase();
+  if (mime.includes("wordprocessing") || mime === "application/msword")
+    return "docx";
+  if (mime === "text/markdown") return "md";
+  const dot = sourceFilename.lastIndexOf(".");
+  const ext = dot > 0 ? sourceFilename.slice(dot + 1).toLowerCase() : "";
   if (ext === "md" || ext === "markdown" || ext === "txt") return "md";
-  if (mime.startsWith("image/") || /^(png|jpe?g|webp|gif|heic)$/.test(ext))
-    return "image";
-  if (mime.startsWith("audio/") || /^(m4a|mp3|wav|ogg|aac)$/.test(ext))
-    return "audio";
+  if (ext === "pages") return "docx";
+  if (ext === "key") return "pptx";
+  if (ext === "numbers") return "xlsx";
   return "default";
 }
 
@@ -52,12 +61,12 @@ export function FileCoverArt({
   name: string;
   sourceFilename?: string;
 }) {
-  const paletteKey = coverPaletteKeyFor(sourceFilename, mediaType);
   const dataKind = resolveWorkspaceFileIconKind(
     sourceFilename,
     mediaType,
     explicitKind,
   );
+  const paletteKey = coverPaletteKeyFor(dataKind, sourceFilename, mediaType);
   const excel =
     dataKind === "spreadsheet" && isExcelFile(sourceFilename, mediaType);
   const shortTitle = stripExtension(name);

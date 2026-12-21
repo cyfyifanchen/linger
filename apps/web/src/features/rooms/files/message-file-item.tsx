@@ -258,14 +258,14 @@ export function MessageFileItem({
           floatCount >= 2 ? "pr-[126px]" : "pr-[116px]",
         )}
       >
-        <span className="block truncate text-[16px] font-semibold leading-[22px] tracking-[-0.015em] text-[#292723] dark:text-app-ink">
+        <span className="card-file-watercolor-title block truncate text-[16px] font-semibold leading-[22px] tracking-[-0.015em]">
           {name}
         </span>
-        <span className="mt-0.5 block truncate text-[13px] leading-[18px] text-[#69645c] dark:text-app-muted">
+        <span className="card-file-watercolor-detail mt-0.5 block truncate text-[13px] leading-[18px]">
           {detailLine}
         </span>
         {effectiveDownloadState.status === "done" || showRevealInPlace ? (
-          <span className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#365e53] dark:text-app-success">
+          <span className="card-file-watercolor-done mt-2 inline-flex items-center gap-1.5 text-[12px] font-medium">
             <Icon icon={CheckmarkCircle02Icon} size={15} />
             <span>{t(filePreviewMessages.downloaded)}</span>
           </span>
@@ -389,7 +389,7 @@ export function MessageFileItem({
       </div>
       {effectiveDesktop?.actionError ? (
         <div
-          className="flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive"
+          className="relative z-1 flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive"
           role="alert"
         >
           <span className="truncate">
@@ -410,7 +410,7 @@ export function MessageFileItem({
         </div>
       ) : null}
       {download ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-1 overflow-hidden">
           <FileDownloadProgressBar
             filename={name}
             state={effectiveDownloadState}

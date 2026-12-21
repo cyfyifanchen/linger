@@ -116,14 +116,6 @@ export function CardHeader({
   );
 }
 
-export function CardContext({ children }: { children: ReactNode }) {
-  return (
-    <div className="card-context flex min-w-0 items-center gap-2 text-app-muted">
-      {children}
-    </div>
-  );
-}
-
 export function CardAppHeading({
   badge,
   logo,

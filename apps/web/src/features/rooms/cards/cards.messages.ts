@@ -8,11 +8,7 @@ import { defineMessages } from "@/i18n/messages";
 export const cardsMessages = defineMessages("cards", {
   webSearch: "Web search",
   addSearchKey: "Add a search API key",
-  searchProvider: "Provider",
   addComposioKey: "Add a Composio key",
-  runtimeAccess: "Runtime permission",
-  agentChange: "Agent change",
-  roomRequest: "Room creation request",
   operationDetails: "Operation details",
   approveSend: "Send",
   editDraft: "Edit draft",
@@ -24,7 +20,6 @@ export const cardsMessages = defineMessages("cards", {
   rememberBrowser: "Use the built-in browser from now on",
   skipOnce: "Skip just this time",
   authorizeAccount: "Account to authorize",
-  allowAccountAccess: "Allow {agent} to access your {app} account",
   continueAuthorization: "Continue authorization",
   // Shared by several cards.
   cardDecisionFailed: "Card decision failed.",
@@ -241,11 +236,8 @@ export const cardsMessages = defineMessages("cards", {
   notCompleted: "Not completed",
 
   // A web search API key request. Backend names and descriptions come from
-  // TeamHub. Requested: the Agent named the backend; Suggested: TeamHub
-  // picked it.
+  // TeamHub.
   labelSearchKey: "Web search key requested",
-  requested: "Requested",
-  suggested: "Suggested",
   searchKeyAdded: "{backend} key added. Your Agent is continuing.",
   searchKeyAddedInstead:
     "{backend} key added instead of {requested}. Your Agent continues with {backend}.",
@@ -254,17 +246,14 @@ export const cardsMessages = defineMessages("cards", {
 
   // A browser connection.
   labelBrowserConnection: "Browser connection requested",
-  everydayChrome: "Use Chrome on this computer",
   skipAndRemember: "Skip and remember",
   skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",
 
   // Signed-in website authorization.
   labelWebSiteAuth: "Signed-in site access",
-  webSiteAuthDetail:
-    "Reads in a background zero-CDP browser window on your computer and leaves a receipt in this Room. Expires after 30 minutes if unanswered.",
   allowSiteOnce: "Allow once (1h)",
-  alwaysAllowSite: "Always for {site}",
+  alwaysAllowSite: "Always allow this site",
   webSiteAuthAllowedOnce: "Allowed {site} for 1 hour",
   webSiteAuthAlwaysAllowed: "Always allowed for {site}",
 
@@ -332,10 +321,6 @@ export const cardsMessages = defineMessages("cards", {
   collapse: "Collapse",
   getKey: "Get key",
   pasteApiKey: "Paste API key…",
-  searchKeyAutoSubtitle:
-    "Paste a Tavily, Firecrawl, Exa, or Brave key — auto-detected.",
-  searchKeyDetected: "Detected {backend}",
-  recommended: "Recommended",
   rememberAuthorization: "Remember authorization",
   receiptAuthorized: "Authorized {app}",
   receiptSent: "Sent {title}",

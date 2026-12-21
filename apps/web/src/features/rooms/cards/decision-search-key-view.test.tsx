@@ -316,6 +316,20 @@ describe("Web search key card", () => {
     ).toBeVisible();
   });
 
+  it("hides the Get key link when key storage is disabled", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/web-search/backends", () => ({
+      ...runtime.seed.webSearch,
+      can_save_keys: false,
+    }));
+    setup(card, "alice", runtime);
+    const box = await findBox();
+    expect(
+      await within(box).findByText(/cannot store web search keys/i),
+    ).toBeVisible();
+    expect(within(box).queryByRole("link", { name: /Get key/ })).toBeNull();
+  });
+
   it("declines with a deny decision", async () => {
     const { decision } = setup();
     fireEvent.click(

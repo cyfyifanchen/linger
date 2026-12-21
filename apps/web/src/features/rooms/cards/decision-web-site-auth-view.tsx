@@ -72,7 +72,7 @@ export function WebSiteAuthDecision(props: DecisionProps) {
           }
           onDeny={() => void submit({ decision: "deny" })}
           remember={{
-            label: t(m.alwaysAllowSite, { site: view.site_domain }),
+            label: t(m.alwaysAllowSite),
             voiceRisk: "confirm",
             onApprove: () =>
               void submit({ decision: "approve", approvalScope: "always" }),
