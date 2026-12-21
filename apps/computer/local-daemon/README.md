@@ -159,11 +159,19 @@ absolute path before running `linger-computer runtime check antigravity` or
 
 ## Resident process limits
 
-Each provider can park up to 8 processes by default. The separate Pi, Claude
-and Antigravity model session pools each default to 4 processes. At 44 GiB
-or more of OS-reported host RAM, these limits rise to 24 and 12 respectively.
-This allows for memory reserved by firmware or the OS on 48 GiB machines.
-If memory detection fails, the lower limits apply.
+Resident pool limits scale across three tiers of OS-reported host RAM:
+
+- **20 GiB or less** (including UMA/APU hosts whose BIOS carves out GPU VRAM,
+  leaving tight OS-visible RAM): each provider parks up to 3 processes, each
+  separate Pi, Claude and Antigravity model session pool defaults to 2
+  processes, and run-parked residents are reclaimed after 15 minutes of idle
+  time (renewed by presence touches).
+- **Above 20 GiB and below 44 GiB** (or if memory detection fails): each
+  provider parks up to 8 processes, each model session pool defaults to 4
+  processes, and run-parked residents have no idle limit.
+- **44 GiB or more**: these limits rise to 24 and 12 respectively (allowing
+  for firmware/OS-reserved memory on 48 GiB machines), with no run-parked
+  idle limit.
 
 ## One-shot model calls
 

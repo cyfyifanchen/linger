@@ -52,9 +52,11 @@ var DefaultResidentCap = defaultResidentCapForRAM(hostTotalMemoryBytes())
 var DefaultRunParkedIdle = defaultRunParkedIdleForRAM(hostTotalMemoryBytes())
 
 // DefaultPrestartIdle is how long a process a prepare parked waits for a Run
-// before it is reclaimed. A process a Run parked has no idle limit: it stays
-// until the cap needs room or a release stops it, so a later Run or session
-// compaction still finds it.
+// before it is reclaimed. A process a Run parked has no idle limit when
+// DefaultRunParkedIdle is 0 (hosts above 20 GiB OS RAM): it stays until the
+// cap needs room or a release stops it, so a later Run or session compaction
+// still finds it. On tight OS-RAM hosts (<= 20 GiB), DefaultRunParkedIdle
+// reclaims idle run-parked processes as well.
 const DefaultPrestartIdle = 20 * time.Minute
 
 // errResidentRecycleUnconfirmed is shared by every provider: a parked or
@@ -415,7 +417,8 @@ func (t *residentTable[P]) takeContext(contextKey string, logger *slog.Logger) (
 }
 
 // park registers p under its key for a later take. prestart marks a process
-// a provider prepare parked; only such a process is reclaimed when idle.
+// a provider prepare parked; prestarts are reclaimed after t.idle, and
+// run-parked processes are also reclaimed after t.runIdle when t.runIdle > 0.
 func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *slog.Logger, counters *ReadinessCounters) bool {
 	res := p.residency()
 	if res.key == "" || !t.enabled() || !t.live(p) {
@@ -488,10 +491,11 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 	return true
 }
 
-// reclaimIdle retires the prestart p when it still belongs to the parking
-// parkSeq and idle timer generation idleSeq. A Run that takes the prestart and
-// parks it again gives it a new parkSeq and no idle delay, and a presence
-// touch advances idleSeq, so any earlier timer passes it by.
+// reclaimIdle retires the parked process p when it still belongs to the parking
+// parkSeq and idle timer generation idleSeq. A Run that takes a prestart and
+// parks it again gives it a new parkSeq (and switches to t.runIdle, or no timer
+// when t.runIdle == 0), and a presence touch advances idleSeq, so any earlier
+// timer passes it by.
 func (t *residentTable[P]) reclaimIdle(p P, parkSeq, idleSeq uint64) {
 	key := p.residency().key
 	t.mu.Lock()

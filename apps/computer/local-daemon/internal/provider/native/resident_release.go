@@ -11,7 +11,8 @@ type residentStore interface {
 	// parkedFor reports a live, non-retiring entry of a Context.
 	parkedFor(contextKey string) bool
 	// touchParkedFor reports a live, non-retiring entry of a Context and
-	// renews the idle deadline of matching unadopted prestarts.
+	// renews the idle deadline of matching parked entries that carry an idle
+	// timer (unadopted prestarts, and run-parked residents when runIdle > 0).
 	touchParkedFor(contextKey string) bool
 	// prestartIdleSeqFor returns the idle timer generation of a live,
 	// non-retiring parked prestart for a Context without mutating any timer.
@@ -132,7 +133,8 @@ func ContextHasParkedResident(contextKey string) bool {
 
 // TouchParkedResidentForContextRuntime reports whether a live process of
 // runtimeType is parked for a Context, and renews the idle reclaim deadline of
-// matching unadopted prestarts for that Runtime only.
+// matching parked entries with an idle timer (unadopted prestarts, and
+// run-parked residents on tight OS-RAM hosts) for that Runtime only.
 func TouchParkedResidentForContextRuntime(runtimeType, contextKey string) bool {
 	if contextKey == "" {
 		return false

@@ -632,17 +632,75 @@ func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
 }
 
 func TestResidentRunIdleReclaimsAndTouchRenewsOnTightRAM(t *testing.T) {
+	snapshotEntry := func(table *residentTable[*fakeResident], key string) (parkSeq, idleSeq uint64, timer *time.Timer, ok bool) {
+		table.mu.Lock()
+		defer table.mu.Unlock()
+		entry := table.entries[key]
+		if entry == nil {
+			return 0, 0, nil, false
+		}
+		return entry.parkSeq, entry.idleSeq, entry.idleTimer, true
+	}
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
 	table := newFakeTable(3)
-	table.setRunIdle(80 * time.Millisecond)
+	table.setRunIdle(time.Hour)
 	ran := newFakeResident("ran-tight", nil)
-	table.park(ran, fakeFence(), false, quietLogger(), nil)
-	time.Sleep(45 * time.Millisecond)
+	if !table.park(ran, fakeFence(), false, quietLogger(), nil) {
+		t.Fatal("park refused")
+	}
+	t.Cleanup(func() { table.forget(ran) })
+
+	parkSeq, seq1, timer1, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq1 != 1 || timer1 == nil {
+		t.Fatalf("after park: ok=%v seq=%d timer=%v", ok, seq1, timer1)
+	}
+
+	// Read-only parkedFor must leave idleSeq and idleTimer untouched.
+	if !table.parkedFor("ctx") {
+		t.Fatal("parkedFor returned false for live run-parked resident")
+	}
+	_, seqAfterRO, timerAfterRO, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seqAfterRO != seq1 || timerAfterRO != timer1 {
+		t.Fatalf("parkedFor mutated idle timer: seq=%d->%d timer same=%v", seq1, seqAfterRO, timerAfterRO == timer1)
+	}
+
+	// touchParkedFor renews run-parked idle generation and replaces the timer on tight RAM.
+	if !table.touchParkedFor("ctx") {
+		t.Fatal("touchParkedFor returned false for live run-parked resident")
+	}
+	_, seq2, timer2, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq2 != 2 || timer2 == nil || timer2 == timer1 {
+		t.Fatalf("after touchParkedFor: ok=%v seq=%d timer2=%p timer1=%p", ok, seq2, timer2, timer1)
+	}
+
+	// touch by key increments idleSeq again and replaces the timer.
 	if !table.touch("ran-tight") {
-		t.Fatalf("touch returned false for live run-parked process")
+		t.Fatal("touch returned false for live run-parked resident")
 	}
-	time.Sleep(45 * time.Millisecond)
-	if ran.dead.Load() {
-		t.Fatalf("run-parked process was reclaimed before renewed idle deadline")
+	_, seq3, timer3, ok := snapshotEntry(table, "ran-tight")
+	if !ok || seq3 != 3 || timer3 == nil || timer3 == timer2 {
+		t.Fatalf("after touch: ok=%v seq=%d timer3=%p timer2=%p", ok, seq3, timer3, timer2)
 	}
-	awaitTrue(t, "run-parked idle reclaim on tight RAM", 5*time.Second, func() bool { return ran.dead.Load() })
+
+	// Stale reclaimIdle generations cannot retire the renewed run-parked resident.
+	for _, staleSeq := range []uint64{seq1, seq2} {
+		table.reclaimIdle(ran, parkSeq, staleSeq)
+		if ran.dead.Load() || !table.parkedFor("ctx") {
+			t.Fatalf("stale reclaimIdle generation %d retired a touched run-parked resident", staleSeq)
+		}
+	}
+
+	// The current generation reclaims it and logs reason=idle.
+	table.reclaimIdle(ran, parkSeq, seq3)
+	if !ran.dead.Load() || table.parkedFor("ctx") {
+		t.Fatalf("current reclaimIdle generation %d failed to retire run-parked resident: dead=%v parked=%v", seq3, ran.dead.Load(), table.parkedFor("ctx"))
+	}
+	if !strings.Contains(logs.String(), "resident recycled") || !strings.Contains(logs.String(), "reason=idle") {
+		t.Fatalf("idle reclaim missing from log: %q", logs.String())
+	}
 }

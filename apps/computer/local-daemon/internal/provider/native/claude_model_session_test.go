@@ -823,7 +823,7 @@ func TestClaudeModelSessionsLimitsBusyCancelAndIdleCleanup(t *testing.T) {
 	})
 
 	t.Run("close_terminates_multiple_sessions_concurrently_without_eof_wait", func(t *testing.T) {
-		sessions := &ClaudeModelSessions{}
+		sessions := &ClaudeModelSessions{MaxProcs: 4}
 		rt := ClaudeModelRuntime{
 			Executable: program,
 			Version:    "2.1.335",
