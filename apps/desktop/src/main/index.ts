@@ -1299,6 +1299,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       setupTelemetry: new SetupTelemetryController({
         config,
         currentVersion: activeAppVersion,
+        channel: DESKTOP_FLAVOR.release.defaultUpdateChannel,
         fetch: outboundFetch,
         log,
       }),

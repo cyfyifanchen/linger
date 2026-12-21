@@ -11,6 +11,10 @@ import {
   hostedHttpsUrl,
   hostedSetupTelemetryUrl,
 } from "../../scripts/diagnostics-upload-url.mjs";
+import {
+  desktopFlavorDefines,
+  resolveBuildFlavor,
+} from "../../scripts/flavor.mjs";
 
 import { ConfigStore } from "./config.js";
 import {
@@ -529,4 +533,62 @@ describe("SetupTelemetryController", () => {
     expect(config.get().setupTelemetryPrompted).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["stable", "stable"],
+    ["canary", "canary"],
+  ] as const)(
+    "wires build-time DESKTOP_FLAVOR.release.defaultUpdateChannel (%s) into payload and header",
+    async (flavorName, expectedChannel) => {
+      const desktopDir = path.resolve(import.meta.dirname, "../..");
+      const flavorOut = path.join(tempDirectory(), `flavor-${flavorName}.mjs`);
+      await build({
+        entryPoints: [path.join(import.meta.dirname, "flavor.ts")],
+        outfile: flavorOut,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        logLevel: "silent",
+        define: desktopFlavorDefines(
+          resolveBuildFlavor(desktopDir, flavorName),
+        ),
+      });
+      const bundledFlavor = (await import(
+        pathToFileURL(flavorOut).href
+      )) as typeof import("./flavor.js");
+      expect(bundledFlavor.DESKTOP_FLAVOR.release.defaultUpdateChannel).toBe(
+        expectedChannel,
+      );
+
+      const file = path.join(tempDirectory(), "config.json");
+      const config = new ConfigStore(file);
+      config.update({
+        setupTelemetryBaselineVersion: "0.2.7-canary.3",
+        updateChannel: "stable",
+      });
+      const mockFetch = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: 202 }),
+      );
+      const controller = new SetupTelemetryController({
+        config,
+        currentVersion: async () => "0.2.8-canary.1",
+        channel: bundledFlavor.DESKTOP_FLAVOR.release.defaultUpdateChannel,
+        hostedUrl: HOSTED,
+        fetch: mockFetch,
+      });
+
+      await controller.respond("share");
+      await controller.waitForPendingSend();
+
+      expect(mockFetch).toHaveBeenCalledOnce();
+      const [, init] = mockFetch.mock.calls[0]!;
+      expect(
+        (init?.headers as Record<string, string>)["X-Linger-Channel"],
+      ).toBe(expectedChannel);
+      expect(
+        (JSON.parse(String(init?.body)) as { channel?: string }).channel,
+      ).toBe(expectedChannel);
+    },
+    30_000,
+  );
 });
