@@ -57,6 +57,7 @@ type Reply =
   | "stallStream"
   | "progress"
   | "multilineLF"
+  | "multilineCR"
   | "multilineCRLF"
   | "length"
   | "overflow"
@@ -402,16 +403,25 @@ async function fixture(
         );
         return;
       }
-      if (reply === "multilineLF" || reply === "multilineCRLF") {
-        const newline = reply === "multilineLF" ? "\n" : "\r\n";
+      if (
+        reply === "multilineLF" ||
+        reply === "multilineCR" ||
+        reply === "multilineCRLF"
+      ) {
+        const newline = {
+          multilineLF: "\n",
+          multilineCR: "\r",
+          multilineCRLF: "\r\n",
+        }[reply];
         const progress = chunk({ content: "progress" }, null)
           .replace('"choices"', '\ndata: "choices"')
           .replaceAll("\n", newline);
-        const boundary = progress.indexOf("data:", 5);
-        res.write(progress.slice(0, boundary));
-        setTimeout(() => res.write(progress.slice(boundary)), 50);
-        setTimeout(() => res.write(progress), 300);
-        setTimeout(() => res.write(progress), 600);
+        // Split CRLF between the two bytes inside each multiline event.
+        const boundary = progress.indexOf(newline) + 1;
+        for (const delay of [0, 300, 600]) {
+          setTimeout(() => res.write(progress.slice(0, boundary)), delay);
+          setTimeout(() => res.write(progress.slice(boundary)), delay + 50);
+        }
         setTimeout(() => res.end(chunk({}, "stop") + "data: [DONE]\n\n"), 900);
         return;
       }
@@ -1308,7 +1318,7 @@ it("keeps accepted receipts after rejecting adjacent earlier images", async () =
   );
 }, 45000);
 
-it.each(["multilineLF", "multilineCRLF"] as const)(
+it.each(["multilineLF", "multilineCR", "multilineCRLF"] as const)(
   "counts complete %s events as progress across chunks",
   async (reply) => {
     await fixture(
@@ -1317,6 +1327,7 @@ it.each(["multilineLF", "multilineCRLF"] as const)(
         for (const vision of [true, false]) {
           const streamed = await rpc(vision, () => reply);
           expect(streamed.requests).toHaveLength(1);
+          expect(streamed.jsonl).toContain("progressprogressprogress");
           expect(
             streamed.frames.some((f) => f.message?.stopReason === "stop"),
           ).toBe(true);

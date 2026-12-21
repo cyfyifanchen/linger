@@ -251,12 +251,18 @@ function hasDelta(value) {
 function streamProgress(parseStrataProgressEvent) {
   const decoder = new TextDecoder();
   let partial = "";
+  let trailingCR = false;
   let fields = [];
   let prefilled = 0;
   return (chunk) => {
     const eof = chunk === undefined;
-    const lines = (partial + decoder.decode(chunk, { stream: !eof })).split(
-      /\r?\n/,
+    const text = decoder.decode(chunk, { stream: !eof });
+    // A bare CR ends a line immediately. A following LF, even in the next
+    // chunk, belongs to that same terminator and cannot end the event.
+    const skipLF = trailingCR && text.startsWith("\n");
+    if (text) trailingCR = text.endsWith("\r");
+    const lines = (partial + (skipLF ? text.slice(1) : text)).split(
+      /\r\n|[\r\n]/,
     );
     if (eof) lines.push("");
     else partial = lines.pop();
