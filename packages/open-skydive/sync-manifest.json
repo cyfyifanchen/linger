@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "d14dd2770916f3eca05008c99d9b16061e0bffc6",
+  "upstreamCommit": "782366f3beaa2b2055e3c6ee527dd24a843fe5e4",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 120,
   "files": {
@@ -91,8 +91,8 @@
       "source": "native/macos/Sources/SkydiveKit/GuardianCard.swift"
     },
     "apps/desktop/packaging/mac/skydive/GuardianPatch.swift": {
-      "bytes": 8396,
-      "sha256": "185168de778e05b1cdfc30495a6f1b649a555e784eaecfa6a2ec3fc02998b702",
+      "bytes": 9758,
+      "sha256": "df5ce035539dd61032e81eccd59a1758b52ef38b4be69dbefed6f454bf08622d",
       "source": "native/macos/Sources/SkydiveKit/GuardianPatch.swift"
     },
     "apps/desktop/packaging/mac/skydive/HostSettingsSocket.swift": {
@@ -121,8 +121,8 @@
       "source": "native/macos/Sources/SkydiveKit/InkTracking.swift"
     },
     "apps/desktop/packaging/mac/skydive/InputAndSafetyMonitor.swift": {
-      "bytes": 244696,
-      "sha256": "23e139c382b93c79d8954f8d621a5b6f524a4db51e6a1689eb1ab400538772dc",
+      "bytes": 245931,
+      "sha256": "1d091d1e6d34f76044b0bb7f7630001752125081893ae7bf8b4be44a11382450",
       "source": "native/macos/Sources/SkydiveKit/InputAndSafetyMonitor.swift"
     },
     "apps/desktop/packaging/mac/skydive/KeyboardLayout.swift": {
@@ -186,8 +186,8 @@
       "source": "native/macos/Sources/SkydiveKit/ReplyReader.swift"
     },
     "apps/desktop/packaging/mac/skydive/ScreenCaptureManager.swift": {
-      "bytes": 156696,
-      "sha256": "41feb76b01e52df64f748e1531f2fdf089b896e4e363a7180439821ebb7da8c2",
+      "bytes": 161114,
+      "sha256": "4a07c87374288e52896d2550cfd379fcfb558803040b5fa69058cb17b5098f94",
       "source": "native/macos/Sources/SkydiveKit/ScreenCaptureManager.swift"
     },
     "apps/desktop/packaging/mac/skydive/SharedPointer.swift": {

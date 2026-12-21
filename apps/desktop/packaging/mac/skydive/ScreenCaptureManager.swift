@@ -1256,15 +1256,28 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         stateLock.withLock { clicks.matches(point, seq: seq) }
     }
 
-    /// Both input checks need a new still. Never enqueue or cache the pixels.
-    private func beforeDownStill<Value: Sendable>(
+    /// Only a one-shot sample from this request can supply a timestamp.
+    /// Missing or foreign clocks fall back to the conservative start time.
+    static func approvalSampleTime(start: Double, presentation: Double, received: Double) -> Double {
+        guard presentation.isFinite, presentation >= start, presentation <= received else { return start }
+        return presentation
+    }
+
+    static func approvalSamplesAreFresh(_ screen: Double, _ window: Double, now: Double) -> Bool {
+        [screen, window].allSatisfy { (0...250).contains(now - $0) }
+    }
+
+    /// Start first, wait later so paired proofs sample the same display
+    /// interval. The callback only retains the derived value, never pixels.
+    private func beginBeforeDownStill<Value: Sendable>(
         filter: SCContentFilter, config: SCStreamConfiguration, deadline: DispatchTime,
-        read: @escaping @Sendable (CVPixelBuffer) -> Value?
-    ) -> (value: Value?, timedOut: Bool) {
-        guard DispatchTime.now() < deadline else { return (nil, true) }
+        read: @escaping @Sendable (CVPixelBuffer, Double) -> Value?
+    ) -> () -> (value: Value?, timedOut: Bool) {
+        guard DispatchTime.now() < deadline else { return { (nil, true) } }
         let token = beginInFlightCaptureToken()
         let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
         let ready = DispatchSemaphore(value: 0)
+        let start = SkydiveProtocolConstants.monotonicNowMs()
         SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { sample, error in
             defer { ready.signal(); token.complete() }
             guard error == nil, let sample, sample.isValid, DispatchTime.now() < deadline,
@@ -1273,18 +1286,22 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
             let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]]
             if let status = attachments?.first?[.status] as? Int, status != SCFrameStatus.complete.rawValue { return }
-            let value = read(pixels)
+            let time = Self.approvalSampleTime(start: start, presentation: sample.presentationTimeStamp.seconds * 1_000,
+                                               received: SkydiveProtocolConstants.monotonicNowMs())
+            let value = read(pixels, time)
             result.withLock { $0 = value }
         }
-        guard ready.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return (nil, true) }
-        return (result.withLock { $0 }, false)
+        return {
+            guard ready.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return (nil, true) }
+            return (result.withLock { $0 }, false)
+        }
     }
 
     /// Transparent drawing panels can span a whole display. Only AppKit can
     /// attest that one of our own panels is currently passing through input.
     private func guardianWindows(pid: pid_t, bundle: String, points: [CGPoint], deadline: DispatchTime)
-        -> (panels: Set<CGWindowID>, hits: [CGWindowID])? {
-        let result = OSAllocatedUnfairLock<(Set<CGWindowID>, [CGWindowID])?>(initialState: nil)
+        -> (panels: Set<CGWindowID>, hits: [CGWindowID], dockPID: pid_t?)? {
+        let result = OSAllocatedUnfairLock<(Set<CGWindowID>, [CGWindowID], pid_t?)?>(initialState: nil)
         let ready = DispatchSemaphore(value: 0)
         DispatchQueue.main.async { [weak self] in
             defer { ready.signal() }
@@ -1307,9 +1324,38 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
                       let hit = SharedPointer.hitWindow(at: point, alsoCovering: corners) else { return }
                 hits.append(hit)
             }
-            result.withLock { $0 = (Set(panels), hits) }
+            let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first {
+                !$0.isTerminated && $0.executableURL?.path == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
+            }
+            let proof = (Set(panels), hits, dock?.processIdentifier)
+            result.withLock { $0 = proof }
         }
         guard ready.wait(timeout: deadline) == .success else { return nil }
+        return result.withLock { $0 }
+    }
+
+    // Only the foreground windows already authorized by currentTargets can
+    // contribute to this second proof. Never substitute it for the display.
+    private func guardianWindowFilter(_ capture: GuardianPatch.Capture, display: DisplayFrameSnapshot,
+                                      deadline: DispatchTime) -> SCContentFilter? {
+        let result = OSAllocatedUnfairLock<SCContentFilter?>(initialState: nil)
+        let ready = DispatchSemaphore(value: 0)
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, error in
+            defer { ready.signal() }
+            guard error == nil, let content, DispatchTime.now() < deadline,
+                  let screen = content.displays.first(where: {
+                      $0.displayID == display.displayID && $0.frame == display.displayRect
+                  }) else { return }
+            let windows = content.windows.filter { window in
+                guard window.isOnScreen, let owner = window.owningApplication else { return false }
+                return capture.permitsWindow(id: window.windowID, owner: owner.processID, bounds: window.frame)
+            }
+            guard !windows.isEmpty, Set(windows.map(\.windowID)) == capture.windowIDs else { return }
+            let filter = SCContentFilter(display: screen, including: windows)
+            guard Double(filter.pointPixelScale) == display.scale else { return }
+            result.withLock { $0 = filter }
+        }
+        guard ready.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return nil }
         return result.withLock { $0 }
     }
 
@@ -1319,7 +1365,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         guard !Thread.isMainThread, pid > 0, frameGen > 0, (1...2).contains(points.count),
               points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
               let secureRectsProvider, let excludedOverlayRectsProvider else { return nil }
-        let deadline = DispatchTime.now() + .milliseconds(250)
+        var deadline = DispatchTime.now() + .milliseconds(250)
         let requestedAt = SkydiveProtocolConstants.monotonicNowMs()
         func active() -> (SCStream, SCContentFilter, DisplayFrameSnapshot, AXObservationQueue.Target)? {
             stateLock.withLock {
@@ -1348,7 +1394,8 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
                   let capture = GuardianPatch.Capture(points: points, pid: pid, display: display,
                                                      access: target.windowAccess, windows: windows,
                                                      secure: secureRectsProvider(), overlays: excludedOverlayRectsProvider(),
-                                                     passThroughPanels: front.panels, hitWindows: front.hits),
+                                                     passThroughPanels: front.panels, hitWindows: front.hits,
+                                                     dockPID: front.dockPID),
                   let (liveStream, liveFilter, liveDisplay, liveTarget) = active(),
                   liveStream === stream, liveFilter === filter, liveDisplay == display, liveTarget == target,
                   DispatchTime.now() < deadline else { return nil }
@@ -1361,9 +1408,32 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         config.sourceRect = capture.source.offsetBy(dx: -display.displayRect.minX, dy: -display.displayRect.minY)
         config.width = capture.width
         config.height = capture.height
-        let result = beforeDownStill(filter: filter, config: config, deadline: deadline) { capture.read($0) }
-        guard let patches = result.value, currentTargets() == capture else { return nil }
-        return patches
+        var windowFilter: SCContentFilter?
+        if capture.needsWindowProof {
+            guard let verified = guardianWindowFilter(capture, display: display, deadline: deadline),
+                  currentTargets() == capture else { return nil }
+            windowFilter = verified
+            // ScreenCaptureKit can serialize delivery. Limit total wait
+            // separately from the age of either sample at final validation.
+            deadline = .now() + .milliseconds(500)
+        }
+        typealias Proof = (patches: [GuardianPatch], time: Double)
+        func start(_ source: SCContentFilter) -> () -> (value: Proof?, timedOut: Bool) {
+            beginBeforeDownStill(filter: source, config: config, deadline: deadline) { buffer, time in
+                capture.read(buffer).map { ($0, time) }
+            }
+        }
+        let displayRead = start(filter)
+        let windowRead = windowFilter.map(start)
+        guard let composed = displayRead().value else { return nil }
+        guard let windowRead else { return currentTargets() == capture ? composed.patches : nil }
+        guard let raw = windowRead().value, raw.patches.count == composed.patches.count,
+              currentTargets() == capture else { return nil }
+        let bound = zip(composed.patches, raw.patches).compactMap { $0.bindingWindow($1) }
+        guard bound.count == composed.patches.count, DispatchTime.now() < deadline,
+              Self.approvalSamplesAreFresh(composed.time, raw.time, now: SkydiveProtocolConstants.monotonicNowMs())
+        else { return nil }
+        return bound
     }
 
     /// Called on the serial input queue after hover and before mouse-down.
@@ -1387,8 +1457,8 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
         let width = diffDetector.gridWidth, height = diffDetector.gridHeight
         // On a 4 fps stream the one-shot callback can take longer than 120 ms.
         // Bound it to one frame period. A timeout still rejects the click.
-        let result = beforeDownStill(filter: filter, config: config, deadline: .now() + .milliseconds(250)) {
-            [weak self] pixels -> ([UInt8], LabelFingerprint?)? in
+        let read = beginBeforeDownStill(filter: filter, config: config, deadline: .now() + .milliseconds(250)) {
+            [weak self] pixels, _ -> ([UInt8], LabelFingerprint?)? in
             guard let grid = FrameChangeDetector.sampleBGRA(pixels, gridWidth: width, gridHeight: height) else { return nil }
             let key: LabelFingerprint?
             if let area {
@@ -1402,6 +1472,7 @@ public final class ScreenCaptureManager: NSObject, @unchecked Sendable, SCStream
             }
             return (grid, key)
         }
+        let result = read()
         guard !result.timedOut else { return .timeout }
         guard let (grid, key) = result.value else { return .unavailable }
         guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess() else { return .permission }
