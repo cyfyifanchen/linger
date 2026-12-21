@@ -51,7 +51,6 @@ export function useProviderKeyForm({
   onCancel,
   onSaved,
   pendingLabel,
-  submitClassName,
   save,
 }: {
   /** The message shown under the field when `save` fails. */
@@ -63,7 +62,6 @@ export function useProviderKeyForm({
   onSaved?: () => void;
   /** The Save button's text while `save` runs; "Checking key..." without one. */
   pendingLabel?: string;
-  submitClassName?: string;
   save: (apiKey: string) => Promise<unknown>;
 }): {
   actions: ReactNode;
@@ -146,7 +144,6 @@ export function useProviderKeyForm({
         </Button>
       ) : null}
       <Button
-        className={submitClassName}
         disabled={!apiKey.trim()}
         form={formId}
         loading={mutation.isPending}
@@ -163,19 +160,16 @@ export function useProviderKeyForm({
 
 // A private deployment without COMPOSIO_API_KEY saves its key here.
 export function useComposioKeyForm({
-  submitClassName,
   onCancel,
   onSaved,
 }: {
   onCancel?: () => void;
   onSaved?: () => void;
-  submitClassName?: string;
 } = {}) {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const t = useT();
   return useProviderKeyForm({
-    submitClassName,
     helper: <RichMessage message={m.composioKeyReminder} tags={PERM_TAGS} />,
     label: t(m.composioApiKey),
     labelAction: <ProviderKeyLink href={COMPOSIO_KEYS_URL} />,

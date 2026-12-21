@@ -653,7 +653,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   each answer to its Message and version, and leaves provider calls to the
   view. Check that the same decision and version are still active after an
   asynchronous lookup and before starting an external connection.
-- Room cards use `CardBox` (pure-white `#FFFFFF` porcelain surface with soft floating shadow and `18px` radius) and `CardHeader` (`38×38 r=10` icon-tile Hero Row with optional trailing business status badge). Expanded approval, mail, meeting summaries, online documents and folder views use the wider chat width (`500px`), bounded by the column, while compact decision cards and file attachments use `366px`.
+- Room cards use `CardBox` (pure-white `#FFFFFF` porcelain surface with soft floating shadow and `18px` radius) and `CardHeader` (`38×38 r=10` icon-tile Hero Row with optional trailing business status badge; single-line titles vertically center when no subtitle is shown). Expanded approval, mail, meeting summaries, online documents and folder views use the wider chat width (`500px`), bounded by the column, compact decision cards use `420px`, and file attachments use `340px`.
   Files, folders and embedded HTML use the same `.card-surface` rules in
   `src/app/card.css`, imported once by `globals.css`. Edit the card tokens
   and shared rules there, and the shared markup in `card-shell.tsx`.
@@ -665,21 +665,26 @@ computer` group. An absent model is downloadable unless the Computer refuses
   remember checkbox (`can_remember_active`, `can_remember`, `approval_scope`).
   Place the alternative first in reading and tab order. A question selection
   renders in a pure-white `CardFlushList` as a draft until Next or Send.
-  Search key cards auto-detect provider prefixes (`tvly-`, `exa-`, `fc-`,
-  `BSA`) while preserving the pasted key and clear the field on manual
-  provider switches. WeChat authorizations render as a 64px single-row 3-state
-  bar (`WeChatConnectionBar`: pending amber pill, connected mint surface,
-  timed-out Retry button). All other settled decision cards collapse in place
-  inside the author's message lane into a 40px translucent porcelain
+  Search key and Composio key cards use the minimal 2-row `CardDockedInput`
+  layout with a top-right `Get key ↗` link (only when key saving is enabled)
+  and dismiss `×`. Search key cards silently auto-detect provider prefixes
+  (`tvly-`, `exa-`, `fc-`, `BSA`) while preserving the pasted key, with no
+  manual provider switcher. WeChat authorizations render as a 64px single-row
+  3-state bar (`WeChatConnectionBar`: pending amber pill, connected mint
+  surface, timed-out Retry button). All other settled decision cards collapse
+  in place inside the author's message lane into a 40px translucent porcelain
   `CardReceipt` (`SettledCardReceipt`) with a 24px icon, 12px status badge,
   and `View ›` toggle that expands in place to restore the original card with
   `CardDone` and `Collapse`. File attachment cards (`MessageFileItem`
-  `variant="attachment"`) use pastel watercolor washes with tilted 2-page cover
-  art (`FileCoverArt`) and top-right floating circular actions (preserving
-  desktop default-app open, download-to-reveal, and executable-file blocks),
-  while native collaborative online documents (`format === "blocknote"`,
-  `variant="online-document"`) use a pure-white full-width card with a
-  soft-blue document tile and trailing chevron. Computer permissions share one request with
+  `variant="attachment"`) composite the 4 Figma PNG glow layers from
+  `public/card-artwork/` (`lilac`, `apricot`, `orchid`, `pearl`) behind tilted
+  2-page cover art (`FileCoverArt`, palette derived from `data-kind` and
+  extension via CSS custom properties) and top-right floating circular actions
+  (preserving desktop default-app open, download-to-reveal, executable-file
+  blocks, and expandable error banners), while native collaborative online
+  documents (`format === "blocknote"`, `variant="online-document"`) use a
+  pure-white full-width card with a soft-blue document tile and trailing
+  chevron. Computer permissions share one request with
   one step per permission. Decline only answers the request. Only TeamHub's
   computer status check confirms a grant. Chrome's checkbox selects whether
   skipping is remembered. Only the skip button submits that choice.
@@ -703,10 +708,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Retire the previous download before the new target becomes interactive so
   its cleanup cannot cancel the first click on the new file.
   Only a confirmed personal Profile delivery gains the Profile details and link.
-  The Composio request uses the masked provider form inside the owner's card.
-  The search card keeps the requested provider visible. Switching providers
-  resets the masked field. Keys go directly to provider settings and never
-  into a message or a decision. After a key save, read the Message again.
+  The Composio and web search key cards use `CardDockedInput` inside the
+  owner's card and hide the `Get key` link when key storage is disabled.
+  Search key cards omit filler subtitles on routine `missing` requests while
+  surfacing failure/quota/retired reasons and non-owner context. Keys go
+  directly to provider settings and never into a message or a decision. After
+  a key save, read the Message again.
   A successful save does not guarantee that TeamHub settled the request.
   Retry only the status read and keep a confirmed pending request dismissible.
 - The optional AnotherMe web search step lets the owner skip without a key.

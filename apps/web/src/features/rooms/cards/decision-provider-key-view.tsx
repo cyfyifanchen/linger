@@ -62,14 +62,16 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
           badge={
             showInteractive ? (
               <div className="flex shrink-0 items-center gap-1.5">
-                <a
-                  className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-muted transition-colors hover:text-app-ink"
-                  href={COMPOSIO_KEYS_URL}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {t(cardsMessages.getKey)} <span aria-hidden="true">↗</span>
-                </a>
+                {canSave ? (
+                  <a
+                    className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-muted transition-colors hover:text-app-ink"
+                    href={COMPOSIO_KEYS_URL}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {t(cardsMessages.getKey)} <span aria-hidden="true">↗</span>
+                  </a>
+                ) : null}
                 <button
                   aria-label={t(cardsMessages.notNow)}
                   className="card-hero-close"

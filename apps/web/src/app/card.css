@@ -234,13 +234,6 @@
   outline-offset: 1px;
 }
 
-.card-context {
-  margin-bottom: 12px;
-  font-size: 12.5px;
-  line-height: 18px;
-  font-weight: 500;
-}
-
 .card-title {
   font-size: var(--chat-card-title-size);
   font-weight: 590;
@@ -488,6 +481,10 @@
 
 .card-surface .card-account-pill:hover:not(:disabled) {
   background: var(--chat-card-account-pill-hover-bg);
+}
+
+.card-hero-trailing .card-account-pill {
+  max-width: 148px;
 }
 
 .card-surface .card-account-pill:focus-visible {
@@ -910,16 +907,31 @@ button.question-choice:focus-visible {
 .card-file-watercolor {
   position: relative;
   width: min(100%, 340px);
-  height: 102px;
+  min-height: 102px;
   border-radius: 18px;
   background-color: light-dark(#f5f1eb, #1f1e1b);
   overflow: hidden;
   box-shadow: 0 1px 4px light-dark(rgba(41, 39, 35, 0.06), rgba(0, 0, 0, 0.36));
 }
 
+.card-file-watercolor-title {
+  color: light-dark(#292723, var(--app-ink));
+}
+
+.card-file-watercolor-detail {
+  color: light-dark(#69645c, var(--app-muted));
+}
+
+.card-file-watercolor-done {
+  color: light-dark(#365e53, var(--app-success));
+}
+
 .card-file-glow-layers {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 102px;
   pointer-events: none;
   user-select: none;
   z-index: 0;

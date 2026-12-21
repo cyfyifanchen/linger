@@ -127,6 +127,9 @@ describe("Composio key card", () => {
     setup(card, "alice", false);
     expect(await screen.findByText(/COMPOSIO_API_KEY/)).toBeVisible();
     expect(screen.queryByLabelText("Composio API key")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /Get key/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("declines with a deny decision", async () => {

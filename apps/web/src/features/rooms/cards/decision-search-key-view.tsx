@@ -145,7 +145,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
           badge={
             showInteractive ? (
               <div className="flex shrink-0 items-center gap-1.5">
-                {target.key_url ? (
+                {canSave && target.key_url ? (
                   <a
                     className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-muted transition-colors hover:text-app-ink"
                     href={target.key_url}

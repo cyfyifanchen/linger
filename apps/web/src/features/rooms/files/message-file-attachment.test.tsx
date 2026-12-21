@@ -593,6 +593,63 @@ describe("MessageFileAttachment", () => {
     expect(docCard).toHaveClass("card-online-doc");
     expect(docCard).not.toHaveClass("card-file-watercolor");
   });
+
+  it("derives cover palettes from resolved file kind and real extensions", async () => {
+    const f = await fixture();
+    const { container, rerender } = render(
+      f.element({
+        filename: "key",
+        mediaType: "application/octet-stream",
+        sizeBytes: 128,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="default"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "md",
+        mediaType: "application/octet-stream",
+        sizeBytes: 128,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="default"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "quarterly-deck",
+        mediaType:
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        sizeBytes: 4096,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-kind="presentation"][data-cover-palette="pptx"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "quarterly-brief",
+        mediaType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        sizeBytes: 4096,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="docx"]',
+      ),
+    ).not.toBeNull();
+  });
 });
 
 // Serves the seeded Version and records each metadata read.
