@@ -14,58 +14,10 @@ import { ConnectedAppIcon } from "./connected-app-identity";
 import {
   CardActions,
   CardButton,
-  CardContext,
   CardHeader,
   CardRememberCheckbox,
 } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
-
-export function MailCardContext({
-  appKey,
-  action,
-  app,
-  mode,
-  readOnly,
-}: {
-  app: string;
-  appKey: string;
-  action?: ReactNode;
-  mode?: "approval" | "draft";
-  readOnly: boolean;
-}) {
-  const t = useT();
-  return (
-    <CardContext>
-      <ConnectedAppIcon
-        appKey={appKey}
-        className="size-5 shrink-0 object-contain"
-        size={20}
-      />
-      <span>
-        {app}
-        {mode ? (
-          <>
-            {" "}
-            ·{" "}
-            {t(
-              mode === "approval"
-                ? cardsMessages.emailApproval
-                : cardsMessages.emailDraft,
-            )}
-          </>
-        ) : null}
-      </span>
-      {readOnly ? (
-        <span className="card-hero-badge ml-auto">
-          <Icon icon={SquareLock02Icon} size={12} />
-          {t(cardsMessages.readOnly)}
-        </span>
-      ) : (
-        action
-      )}
-    </CardContext>
-  );
-}
 
 /** Hero Row for Gmail, Outlook, and Feishu Mail approval and draft cards. */
 export function MailCardHeader({

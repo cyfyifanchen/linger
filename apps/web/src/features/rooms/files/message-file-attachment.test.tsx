@@ -571,8 +571,13 @@ describe("MessageFileAttachment", () => {
     );
     const pdfCard = container.querySelector("[data-message-file-item]");
     expect(pdfCard).toHaveAttribute("data-file-variant", "attachment");
-    expect(pdfCard).toHaveAttribute("data-file-tone", "coral");
     expect(pdfCard).toHaveClass("card-file-watercolor");
+    expect(
+      pdfCard?.querySelectorAll(".card-file-glow-layers img"),
+    ).toHaveLength(4);
+    expect(
+      pdfCard?.querySelector('.card-file-cover-stage[data-kind="pdf"]'),
+    ).not.toBeNull();
 
     rerender(
       f.element({

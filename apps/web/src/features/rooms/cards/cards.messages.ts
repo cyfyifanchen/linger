@@ -37,6 +37,7 @@ export const cardsMessages = defineMessages("cards", {
   notConnected: "Not connected",
   connect: "Connect",
   connectApp: "Connect {name}",
+  allowApp: "Allow {name}",
   notNow: "Not now",
   none: "None",
   listSeparator: ", ",
@@ -330,6 +331,10 @@ export const cardsMessages = defineMessages("cards", {
   view: "View",
   collapse: "Collapse",
   getKey: "Get key",
+  pasteApiKey: "Paste API key…",
+  searchKeyAutoSubtitle:
+    "Paste a Tavily, Firecrawl, Exa, or Brave key — auto-detected.",
+  searchKeyDetected: "Detected {backend}",
   recommended: "Recommended",
   rememberAuthorization: "Remember authorization",
   receiptAuthorized: "Authorized {app}",

@@ -1,10 +1,10 @@
 import {
+  AlertCircleIcon,
   ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle01Icon,
   GridViewIcon,
   Upload01Icon,
-  Clock01Icon,
   File01Icon,
   Link01Icon,
   Tick02Icon,
@@ -65,6 +65,7 @@ import {
   CardHeader,
 } from "./card-shell";
 import { cardPromptsMessages } from "./card-prompts.messages";
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import { cardsMessages } from "./cards.messages";
 import { ConnectedAppIcon } from "./connected-app-identity";
 import { connectedAppDisplayName } from "./connected-app-names";
@@ -203,10 +204,29 @@ function setupDone(card: Card, t: Translate) {
       text: t(cardsMessages.skipped),
       tone: "muted" as const,
     };
+  if (card.status === "denied")
+    return {
+      icon: Cancel01Icon,
+      text: t(cardsMessages.denied),
+      tone: "muted" as const,
+    };
+  if (card.status === "failed")
+    return {
+      icon: AlertCircleIcon,
+      text: t(cardsMessages.failed),
+      tone: "danger" as const,
+    };
+  if (card.status === "unknown")
+    return {
+      icon: AlertCircleIcon,
+      text: t(cardsMessages.resultUnknown),
+      tone: "warning" as const,
+    };
+  const expired = expiredOutcomeMeta(card);
   return {
-    icon: Clock01Icon,
-    text: t(cardsMessages.expired),
-    tone: "muted" as const,
+    icon: expired.icon,
+    text: t(expired.text),
+    tone: expired.tone,
   };
 }
 

@@ -14,13 +14,10 @@ import {
 
 import { Icon } from "@/components/ui/icon";
 import {
-  artifactFileKind,
+  isExcelFile,
+  resolveWorkspaceFileIconKind,
   type ArtifactFileKind,
 } from "@/features/rooms/files/artifact-file-kind";
-import {
-  getOfficePreviewExtension,
-  officePreviewMediaTypes,
-} from "@/features/rooms/files/office-preview-file-metadata";
 
 const icons = {
   pdf: { icon: Pdf02Icon, tone: "bg-sun-500/15 text-sun-700" },
@@ -41,20 +38,6 @@ const icons = {
   document: { icon: File01Icon, tone: "bg-muted text-muted-foreground" },
 };
 
-// Presentation mapping only; file capabilities and filter categories remain unchanged.
-function iconKind(
-  filename: string,
-  mediaType?: string,
-  explicitKind?: ArtifactFileKind,
-): keyof typeof icons {
-  if (/\.(doc|docx)$/i.test(filename)) return "word";
-  if (/\.(aiff|aif)$/i.test(filename)) return "audio";
-  if (/\.(3gp|rmvb)$/i.test(filename)) return "video";
-  const kind = explicitKind ?? artifactFileKind(filename, mediaType);
-  if (kind === "markdown" || kind === "html") return "code";
-  return kind === "workflow" ? "document" : kind;
-}
-
 // Icon colors. The color only varies the look from file to file; the icon's
 // shape carries the type.
 const tints = [
@@ -74,16 +57,6 @@ function tintFor(name: string): string {
   return tints[hash % tints.length]!;
 }
 
-function isExcelFile(filename: string, mediaType?: string) {
-  const extension = getOfficePreviewExtension(filename);
-  if (extension) return extension === "xls" || extension === "xlsx";
-  const mime = mediaType?.toLowerCase().split(";", 1)[0]?.trim();
-  return (
-    mime === officePreviewMediaTypes.xls ||
-    mime === officePreviewMediaTypes.xlsx
-  );
-}
-
 /** Chat icons use the source metadata, independent of the editable file title. */
 export function FileTypeIcon({
   filename,
@@ -96,7 +69,7 @@ export function FileTypeIcon({
   kind?: ArtifactFileKind;
   mediaType?: string;
 }) {
-  const kind = iconKind(filename, mediaType, explicitKind);
+  const kind = resolveWorkspaceFileIconKind(filename, mediaType, explicitKind);
   const excel =
     !folder && kind === "spreadsheet" && isExcelFile(filename, mediaType);
   return (
@@ -127,7 +100,7 @@ export function WorkspaceFileIcon({
   kind?: ArtifactFileKind;
   mediaType?: string;
 }) {
-  const kind = iconKind(filename, mediaType, explicitKind);
+  const kind = resolveWorkspaceFileIconKind(filename, mediaType, explicitKind);
   const icon = icons[kind];
   return (
     <span

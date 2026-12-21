@@ -1,6 +1,5 @@
 import {
   Cancel01Icon,
-  Clock01Icon,
   ComputerIcon,
   Cursor01Icon,
   Tick02Icon,
@@ -27,6 +26,7 @@ import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import {
   CardBox,
   CardButton,
@@ -47,7 +47,6 @@ type Subject = ComputerPermissionAction["subject"];
 type PermissionId = NonNullable<ComputerPermissionAction["permission"]>;
 type Entry =
   ComputerPermissionStatus["subjects"][number]["permissions"][number];
-type FinishedState = "granted" | "declined" | "expired";
 
 // The app's name as System Settings lists it, so the owner finds its switch.
 const subjectNames: Record<Subject, string> = {
@@ -75,19 +74,23 @@ const permissionCopy: Record<
     purpose: cardsMessages.permissionScreenRecordingPurpose,
   },
 };
-const finishedCopy: Record<
-  FinishedState,
-  { icon: IconSvgElement; text: Message<string>; tone: ReceiptTone }
-> = {
-  declined: { icon: Cancel01Icon, text: cardsMessages.declined, tone: "muted" },
-  expired: { icon: Clock01Icon, text: cardsMessages.expired, tone: "muted" },
-  granted: { icon: Tick02Icon, text: cardsMessages.granted, tone: "success" },
+const grantedCopy = {
+  icon: Tick02Icon,
+  text: cardsMessages.granted,
+  tone: "success" as const,
 };
 
-function finishedState(card: DecisionMessageCard): FinishedState | null {
-  if (card.status === "answered") return "granted";
-  if (card.status === "denied") return "declined";
-  if (card.status === "expired") return "expired";
+function finishedCopyFor(
+  card: DecisionMessageCard,
+): { icon: IconSvgElement; text: Message<string>; tone: ReceiptTone } | null {
+  if (card.status === "answered") return grantedCopy;
+  if (card.status === "denied")
+    return {
+      icon: Cancel01Icon,
+      text: cardsMessages.declined,
+      tone: "muted",
+    };
+  if (card.status === "expired") return expiredOutcomeMeta(card);
   return null;
 }
 
@@ -178,8 +181,7 @@ export function ComputerPermissionDecision(
   const [settingsOpened, setSettingsOpened] = useState(false);
   const local =
     Boolean(computerId) && desktop?.status?.computerId === computerId;
-  const state = finishedState(card);
-  const finished = state && finishedCopy[state];
+  const finished = finishedCopyFor(card);
   const interactive = canDecide && Boolean(computerId);
 
   // Each read also lets TeamHub settle the card, so it polls on every page.
@@ -283,8 +285,7 @@ export function ComputerPermissionDecision(
             entry && interactive
               ? nextAction(subject, entry, settingsOpened)
               : undefined;
-          const receipt =
-            entry?.state === "granted" ? finishedCopy.granted : null;
+          const receipt = entry?.state === "granted" ? grantedCopy : null;
           return (
             <section
               aria-label={t(copy.label)}

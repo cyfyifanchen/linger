@@ -83,7 +83,7 @@ export function SettledCardReceipt(props: RoomMessageCardProps) {
 }
 
 /** Builds the concise single-line 40px receipt label, meta, icon, and badge. */
-export function buildCardReceiptSummary(
+function buildCardReceiptSummary(
   card: DecisionMessageCard,
   t: Translate,
 ): CardReceiptSummary {

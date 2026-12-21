@@ -1,121 +1,45 @@
-import { artifactFileKind, type ArtifactFileKind } from "./artifact-file-kind";
 import {
-  getOfficePreviewExtension,
-  officePreviewMediaTypes,
-} from "./office-preview-file-metadata";
+  isExcelFile,
+  resolveWorkspaceFileIconKind,
+  type ArtifactFileKind,
+} from "./artifact-file-kind";
 
-export type FileWatercolorTone =
-  | "apricot"
-  | "coral"
-  | "mint"
-  | "periwinkle"
-  | "sage";
+type CoverPaletteKey =
+  | "audio"
+  | "default"
+  | "docx"
+  | "image"
+  | "md"
+  | "pdf"
+  | "pptx"
+  | "xlsx";
 
-interface CoverPalette {
-  backSheet: string;
-  bandDark: string;
-  bandLight: string;
-  bandMid: string;
-  bg: string;
-  tone: FileWatercolorTone;
+/** Maps a file name / MIME type to the matching Mobile `TiltedFileArtwork` palette token. */
+function coverPaletteKeyFor(name: string, mimeType?: string): CoverPaletteKey {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  const mime = (mimeType ?? "").toLowerCase();
+  if (ext === "pdf" || mime === "application/pdf") return "pdf";
+  if (ext === "pptx" || ext === "ppt" || ext === "key") return "pptx";
+  if (ext === "docx" || ext === "doc" || ext === "pages") return "docx";
+  if (ext === "xlsx" || ext === "xls" || ext === "csv" || ext === "numbers")
+    return "xlsx";
+  if (ext === "md" || ext === "markdown" || ext === "txt") return "md";
+  if (mime.startsWith("image/") || /^(png|jpe?g|webp|gif|heic)$/.test(ext))
+    return "image";
+  if (mime.startsWith("audio/") || /^(m4a|mp3|wav|ogg|aac)$/.test(ext))
+    return "audio";
+  return "default";
 }
 
-const palettes: Record<FileWatercolorTone, CoverPalette> = {
-  sage: {
-    backSheet: "#B8C7BD",
-    bandDark: "#4B6354",
-    bandLight: "#C7D5CB",
-    bandMid: "#89A091",
-    bg: "#DFE8E2",
-    tone: "sage",
-  },
-  apricot: {
-    backSheet: "#E2A679",
-    bandDark: "#24472E",
-    bandLight: "#D7A376",
-    bandMid: "#5D8F5E",
-    bg: "#233C29",
-    tone: "apricot",
-  },
-  coral: {
-    backSheet: "#E4A795",
-    bandDark: "#8F2F1D",
-    bandLight: "#E8B5A2",
-    bandMid: "#C96A50",
-    bg: "#F2D5C8",
-    tone: "coral",
-  },
-  mint: {
-    backSheet: "#A3CFAF",
-    bandDark: "#256634",
-    bandLight: "#C4E4CC",
-    bandMid: "#62A371",
-    bg: "#DCF1E1",
-    tone: "mint",
-  },
-  periwinkle: {
-    backSheet: "#ADC4EA",
-    bandDark: "#295096",
-    bandLight: "#C8DAF7",
-    bandMid: "#6A93D4",
-    bg: "#DFEAF9",
-    tone: "periwinkle",
-  },
-};
-
-export function resolveFileIconKind(
-  filename: string,
-  mediaType?: string,
-  explicitKind?: ArtifactFileKind,
-): string {
-  if (/\.(doc|docx)$/i.test(filename)) return "word";
-  if (/\.(aiff|aif)$/i.test(filename)) return "audio";
-  if (/\.(3gp|rmvb)$/i.test(filename)) return "video";
-  const kind = explicitKind ?? artifactFileKind(filename, mediaType);
-  if (kind === "markdown" || kind === "html") return "code";
-  return kind === "workflow" ? "document" : kind;
-}
-
-export function fileWatercolorTone(
-  filename: string,
-  mediaType?: string,
-  explicitKind?: ArtifactFileKind,
-): FileWatercolorTone {
-  const kind = explicitKind ?? artifactFileKind(filename, mediaType);
-  switch (kind) {
-    case "pdf":
-      return "coral";
-    case "presentation":
-    case "archive":
-    case "audio":
-    case "video":
-    case "image":
-      return "apricot";
-    case "spreadsheet":
-      return "mint";
-    case "markdown":
-    case "code":
-    case "html":
-      return "sage";
-    default:
-      return "periwinkle";
-  }
-}
-
-function isExcelSource(filename: string, mediaType?: string) {
-  const extension = getOfficePreviewExtension(filename);
-  if (extension) return extension === "xls" || extension === "xlsx";
-  const mime = mediaType?.toLowerCase().split(";", 1)[0]?.trim();
-  return (
-    mime === officePreviewMediaTypes.xls ||
-    mime === officePreviewMediaTypes.xlsx
-  );
+function stripExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
 }
 
 /**
- * Tilted 2-page editorial magazine cover illustration for file attachment cards,
- * matching the Mobile real-device SentAttachmentCard visual master while
- * preserving the `data-kind` and Excel icon markers tested by PC timeline tests.
+ * Tilted 2-page miniature cover illustration matching Mobile `TiltedFileArtwork`
+ * 1:1 while preserving `data-kind` and Excel icon markers for PC timeline tests.
+ * Colors are defined in `card.css` via `[data-cover-palette]` custom properties.
  */
 export function FileCoverArt({
   explicitKind,
@@ -128,47 +52,42 @@ export function FileCoverArt({
   name: string;
   sourceFilename?: string;
 }) {
-  const tone = fileWatercolorTone(sourceFilename, mediaType, explicitKind);
-  const palette = palettes[tone];
-  const dataKind = resolveFileIconKind(sourceFilename, mediaType, explicitKind);
+  const paletteKey = coverPaletteKeyFor(sourceFilename, mediaType);
+  const dataKind = resolveWorkspaceFileIconKind(
+    sourceFilename,
+    mediaType,
+    explicitKind,
+  );
   const excel =
-    dataKind === "spreadsheet" && isExcelSource(sourceFilename, mediaType);
+    dataKind === "spreadsheet" && isExcelFile(sourceFilename, mediaType);
+  const shortTitle = stripExtension(name);
 
   return (
     <span
       aria-hidden="true"
       className="card-file-cover-stage"
+      data-cover-palette={paletteKey}
       data-kind={dataKind}
     >
-      <span
-        className="card-file-sheet-back"
-        style={{ backgroundColor: palette.backSheet }}
-      />
+      <span className="card-file-sheet-back" />
       <span className="card-file-sheet-front">
-        <span className="card-file-cover-title" data-cover-title={name} />
-        <svg
-          className="h-[34px] w-full shrink-0 rounded-[2.5px]"
-          preserveAspectRatio="none"
-          viewBox="0 0 54 34"
-        >
-          <rect fill={palette.bg} height="34" width="54" />
-          <polygon fill={palette.bandDark} points="0,0 54,0 54,18 0,27" />
-          <polygon fill={palette.bandMid} points="0,24 54,11 54,34 0,34" />
-          <polygon fill={palette.bandLight} points="0,12 54,28 54,34 0,21" />
-        </svg>
-        <span className="card-file-cover-lines">
-          <span className="flex items-center justify-between gap-1">
-            <span className="card-file-cover-line w-[68%]" />
-            {excel ? (
-              <img
-                alt=""
-                className="size-3 shrink-0"
-                src="/card-logos/excel.svg"
-              />
-            ) : null}
-          </span>
-          <span className="card-file-cover-line w-[46%]" />
+        <span className="card-file-cover-title" data-cover-title={shortTitle} />
+        <span className="card-file-cover-graphic">
+          <span className="card-file-cover-ribbon-a" />
+          <span className="card-file-cover-ribbon-b" />
         </span>
+        <span className="card-file-cover-rule" />
+        <span className="flex items-center justify-between gap-1">
+          <span className="card-file-cover-line-long" />
+          {excel ? (
+            <img
+              alt=""
+              className="size-2.5 shrink-0"
+              src="/card-logos/excel.svg"
+            />
+          ) : null}
+        </span>
+        <span className="card-file-cover-line-short" />
       </span>
     </span>
   );

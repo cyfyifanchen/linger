@@ -268,13 +268,16 @@ describe("Chat connection authorization", () => {
   it("asks explicit consent for the named general Agent and selected connection", async () => {
     const { decision } = await setup();
     expect(
-      await screen.findByRole("heading", { level: 3, name: "Connect Notion" }),
+      await screen.findByRole("heading", { level: 3, name: "Allow Notion" }),
     ).toBeVisible();
     expect(
       await screen.findByText(
-        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+        "Allow Project Writer to use your connected Notion account?",
       ),
     ).toBeVisible();
+    expect(
+      await screen.findByRole("combobox", { name: "Notion account" }),
+    ).toHaveTextContent("Alice's Notion");
     expect(document.querySelector(".card-prompt")).toBeNull();
     expect(screen.queryByText(/Asks you|Authorizing/)).not.toBeInTheDocument();
     fireEvent.click(await enabledButton("Allow Project Writer"));
@@ -776,10 +779,10 @@ describe("Chat connection authorization", () => {
       connect_expires_at: "2999-01-01T00:00:00Z",
     });
     const create = vi.spyOn(runtime.client, "createExternalConnection");
-    expect(
-      await screen.findByRole("combobox", { name: "Notion account" }),
-    ).toHaveTextContent("Connect a new account");
     fireEvent.click(await enabledButton("Connect Notion"));
+    expect(
+      screen.queryByRole("combobox", { name: "Notion account" }),
+    ).toBeNull();
     await waitFor(() =>
       expect(window.open).toHaveBeenCalledWith(
         "https://connect.example.test/open",
@@ -1200,10 +1203,16 @@ describe("Chat connection authorization", () => {
     const { decision } = await setup(activeCard, "alice", true, "active");
 
     expect(
+      await screen.findByRole("heading", { level: 3, name: "Allow Notion" }),
+    ).toBeVisible();
+    expect(
       await screen.findByText(
-        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+        "Allow Project Writer to use your connected Notion account?",
       ),
     ).toBeVisible();
+    expect(
+      await screen.findByRole("combobox", { name: "Notion account" }),
+    ).toHaveTextContent("Alice's Notion");
 
     const allowBtn = await enabledButton("Allow Project Writer");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "confirm");
@@ -1233,7 +1242,7 @@ describe("Chat connection authorization", () => {
 
     expect(
       await screen.findByText(
-        "Allow Project Writer to use your connected Notion account (Alice's Notion)?",
+        "Allow Project Writer to use your connected Notion account?",
       ),
     ).toBeVisible();
     expect(

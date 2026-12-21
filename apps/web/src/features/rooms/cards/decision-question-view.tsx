@@ -1,7 +1,8 @@
 import {
-  Note01Icon,
-  Clock01Icon,
+  AlertCircleIcon,
   ArrowLeft01Icon,
+  Cancel01Icon,
+  Note01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import {
   openingSubmissionAnswers,
 } from "./agent-opening";
 
+import { expiredOutcomeMeta } from "./card-expired-outcome";
 import { decisionCardHeading } from "./card-prompts";
 import {
   CardActions,
@@ -99,6 +101,7 @@ export function QuestionDecision(props: DecisionProps) {
   }
 
   if (card.status === "expired") {
+    const meta = expiredOutcomeMeta(card);
     return (
       <CardBox
         context={
@@ -110,19 +113,42 @@ export function QuestionDecision(props: DecisionProps) {
         }
         label={t(cardsMessages.labelHumanInteraction)}
       >
-        <CardDone
-          icon={Clock01Icon}
-          text={t(cardsMessages.expired)}
-          tone="muted"
-        />
+        <CardDone icon={meta.icon} text={t(meta.text)} tone={meta.tone} />
       </CardBox>
     );
   }
 
-  if (!pending && props.showSettled && questions.length > 0) {
+  if (!pending && props.showSettled) {
     const given = card.answer?.answers ?? {};
-    const first = displayAgentOpeningQuestion(card, questions[0]!, t);
+    const first =
+      questions.length > 0
+        ? displayAgentOpeningQuestion(card, questions[0]!, t)
+        : undefined;
     const title = decisionCardHeading(card, t);
+    const settledDone =
+      card.status === "denied"
+        ? {
+            icon: Cancel01Icon,
+            text: t(cardsMessages.denied),
+            tone: "muted" as const,
+          }
+        : card.status === "failed"
+          ? {
+              icon: AlertCircleIcon,
+              text: t(cardsMessages.failed),
+              tone: "danger" as const,
+            }
+          : card.status === "unknown"
+            ? {
+                icon: AlertCircleIcon,
+                text: t(cardsMessages.resultUnknown),
+                tone: "warning" as const,
+              }
+            : {
+                icon: Tick02Icon,
+                text: t(cardsMessages.done),
+                tone: "success" as const,
+              };
     return (
       <CardBox
         context={
@@ -130,58 +156,62 @@ export function QuestionDecision(props: DecisionProps) {
             icon={<Icon icon={Note01Icon} size={19} />}
             iconVariant="system"
             subtitle={
-              title.trim() && title !== first.prompt ? title : undefined
+              first && title.trim() && title !== first.prompt
+                ? title
+                : undefined
             }
-            title={first.prompt}
+            title={first?.prompt ?? title}
           />
         }
         label={t(cardsMessages.labelHumanInteraction)}
       >
-        <div className="mt-3 space-y-3">
-          {questions.map((stored, index) => {
-            const localized = displayAgentOpeningQuestion(card, stored, t);
-            const chosenValue = given[localized.id];
-            const chosenList = Array.isArray(chosenValue)
-              ? chosenValue
-              : chosenValue
-                ? [chosenValue]
-                : [];
-            const chosenSet = new Set(chosenList);
-            const customAnswers = chosenList.filter(
-              (item) => !isOptionId(localized, item),
-            );
-            const checkbox = localized.input === "checkbox";
-            return (
-              <div key={localized.id}>
-                {index > 0 ? (
-                  <p className="mb-1.5 text-sm font-medium text-app-ink">
-                    {localized.prompt}
-                  </p>
-                ) : null}
-                <CardFlushList>
-                  {(localized.options ?? []).map((option) => (
-                    <ChoiceRow
-                      checkbox={checkbox}
-                      key={option.id}
-                      selected={chosenSet.has(option.id)}
-                    >
-                      {option.label}
-                    </ChoiceRow>
-                  ))}
-                  {customAnswers.map((custom) => (
-                    <ChoiceRow checkbox={checkbox} key={custom} selected>
-                      {custom}
-                    </ChoiceRow>
-                  ))}
-                </CardFlushList>
-              </div>
-            );
-          })}
-        </div>
+        {questions.length > 0 ? (
+          <div className="mt-3 space-y-3">
+            {questions.map((stored, index) => {
+              const localized = displayAgentOpeningQuestion(card, stored, t);
+              const chosenValue = given[localized.id];
+              const chosenList = Array.isArray(chosenValue)
+                ? chosenValue
+                : chosenValue
+                  ? [chosenValue]
+                  : [];
+              const chosenSet = new Set(chosenList);
+              const customAnswers = chosenList.filter(
+                (item) => !isOptionId(localized, item),
+              );
+              const checkbox = localized.input === "checkbox";
+              return (
+                <div key={localized.id}>
+                  {index > 0 ? (
+                    <p className="mb-1.5 text-sm font-medium text-app-ink">
+                      {localized.prompt}
+                    </p>
+                  ) : null}
+                  <CardFlushList>
+                    {(localized.options ?? []).map((option) => (
+                      <ChoiceRow
+                        checkbox={checkbox}
+                        key={option.id}
+                        selected={chosenSet.has(option.id)}
+                      >
+                        {option.label}
+                      </ChoiceRow>
+                    ))}
+                    {customAnswers.map((custom) => (
+                      <ChoiceRow checkbox={checkbox} key={custom} selected>
+                        {custom}
+                      </ChoiceRow>
+                    ))}
+                  </CardFlushList>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         <CardDone
-          icon={Tick02Icon}
-          text={t(cardsMessages.done)}
-          tone="success"
+          icon={settledDone.icon}
+          text={settledDone.text}
+          tone={settledDone.tone}
         />
       </CardBox>
     );

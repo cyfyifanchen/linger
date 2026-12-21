@@ -1,32 +1,31 @@
-import { Search01Icon } from "@hugeicons/core-free-icons";
-import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
-import { Select, SelectItem } from "@/components/ui/select";
+import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubWebSearchKeyBackend } from "@/features/teamhub/teamhub-types";
 import {
+  detectWebSearchBackendFromKey,
   isWebSearchKeyBackend,
   webSearchBackendInfoQueryOptions,
   webSearchBackendName,
+  webSearchKeySite,
+  webSearchQueryKey,
 } from "@/features/web-search/web-search-backends";
-import {
-  WebSearchKeyForm,
-  type WebSearchKeyTarget,
-} from "@/features/web-search/web-search-key-form";
+import { webSearchMessages } from "@/features/web-search/web-search.messages";
 import { WebSearchKeysUnavailable } from "@/features/web-search/web-search-keys-unavailable";
-import { webSearchBackendLogo } from "@/features/web-search/web-search-logos";
 import { commonMessages } from "@/i18n/common.messages";
+import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import { webSearchBackendDescription } from "@/features/web-search/web-search-backend-text";
 
 import { decisionCardHeading } from "./card-prompts";
-import { cardButtonClassName } from "./card-button-styles";
 import {
-  CardActions,
   CardBox,
   CardButton,
+  CardDockedInput,
   CardError,
   CardHeader,
 } from "./card-shell";
@@ -34,11 +33,26 @@ import { cardsMessages as m } from "./cards.messages";
 import type { RoomMessageCardProps } from "./room-message-card-contract";
 import { useKeyDecision } from "./use-key-decision";
 
+function describeSearchKeyError(
+  error: Error,
+  backend: { key_url?: string; name: string },
+  t: Translate,
+): string {
+  if (error instanceof TeamHubError && error.code === "WEB_SEARCH_KEY_REJECTED")
+    return backend.key_url
+      ? t(webSearchMessages.keyRejectedAt, {
+          backend: backend.name,
+          site: webSearchKeySite(backend.key_url),
+        })
+      : t(webSearchMessages.keyRejected, { backend: backend.name });
+  return error.message;
+}
+
 /**
- * Asks the Agent's Human for a web search API key. Pasting a recognizable
- * key prefix (`tvly-`, `exa-`, `fc-`, `BSA`) auto-selects the matching
- * provider while keeping the key; manually switching providers clears the
- * masked field so secrets never cross providers.
+ * Compact 2-row web search API key card matching Mobile A8: Hero Row with
+ * single top-right "Get key ↗" + dismiss "×", and one recessed docked input
+ * that auto-detects the search backend from the pasted key prefix (`tvly-`,
+ * `fc-`, `BSA`, `exa-`/UUID) with no manual provider switcher clutter.
  */
 export function SearchKeyDecision(props: RoomMessageCardProps) {
   const {
@@ -52,102 +66,130 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
   } = useKeyDecision(props);
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
   const list = useQuery(webSearchBackendInfoQueryOptions(client));
-  const [selected, setSelected] = useState<TeamHubWebSearchKeyBackend>();
-  // Incremented only on manual provider switches so the form clears its draft.
-  const [manualSwitchKey, setManualSwitchKey] = useState(0);
+  const [apiKey, setApiKey] = useState("");
   const view = card.search_key;
-  if (!view) return null;
-  const pending = card.status === "pending";
-  const keyBackends = (list.data?.backends ?? []).filter(isWebSearchKeyBackend);
 
-  // Retired providers still name historical requests but cannot accept keys.
+  const keyBackends = (list.data?.backends ?? []).filter(isWebSearchKeyBackend);
+  const requestedId = view?.backend ?? "tavily";
   const requested = {
-    id: view.backend,
-    name: webSearchBackendName(view.backend),
+    id: requestedId,
+    name: webSearchBackendName(requestedId),
   };
   const retired = !isWebSearchKeyBackend(requested);
   const canSave =
     list.data?.can_save_keys !== false && (!retired || keyBackends.length > 0);
-  const canChoose = canDecide && canSave;
-  const shownID =
-    !pending && card.answer?.backend ? card.answer.backend : view.backend;
-  const shown = keyBackends.find((backend) => backend.id === shownID);
-  const selectedBackend = canChoose
-    ? keyBackends.find((backend) => backend.id === selected)
-    : undefined;
-  const active =
-    selectedBackend ??
-    shown ??
-    (canChoose && retired ? keyBackends[0] : undefined);
-  const target: WebSearchKeyTarget = active ?? {
-    id: shownID,
-    name: webSearchBackendName(shownID),
+  const pending = card.status === "pending";
+  const fallbackId: TeamHubWebSearchKeyBackend =
+    !pending && card.answer?.backend
+      ? card.answer.backend
+      : retired && keyBackends[0]
+        ? keyBackends[0].id
+        : requestedId;
+  const detectedId = detectWebSearchBackendFromKey(apiKey);
+  const activeId =
+    detectedId &&
+    (keyBackends.length === 0 ||
+      keyBackends.some((item) => item.id === detectedId))
+      ? detectedId
+      : fallbackId;
+  const matched = keyBackends.find((item) => item.id === activeId);
+  const target: {
+    id: TeamHubWebSearchKeyBackend;
+    key_url?: string;
+    name: string;
+  } = matched ?? {
+    id: activeId,
+    name: webSearchBackendName(activeId),
   };
-  const choices = shown || retired ? keyBackends : [requested, ...keyBackends];
-  const logo = webSearchBackendLogo(target.id);
-  const actions = (submit: ReactNode = null, saving = false) => (
-    <CardActions>
-      <CardButton
-        disabled={busy || saving}
-        onClick={() => void decide({ decision: "deny" })}
-        tone="subtle"
-      >
-        {t(m.notNow)}
-      </CardButton>
-      {submit}
-    </CardActions>
-  );
+
+  const mutation = useMutation({
+    mutationFn: ({
+      backendId,
+      key,
+    }: {
+      backendId: TeamHubWebSearchKeyBackend;
+      key: string;
+    }) =>
+      teamHubData(
+        client.api.PUT("/v0/web-search/backends/{backend}/key", {
+          params: { path: { backend: backendId } },
+          body: { api_key: key, decision_id: card.decision_id },
+        }),
+      ),
+    onSuccess: async () => {
+      setApiKey("");
+      await queryClient.invalidateQueries({ queryKey: webSearchQueryKey });
+      onSaved();
+    },
+  });
+
+  if (!view) return null;
+
+  const saveError = mutation.error
+    ? describeSearchKeyError(mutation.error, target, t)
+    : undefined;
+  const showInteractive = canDecide && !notice;
+  const detectedSubtitle =
+    showInteractive && Boolean(detectedId)
+      ? t(m.searchKeyDetected, { backend: target.name })
+      : undefined;
+  const subtitleText =
+    detectedSubtitle ??
+    (view.reason === "missing" && !retired
+      ? showInteractive
+        ? t(m.searchKeyAutoSubtitle)
+        : requested.name
+      : decisionCardHeading(card, t));
 
   return (
     <CardBox
       context={
         <CardHeader
           badge={
-            canDecide && !notice && target.key_url ? (
-              <a
-                className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-link hover:underline"
-                href={target.key_url}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                {t(m.getKey)} <span aria-hidden="true">↗</span>
-              </a>
+            showInteractive ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {target.key_url ? (
+                  <a
+                    className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-muted transition-colors hover:text-app-ink"
+                    href={target.key_url}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {t(m.getKey)} <span aria-hidden="true">↗</span>
+                  </a>
+                ) : null}
+                <button
+                  aria-label={t(m.notNow)}
+                  className="card-hero-close"
+                  disabled={busy || mutation.isPending}
+                  onClick={() => void decide({ decision: "deny" })}
+                  type="button"
+                >
+                  <Icon icon={Cancel01Icon} size={15} />
+                </button>
+              </div>
             ) : undefined
           }
-          icon={
-            logo ? (
-              <img
-                alt=""
-                src={logo}
-                className="size-[22px] rounded object-contain"
-              />
+          icon={<Icon icon={Search01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={
+            detectedSubtitle ? (
+              <span className="font-medium text-app-success">
+                {detectedSubtitle}
+              </span>
             ) : (
-              <Icon icon={Search01Icon} size={19} />
+              subtitleText
             )
           }
-          iconVariant={logo ? "brand" : "system"}
-          subtitle={!retired ? decisionCardHeading(card, t) : undefined}
           title={t(m.addSearchKey)}
         />
       }
       label={t(m.labelSearchKey)}
     >
-      {!notice && !canChoose ? (
-        <div className="mt-3 flex items-center justify-between gap-2 text-xs text-app-muted">
-          <span className="font-medium text-app-ink">{requested.name}</span>
-          <span>
-            {t(view.origin === "requested" ? m.requested : m.suggested)}
-          </span>
-        </div>
-      ) : null}
-      {!notice && !canChoose ? (
-        <p className="mt-1 text-xs text-app-muted">
-          {shown && webSearchBackendDescription(shown, t)}
-        </p>
-      ) : null}
-      {canDecide && !notice && list.isError ? (
-        <div className="mt-2 flex items-center justify-between gap-2">
+      {showInteractive && list.isError ? (
+        <div className="mt-2.5 flex items-center justify-between gap-2">
           <CardError>{list.error.message}</CardError>
           <CardButton
             inline
@@ -162,69 +204,39 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
       {notice ??
         (canDecide ? (
           canSave ? (
-            <fieldset className="min-w-0 pt-3" disabled={busy}>
-              <WebSearchKeyForm
-                onDetectBackend={(detectedId) => {
-                  if (choices.some((item) => item.id === detectedId)) {
-                    setSelected(detectedId);
-                  }
+            <div className="pt-3">
+              <CardDockedInput
+                ariaLabel={t(webSearchMessages.apiKey, {
+                  backend: target.name,
+                })}
+                disabled={busy}
+                invalid={Boolean(saveError)}
+                onChange={(next) => {
+                  setApiKey(next);
+                  if (mutation.error) mutation.reset();
                 }}
-                onSaved={onSaved}
-                submitClassName={cardButtonClassName("primary")}
-                key={manualSwitchKey}
-                renderProvider={(saving) => (
-                  <div className="mb-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <Select
-                        className="card-account-pill max-w-full"
-                        aria-label={t(m.searchProvider)}
-                        disabled={saving || busy}
-                        value={target.id}
-                        variant="pill"
-                        onValueChange={(id) => {
-                          setSelected(
-                            choices.find((item) => item.id === id)?.id,
-                          );
-                          setManualSwitchKey((count) => count + 1);
-                        }}
-                      >
-                        {choices.map((item) => (
-                          <SelectItem key={item.id} value={item.id}>
-                            {item.name}
-                          </SelectItem>
-                        ))}
-                      </Select>
-                      <span className="shrink-0 text-xs text-app-muted">
-                        {requested.name} ·{" "}
-                        <span>
-                          {t(
-                            view.origin === "requested"
-                              ? m.requested
-                              : m.suggested,
-                          )}
-                        </span>
-                      </span>
-                    </div>
-                    {active ? (
-                      <p className="mt-1.5 text-xs text-app-muted">
-                        {webSearchBackendDescription(active, t)}
-                      </p>
-                    ) : null}
-                  </div>
-                )}
-                renderActions={actions}
-                backend={target}
-                decisionId={card.decision_id}
+                onSubmit={() => {
+                  const trimmed = apiKey.trim();
+                  if (!trimmed || mutation.isPending) return;
+                  mutation.mutate({ backendId: target.id, key: trimmed });
+                }}
+                placeholder={t(m.pasteApiKey)}
+                submitDisabled={!apiKey.trim()}
+                submitLabel={
+                  mutation.isPending
+                    ? t(webSearchMessages.checkingKey)
+                    : t(webSearchMessages.saveKey)
+                }
+                submitLoading={mutation.isPending}
+                value={apiKey}
               />
-            </fieldset>
-          ) : (
-            <div className="pt-2 text-xs">
-              {list.data?.can_save_keys === false ? (
-                <WebSearchKeysUnavailable />
-              ) : null}
-              {actions()}
+              {saveError ? <CardError>{saveError}</CardError> : null}
             </div>
-          )
+          ) : list.data?.can_save_keys === false ? (
+            <div className="pt-2.5 text-xs">
+              <WebSearchKeysUnavailable />
+            </div>
+          ) : null
         ) : null)}
       {error ? <CardError>{error}</CardError> : null}
     </CardBox>
