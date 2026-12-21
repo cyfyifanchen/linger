@@ -9,6 +9,9 @@ components:
       additionalProperties: false
       required: [current]
       properties:
+        output_language:
+          type: string
+          description: The owner's language tag for Profile prose, including the first revision.
         current:
           description: The current revision, or null when the owner has no Personal Profile yet.
           type: object
@@ -17,6 +20,12 @@ components:
           additionalProperties: false
           required: [revision_id, profile, markdown, created_at]
           properties:
+            translate_on_update:
+              type: boolean
+              description: Whether a substantive update must translate all prose. Absent when the revision has no language tag.
+            language:
+              type: string
+              description: Language of this revision, absent when unknown. Compare with output_language on a substantive update.
             revision_id:
               $ref: "./common.yaml#/components/schemas/Id"
             profile:
@@ -61,6 +70,10 @@ components:
       properties:
         invocation_id:
           $ref: "./agent-collaboration.yaml#/components/schemas/AgentInvocationId"
+        language:
+          type: string
+          enum: [en, zh-CN]
+          description: The output_language used to draft this revision. Older clients may omit it.
         base_revision_id:
           $ref: "./common.yaml#/components/schemas/Id"
           description: >-

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -8,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { setLanguage } from "@/i18n/language";
 import { LibraryLayout } from "@/features/library/library-layout";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import {
@@ -377,6 +379,22 @@ describe("Wiki directory", () => {
     expect(content.textContent).not.toMatch(
       /(?:[\u2264\u2266]|<=)\s*(?:19|20)\d{2}/,
     );
+
+    try {
+      await act(() => setLanguage("zh-CN"));
+      const periods = [
+        ...content.querySelectorAll(".wiki-profile-timeline-period"),
+      ];
+      expect(periods.slice(0, 4).map((item) => item.textContent)).toEqual([
+        "\u81f3\u4eca",
+        "2021\u2013\u81f3\u4eca",
+        "2019\u2013\u81f3\u4eca",
+        "\u20132024",
+      ]);
+    } finally {
+      await act(() => setLanguage("en"));
+    }
+    expect(content).toHaveTextContent("2021\u2013Present");
   });
   it("collapses the date column when every timeline entry is undated", async () => {
     await setup(

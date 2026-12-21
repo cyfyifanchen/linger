@@ -295,11 +295,12 @@ func TestPersonalProfileSupplementUsesFrozenBaseline(t *testing.T) {
 		t.Fatalf("ready generation %+v", ready)
 	}
 	generator.mu.Lock()
-	if len(generator.requests) != 1 || generator.requests[0].BaselineProfile != "" || len(generator.requests[0].Documents) != 1 {
+	if len(generator.requests) != 1 || generator.requests[0].OutputLanguage != "en" || generator.requests[0].BaselineLanguage != "" || generator.requests[0].BaselineProfile != "" || len(generator.requests[0].Documents) != 1 {
 		t.Fatalf("first generation requests=%+v", generator.requests)
 	}
 	generator.mu.Unlock()
 	assertCurrentProfileMarkdown(t, env, alice, "Writes software")
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
 	assertAccountProfile(t, env, alice, "Alice Generated", "Writes software.", "Acme Labs", false)
 
 	status, _, body = env.request(alice, http.MethodPatch, "/v0/tenants/"+acmeTenant+"/account-profile", map[string]any{
@@ -321,7 +322,7 @@ func TestPersonalProfileSupplementUsesFrozenBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	generator.mu.Lock()
-	if len(generator.requests) != 2 || !strings.Contains(generator.requests[1].BaselineProfile, `"text":"Writes software."`) || !strings.Contains(generator.requests[1].Documents[0].Content, "Shanghai") {
+	if len(generator.requests) != 2 || generator.requests[1].OutputLanguage != "zh-CN" || generator.requests[1].BaselineLanguage != "en" || !strings.Contains(generator.requests[1].BaselineProfile, `"text":"Writes software."`) || !strings.Contains(generator.requests[1].Documents[0].Content, "Shanghai") {
 		t.Fatalf("second generation did not receive frozen baseline: requests=%+v", generator.requests)
 	}
 	generator.mu.Unlock()
@@ -330,7 +331,11 @@ func TestPersonalProfileSupplementUsesFrozenBaseline(t *testing.T) {
 		t.Fatalf("personal profile status=%d body=%s", status, body)
 	}
 	var profile struct {
+		History []struct {
+			Language string `json:"language"`
+		} `json:"history"`
 		Current *struct {
+			Language                  string  `json:"language"`
 			ID                        string  `json:"id"`
 			SourceJourneyID           *string `json:"source_journey_id"`
 			SourceProfileGenerationID *string `json:"source_profile_generation_id"`
@@ -346,7 +351,7 @@ func TestPersonalProfileSupplementUsesFrozenBaseline(t *testing.T) {
 		} `json:"current"`
 	}
 	decode(t, body, &profile)
-	if profile.Current == nil || !strings.Contains(profile.Current.Markdown, "Shanghai") || profile.Current.Profile.Name != "Alice" ||
+	if profile.Current == nil || profile.Current.Language != "zh-CN" || len(profile.History) != 2 || profile.History[0].Language != "zh-CN" || profile.History[1].Language != "en" || !strings.Contains(profile.Current.Markdown, "Shanghai") || profile.Current.Profile.Name != "Alice" ||
 		len(profile.Current.Profile.Preferences.Points) != 1 || profile.Current.Profile.Preferences.Points[0].Text != "Writes software in Shanghai." || profile.Current.SourceJourneyID != nil ||
 		profile.Current.SourceProfileGenerationID == nil || *profile.Current.SourceProfileGenerationID != second.ID {
 		t.Fatalf("current profile %+v", profile)

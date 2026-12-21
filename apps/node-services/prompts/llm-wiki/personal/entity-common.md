@@ -23,7 +23,7 @@ and sections.
   supported, leave that line, field, or sentence out: never write placeholders
   such as `unknown`, `None observed.`, or `TBD`, how sure you are of a fact, or
   how the evidence was matched to the page.
-- Write a date as a calendar date in the page's language (`2026-10-20`,
+- Write a new date as a calendar date in the output language (`2026-10-20`,
   `October 20, 2026`), taking the day as written in the evidence; never
   replace it with the current run date or an inferred one. Add
   a time of day only when the time itself matters, and never a weekday,
@@ -31,12 +31,10 @@ and sections.
 - The opening sections of a page state durable facts. When the Human last
   heard from an entity is not one of them; a dated entry in the page's items
   sections shows it.
-- Write section text and item entries in the main language of the source
-  evidence. Keep section names, JSON keys, and every `Label: value` field label
-  in structured `Basic Info` lists (both template labels and any additional
-  supported details such as `Email`, `Work Email`, `Phone`, `Mobile`, `Office`,
-  or `Department`) in concise English; write only the values in the source
-  evidence's language so one list never mixes label languages.
+- Use the page's language for all new section text and item entries.
+  Keep JSON keys, section IDs and template field labels in canonical English.
+  Write field values in the page's language. Keep existing values verbatim
+  when adding fields.
 
 ## Section Update Rules
 
@@ -46,8 +44,9 @@ page is written and rejects a write that breaks them.
 
 - `summary` sections hold the current narrative. Keep a section with
   `{"keep": true}` when this run's evidence adds or changes nothing it
-  describes, and the application keeps the existing text; a section you write
-  follows the current section rules, reorganizing its existing facts as needed.
+  describes. A language change never counts as evidence. When adding to a
+  section, preserve existing sentences and field values verbatim alongside
+  the new text in the same language.
   Whenever you write text, write it with its reason as
   `{"text": "...", "reason": "..."}`; this includes a new page and a new
   section, where the reason says what the text is based on. A rewrite

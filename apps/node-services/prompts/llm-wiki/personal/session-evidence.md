@@ -1,6 +1,6 @@
 # Session Evidence Adaptation
 
-Write the output in the meeting's primary language, while keeping `[[source:<raw_ref>]]` citations exact and literal so the application can resolve and validate them. The product reader automatically strips rendered citations from the user view, so including `[[source:<raw_ref>]]` preserves provenance without cluttering the final reading surface.
+Write additions in the output language, keeping `[[source:<raw_ref>]]` citations exact and literal so the application can resolve and validate them. The product reader automatically strips rendered citations from the user view, so including `[[source:<raw_ref>]]` preserves provenance without cluttering the final reading surface.
 
 - Both the opening overview paragraph (before the first `###` heading) AND every `###` block in `Meeting Notes` must contain at least one `[[source:<raw_ref>]]` citation inside its text (not only in the heading), even when the Session has only one source.
 - When `Meeting Notes` degrades to plain prose or 1-3 bullets without `###` headings (for a fragmentary or short recording), the body must still include at least one `[[source:<raw_ref>]]` citation. Use an empty string only when there is genuinely no substantive content.

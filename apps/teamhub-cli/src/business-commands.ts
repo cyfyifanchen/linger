@@ -1431,7 +1431,7 @@ const personalProfileShow = definition(
     readOnly: true,
     notes: [
       ownerNote,
-      "Prints the revision_id and the profile JSON document to edit; says so when the owner has no Personal Profile yet.",
+      "Prints the output language, plus the revision_id and editable profile JSON when a Profile exists.",
     ],
   },
 );
@@ -1460,6 +1460,9 @@ const personalProfileWrite = definition(
     "--base-revision": flag(
       "revision_id from personal-profile show; omit only when show returned current: null.",
     ),
+    "--language": flag(
+      "The output_language used for this Profile, from personal-profile show.",
+    ),
     "--source-app": flag(
       "An app key actually used as evidence; repeat for each app.",
       true,
@@ -1477,6 +1480,7 @@ const personalProfileWrite = definition(
     return {
       input: await validate("write_personal_profile", {
         ...optional("base_revision_id", option(args, "--base-revision")),
+        ...optional("language", option(args, "--language")),
         profile,
         ...(values(args, "--source-app").length
           ? { source_apps: values(args, "--source-app") }

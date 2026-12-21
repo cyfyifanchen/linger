@@ -910,7 +910,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
     `src/i18n/language.ts` and add `src/i18n/locales/<tag>.json`. Catalogs
     load on demand, so English users download none.
   - The choice is stored on the device (`localStorage["linger.language"]`);
-    an absent value means no explicit choice, which is English today. Tests
+    an absent value means no explicit choice, which is English today. Settings
+    saves an explicit choice to the signed-in Account for Profile revisions,
+    new Wiki pages, meeting summaries and Quick Notes once the catalog loads.
+    Selecting the language already displayed also saves the Account preference.
+    On sign-in, restore a device choice only if TeamHub has no selection. The interface itself remains local. Tests
     start in English: `src/test/setup.ts` resets the language after each test,
     and a test of translated text reads the expected string from the catalog
     instead of writing Chinese, which the repository gate allows only under

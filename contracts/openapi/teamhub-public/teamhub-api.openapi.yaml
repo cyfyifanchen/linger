@@ -324,6 +324,24 @@ paths:
           $ref: '../components/common.yaml#/components/responses/BadRequest'
         '401':
           $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+  /v0/account/generation-language:
+    put:
+      tags: [Authentication]
+      operationId: setAccountGenerationLanguage
+      summary: Set the signed-in Account's language for future Personal Profile and Wiki generation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/personal-profile.yaml#/components/schemas/GenerationLanguageRequest'
+      responses:
+        '204':
+          description: The choice was saved or an existing choice was retained.
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
   /v0/account/password:
     post:
       tags: [Authentication]

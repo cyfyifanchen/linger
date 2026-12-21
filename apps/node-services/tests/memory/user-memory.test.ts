@@ -637,6 +637,37 @@ describe("maintainUserMemory", () => {
     expect(latest()?.sections.career).toHaveLength(1);
   });
 
+  it("keeps memory.md in English when the Profile switches languages", async () => {
+    const { store, saves } = memoryStore({
+      version: 3,
+      sections: memory(),
+      baseProfileRevisionId: "p1",
+    });
+    const translated = "Alice \u5728 Acme \u8d1f\u8d23\u4ea7\u54c1\u3002";
+    const request = vi.fn().mockResolvedValue({ edits: [], change_note: "" });
+    await maintainUserMemory(
+      {
+        owner,
+        human: "Alice",
+        date: "2026-11-03",
+        cadence: "profile",
+        profileRevisionId: "p2",
+        parts: [
+          profileEvidence(
+            { id: "p2", markdown: translated },
+            { id: "p1", markdown: "Alice leads product at Acme." },
+          ),
+        ],
+      },
+      store,
+      request,
+    );
+    const prompt = request.mock.calls[0]![0];
+    expect(prompt.system).toContain("Write short English lines");
+    expect(prompt.user).toContain(translated);
+    expect(saves[0]!.sections).toEqual(memory());
+  });
+
   it("records a Profile Revision that changed nothing", async () => {
     const base = {
       version: 3,

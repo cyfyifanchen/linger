@@ -229,10 +229,13 @@ skills:
         version: 1.0.0
         package_path: builtin/xlsx/1.0.0
   - skill_id: simplexai_personal_profile
-    bootstrap_manifest_id: skill_manifest_simplexai_personal_profile_1_0_9
+    bootstrap_manifest_id: skill_manifest_simplexai_personal_profile_1_1_2
     default_agent_types:
       - anotherme
     manifests:
+      - manifest_id: skill_manifest_simplexai_personal_profile_1_1_2
+        version: 1.1.2
+        package_path: builtin/personal-profile/1.1.2
       - manifest_id: skill_manifest_simplexai_personal_profile_1_0_9
         version: 1.0.9
         package_path: builtin/personal-profile/1.0.9

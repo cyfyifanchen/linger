@@ -8,6 +8,7 @@ import {
   formatLocale,
   getLanguage,
   getTranslation,
+  loadTranslation,
   restoreLanguage,
   setLanguage,
   subscribeToLanguage,
@@ -21,6 +22,18 @@ describe("interface language", () => {
     expect(getLanguage()).toBe("en");
     expect(translate(settingsMessages.title)).toBe("Settings");
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBeNull();
+  });
+
+  it("shares one document translation across concurrent readers and the interface", async () => {
+    const [first, second] = await Promise.all([
+      loadTranslation("zh-CN"),
+      loadTranslation("zh-CN"),
+    ]);
+    expect(second).toBe(first);
+    expect(getLanguage()).toBe("en");
+    expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBeNull();
+    await setLanguage("zh-CN");
+    expect(getTranslation()).toBe(first);
   });
 
   it("switches at once, remembers the choice and marks the document", async () => {

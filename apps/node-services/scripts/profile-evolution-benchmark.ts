@@ -873,7 +873,9 @@ async function main(): Promise<void> {
           kind: "profile",
           key: `bench:activity-sync:${sampleId}:${s.id}`,
           owner,
-          instructions: activitySyncPrompt,
+          instructions:
+            activitySyncPrompt +
+            "\n\nThe selected output language is en (BCP 47).",
           input: JSON.stringify({
             subject_display_name: human,
             baseline_profile: currentProfile,
@@ -890,9 +892,21 @@ async function main(): Promise<void> {
           outputSchema: {
             type: "object",
             additionalProperties: false,
-            required: ["changed", "change_summary", "profile"],
+            required: [
+              "changed",
+              "translated_read_only",
+              "change_summary",
+              "profile",
+            ],
             properties: {
               changed: { type: "boolean" },
+              translated_read_only: {
+                type: "array",
+                items: {
+                  type: "string",
+                  enum: ["background", "preferences", "writing_style"],
+                },
+              },
               change_summary: { type: "string" },
               profile: documentSchema(),
             },

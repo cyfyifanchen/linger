@@ -4499,7 +4499,10 @@ export interface operations {
   generateWikiRefreshCandidates: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description The Wiki owner's explicit language choice. Without it, follow the source language. */
+        "X-Linger-Output-Language"?: "en" | "zh-CN";
+      };
       path: {
         wikiRefreshId: components["schemas"]["TeamHubId"];
       };

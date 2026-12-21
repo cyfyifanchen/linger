@@ -165,6 +165,9 @@ components:
           $ref: "./common.yaml#/components/schemas/Id"
         prompt_version:
           type: string
+        language:
+          type: string
+          description: BCP 47 language of this revision's prose. Absent for untagged revisions.
         profile:
           $ref: "#/components/schemas/PersonalProfileDocument"
         markdown:
@@ -259,6 +262,17 @@ components:
           maxLength: 320
         updated_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
+    GenerationLanguageRequest:
+      type: object
+      additionalProperties: false
+      required: [language]
+      properties:
+        language:
+          type: string
+          enum: [en, zh-CN]
+        only_if_unset:
+          type: boolean
+          description: Restore a device's saved choice only if the Account has none.
     AccountProfileUpdateRequest:
       type: object
       additionalProperties: false

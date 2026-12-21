@@ -331,9 +331,83 @@ async function generate(
 }
 
 describe("AgentWikiBackend", () => {
+  it.each(["en", "zh-CN"] as const)(
+    "uses %s for routing, meeting and entity prose",
+    async (outputLanguage) => {
+      const { requests, request, previews } = await generate(
+        async (directory) => [
+          await chatInput(directory),
+          await meetingInput(directory),
+        ],
+        fakeModel(),
+        {},
+        { outputLanguage },
+      );
+      for (const path of [
+        "clients/acme-robotics.md",
+        "sessions/2026-11-03/rec1.md",
+      ]) {
+        const meeting = path.startsWith("sessions/");
+        const heading = meeting ? "Meeting Notes" : "Basic Info";
+        const stored = await readFile(
+          join(request.outputDirectory, path),
+          "utf8",
+        );
+        expect(previews.get(path)).toContain("## " + heading);
+        expect(stored).toContain("## " + heading);
+        expect(stored).toContain(`"language": "${outputLanguage}"`);
+        if (meeting) expect(stored).toContain("Action: Send the pilot report");
+      }
+      for (const step of ["route:", "meeting:", "batch:"]) {
+        expect(requests.some((request) => request.step.startsWith(step))).toBe(
+          true,
+        );
+      }
+      for (const { instructions } of requests) {
+        expect(instructions).toContain(
+          `The owner selected ${outputLanguage} (BCP 47)`,
+        );
+        expect(instructions).not.toContain("the meeting's primary language");
+        expect(instructions).toContain("Never translate existing text");
+        expect(instructions).toContain("use established local names");
+        expect(instructions).toContain(
+          "For an existing page always use its stored language",
+        );
+      }
+    },
+  );
+
+  it("keeps a published meeting intact when a different language is selected for new pages", async () => {
+    const path = "sessions/2026-11-03/rec1.md";
+    const resource = "teamhub://documents/doc1/versions/v1";
+    const ref = rawSourceReference(resource);
+    const published = renderWikiPage(
+      path,
+      wikiPageFromStrictPayload(
+        PERSONAL_WIKI_NODE_TYPES.get("session")!,
+        sessionPayload(ref),
+      ),
+      new Map([[ref, resource]]),
+    );
+    const { request, previews } = await generate(
+      async (directory) => [await chatInput(directory)],
+      fakeModel(),
+      { [path]: published },
+      { outputLanguage: "zh-CN" },
+    );
+    expect(previews.has(path)).toBe(false);
+    expect(await readFile(join(request.outputDirectory, path), "utf8")).toBe(
+      published,
+    );
+    expect(previews.has("clients/acme-robotics.md")).toBe(true);
+  });
+
   it("routes a chat to an entity page without a Session page for the chat", async () => {
     const { files, request, requests, tasks, previews } = await generate(
       async (directory) => [await chatInput(directory)],
+    );
+    expect(requests[0]?.instructions).toContain(
+      "Use the main language of the source evidence as the output language",
     );
     // Each routing pack and page batch is its own queued chain.
     expect(tasks).toEqual([
@@ -1346,12 +1420,24 @@ ${filler}
         clientPayload(priorRef),
       ),
       new Map([[priorRef, "teamhub://rooms/room0/messages/m0"]]),
+      undefined,
+      new Date(),
+      "en",
     );
-    await generate(async (directory) => [await chatInput(directory)], reverse, {
-      "index.md": "# Index\n",
-      "clients/acme-robotics.md": existingClient,
-    });
+    await generate(
+      async (directory) => [await chatInput(directory)],
+      reverse,
+      {
+        "index.md": "# Index\n",
+        "clients/acme-robotics.md": existingClient,
+      },
+      { outputLanguage: "zh-CN" },
+    );
     expect(batchRequests).toHaveLength(1);
+    expect(batchRequests[0]!.input).toContain('"language": "en"');
+    expect(batchRequests[0]!.instructions).toContain(
+      "The owner selected zh-CN",
+    );
     const batchInst = batchRequests[0]!.instructions!;
     const clientPos = batchInst.indexOf("### wiki.client\n");
     const clientNewPos = batchInst.indexOf("### wiki.client.new\n");
@@ -1374,6 +1460,7 @@ describe("strictWikiPageSchema", () => {
     expect(strictWikiPageSchema(client)).toMatchObject({
       additionalProperties: false,
       required: [
+        "language",
         "title",
         "description",
         "fields",

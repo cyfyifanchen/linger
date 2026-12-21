@@ -64,6 +64,14 @@ type ProfileService struct{ pool *pgxpool.Pool }
 // NewProfileService returns a ProfileService backed by pool.
 func NewProfileService(pool *pgxpool.Pool) *ProfileService { return &ProfileService{pool: pool} }
 
+// SetGenerationLanguage records the signed-in Human's choice without rewriting
+// unrelated Account fields or marking generated text as manually edited.
+func (s *ProfileService) SetGenerationLanguage(ctx context.Context, accountID, language string, onlyIfUnset bool) error {
+	return store.New(s.pool).SetAccountGenerationLanguage(ctx, store.SetAccountGenerationLanguageParams{
+		AccountID: accountID, Language: language, OnlyIfUnset: onlyIfUnset,
+	})
+}
+
 // Get reads the signed-in Account's profile and reports email as its Email.
 func (s *ProfileService) Get(ctx context.Context, accountID, tenantID, email string) (Profile, error) {
 	actorID, err := s.humanActorID(ctx, accountID, tenantID)

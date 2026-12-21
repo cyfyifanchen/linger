@@ -1,3 +1,4 @@
+import type { operations } from "@linger/wire-contracts/node-services-internal/types";
 import type { AnotherMeActor, ModelRunBudget } from "../runtime-model-call.js";
 
 export interface WikiInputSnapshot {
@@ -30,6 +31,9 @@ export interface WikiChangeSet {
 
 export interface LlmWikiGenerateRequest {
   changes: WikiChangeSet;
+  outputLanguage?: NonNullable<
+    operations["generateWikiRefreshCandidates"]["parameters"]["header"]
+  >["X-Linger-Output-Language"];
   /** The Another Me whose Computer runs the generation. */
   generator: AnotherMeActor;
   existingOutputDirectory: string;

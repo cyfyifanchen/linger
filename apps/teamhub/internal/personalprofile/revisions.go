@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	idgen "github.com/simplexai-labs/linger/apps/teamhub/internal/ids"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 const agentWriteOperation = "agent_write_profile_revision"
@@ -23,7 +24,7 @@ var profileSourceAppPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,119}$`)
 // apps records unknown provenance, replacing any previously recorded sources.
 // A replayed key returns the Revision it first produced. An invalid document
 // returns a *DocumentError and writes nothing.
-func (s *Service) WriteRevision(ctx context.Context, tenantID, ownerActorID, key, baseRevisionID string, doc Document, sourceApps []string) (Revision, error) {
+func (s *Service) WriteRevision(ctx context.Context, tenantID, ownerActorID, key, baseRevisionID string, doc Document, sourceApps []string, language string) (Revision, error) {
 	doc, err := NormalizeDocument(doc)
 	if err != nil {
 		return Revision{}, err
@@ -50,7 +51,8 @@ func (s *Service) WriteRevision(ctx context.Context, tenantID, ownerActorID, key
 		BaseRevisionID string
 		Profile        json.RawMessage
 		SourceApps     []string
-	}{baseRevisionID, canonical, sourceApps})
+		Language       string `json:",omitempty"`
+	}{baseRevisionID, canonical, sourceApps, language})
 	replayed, revisionID, err := commandReplay(ctx, tx, ownerActorID, agentWriteOperation, key, hash)
 	if err != nil {
 		return Revision{}, err
@@ -77,9 +79,18 @@ func (s *Service) WriteRevision(ctx context.Context, tenantID, ownerActorID, key
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return Revision{}, err
 		}
-		if currentID == "" || !bytes.Equal(CanonicalJSON(current.Profile), canonical) || !reflect.DeepEqual(current.SourceApps, sourceApps) {
+		changed := currentID == "" || !bytes.Equal(CanonicalJSON(current.Profile), canonical)
+		if changed || !reflect.DeepEqual(current.SourceApps, sourceApps) {
+			// A legacy writer may have drafted before the account language
+			// changed. Leave new prose untagged unless the writer identified it.
+			if !changed {
+				// Provenance alone never changes the language of the prose.
+				language = current.Language
+			}
 			var published bool
-			revisionID, published, err = publishRevision(ctx, tx, tenantID, ownerActorID, baseRevisionID, doc, "", sourceApps)
+			revisionID, published, err = publishRevision(ctx, tx, tenantID, ownerActorID, baseRevisionID, doc, revisionOptions{
+				promptVersion: PromptVersion, language: language, sourceApps: sourceApps, syncMemory: true,
+			})
 			if err != nil {
 				return Revision{}, err
 			}
@@ -138,7 +149,9 @@ func (s *Service) ReplaceRevision(ctx context.Context, accountID, tenantID, base
 	revisionID := currentID
 	if !bytes.Equal(CanonicalJSON(current.Profile), CanonicalJSON(doc)) {
 		var published bool
-		revisionID, published, err = publishRevisionWithOptions(ctx, tx, tenantID, actorID, baseRevisionID, doc, HumanEditPromptVersion, "", current.SourceApps, true)
+		revisionID, published, err = publishRevision(ctx, tx, tenantID, actorID, baseRevisionID, doc, revisionOptions{
+			promptVersion: HumanEditPromptVersion, language: current.Language, sourceApps: current.SourceApps, syncMemory: true,
+		})
 		if err != nil {
 			return Revision{}, err
 		}
@@ -167,17 +180,21 @@ func lockCurrentRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID strin
 	return currentID, err
 }
 
-// publishRevision inserts a normalized Document with its rendered Markdown and
-// makes it current only while the current Revision is still baseRevisionID;
-// false means it was not published. A published Revision schedules memory.md
-// to take it in.
-func publishRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevisionID string, doc Document, sourceProfileGenerationID string, sourceApps []string) (string, bool, error) {
-	return publishRevisionWithOptions(ctx, tx, tenantID, actorID, baseRevisionID, doc, PromptVersion, sourceProfileGenerationID, sourceApps, true)
+type revisionOptions struct {
+	promptVersion, language, generationID string
+	sourceApps                            []string
+	syncMemory                            bool
 }
 
-func publishRevisionWithOptions(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevisionID string, doc Document, promptVersion, sourceProfileGenerationID string, sourceApps []string, syncMemory bool) (string, bool, error) {
+// A revision records the language used to draft it, even if the owner
+// switched languages while generation was in progress.
+func publishRevision(ctx context.Context, tx pgx.Tx, tenantID, actorID, baseRevisionID string, doc Document, opts revisionOptions) (string, bool, error) {
 	revisionID := idgen.New("personal_profile_revision")
-	if _, err := tx.Exec(ctx, `INSERT INTO personal_profile_revisions(id,tenant_id,owner_actor_id,prompt_version,markdown,profile,source_profile_generation_id,source_apps) VALUES($1,$2,$3,$4,$5,$6,nullif($7,''),$8)`, revisionID, tenantID, actorID, promptVersion, renderProfileMarkdown(doc), CanonicalJSON(doc), sourceProfileGenerationID, sourceApps); err != nil {
+	if err := store.New(tx).InsertPersonalProfileRevision(ctx, store.InsertPersonalProfileRevisionParams{
+		ID: revisionID, TenantID: tenantID, OwnerActorID: actorID, PromptVersion: opts.promptVersion,
+		Markdown: renderProfileMarkdown(doc), Profile: CanonicalJSON(doc),
+		GenerationID: opts.generationID, SourceApps: opts.sourceApps, Language: opts.language,
+	}); err != nil {
 		return "", false, err
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO personal_profile_currents(tenant_id,owner_actor_id,revision_id) VALUES($1,$2,$3) ON CONFLICT (tenant_id, owner_actor_id) DO UPDATE SET revision_id=excluded.revision_id,updated_at=now() WHERE personal_profile_currents.revision_id=$4`, tenantID, actorID, revisionID, baseRevisionID)
@@ -187,7 +204,7 @@ func publishRevisionWithOptions(ctx context.Context, tx pgx.Tx, tenantID, actorI
 	if tag.RowsAffected() == 0 {
 		return revisionID, false, nil
 	}
-	if syncMemory {
+	if opts.syncMemory {
 		if err := enqueueProfileMemorySyncTx(ctx, tx, tenantID, actorID); err != nil {
 			return "", false, err
 		}
@@ -195,23 +212,32 @@ func publishRevisionWithOptions(ctx context.Context, tx pgx.Tx, tenantID, actorI
 	return revisionID, true, nil
 }
 
-func loadRawRevision(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, tenantID, actorID, revisionID string) (Revision, error) {
-	var revision Revision
-	err := db.QueryRow(ctx, `SELECT id,tenant_id,owner_actor_id,coalesce(source_profile_generation_id,''),prompt_version,markdown,profile,source_apps,created_at FROM personal_profile_revisions WHERE id=$1 AND tenant_id=$2 AND owner_actor_id=$3`, revisionID, tenantID, actorID).Scan(&revision.ID, &revision.TenantID, &revision.OwnerActorID, &revision.SourceProfileGenerationID, &revision.PromptVersion, &revision.Markdown, &revision.Profile, &revision.SourceApps, &revision.CreatedAt)
+func revisionFromRow(row store.PersonalProfileRevision) (Revision, error) {
+	revision := Revision{
+		ID: row.ID, TenantID: row.TenantID, OwnerActorID: row.OwnerActorID, PromptVersion: row.PromptVersion,
+		SourceProfileGenerationID: row.SourceProfileGenerationID.String, SourceApps: row.SourceApps, CreatedAt: row.CreatedAt.Time,
+		Markdown: row.Markdown, Language: row.Language.String,
+	}
+	if err := json.Unmarshal(row.Profile, &revision.Profile); err != nil {
+		return Revision{}, err
+	}
+	return revision, nil
+}
+
+func loadRawRevision(ctx context.Context, db store.DBTX, tenantID, actorID, revisionID string) (Revision, error) {
+	row, err := store.New(db).GetPersonalProfileRevision(ctx, store.GetPersonalProfileRevisionParams{
+		ID: revisionID, TenantID: tenantID, OwnerActorID: actorID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Revision{}, ErrNotFound
 	}
 	if err != nil {
 		return Revision{}, err
 	}
-	return revision, nil
+	return revisionFromRow(row)
 }
 
-func loadRevision(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, tenantID, actorID, revisionID string) (Revision, error) {
+func loadRevision(ctx context.Context, db store.DBTX, tenantID, actorID, revisionID string) (Revision, error) {
 	revision, err := loadRawRevision(ctx, db, tenantID, actorID, revisionID)
 	if err != nil {
 		return Revision{}, err

@@ -8,6 +8,8 @@ import {
   SESSION_ITEM_LABELS,
   SESSION_SECTIONS,
 } from "@linger/knowledge-format/sections";
+import { isRecordingIdTitle } from "../meeting-title.js";
+import type { LlmWikiGenerateRequest } from "./backend.js";
 import { validateOkfFrontmatter } from "openwiki/dist/okf/frontmatter.js";
 
 import {
@@ -161,6 +163,7 @@ interface Item {
   text: string;
 }
 interface Page {
+  language?: string;
   title: string;
   description: string;
   fields: Record<string, string | string[]>;
@@ -212,6 +215,7 @@ export function wikiPageSchema(
     ],
     properties: {
       ...(readable ? { source_readable: { type: "boolean" } } : {}),
+      language: { type: "string", minLength: 2, maxLength: 64 },
       title: text,
       description: text,
       status: { enum: ["draft", "stable", "deprecated"] },
@@ -516,12 +520,17 @@ export function strictWikiPageSchema(
     (heading) => personalWikiSectionUpdate(definition, heading) !== "generated",
   );
   return strictObject({
+    language: {
+      type: "string",
+      description:
+        "BCP 47 tag with a two- or three-letter language subtag. Copy the current page's language if present, otherwise infer it from its existing prose. Only new pages use the new-page language.",
+    },
     title:
       definition.id === "session"
         ? {
             ...strictText,
             description:
-              "A very concise human-readable meeting title in the meeting's language (brief calendar-event label, at most 6 words in spaced scripts or about 10 characters in unspaced scripts, never a full sentence or a recording/capture ID).",
+              "Keep an existing readable title verbatim. For new pages and titles that contain only a recording or capture ID, write a concise meeting title in the output language (brief calendar-event label, at most 6 words in spaced scripts or about 10 characters in unspaced scripts, never a full sentence or a recording/capture ID).",
           }
         : strictText,
     description: strictText,
@@ -737,7 +746,7 @@ function definitionFor(path: string) {
 /**
  * The model selects IDs; only application code creates labels, raw URLs and H2s.
  * `previous` is the page being replaced. Entity sections are reconciled against
- * it by their declared update rule; Session pages ignore it.
+ * it by their declared update rule. A stable identity keeps its published title.
  */
 export function renderWikiPage(
   path: string,
@@ -745,6 +754,7 @@ export function renderWikiPage(
   references: ReadonlyMap<string, string>,
   previous?: string,
   now = new Date(),
+  newPageLanguage?: LlmWikiGenerateRequest["outputLanguage"],
 ): string {
   const definition = definitionFor(path);
   validate(payload, definition, references);
@@ -752,12 +762,32 @@ export function renderWikiPage(
     throw structureError(
       "Wiki page schema: A non-empty frozen Room/Recording source is available. Read its full original text; do not publish an unavailable-transcript placeholder.",
     );
+  const published = previous ? parseOkfFrontmatter(previous).fields : undefined;
+  // A legacy page without a tag gets one from the same proposal that updates
+  // its prose. The owner's current preference applies only on first publication.
+  const target = previous ? published?.language : newPageLanguage;
+  const proposed = pageLanguage(payload.language);
+  const language = pageLanguage(target) ?? proposed;
+  if (proposed && proposed !== language)
+    throw structureError(
+      `Wiki page schema: write this page in ${language} and return that language.`,
+    );
+  const identity =
+    definition.kind === "entity" ? definition.nameField : "session_id";
+  const title =
+    typeof published?.title === "string" &&
+    published.title.trim() &&
+    published[identity] === payload.fields[identity] &&
+    (definition.kind !== "record" ||
+      !isRecordingIdTitle(published.title, published.session_id))
+      ? published.title
+      : payload.title;
   const tracked = definition.kind === "entity";
   const update = tracked
     ? reconcileEntitySections(
         definition,
         payload,
-        previous ? priorPage(previous, references) : undefined,
+        previous ? priorPage(previous, references, published) : undefined,
         now.toISOString().slice(0, 10),
       )
     : undefined;
@@ -812,7 +842,8 @@ export function renderWikiPage(
   const markdown = `---\n${JSON.stringify(
     {
       type: definition.id[0]!.toUpperCase() + definition.id.slice(1),
-      title: payload.title,
+      title,
+      language,
       description: payload.description,
       ...payload.fields,
       status: payload.status ?? "stable",
@@ -832,7 +863,7 @@ export function renderWikiPage(
     },
     null,
     2,
-  )}\n---\n\n# ${payload.title}\n\n${sections.join("\n\n")}\n`;
+  )}\n---\n\n# ${title}\n\n${sections.join("\n\n")}\n`;
   validateWikiPageTemplate(path, markdown, references);
   return markdown;
 }
@@ -857,9 +888,11 @@ export function validateWikiPageTemplate(
     throw structureError(
       "Wiki page schema: type does not match its registered directory",
     );
+  pageLanguage(fields.language);
   const allowedFrontmatterFields = new Set([
     "type",
     "title",
+    "language",
     "description",
     "status",
     ...definition.fields,
@@ -1237,7 +1270,8 @@ export function finalizeEntityChangeLog(
         if (reason) details.push(reason.slice(prefix.length));
       }
     }
-    const ignored = new Set(["generated", "items", "sources"]);
+    // Recording a legacy page's language alone must not publish a new version.
+    const ignored = new Set(["generated", "items", "sources", "language"]);
     const metadata = [
       ...new Set([...Object.keys(baseFields), ...Object.keys(fields)]),
     ].filter(
@@ -1370,6 +1404,32 @@ function listEntries(body: string): string[] {
       entries[entries.length - 1] += `\n${line.replace(/^ {2}/u, "")}`;
   }
   return entries.map((entry) => entry.trimEnd());
+}
+
+function pageLanguage(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value === "string" &&
+    value.length <= 64 &&
+    /^[a-z]{2,3}(?:-|$)/iu.test(value)
+  ) {
+    try {
+      const locale = new Intl.Locale(value);
+      const tag = locale.baseName;
+      if (tag === "zh" || tag === "zh-Hans" || tag === "zh-Hans-CN")
+        return "zh-CN";
+      if (
+        locale.language &&
+        !["und", "mis", "mul", "zxx"].includes(locale.language)
+      )
+        return tag;
+    } catch {
+      // Give the writer a repairable schema error for malformed tags.
+    }
+  }
+  throw structureError(
+    "Wiki page schema: language must be a BCP 47 tag with a two- or three-letter language subtag",
+  );
 }
 
 /** Read the replaced page, mapping its R-labels back to catalog refs. */

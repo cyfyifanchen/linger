@@ -12,7 +12,6 @@ import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { MeetingPage } from "./meeting-page";
 
-const extras = zhCN.meetingsExtras;
 const meetings = zhCN.meetings;
 
 const entry: TeamHubMemoryEntry = {
@@ -52,15 +51,15 @@ const entry: TeamHubMemoryEntry = {
   },
 };
 
-function renderMeeting() {
+function renderMeeting(entryToShow = entry) {
   const runtime = createTestTeamHubRuntime();
   runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
-    items: query.get("kind") === "meeting" ? [entry] : [],
+    items: query.get("kind") === "meeting" ? [entryToShow] : [],
   }));
   runtime.server.on(
     "GET",
     "/v0/tenants/{tenantId}/memory/{entryId}",
-    () => entry,
+    () => entryToShow,
   );
   const router = createMemoryRouter(
     [
@@ -90,36 +89,47 @@ function renderMeeting() {
   );
 }
 
-describe("the meeting reader in the language on screen", () => {
+describe("the meeting reader in the language of the summary", () => {
   afterEach(() => {
     resetLanguageForTest();
   });
 
-  it("words its own headings in Chinese and keeps the page's text", async () => {
+  it("retains English headings for a legacy page in the Chinese interface", async () => {
     await setLanguage("zh-CN");
     renderMeeting();
-
     const summary = await screen.findByRole("article", {
       name: meetings.meetingSummary,
     });
-    const overview = within(summary).getByRole("region", {
-      name: meetings.overview,
-    });
     expect(
-      within(overview).getByRole("heading", {
-        level: 2,
-        name: extras.meetingSummary,
-      }),
+      within(summary).getByRole("heading", { name: "Meeting Summary" }),
     ).toBeVisible();
-    // The topic is the page's own text and stays as written.
-    expect(overview).toHaveTextContent("Release plan");
+    expect(
+      within(summary).getByRole("heading", { name: "To-do list" }),
+    ).toBeVisible();
+  });
 
-    const todo = within(summary).getByRole("region", {
-      name: extras.todoList,
+  it("keeps a Chinese page's Next steps heading in the English interface", async () => {
+    renderMeeting({
+      ...entry,
+      content: [
+        "---",
+        '{"type":"Session","language":"zh-CN","generated":{"by":"linger-llm-wiki/1"}}',
+        "---",
+        "## Meeting Notes",
+        "",
+        "Launch review. [R1]",
+        "",
+        "## Action Items",
+        "",
+        "- Action: Review launch [R1]",
+        "  - Owner: Sam",
+        "  - Evidence: [R1]",
+      ].join("\n"),
     });
     expect(
-      within(todo).getByRole("heading", { level: 2, name: extras.todoList }),
+      await screen.findByRole("heading", { name: "\u4e0b\u4e00\u6b65" }),
     ).toBeVisible();
-    expect(todo).toHaveTextContent(extras.noneObserved);
+    expect(screen.getByText("Review launch")).toBeVisible();
+    expect(screen.getByText("\uff08Sam\uff09")).toBeVisible();
   });
 });

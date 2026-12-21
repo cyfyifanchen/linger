@@ -180,6 +180,7 @@ export class WikiServer {
         body,
         signal,
         onPreviewPage,
+        context.req.header("X-Linger-Output-Language"),
       );
       process.stderr.write(
         `[llm-wiki] candidate response ready wiki_refresh_id=${wikiRefreshId} page_count=${result.pages.length} duration_ms=${Date.now() - startedAt}\n`,

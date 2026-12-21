@@ -87,7 +87,7 @@ export async function readMeetingSummary(
     )
   )
     return undefined;
-  const title = readableMeetingSummaryTitle(fields.title, row.id);
+  const title = readableMeetingSummaryTitle(fields, row.id, row.title);
   return {
     content: includeContent ? content : "",
     path: relativePath,
@@ -162,7 +162,8 @@ export async function browseMeetings(
           Boolean(input.entryId),
         )
       : undefined;
-    const rawTitle = row.title?.trim() || summary?.title;
+    // The shared Quick Notes may be in a different participant's language.
+    const rawTitle = summary?.title || row.title?.trim();
     const generatedTitle = rawTitle
       ? [...rawTitle].slice(0, 240).join("")
       : undefined;

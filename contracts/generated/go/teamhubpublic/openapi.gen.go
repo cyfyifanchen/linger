@@ -2018,6 +2018,24 @@ func (e ExternalProviderKeyStatusSource) Valid() bool {
 	}
 }
 
+// Defines values for GenerationLanguageRequestLanguage.
+const (
+	En   GenerationLanguageRequestLanguage = "en"
+	ZhCN GenerationLanguageRequestLanguage = "zh-CN"
+)
+
+// Valid indicates whether the value is a known member of the GenerationLanguageRequestLanguage enum.
+func (e GenerationLanguageRequestLanguage) Valid() bool {
+	switch e {
+	case En:
+		return true
+	case ZhCN:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GoogleCalendarAccessRole.
 const (
 	GoogleCalendarAccessRoleOwner  GoogleCalendarAccessRole = "owner"
@@ -8784,6 +8802,17 @@ type FileSegment struct {
 	Type      string  `json:"type"`
 }
 
+// GenerationLanguageRequest defines model for GenerationLanguageRequest.
+type GenerationLanguageRequest struct {
+	Language GenerationLanguageRequestLanguage `json:"language"`
+
+	// OnlyIfUnset Restore a device's saved choice only if the Account has none.
+	OnlyIfUnset *bool `json:"only_if_unset,omitempty"`
+}
+
+// GenerationLanguageRequestLanguage defines model for GenerationLanguageRequest.Language.
+type GenerationLanguageRequestLanguage string
+
 // GitHubRepository defines model for GitHubRepository.
 type GitHubRepository struct {
 	DefaultBranch string `json:"default_branch"`
@@ -11170,6 +11199,9 @@ type PersonalProfileRevision struct {
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
+
+	// Language BCP 47 language of this revision's prose. Absent for untagged revisions.
+	Language *string `json:"language,omitempty"`
 
 	// Markdown The Markdown TeamHub rendered from profile.
 	Markdown string `json:"markdown"`
@@ -14301,6 +14333,9 @@ type UnarchiveWorkItemParams struct {
 
 // ChangeEmailJSONRequestBody defines body for ChangeEmail for application/json ContentType.
 type ChangeEmailJSONRequestBody = EmailChangeRequest
+
+// SetAccountGenerationLanguageJSONRequestBody defines body for SetAccountGenerationLanguage for application/json ContentType.
+type SetAccountGenerationLanguageJSONRequestBody = GenerationLanguageRequest
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = PasswordChangeRequest

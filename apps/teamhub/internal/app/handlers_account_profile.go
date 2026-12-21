@@ -9,6 +9,20 @@ import (
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
+func (a *App) setAccountGenerationLanguage(c *gin.Context) {
+	var request httpapi.GenerationLanguageRequest
+	if decodeStrictJSON(http.MaxBytesReader(c.Writer, c.Request.Body, 1024), &request, "request body must contain one JSON object") != nil || !request.Language.Valid() {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Generation language is invalid")
+		return
+	}
+	onlyIfUnset := request.OnlyIfUnset != nil && *request.OnlyIfUnset
+	if err := a.accountProfiles.SetGenerationLanguage(c.Request.Context(), currentPrincipal(c).Session.AccountID, string(request.Language), onlyIfUnset); err != nil {
+		a.internalError(c, "set generation language", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (a *App) getAccountProfile(c *gin.Context) {
 	session := currentPrincipal(c).Session
 	profile, err := a.accountProfiles.Get(c.Request.Context(), session.AccountID, c.Param("tenantId"), session.Email)

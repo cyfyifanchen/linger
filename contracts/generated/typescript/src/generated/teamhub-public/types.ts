@@ -318,6 +318,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/account/generation-language": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Set the signed-in Account's language for future Personal Profile and Wiki generation. */
+    put: operations["setAccountGenerationLanguage"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/account/password": {
     parameters: {
       query?: never;
@@ -5146,6 +5163,12 @@ export interface components {
     };
     UpdateMobileRelayNodeRequest: {
       enabled: boolean;
+    };
+    GenerationLanguageRequest: {
+      /** @enum {string} */
+      language: "en" | "zh-CN";
+      /** @description Restore a device's saved choice only if the Account has none. */
+      only_if_unset?: boolean;
     };
     PasswordChangeRequest: {
       current_password: string;
@@ -10508,6 +10531,8 @@ export interface components {
       tenant_id: components["schemas"]["Id"];
       source_profile_generation_id?: components["schemas"]["Id"];
       prompt_version: string;
+      /** @description BCP 47 language of this revision's prose. Absent for untagged revisions. */
+      language?: string;
       profile: components["schemas"]["PersonalProfileDocument"];
       /** @description The Markdown TeamHub rendered from profile. */
       markdown: string;
@@ -11543,6 +11568,30 @@ export interface operations {
         content: {
           "text/event-stream": string;
         };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  setAccountGenerationLanguage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["GenerationLanguageRequest"];
+      };
+    };
+    responses: {
+      /** @description The choice was saved or an existing choice was retained. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];

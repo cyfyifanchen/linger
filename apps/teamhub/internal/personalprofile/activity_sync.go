@@ -104,6 +104,7 @@ type StyleSampleMessage struct {
 // ActivitySyncRequest supplies one Human's current Profile, unsynced memory.md
 // edits, current memory.md context, and optional Human message sample.
 type ActivitySyncRequest struct {
+	OutputLanguage, BaselineLanguage   string
 	TenantID, OwnerActorID, RevisionID string
 	SubjectDisplayName                 string
 	BaselineProfile                    Document
@@ -512,10 +513,10 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 
 	queries := store.New(s.pool)
 	var (
-		baseRevisionID      string
-		baselineProfile     Document
-		syncedMemoryVersion int32
-		syncedStyleAt       pgtype.Timestamptz
+		baseRevisionID, baselineLanguage string
+		baselineProfile                  Document
+		syncedMemoryVersion              int32
+		syncedStyleAt                    pgtype.Timestamptz
 	)
 	if state, stateErr := queries.GetPersonalProfileActivitySyncState(ctx, store.GetPersonalProfileActivitySyncStateParams{
 		TenantID: args.TenantID, OwnerActorID: args.OwnerActorID,
@@ -556,6 +557,7 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 			return loadErr
 		}
 		baseRevisionID = current.ID
+		baselineLanguage = current.Language
 		baselineProfile = current.Profile
 	}
 
@@ -646,7 +648,12 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 		return nil
 	}
 
+	language, err := s.OutputLanguage(ctx, args.TenantID, args.OwnerActorID)
+	if err != nil {
+		return err
+	}
 	result, err := s.activitySyncer.SyncFromActivity(ctx, ActivitySyncRequest{
+		OutputLanguage: language, BaselineLanguage: baselineLanguage,
 		TenantID:           args.TenantID,
 		OwnerActorID:       args.OwnerActorID,
 		RevisionID:         baseRevisionID,
@@ -664,7 +671,7 @@ func (s *Service) runActivitySync(ctx context.Context, args ActivitySyncArgs, cr
 			"tenant_id", args.TenantID, "owner_actor_id", args.OwnerActorID, "revision_id", baseRevisionID, "error", err)
 		return err
 	}
-	return s.commitActivitySync(ctx, args, createdAt, baseRevisionID, targetMemoryVersion, targetStyleAt, result)
+	return s.commitActivitySync(ctx, args, createdAt, baseRevisionID, language, targetMemoryVersion, targetStyleAt, result)
 }
 
 func snoozeOrCancelActivitySync(createdAt time.Time, delay time.Duration, reason error) error {
@@ -678,7 +685,7 @@ func (s *Service) commitActivitySync(
 	ctx context.Context,
 	args ActivitySyncArgs,
 	createdAt time.Time,
-	baseRevisionID string,
+	baseRevisionID, language string,
 	targetMemoryVersion int32,
 	targetStyleAt *time.Time,
 	result ActivitySyncResult,
@@ -725,9 +732,9 @@ func (s *Service) commitActivitySync(
 			return normErr
 		}
 		if currentID == "" || !bytes.Equal(CanonicalJSON(currentProfile), CanonicalJSON(normalized)) {
-			publishedID, published, pubErr := publishRevisionWithOptions(
+			publishedID, published, pubErr := publishRevision(
 				ctx, tx, args.TenantID, args.OwnerActorID, currentID, normalized,
-				ActivitySyncPromptVersion, "", sourceApps, false,
+				revisionOptions{promptVersion: ActivitySyncPromptVersion, language: language, sourceApps: sourceApps},
 			)
 			if pubErr != nil {
 				return pubErr
@@ -838,9 +845,13 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 	schema := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
-		"required":             []string{"changed", "change_summary", "profile"},
+		"required":             []string{"changed", "translated_read_only", "change_summary", "profile"},
 		"properties": map[string]any{
-			"changed":        map[string]any{"type": "boolean"},
+			"changed": map[string]any{"type": "boolean"},
+			"translated_read_only": map[string]any{
+				"type":  "array",
+				"items": map[string]any{"type": "string", "enum": []string{"background", "preferences", "writing_style"}},
+			},
 			"change_summary": map[string]any{"type": "string"},
 			"profile":        documentSchema(),
 		},
@@ -853,7 +864,7 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 		Kind:         roomagent.KindProfile,
 		Key:          "profile-activity-sync:" + input.TenantID + ":" + input.OwnerActorID + ":" + input.RevisionID,
 		Owner:        roomagent.ModelCallOwner{TenantID: input.TenantID, OwnerActorID: input.OwnerActorID},
-		Instructions: promptFile("activity-sync.md"),
+		Instructions: profileLanguagePrompt(promptFile("activity-sync.md"), input.OutputLanguage, input.BaselineLanguage, input.RevisionID != ""),
 		Input:        string(payload),
 		Timeout:      timeout,
 	}, "personal_profile_activity_sync", schema)
@@ -861,9 +872,10 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 		return ActivitySyncResult{}, errors.Join(ErrGeneratorUnavailable, err)
 	}
 	var raw struct {
-		Changed       bool     `json:"changed"`
-		ChangeSummary string   `json:"change_summary"`
-		Profile       Document `json:"profile"`
+		Changed            bool     `json:"changed"`
+		TranslatedReadOnly []string `json:"translated_read_only"`
+		ChangeSummary      string   `json:"change_summary"`
+		Profile            Document `json:"profile"`
 	}
 	if err := json.Unmarshal(output, &raw); err != nil {
 		return ActivitySyncResult{}, errors.New("invalid activity sync output JSON")
@@ -880,15 +892,19 @@ func (g *HTTPGenerator) SyncFromActivity(ctx context.Context, input ActivitySync
 	if err != nil {
 		return ActivitySyncResult{}, err
 	}
-	if err := validateActivitySyncBudget(input.BaselineProfile, preserved); err != nil {
-		return ActivitySyncResult{}, err
-	}
+	// Test for an actual update before accepting any read-only translations.
 	if !documentHasContent(preserved) || bytes.Equal(CanonicalJSON(input.BaselineProfile), CanonicalJSON(preserved)) {
 		return ActivitySyncResult{
 			Changed:       false,
 			ChangeSummary: "",
 			Profile:       input.BaselineProfile,
 		}, nil
+	}
+	if err := applyReadOnlyTranslations(input, &preserved, normalized, raw.TranslatedReadOnly); err != nil {
+		return ActivitySyncResult{}, err
+	}
+	if err := validateActivitySyncBudget(input.BaselineProfile, preserved); err != nil {
+		return ActivitySyncResult{}, err
 	}
 	return ActivitySyncResult{
 		Changed:       true,
@@ -933,6 +949,60 @@ func enforceActivitySyncPreservation(input ActivitySyncRequest, candidate Docume
 		}
 	}
 	return out, nil
+}
+
+// Only an untagged baseline needs the model to identify translations.
+// A known switch includes every read-only module under the same structural guards.
+func applyReadOnlyTranslations(input ActivitySyncRequest, out *Document, candidate Document, translated []string) error {
+	if input.BaselineLanguage != "" {
+		if input.BaselineLanguage == input.OutputLanguage {
+			return nil
+		}
+		translated = nil
+		if len(input.HumanMessages) == 0 {
+			translated = append(translated, "writing_style")
+		}
+		if len(input.MemoryDelta) == 0 {
+			translated = append(translated, "background", "preferences")
+		}
+	}
+	for _, key := range translated {
+		switch key {
+		case "writing_style":
+			if len(input.HumanMessages) != 0 || !sameModuleShape(out.WritingStyle, candidate.WritingStyle) {
+				return errors.New("invalid writing style translation")
+			}
+			out.WritingStyle = candidate.WritingStyle
+		case "preferences":
+			if len(input.MemoryDelta) != 0 || !sameModuleShape(out.Preferences, candidate.Preferences) {
+				return errors.New("invalid preferences translation")
+			}
+			out.Preferences = candidate.Preferences
+		case "background":
+			if len(input.MemoryDelta) != 0 || !sameBackgroundShape(out.Background, candidate.Background) {
+				return errors.New("invalid background translation")
+			}
+			out.Background = candidate.Background
+		default:
+			return errors.New("unknown read-only translation")
+		}
+	}
+	return nil
+}
+
+func sameModuleShape(base, next Module) bool {
+	return (base.Overview == "") == (next.Overview == "") && slices.EqualFunc(base.Points, next.Points, func(a, b Point) bool {
+		return (a.Text == "") == (b.Text == "") && len(a.Items) == len(b.Items)
+	})
+}
+
+func sameBackgroundShape(base, next Background) bool {
+	return sameModuleShape(Module{Overview: base.Overview, Points: base.Points}, Module{Overview: next.Overview, Points: next.Points}) &&
+		slices.EqualFunc(base.Timeline, next.Timeline, func(a, b TimelineEntry) bool {
+			return a.Organization == b.Organization && a.Kind == b.Kind && a.Period == b.Period &&
+				(a.Place == "") == (b.Place == "") && (a.Role == "") == (b.Role == "") &&
+				(a.Description == "") == (b.Description == "") && len(a.Details) == len(b.Details)
+		})
 }
 
 func hasMemorySectionEdit(edits []MemoryDeltaEdit, section string) bool {

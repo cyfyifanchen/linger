@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { teamHubSessionQueryKey } from "@/features/rooms/room-queries";
 import { createTeamHubTestSeed } from "@/test/teamhub-seed";
+import { LANGUAGE_STORAGE_KEY } from "@/i18n/language";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { startTeamHubSessionActivity } from "./teamhub-session-activity";
 
@@ -22,17 +23,20 @@ async function setup() {
   };
   const queryClient = new QueryClient();
   const renewSession = vi.fn().mockResolvedValue(session);
+  const seedGenerationLanguage = vi.fn().mockResolvedValue(undefined);
   let now = 0;
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const stop = startTeamHubSessionActivity({
     queryClient,
     renewSession,
+    seedGenerationLanguage,
     now: () => now,
   });
   return {
     queryClient,
     session,
     renewSession,
+    seedGenerationLanguage,
     stop,
     advance: (ms: number) => {
       now += ms;
@@ -45,6 +49,20 @@ const settle = async () => {
 };
 
 describe("foreground Session renewal", () => {
+  it("seeds only an explicit saved language once per signed-in session", async () => {
+    const env = await setup();
+    env.queryClient.setQueryData(teamHubSessionQueryKey, env.session);
+    await settle();
+    expect(env.seedGenerationLanguage).not.toHaveBeenCalled();
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, "zh-CN");
+    const session = { ...env.session, id: "another-session" };
+    env.queryClient.setQueryData(teamHubSessionQueryKey, session);
+    env.queryClient.setQueryData(teamHubSessionQueryKey, { ...session });
+    await settle();
+    expect(env.seedGenerationLanguage).toHaveBeenCalledExactlyOnceWith("zh-CN");
+    env.stop();
+  });
+
   it("renews on authenticated startup and throttles activity without extending an unattended tab", async () => {
     const env = await setup();
     expect(env.renewSession).not.toHaveBeenCalled();

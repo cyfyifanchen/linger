@@ -103,7 +103,7 @@ it("includes a generated meeting title in the timeline filename and keeps cross-
       path: "sessions/2026-11-05/capture_summary.md",
     },
     content:
-      '---\ntype: Session\ntitle: "Pricing alignment"\n---\n\n# Pricing alignment\n',
+      '---\ntype: Session\nlanguage: en\ntitle: "Pricing alignment"\n---\n\n# Pricing alignment\n',
   };
   const legacyIdMeeting = {
     page: {
@@ -127,7 +127,7 @@ it("includes a generated meeting title in the timeline filename and keeps cross-
     new Map([
       ["x", { startedAt, title: "Q4 launch: review/sync" }],
       ["y", { startedAt, title: "   " }],
-      ["capture_summary", { startedAt, title: null }],
+      ["capture_summary", { startedAt, title: "Shared quick notes" }],
       ["capture_legacy", { startedAt, title: null }],
     ]),
   );

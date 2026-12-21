@@ -33,6 +33,7 @@ import { libraryMessages } from "@/features/library/library.messages";
 import { translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
+import { DocumentBodySkeleton } from "./document-body-skeleton";
 import { documentPageMessages as m } from "./document-page.messages";
 
 interface LoadedDocumentPreview {
@@ -209,6 +210,7 @@ export function DocumentVersionPreview({
     );
   }
   if (!preview) {
+    if (wikiPage) return <DocumentBodySkeleton />;
     return (
       <div
         className="flex min-h-full items-center justify-center gap-2 text-sm text-app-muted"

@@ -41,7 +41,7 @@ Use these scenarios when changing extraction, merging, or storage. All examples 
 20. **User correction.** Apply a clear correction directly, retaining the accepted meaning and a general confirmation source, never the original reply. Ordinary differing evidence does not silently override it.
 21. **Real contradiction.** Suspend disputed ordinary blocks and remove them from the summary; present derived alternatives with broad source associations. Preserve unaffected detail. A skipped question stays pending.
 22. **Removal/exclusion.** Remove the requested information from all known task-created derived outputs without leaving translations or disguised change notes. A source-wide exclusion blocks its local source ID. Do not delete original mail or promise item-level exclusion memory that is not stored.
-23. **Language change.** English instructions produce the user's chosen language throughout. Localize all generated text and source explanations. Preserve facts, IDs, confirmation authority, useful detail, and the five-module order; do not re-read mail solely for translation.
+23. **Language change.** A change of language alone leaves the profile untouched. The next substantive revision uses the selected language throughout, including unaffected modules.
 24. **Save failure.** An invalid candidate or stale revision leaves the old state unchanged. A failed render is repaired before presenting output as current.
 
 ## Continuity and practical communication style

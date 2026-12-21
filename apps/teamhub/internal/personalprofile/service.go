@@ -320,18 +320,21 @@ func (s *Service) GetProfile(ctx context.Context, accountID, tenantID string) (P
 	return s.ProfileForActor(ctx, tenantID, actorID)
 }
 
+// OutputLanguage resolves the owner's choice even before the first Profile exists.
+func (s *Service) OutputLanguage(ctx context.Context, tenantID, actorID string) (string, error) {
+	return store.New(s.pool).GetProfileOutputLanguage(ctx, store.GetProfileOutputLanguageParams{TenantID: tenantID, ID: actorID})
+}
+
 // ProfileForActor reads one Human actor's current Revision and the newest twenty.
 func (s *Service) ProfileForActor(ctx context.Context, tenantID, actorID string) (Profile, error) {
-	rows, err := s.pool.Query(ctx, `SELECT revision.id,revision.tenant_id,revision.owner_actor_id,coalesce(revision.source_profile_generation_id,''),revision.prompt_version,revision.markdown,revision.profile,revision.source_apps,revision.created_at,coalesce(current.revision_id=revision.id,false) FROM personal_profile_revisions revision LEFT JOIN personal_profile_currents current ON current.tenant_id=revision.tenant_id AND current.owner_actor_id=revision.owner_actor_id WHERE revision.tenant_id=$1 AND revision.owner_actor_id=$2 ORDER BY (current.revision_id=revision.id) DESC NULLS LAST,revision.created_at DESC,revision.id DESC LIMIT 21`, tenantID, actorID)
+	rows, err := store.New(s.pool).ListPersonalProfileRevisions(ctx, store.ListPersonalProfileRevisionsParams{TenantID: tenantID, OwnerActorID: actorID})
 	if err != nil {
 		return Profile{}, err
 	}
-	defer rows.Close()
 	var result Profile
-	for rows.Next() {
-		var revision Revision
-		var current bool
-		if err = rows.Scan(&revision.ID, &revision.TenantID, &revision.OwnerActorID, &revision.SourceProfileGenerationID, &revision.PromptVersion, &revision.Markdown, &revision.Profile, &revision.SourceApps, &revision.CreatedAt, &current); err != nil {
+	for _, row := range rows {
+		revision, err := revisionFromRow(row.PersonalProfileRevision)
+		if err != nil {
 			return Profile{}, err
 		}
 		sanitizeLegacyRevision(&revision)
@@ -340,13 +343,9 @@ func (s *Service) ProfileForActor(ctx context.Context, tenantID, actorID string)
 		} else {
 			result.HasMore = true
 		}
-		if current {
-			revisionCopy := revision
-			result.Current = &revisionCopy
+		if row.IsCurrent {
+			result.Current = &revision
 		}
-	}
-	if err = rows.Err(); err != nil {
-		return Profile{}, err
 	}
 	result.BuildingSince, err = buildingSince(ctx, s.pool, tenantID, actorID)
 	return result, err

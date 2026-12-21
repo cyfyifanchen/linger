@@ -50,7 +50,7 @@ export type MeetingSummaryBlock =
   | { kind: "outcomes"; title: string; outcomes: MeetingOutcome[] }
   | { kind: "nextSteps"; steps: MeetingNextStep[] };
 
-/** The title the reader gives Action Items; it shows it in the language on screen. */
+/** The title the reader gives Action Items; it follows the stored Session language. */
 export const TODO_LIST_TITLE = "To-do list";
 
 export interface MeetingDownloadLabels {

@@ -23,6 +23,7 @@ import {
 } from "@/features/rooms/room-queries";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
+import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubAccountProfile } from "@/features/teamhub/teamhub-types";
 import { isLanguage, LANGUAGES, setLanguage } from "@/i18n/language";
@@ -50,16 +51,28 @@ import {
 } from "./settings-ui";
 
 function GeneralPreferencesSection() {
+  const { client } = useTeamHubRuntime();
   const { language, t } = useTranslation();
   const theme = useTheme();
   const [failed, setFailed] = useState(false);
   const [switching, setSwitching] = useState(false);
 
   function choose(value: string) {
-    if (!isLanguage(value) || value === language) return;
+    // This device can show the default even when the Account has a different preference.
+    if (!isLanguage(value)) return;
     setFailed(false);
     setSwitching(true);
-    setLanguage(value)
+    setLanguage(value, async () => {
+      try {
+        await client.api.PUT("/v0/account/generation-language", {
+          body: { language: value },
+        });
+      } catch (error) {
+        // A server predating generation preferences still supports local UI switching.
+        if (!(error instanceof TeamHubError && error.status === 404))
+          throw error;
+      }
+    })
       .catch(() => setFailed(true))
       .finally(() => setSwitching(false));
   }

@@ -2,6 +2,7 @@ import { cn } from "@/lib/cn";
 import { BubbleChatIcon } from "@hugeicons/core-free-icons";
 import { Fragment } from "react";
 import { Icon } from "@/components/ui/icon";
+import { sourceTranslation, type Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
@@ -40,7 +41,13 @@ const LONG_TOPIC_TEXT = 120;
  * The Session page's Meeting Summary section, shown in place as one card per
  * topic. The heading matches the knowledge document's H2 around it.
  */
-export function MeetingOverviewCard({ topics }: { topics: MeetingTopic[] }) {
+export function MeetingOverviewCard({
+  topics,
+  pageT = sourceTranslation.t,
+}: {
+  topics: MeetingTopic[];
+  pageT?: Translate;
+}) {
   const t = useT();
   const longTopics = topics.some(
     (topic) =>
@@ -54,7 +61,7 @@ export function MeetingOverviewCard({ topics }: { topics: MeetingTopic[] }) {
       className={cn("@container", sectionFrame)}
     >
       <h2 className={sectionHeading}>
-        {t(meetingsExtrasMessages.meetingSummary)}
+        {pageT(meetingsExtrasMessages.meetingSummary)}
       </h2>
       <ol
         aria-label={t(m.topics)}
@@ -155,7 +162,7 @@ const outcomeTints: Record<NonNullable<MeetingOutcome["label"]>, string> = {
 };
 
 // The stored page marks each entry in English; the tag names its kind in
-// the language on screen.
+// the language of the published summary.
 const outcomeNames: Record<
   NonNullable<MeetingOutcome["label"]>,
   Message<string>
@@ -172,11 +179,12 @@ const outcomeNames: Record<
 export function MeetingOutcomes({
   outcomes,
   title,
+  pageT: t = sourceTranslation.t,
 }: {
   outcomes: MeetingOutcome[];
   title: string;
+  pageT?: Translate;
 }) {
-  const t = useT();
   return (
     <section aria-label={title} className={sectionFrame}>
       <h2 className={sectionHeading}>{title}</h2>
@@ -222,8 +230,13 @@ export function MeetingOutcomes({
  * heading and bold action titles with lightweight parenthetical ownership or
  * deadline only when explicit, plus an indented scope line.
  */
-export function MeetingNextSteps({ steps }: { steps: MeetingNextStep[] }) {
-  const t = useT();
+export function MeetingNextSteps({
+  steps,
+  pageT: t = sourceTranslation.t,
+}: {
+  steps: MeetingNextStep[];
+  pageT?: Translate;
+}) {
   const title = t(meetingsExtrasMessages.nextSteps);
   const separator = t(meetingsExtrasMessages.nextStepMetaSeparator);
   return (

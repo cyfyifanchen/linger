@@ -20,7 +20,7 @@ import { installVitePreloadRecovery } from "@/app/vite-preload-recovery";
 import { DesktopConnectorReturn } from "@/features/apps/desktop-connector-return";
 import { trySilentDesktopLocalSignIn } from "@/features/auth/desktop-local-account";
 import { createBrowserTeamHubRuntime } from "@/features/teamhub/browser-teamhub-runtime";
-import { teamHubData } from "@/features/teamhub/teamhub-api";
+import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { reportLanguageToDesktop } from "@/i18n/desktop-language";
@@ -98,6 +98,12 @@ async function startBrowserApp() {
   startTeamHubSessionActivity({
     queryClient,
     renewSession: () => teamHubData(runtime.client.api.POST("/v0/session")),
+    seedGenerationLanguage: (language) =>
+      teamHubDone(
+        runtime.client.api.PUT("/v0/account/generation-language", {
+          body: { language, only_if_unset: true },
+        }),
+      ),
   });
 
   root.render(

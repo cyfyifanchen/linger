@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -38,8 +44,19 @@ describe("Language settings in General preferences", () => {
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBeNull();
   });
 
+  it("saves an explicit selection even when the device already shows English", async () => {
+    const server = renderGeneralSettings();
+    await chooseLanguage("Interface language", "English");
+    await waitFor(() =>
+      expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en"),
+    );
+    const writes = server.requestsTo("PUT", "/v0/account/generation-language");
+    expect(writes).toHaveLength(1);
+    expect(await writes[0]!.json()).toEqual({ language: "en" });
+  });
+
   it("switches the page and the Settings navigation without a reload", async () => {
-    renderGeneralSettings();
+    const server = renderGeneralSettings();
     await chooseLanguage("Interface language", chineseName);
 
     expect(
@@ -67,6 +84,29 @@ describe("Language settings in General preferences", () => {
     ).toBeVisible();
     expect(document.documentElement).toHaveAttribute("lang", "en");
     expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en");
+    const writes = server.requestsTo("PUT", "/v0/account/generation-language");
+    expect(await Promise.all(writes.map((write) => write.json()))).toEqual([
+      { language: "zh-CN" },
+      { language: "en" },
+    ]);
+  });
+
+  it("keeps the previous choice when saving the generation language fails", async () => {
+    renderGeneralSettings(503);
+    await chooseLanguage("Interface language", chineseName);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBeNull();
+    expect(
+      screen.getByRole("combobox", { name: "Interface language" }),
+    ).toHaveValue("en");
+  });
+
+  it("keeps the local switch available on older servers", async () => {
+    renderGeneralSettings(404);
+    await chooseLanguage("Interface language", chineseName);
+    expect(
+      await screen.findByRole("combobox", { name: chinese.interfaceLanguage }),
+    ).toHaveValue("zh-CN");
   });
 
   it("opens in the language chosen on an earlier visit", async () => {
@@ -121,14 +161,20 @@ async function chooseLanguage(label: string, name: string) {
   fireEvent.click(await screen.findByRole("option", { name }));
 }
 
-function renderGeneralSettings() {
+function renderGeneralSettings(status = 204) {
+  const runtime = createTestTeamHubRuntime();
+  runtime.server.on(
+    "PUT",
+    "/v0/account/generation-language",
+    () => new Response(null, { status }),
+  );
   render(
     <QueryClientProvider
       client={
         new QueryClient({ defaultOptions: { queries: { retry: false } } })
       }
     >
-      <TeamHubRuntimeProvider runtime={createTestTeamHubRuntime()}>
+      <TeamHubRuntimeProvider runtime={runtime}>
         <RouterProvider
           router={createMemoryRouter(
             [
@@ -146,4 +192,5 @@ function renderGeneralSettings() {
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
+  return runtime.server;
 }

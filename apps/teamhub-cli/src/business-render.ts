@@ -403,11 +403,23 @@ export function renderBusinessResult(command: string, result: Json): string {
       )
       .join("\n")}`;
   if (command === "personal-profile show") {
+    const language = result.output_language
+      ? `Output language: ${singleLine(result.output_language)}\n`
+      : "";
     const current = result.current as Json | null;
     if (current === null)
-      return "No Personal Profile yet. Write one with teamhub personal-profile write (omit --base-revision).";
+      return (
+        language +
+        "No Personal Profile yet. Write one with teamhub personal-profile write (omit --base-revision)."
+      );
     return [
-      `Revision: ${singleLine(current.revision_id)}`,
+      `${language}Revision: ${singleLine(current.revision_id)}`,
+      ...(current.language
+        ? [`Revision language: ${singleLine(current.language)}`]
+        : []),
+      ...(current.translate_on_update === true
+        ? ["Translate the entire Profile on the next substantive update."]
+        : []),
       `Created at: ${singleLine(current.created_at)}`,
       `Source apps: ${Array.isArray(current.source_apps) ? current.source_apps.join(", ") || "none" : "unknown"}`,
       "Profile (edit this JSON and write the complete document back):",

@@ -2,6 +2,19 @@
   container: document-surface / inline-size;
 }
 
+/* Match the read-only Wiki column before the Markdown renderer loads. */
+.wiki-document-route .document-body-skeleton {
+  max-width: calc(768px + 56px);
+  min-height: 0;
+  padding: 24px 28px;
+}
+
+@media (max-width: 40rem) {
+  .wiki-document-route .document-body-skeleton {
+    padding: 20px 18px;
+  }
+}
+
 .room-document-header {
   display: flex;
   flex-wrap: wrap;
@@ -114,10 +127,12 @@
   width: 100%;
 }
 
+.wiki-document-route .room-document-header-identity,
 .room-document-header[data-mail-canvas] .room-document-header-identity {
   flex: 1 1 0;
 }
 
+.wiki-document-route .room-document-header-actions,
 .room-document-header[data-mail-canvas] .room-document-header-actions {
   flex: 0 0 auto;
 }

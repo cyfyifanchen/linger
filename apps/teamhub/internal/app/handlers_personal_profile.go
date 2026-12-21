@@ -106,6 +106,9 @@ func (a *App) replacePersonalProfile(c *gin.Context) {
 
 func profileRevisionModel(value personalprofile.Revision) httpapi.PersonalProfileRevision {
 	model := httpapi.PersonalProfileRevision{Id: value.ID, TenantId: value.TenantID, PromptVersion: value.PromptVersion, Profile: profileDocumentModel(value.Profile), Markdown: value.Markdown, CreatedAt: value.CreatedAt}
+	if value.Language != "" {
+		model.Language = ptr(value.Language)
+	}
 	if value.SourceApps != nil {
 		model.SourceApps = &value.SourceApps
 	}

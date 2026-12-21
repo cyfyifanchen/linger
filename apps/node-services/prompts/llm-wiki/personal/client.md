@@ -81,7 +81,7 @@ existing durable record before writing. Maintain the record as a time series:
   existing durable fact became false. Only change lifecycle state when the new evidence explicitly supports that
   transition or an explicitly supplied staleness rule applies. Do not delete
   Wiki pages; lifecycle status is not permission to remove a page.
-- Recalculate the page `description` from the merged history.
+- Keep the page `description` verbatim unless a new fact changes what it describes.
   Recalculate freshness only when an explicit freshness rule is supplied;
   these details belong in the section bodies, not extra schema fields. Do not move a record backward because of weaker evidence.
 - Keep project progress in the client record as a dated status history or
@@ -160,9 +160,7 @@ existing durable record before writing. Maintain the record as a time series:
 - Current Phase: <supported phase>
 - Relationship Health: <supported fact>
 
-Leave out a line the evidence does not support. Keep every `Basic Info` field
-label in concise English matching the template above (including any additional
-supported details) and write only the values in the evidence's language. Record
+Leave out a line the evidence does not support. Keep the English field labels and write values in the output language. Record
 only durable organization profile and relationship attributes as `Label: value`
 entries here; never put dated events, one-off transactions, billing/card payment
 receipts, or meeting logs in `Basic Info` (material completed outcomes belong in

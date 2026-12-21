@@ -267,7 +267,7 @@ describe("Meetings virtual browser", () => {
     expect(page.items[1]?.meeting?.title).toBeUndefined();
   });
 
-  it("falls back to the published full summary title when quick notes have no title, ignoring recording-ID titles", async () => {
+  it("prefers the personal summary over shared quick notes, ignoring recording-ID titles", async () => {
     await publishSummary();
     published.set(
       summaryPath,
@@ -298,10 +298,18 @@ Decisions.
       },
     });
 
-    // Quick-notes title still wins over the published summary title.
+    // Shared quick notes may be in a different language.
     mocks.query.mockResolvedValue([{ ...row, title: "Quick Notes Title" }]);
+    const untagged = await browseMeetings(input);
+    expect(untagged.items[0]?.meeting?.title).toBe("Quick Notes Title");
+    published.set(
+      summaryPath,
+      published
+        .get(summaryPath)!
+        .replace("type: Session", "type: Session\nlanguage: en"),
+    );
     const preferred = await browseMeetings(input);
-    expect(preferred.items[0]?.meeting?.title).toBe("Quick Notes Title");
+    expect(preferred.items[0]?.meeting?.title).toBe("Q4 Pricing Review");
 
     // Legacy summary titles containing the capture ID are ignored.
     mocks.query.mockResolvedValue([row]);

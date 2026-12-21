@@ -78,9 +78,7 @@ Use an explicit preferred name first, otherwise the verified display name, then 
 
 ## Changing the output language
 
-Keep subject identity, the resolved display name, local IDs, source associations, support basis, confirmation authority, exclusions, and unresolved meanings. Preserve name spelling unless the user chooses a localized form, and keep narration in third person. Translate all generated display text, including topical section headings and content, module headings, summary, narratives, source summaries, conflicts, and coverage notes. Preserve proper names when appropriate. Replace the prior rendered language instead of creating inconsistent parallel profiles.
-
-A language change is not new evidence. Do not re-read personal sources solely to translate already-derived understanding, infer a permanent language preference, or keep original source quotes as a translation aid. Check that details and uncertainty survive translation.
+A language change alone requires no source reads or revision. When new evidence changes the profile, translate all retained prose into the selected language as part of that same write. Preserve supported facts, names, IDs, source associations, confirmation authority, exclusions and uncertainty. Do not summarize or change claims during translation.
 
 ## Explain, correct, remove, and forget
 

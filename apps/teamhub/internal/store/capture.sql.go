@@ -226,51 +226,59 @@ func (q *Queries) GetCaptureTranscriptAcceptedOffset(ctx context.Context, id str
 }
 
 const getPendingCaptureQuickNotes = `-- name: GetPendingCaptureQuickNotes :one
-SELECT session.id, session.tenant_id, session.room_id, session.created_by_actor_id, session.status, session.created_at, session.updated_at, session.transcript_start_offset_ms, session.transcript_end_offset_ms, session.document_id, session.document_version_id, session.transcript_document_id, session.transcript_document_version_id, session.voice_session_id, session.transcript_integrity_lost, session.source_audio_document_id, session.source_audio_document_version_id, session.transcript_recovered_at, session.requested_transcript_start_offset_ms, session.voice_completion_attempts, session.voice_completion_failed_at, session.voice_completion_failure_code, session.staging_deleted_at, session.stop_requested_at, session.materialize_requested_at, session.materialize_attempts, session.materialize_retry_at, session.transcript_recovery_status, session.transcript_recovery_progress_ms, session.transcript_recovery_total_ms, session.transcript_recovery_failures, session.transcript_recovery_failure_code, session.transcript_recovery_retry_at, session.hidden_at, session.quick_notes_state, session.quick_notes
+SELECT session.id, session.tenant_id, session.room_id, session.created_by_actor_id, session.status, session.created_at, session.updated_at, session.transcript_start_offset_ms, session.transcript_end_offset_ms, session.document_id, session.document_version_id, session.transcript_document_id, session.transcript_document_version_id, session.voice_session_id, session.transcript_integrity_lost, session.source_audio_document_id, session.source_audio_document_version_id, session.transcript_recovered_at, session.requested_transcript_start_offset_ms, session.voice_completion_attempts, session.voice_completion_failed_at, session.voice_completion_failure_code, session.staging_deleted_at, session.stop_requested_at, session.materialize_requested_at, session.materialize_attempts, session.materialize_retry_at, session.transcript_recovery_status, session.transcript_recovery_progress_ms, session.transcript_recovery_total_ms, session.transcript_recovery_failures, session.transcript_recovery_failure_code, session.transcript_recovery_retry_at, session.hidden_at, session.quick_notes_state, session.quick_notes, coalesce(a.generation_language, '')::text AS output_language
 FROM capture_sessions session
+LEFT JOIN actors h ON h.tenant_id = session.tenant_id AND h.id = session.created_by_actor_id
+LEFT JOIN accounts a ON a.id = h.account_id
 WHERE session.id=$1 AND session.quick_notes_state='pending'
 `
 
-func (q *Queries) GetPendingCaptureQuickNotes(ctx context.Context, id string) (CaptureSession, error) {
+type GetPendingCaptureQuickNotesRow struct {
+	CaptureSession CaptureSession `json:"capture_session"`
+	OutputLanguage string         `json:"output_language"`
+}
+
+func (q *Queries) GetPendingCaptureQuickNotes(ctx context.Context, id string) (GetPendingCaptureQuickNotesRow, error) {
 	row := q.db.QueryRow(ctx, getPendingCaptureQuickNotes, id)
-	var i CaptureSession
+	var i GetPendingCaptureQuickNotesRow
 	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.RoomID,
-		&i.CreatedByActorID,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.TranscriptStartOffsetMs,
-		&i.TranscriptEndOffsetMs,
-		&i.DocumentID,
-		&i.DocumentVersionID,
-		&i.TranscriptDocumentID,
-		&i.TranscriptDocumentVersionID,
-		&i.VoiceSessionID,
-		&i.TranscriptIntegrityLost,
-		&i.SourceAudioDocumentID,
-		&i.SourceAudioDocumentVersionID,
-		&i.TranscriptRecoveredAt,
-		&i.RequestedTranscriptStartOffsetMs,
-		&i.VoiceCompletionAttempts,
-		&i.VoiceCompletionFailedAt,
-		&i.VoiceCompletionFailureCode,
-		&i.StagingDeletedAt,
-		&i.StopRequestedAt,
-		&i.MaterializeRequestedAt,
-		&i.MaterializeAttempts,
-		&i.MaterializeRetryAt,
-		&i.TranscriptRecoveryStatus,
-		&i.TranscriptRecoveryProgressMs,
-		&i.TranscriptRecoveryTotalMs,
-		&i.TranscriptRecoveryFailures,
-		&i.TranscriptRecoveryFailureCode,
-		&i.TranscriptRecoveryRetryAt,
-		&i.HiddenAt,
-		&i.QuickNotesState,
-		&i.QuickNotes,
+		&i.CaptureSession.ID,
+		&i.CaptureSession.TenantID,
+		&i.CaptureSession.RoomID,
+		&i.CaptureSession.CreatedByActorID,
+		&i.CaptureSession.Status,
+		&i.CaptureSession.CreatedAt,
+		&i.CaptureSession.UpdatedAt,
+		&i.CaptureSession.TranscriptStartOffsetMs,
+		&i.CaptureSession.TranscriptEndOffsetMs,
+		&i.CaptureSession.DocumentID,
+		&i.CaptureSession.DocumentVersionID,
+		&i.CaptureSession.TranscriptDocumentID,
+		&i.CaptureSession.TranscriptDocumentVersionID,
+		&i.CaptureSession.VoiceSessionID,
+		&i.CaptureSession.TranscriptIntegrityLost,
+		&i.CaptureSession.SourceAudioDocumentID,
+		&i.CaptureSession.SourceAudioDocumentVersionID,
+		&i.CaptureSession.TranscriptRecoveredAt,
+		&i.CaptureSession.RequestedTranscriptStartOffsetMs,
+		&i.CaptureSession.VoiceCompletionAttempts,
+		&i.CaptureSession.VoiceCompletionFailedAt,
+		&i.CaptureSession.VoiceCompletionFailureCode,
+		&i.CaptureSession.StagingDeletedAt,
+		&i.CaptureSession.StopRequestedAt,
+		&i.CaptureSession.MaterializeRequestedAt,
+		&i.CaptureSession.MaterializeAttempts,
+		&i.CaptureSession.MaterializeRetryAt,
+		&i.CaptureSession.TranscriptRecoveryStatus,
+		&i.CaptureSession.TranscriptRecoveryProgressMs,
+		&i.CaptureSession.TranscriptRecoveryTotalMs,
+		&i.CaptureSession.TranscriptRecoveryFailures,
+		&i.CaptureSession.TranscriptRecoveryFailureCode,
+		&i.CaptureSession.TranscriptRecoveryRetryAt,
+		&i.CaptureSession.HiddenAt,
+		&i.CaptureSession.QuickNotesState,
+		&i.CaptureSession.QuickNotes,
+		&i.OutputLanguage,
 	)
 	return i, err
 }

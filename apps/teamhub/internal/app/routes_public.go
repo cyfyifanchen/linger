@@ -11,6 +11,7 @@ func (a *App) publicRoutes() []contractRoute {
 	session := a.requireSession()
 	idempotencyKeyRequired := a.requireValidIdempotencyKey
 	return []contractRoute{
+		route(http.MethodPut, "/v0/account/generation-language", nil, session, a.setAccountGenerationLanguage),
 		route(http.MethodPost, "/v0/account/email", nil, session, a.changeEmail),
 		route(http.MethodPost, "/v0/account/password", nil, session, a.changePassword),
 		route(http.MethodPost, "/v0/auth/login", nil, a.login),

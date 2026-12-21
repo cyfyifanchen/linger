@@ -12,10 +12,13 @@ import {
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
 import { useMemo } from "react";
+import { useKnowledgeTranslation } from "./use-knowledge-translation";
 import { useTheme } from "@/app/theme";
 import { createKnowledgeReadingExtension } from "./knowledge-reading-extension";
 import { documentEditorMessages } from "@/features/rooms/documents/document-editor.messages";
 import { roomDocumentCodeBlockSpec } from "@/features/rooms/documents/room-document-mermaid-code-block";
+import { DocumentBodySkeleton } from "@/features/rooms/documents/document-body-skeleton";
+import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -37,7 +40,18 @@ export interface ReadOnlyBlockNoteDocumentProps {
   resolveLink?: (reference: string) => string | null | undefined;
 }
 
-export function ReadOnlyBlockNoteDocument({
+export function ReadOnlyBlockNoteDocument(
+  props: ReadOnlyBlockNoteDocumentProps,
+) {
+  const pageT = useKnowledgeTranslation(
+    props.presentation === "knowledge" ? props.markdown : "",
+  );
+  if (!pageT) return <DocumentBodySkeleton />;
+  return <ReadOnlyEditor {...props} pageT={pageT} />;
+}
+
+function ReadOnlyEditor({
+  pageT,
   ariaLabel,
   assetBaseUrl,
   markdown,
@@ -45,7 +59,7 @@ export function ReadOnlyBlockNoteDocument({
   documentTitle,
   hiddenSectionTitles,
   resolveLink,
-}: ReadOnlyBlockNoteDocumentProps) {
+}: ReadOnlyBlockNoteDocumentProps & { pageT: Translate }) {
   const t = useT();
   const theme = useTheme();
   const mediaOmitted = t(documentEditorMessages.embeddedMediaOmitted);
@@ -75,12 +89,12 @@ export function ReadOnlyBlockNoteDocument({
       initialContent,
       ...(presentation === "knowledge"
         ? {
-            extensions: [createKnowledgeReadingExtension()],
+            extensions: [createKnowledgeReadingExtension({ pageT })],
             schema: knowledgeSchema,
           }
         : {}),
     },
-    [initialContent, presentation],
+    [initialContent, presentation, pageT],
   );
 
   return (

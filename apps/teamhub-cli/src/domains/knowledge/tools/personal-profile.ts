@@ -96,11 +96,27 @@ export const getPersonalProfileSchema = {
     .describe("Read the Personal Profile of the Human who owns this Agent."),
   output: z
     .object({
+      output_language: z
+        .string()
+        .optional()
+        .describe(
+          "Language tag for all Profile prose on creation or substantive updates.",
+        ),
       current: z
         .union([
           z
             .object({
               revision_id: revisionId,
+              language: z
+                .string()
+                .optional()
+                .describe("Language of this revision, if known."),
+              translate_on_update: z
+                .boolean()
+                .optional()
+                .describe(
+                  "Whether a substantive update requires translating the entire Profile.",
+                ),
               profile: personalProfileDocumentSchema,
               markdown: z
                 .string()
@@ -152,6 +168,10 @@ export const writePersonalProfileSchema = {
         .describe(
           "revision_id from show; omit only when show returned current: null.",
         ),
+      language: z
+        .enum(["en", "zh-CN"])
+        .optional()
+        .describe("The output_language used to write this revision."),
       profile: personalProfileDocumentSchema,
       source_apps: z
         .array(

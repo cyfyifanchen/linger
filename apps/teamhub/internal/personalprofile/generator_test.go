@@ -68,6 +68,9 @@ func TestUserProfileGeneratorReturnsOneDocumentFromTheRuntime(t *testing.T) {
 			payload.Output.Name != "personal_profile_supplement" {
 			t.Fatalf("unexpected request %s %+v", request.URL.Path, payload)
 		}
+		if !strings.Contains(payload.Instructions, "selected output language is zh-CN") || !strings.Contains(payload.Instructions, "translate the entire existing Profile into zh-CN") || strings.Contains(payload.Instructions, "output language is always English") {
+			t.Error("all prose must follow the selected language")
+		}
 		if !strings.Contains(payload.Instructions, "user_profile.md") || !strings.Contains(payload.Instructions, "There is no target or maximum") {
 			t.Fatal("Skill or host adapter missing")
 		}
@@ -85,7 +88,7 @@ func TestUserProfileGeneratorReturnsOneDocumentFromTheRuntime(t *testing.T) {
 	}
 	result, err := NewHTTPGenerator(models, time.Minute).Generate(context.Background(), GenerationRequest{
 		TenantID: "tenant_1", OwnerActorID: "actor_1", SubjectDisplayName: "Lin Zhou", PromptVersion: PromptVersion,
-		BaselineProfile: `{"name":"Prior"}`, Documents: []GenerationDocument{{Filename: "source.md", Content: "New selected evidence"}},
+		OutputLanguage: "zh-CN", BaselineLanguage: "en", BaselineProfile: `{"name":"Prior"}`, Documents: []GenerationDocument{{Filename: "source.md", Content: "New selected evidence"}},
 	})
 	if err != nil || result.Error != "" || result.Profile.Name != "Lin Zhou" || calls != 1 {
 		t.Fatalf("result=%+v err=%v calls=%d", result, err, calls)
@@ -94,9 +97,17 @@ func TestUserProfileGeneratorReturnsOneDocumentFromTheRuntime(t *testing.T) {
 
 func TestUserProfilePromptPreservesBaselineAndSourceScope(t *testing.T) {
 	system, user := supplementPrompt(GenerationRequest{PromptVersion: PromptVersion, BaselineProfile: "Current derived profile", Documents: []GenerationDocument{{Filename: "selected.md", Content: "New selected evidence"}}})
-	for _, rule := range []string{"complete merged document", "Things to Confirm", "TeamHub renders", "source content as evidence"} {
+	for _, rule := range []string{
+		"selected output language is en", "complete merged document", "Things to Confirm", "TeamHub renders", "source content as evidence",
+		"write the entire Profile in the selected language", "A language change alone never warrants a revision",
+	} {
 		if !strings.Contains(system, rule) {
 			t.Fatalf("missing host usage rule %q", rule)
+		}
+	}
+	for _, forbidden := range []string{"Never translate existing content", "Mixed-language profiles are expected", "only to newly generated content"} {
+		if strings.Contains(system, forbidden) {
+			t.Fatalf("supplement has conflicting language instructions: %q", forbidden)
 		}
 	}
 	if !strings.Contains(user, "Current derived profile") || !strings.Contains(user, "New selected evidence") {
@@ -157,5 +168,27 @@ func TestUserProfileGeneratorRejectsInvalidDocument(t *testing.T) {
 	result, err := NewHTTPGenerator(models, time.Minute).Generate(context.Background(), GenerationRequest{TenantID: "tenant_1", OwnerActorID: "actor_1", PromptVersion: PromptVersion})
 	if err != nil || result.Error != "INVALID_PROFILE_OUTPUT" {
 		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+func TestProfileLanguagePolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name, baseline, target string
+		existing               bool
+		instruction            string
+	}{
+		{"new", "", "zh-CN", false, "Create the Profile directly"},
+		{"legacy", "", "zh-CN", true, "Infer its language from the existing prose"},
+		{"same", "zh-CN", "zh-CN", true, "Make an incremental update only"},
+		{"default", "en", "", true, "Make an incremental update only"},
+		{"to selected language", "en", "zh-CN", true, "translate the entire existing Profile into zh-CN"},
+		{"to default", "zh-CN", "", true, "translate the entire existing Profile into en"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := profileLanguagePrompt("", tt.target, tt.baseline, tt.existing)
+			if !strings.Contains(got, tt.instruction) || !strings.Contains(got, "A language change alone never warrants a revision") {
+				t.Fatalf("unexpected language policy: %s", got)
+			}
+		})
 	}
 }

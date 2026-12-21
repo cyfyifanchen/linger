@@ -75,6 +75,7 @@ type Account struct {
 	ProfileOrganizationUserManaged bool               `json:"profile_organization_user_managed"`
 	ProfileUpdatedAt               pgtype.Timestamptz `json:"profile_updated_at"`
 	WorkItemLastNumber             int64              `json:"work_item_last_number"`
+	GenerationLanguage             pgtype.Text        `json:"generation_language"`
 }
 
 type ActiveRoomMember struct {
@@ -1390,6 +1391,7 @@ type PersonalProfileRevision struct {
 	SourceProfileGenerationID pgtype.Text        `json:"source_profile_generation_id"`
 	SourceApps                []string           `json:"source_apps"`
 	Profile                   []byte             `json:"profile"`
+	Language                  pgtype.Text        `json:"language"`
 }
 
 type PersonalWiki struct {

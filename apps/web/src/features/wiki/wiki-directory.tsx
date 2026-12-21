@@ -45,6 +45,7 @@ import {
   wikiPagePath,
   type WikiCollection,
 } from "./wiki-display-state";
+import { seedWikiDocumentQuery } from "./wiki-document-links";
 import { wikiPreviewPath } from "./wiki-preview-page";
 import { wikiPreviewPages } from "./wiki-preview-pages";
 import { usePersonalWikiRefresh } from "./wiki-refresh";
@@ -254,13 +255,7 @@ export function WikiDirectory({
                   }
                   to={`/t/${encodeURIComponent(tenantId)}/documents/${encodeURIComponent(page.id)}`}
                   onClick={() => {
-                    const key = documentQueryOptions(
-                      client,
-                      tenantId,
-                      page.id,
-                    ).queryKey;
-                    if (!clientQuery.getQueryData(key))
-                      clientQuery.setQueryData(key, page, { updatedAt: 0 });
+                    seedWikiDocumentQuery(clientQuery, page);
                     onFileOpen?.();
                   }}
                 >

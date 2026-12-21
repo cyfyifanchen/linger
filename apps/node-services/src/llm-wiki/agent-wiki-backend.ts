@@ -463,6 +463,24 @@ class Generation {
     };
   }
 
+  // Include the same language instruction in token estimates and every
+  // model step, including retries and corrections within this refresh.
+  #withLanguage(task: AgentTask): AgentTask {
+    const language = this.request.outputLanguage;
+    const choice = language
+      ? `The owner selected ${language} (BCP 47). Use it for new pages and routing notes regardless of source language.`
+      : "Use the main language of the source evidence as the output language for new pages and routing notes. For new meetings use the meeting's primary language.";
+    return {
+      ...task,
+      instructions: `${choice}
+Choose the output language separately for each page. For an existing page always use its stored language, even for additions and corrections. If missing, infer it from the existing prose and description, ignoring template headings, proper names, routing notes and new evidence. Return that page's language as a BCP 47 tag. Use en for English and zh-CN for Simplified Chinese.
+Write titles, summaries, prose, notes, actions, reasons and field values in the page's output language. Never translate existing text. Keep registered template labels in English. Keep published titles and canonical names verbatim unless evidence establishes a real rename or a meeting title is only a recording ID. Preserve aliases, identifiers, paths, citations, JSON keys and section IDs.
+For new titles and prose use established local names and brand spellings. For people prefer the attested name in the target language, otherwise use standard transliteration where needed. Do not invent names. Keep source names as aliases where supported.
+
+${task.instructions}`,
+    };
+  }
+
   /** Once the refresh budget is spent no further task or step starts. */
   #expired(): boolean {
     return this.request.budget?.spent ?? false;
@@ -504,7 +522,7 @@ class Generation {
           ) || compareCodePoints(left.id, right.id),
       );
     const routed = this.sources.filter((source) => source.kind !== "meeting");
-    const task = routeTask();
+    const task = this.#withLanguage(routeTask());
     const evidenceTokens = Math.max(
       MIN_EVIDENCE_TOKENS,
       this.loopTokens -
@@ -568,7 +586,7 @@ class Generation {
       const result = await runAgentTask({
         model,
         step,
-        task: routeTask(),
+        task: this.#withLanguage(routeTask()),
         maxInputTokens: this.loopTokens,
         budget: this.request.budget,
         input: `${registry}\n# Evidence\n\n${pack.map((source) => renderSource(source)).join("\n\n")}`,
@@ -780,7 +798,9 @@ ${transcript}`,
     const key = [...new Set(ordered.map(pageObjectType))].join(",");
     const cached = this.#batchInstructionTokens.get(key);
     if (cached !== undefined) return cached;
-    const tokens = estimateTokens(agentInstructions(batchTask(ordered)));
+    const tokens = estimateTokens(
+      agentInstructions(this.#withLanguage(batchTask(ordered))),
+    );
     this.#batchInstructionTokens.set(key, tokens);
     return tokens;
   }
@@ -849,7 +869,7 @@ ${transcript}`,
       skip("budget");
       return;
     }
-    const task = batchTask(batch.pages);
+    const task = this.#withLanguage(batchTask(batch.pages));
     let evidenceTokens = Math.max(
       MIN_EVIDENCE_TOKENS,
       this.loopTokens - this.#batchFixedTokens(batch.pages, issues),
@@ -1016,6 +1036,8 @@ ${renderExcerpts(
         wikiPageFromStrictPayload(definition, payload),
         this.references,
         previous,
+        new Date(),
+        this.request.outputLanguage,
       );
       const file = join(this.directory, path);
       await mkdir(dirname(file), { recursive: true });
@@ -1068,7 +1090,7 @@ ${renderExcerpts(
     issues?: string,
     bucket?: RoutedTodoEntry[],
   ): Promise<void> {
-    const agentTask = meetingTask(task.definition);
+    const agentTask = this.#withLanguage(meetingTask(task.definition));
     this.#meetings.set(task.path, task);
     const meeting = task.sources[0]!;
     const skip = (reason: string) =>
@@ -1440,7 +1462,7 @@ ${renderExcerpts(
         runAgentTask({
           model,
           step,
-          task: consolidateTask(),
+          task: this.#withLanguage(consolidateTask()),
           maxInputTokens: this.loopTokens,
           budget: this.request.budget,
           input: `${registry}\n# New entities routed this run\n\n${listing}`,
@@ -1896,8 +1918,8 @@ function batchTask(pages: readonly PagePlan[]): AgentTask {
     instructions: `Write the durable Wiki pages this task names, each from the evidence routed to it.
 
 - Pages lists each page with its type, path, canonical name and object. Propose each listed page once, with \`target\` set to its path and that object; never another page. Propose several pages in one step.
-- An existing page is shown under Current page, without the parts the application writes (its source list and Change Log). Preserve supported facts. Keep a section with \`{"keep": true}\` when this run's evidence adds or changes nothing it describes; a section you write follows the current section rules, reorganizing its existing facts as needed.
-- Write in the main language of the evidence messages; the routing notes are only pointers.
+- An existing page is shown under Current page, without the parts the application writes (its source list and Change Log). Copy unchanged titles, descriptions and field values verbatim. Use \`{"keep": true}\` for unaffected summaries and omit unchanged items. Keep earlier wording when adding to a section.
+- Use each page's own language for additions. The routing notes are only pointers.
 - On a new page write every summary section as \`{"text": ..., "reason": ...}\`; \`{"keep": true}\` only keeps text an existing page already has.
 - The evidence shows the routed messages or passages with their citations. Use \`read_source\` when a passage needs more context, and \`read_page\` to check an existing related page before linking it. Pages marked new in this run are being written now: link them by path without reading them.
 - Cite only \`raw:S…\` references shown in the evidence or already on the page.
