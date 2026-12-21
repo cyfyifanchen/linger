@@ -129,6 +129,17 @@ agents never fight over the screen while their browsers work at the same time.
 Desktop input that needs the front window waits for browser calls in flight.
 Each input is logged before it runs, so an uncertain input is never sent twice.
 
+On macOS, the desktop host reserves this lane for Skydive or the Computer
+daemon. Both use the same OS file lock through the last key or mouse release.
+After a lost receipt, only the matching child exit and a read-only input
+check can retire an unresolved reservation. The action stays unverified.
+
+Web calls and dictation reserve the microphone before opening a recording
+track. Skydive acknowledges the reservation while its microphone is idle.
+The host keeps that reservation through account changes until the publisher
+stops its track. A new account starts a separate Skydive session without
+inheriting old tasks or snapshot consent.
+
 ```text
 ┌─ Cua · Playwright · Shell ───────────────────────────────────────────────────┐
 │ ┌──────────────────────┐ ┌────────────────────────────┐ ┌──────────────────┐ │

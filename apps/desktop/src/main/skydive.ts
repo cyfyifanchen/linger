@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -101,6 +102,7 @@ export interface SkydiveHostPermissions {
 }
 
 export interface SkydiveModuleOptions {
+  readonly sessionCookies?: Electron.Cookies;
   readonly executablePath?: string | (() => string | undefined);
   readonly platform?: NodeJS.Platform;
   readonly transport?: SkydiveCompanionTransport;
@@ -118,6 +120,7 @@ export interface SkydiveModuleOptions {
   readonly actuatorLeaseManager?: DesktopActuatorLeaseManager;
   readonly excludedWindowIds?: () => readonly number[];
   readonly delegationHandler?: SkydiveDelegationHandler & {
+    cancelActive?: () => void;
     stop?: () => void;
   };
   readonly grantedWorkspaceRoots?: () => readonly string[];
@@ -241,19 +244,33 @@ export function companionSupportsFdToken(executablePath: string): boolean {
   return probeCompanionBinaryCapabilities(executablePath).supportsFdToken;
 }
 
+// Keep the host's provider credentials and process hooks out of the native child.
+function companionEnvironment(): NodeJS.ProcessEnv {
+  return {
+    HOME: process.env.HOME,
+    TMPDIR: process.env.TMPDIR,
+    USER: process.env.USER,
+    LANG: process.env.LANG,
+    PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+  };
+}
+
 export function defaultCompanionSpawner(
   options: CompanionSpawnOptions,
 ): ChildProcess {
   const binaryCaps = probeCompanionBinaryCapabilities(options.executablePath);
   const cliArgs = ["--control-socket", options.socketPath];
+  const environment: NodeJS.ProcessEnv = {
+    ...companionEnvironment(),
+    SKYDIVE_CONTROL_SOCKET: options.socketPath,
+  };
   if (binaryCaps.supportsParentPidFlag) {
     cliArgs.push("--parent-pid", String(options.parentPid));
   }
   if (options.tokenFilePath) {
     return spawn(options.executablePath, cliArgs, {
       env: {
-        ...process.env,
-        SKYDIVE_CONTROL_SOCKET: options.socketPath,
+        ...environment,
         SKYDIVE_CONTROL_TOKEN_FILE: options.tokenFilePath,
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -262,8 +279,7 @@ export function defaultCompanionSpawner(
   }
   const child = spawn(options.executablePath, cliArgs, {
     env: {
-      ...process.env,
-      SKYDIVE_CONTROL_SOCKET: options.socketPath,
+      ...environment,
       SKYDIVE_CONTROL_TOKEN_FD: String(options.tokenFd),
     },
     stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -321,6 +337,68 @@ export function resolveSkydiveExecutablePath(options: {
   );
 }
 
+// Electron emits a remove/add pair for ordinary renewal. Compare only
+// these two events and never keep a session identifier after the pair.
+function watchSessionBoundary(
+  cookies: Electron.Cookies | undefined,
+  server: () => string | undefined,
+  invalidate: () => void,
+): () => void {
+  if (!cookies) return () => {};
+  let previous: string | undefined;
+  let expiry: NodeJS.Immediate | undefined;
+  const changed = (
+    _: unknown,
+    item: Electron.Cookie,
+    cause: string,
+    removed: boolean,
+  ) => {
+    const url = server();
+    if (
+      !url ||
+      item.name !== "teamhub_session" ||
+      !item.httpOnly ||
+      !item.domain
+    )
+      return;
+    const host = new URL(url).hostname;
+    if (
+      host !== item.domain &&
+      !(
+        item.domain.startsWith(".") &&
+        (host === item.domain.slice(1) || host.endsWith(item.domain))
+      )
+    )
+      return;
+    if (expiry) clearImmediate(expiry);
+    expiry = undefined;
+    const replaced = previous;
+    previous = undefined;
+    if (removed && cause === "overwrite") {
+      previous = createHash("sha256").update(item.value).digest("hex");
+      expiry = setImmediate(() => {
+        previous = undefined;
+        expiry = undefined;
+        invalidate();
+      });
+      return;
+    }
+    if (
+      !removed &&
+      replaced &&
+      replaced === createHash("sha256").update(item.value).digest("hex")
+    )
+      return;
+    invalidate();
+  };
+  cookies.on("changed", changed);
+  return () => {
+    cookies.off("changed", changed);
+    if (expiry) clearImmediate(expiry);
+    previous = undefined;
+  };
+}
+
 export class SkydiveModule implements Module {
   readonly name = "Skydive";
   readonly dependsOn = ["Config", "PowerGuard"] as const;
@@ -333,6 +411,19 @@ export class SkydiveModule implements Module {
   #child: ChildProcess | undefined;
   #socketPath: string | undefined;
   #stopping = false;
+  #openRevision = 0;
+  #inputRecovery?: {
+    executable: string;
+    confirm: () => boolean;
+    running?: Promise<boolean>;
+  };
+  #accountRevision = 0;
+  #switching = false;
+  #resumeAfterExit: (() => void) | undefined;
+  #accountTransition: Promise<void> = Promise.resolve();
+  #offAccountChanged: (() => void) | undefined;
+  #publisher: { release: () => void } | undefined;
+  #windowShareActive = false;
   #lastError: string | undefined;
   #startingCompanion: Promise<boolean> | undefined;
   #offEngineStatus: (() => void) | undefined;
@@ -353,6 +444,75 @@ export class SkydiveModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
     this.#stopping = false;
+    const account = () => {
+      const { tenantId, ownerActorId, computerId, localServer, serverUrl } =
+        ctx.config.get();
+      return JSON.stringify([
+        localServer ? "local" : serverUrl && new URL(serverUrl).origin,
+        tenantId,
+        ownerActorId ?? computerId,
+      ]);
+    };
+    let identity = account();
+    this.#offComputerUseChanged = ctx.bus.on("computer_use.changed", (apps) => {
+      void this.notifyWindowShareCaptureState(apps.length > 0);
+    });
+    const refresh = (force = false): void => {
+      const next = account();
+      if (
+        this.#stopping ||
+        (!force && next === identity && (this.#engine || this.#switching))
+      )
+        return;
+      identity = next;
+      const revision = ++this.#accountRevision;
+      this.#switching = true;
+      this.#resumeAfterExit = undefined;
+      this.#openRevision++;
+      this.#options.delegationHandler?.cancelActive?.();
+      this.#engine?.stopSession("shutdown");
+      this.#accountTransition = this.#accountTransition
+        .then(async () => {
+          await this.#stopEngine();
+          if (this.#stopping || revision !== this.#accountRevision) return;
+          if (this.#child) {
+            // A signal or a timeout is not an exit. Retry only after the
+            // tracked process has actually exited, using the latest scope.
+            this.#resumeAfterExit = () => refresh(true);
+            this.#lastError = "Waiting for previous companion to exit";
+            this.#emitStatus();
+            return;
+          }
+          await this.#startEngine(ctx, revision);
+        })
+        .catch(async () => {
+          await this.#stopEngine();
+          this.#lastError = "Skydive account switch failed";
+          ctx.log.warn("skydive.account_switch_failed");
+          this.#emitStatus();
+        })
+        .finally(() => {
+          if (revision === this.#accountRevision) this.#switching = false;
+        });
+    };
+    const offComputer = ctx.bus.on("computer.changed", () => refresh());
+    const offServer = ctx.bus.on("server.changed", () => refresh());
+    const offSession = watchSessionBoundary(
+      this.#options.sessionCookies,
+      () => ctx.config.get().serverUrl,
+      () => refresh(true),
+    );
+    this.#offAccountChanged = () => {
+      offComputer();
+      offServer();
+      offSession();
+      this.#resumeAfterExit = undefined;
+    };
+    this.#accountTransition = this.#startEngine(ctx, this.#accountRevision);
+    await this.#accountTransition;
+  }
+
+  async #startEngine(ctx: ModuleContext, revision: number): Promise<void> {
     this.#lastError = undefined;
 
     for (const bundleId of LINGER_PROTECTED_MAC_BUNDLE_IDS) {
@@ -392,6 +552,7 @@ export class SkydiveModule implements Module {
       await this.#refreshVoiceProxyUrl();
     }
 
+    if (this.#stopping || revision !== this.#accountRevision) return;
     if (this.#platform === "darwin") {
       cleanupStaleSkydiveSocketDirs({
         baseDir: this.#options.socketBaseDir,
@@ -401,6 +562,8 @@ export class SkydiveModule implements Module {
     const engine = new SkydiveEngine({
       enabled,
       awaitCommandResults: true,
+      // Preserve action receipts even outside a persisted account profile.
+      dbPath: ":memory:",
       transport: this.#options.transport,
       baseDir: this.#options.socketBaseDir,
       idleCaptureHibernateMs: this.#options.idleCaptureHibernateMs ?? 15_000,
@@ -454,26 +617,53 @@ export class SkydiveModule implements Module {
       turnTimeoutMs: this.#options.turnTimeoutMs,
     });
 
+    engine.on("openCancelled", () => {
+      if (this.#engine === engine) this.#openRevision++;
+    });
     engine.on("uiAction", (action: { readonly action: string }) => {
+      if (this.#engine !== engine) return;
       if (action.action === "open_settings") {
         this.#options.onOpenSettings?.();
       }
     });
 
     engine.on("settingsUpdated", () => {
+      if (this.#engine !== engine) return;
       this.#persistSettingsFromEngine();
       this.#emitStatus();
     });
 
     this.#offEngineStatus = engine.onStatus(() => {
+      if (!engine.getStatus().enabled) this.#openRevision++;
       this.#persistSettingsFromEngine();
       this.#emitStatus();
     });
     this.#offHostEvents = engine.hostEvents.subscribe((ev) => {
-      this.#ctx?.bus.emit("skydive.host_event", ev);
+      if (!this.#switching && this.#engine === engine)
+        this.#ctx?.bus.emit("skydive.host_event", ev);
     });
 
+    // A web publisher can outlive enrollment. Reserve before any companion
+    // handshake so native hotkeys cannot race an ongoing call.
+    const publisher = this.#publisher;
+    if (publisher) {
+      const release = await engine.tryReserveHostMicrophone();
+      if (!release) {
+        await engine.stop();
+        throw new Error("Unable to carry host microphone reservation");
+      }
+      if (this.#publisher === publisher) {
+        publisher.release();
+        publisher.release = release;
+      } else release();
+    }
+    if (this.#stopping || revision !== this.#accountRevision) {
+      await engine.stop();
+      return;
+    }
     this.#engine = engine;
+    if (this.#windowShareActive)
+      void engine.notifyWindowShareCaptureState(true);
     if (initialSettings.supportsVision !== rawInitialSettings.supportsVision) {
       this.#persistSettingsFromEngine();
     }
@@ -489,9 +679,6 @@ export class SkydiveModule implements Module {
         this.#engine?.setExcludedWindowIds(merged);
       },
     );
-    this.#offComputerUseChanged = ctx.bus.on("computer_use.changed", (apps) => {
-      void this.#engine?.notifyWindowShareCaptureState(apps.length > 0);
-    });
     if (this.#platform === "darwin" || this.#options.transport !== undefined) {
       this.#socketPath = await engine.start();
     }
@@ -503,7 +690,18 @@ export class SkydiveModule implements Module {
 
   async stop(_reason: StopReason): Promise<void> {
     this.#stopping = true;
+    this.#openRevision++;
+    this.#accountRevision++;
+    this.#offAccountChanged?.();
+    this.#offAccountChanged = undefined;
+    this.#offComputerUseChanged?.();
+    this.#offComputerUseChanged = undefined;
     this.#options.delegationHandler?.stop?.();
+    await this.#accountTransition.catch(() => undefined);
+    await this.#stopEngine();
+  }
+
+  async #stopEngine(): Promise<void> {
     this.#offEngineStatus?.();
     this.#offEngineStatus = undefined;
     this.#offHostEvents?.();
@@ -512,8 +710,9 @@ export class SkydiveModule implements Module {
     this.#offLocalServerChanged = undefined;
     this.#offVoiceWindowChanged?.();
     this.#offVoiceWindowChanged = undefined;
-    this.#offComputerUseChanged?.();
-    this.#offComputerUseChanged = undefined;
+    this.#startingCompanion = undefined;
+    this.#voiceProxyUrl = undefined;
+    this.#lastPermissionsQueryAt = 0;
 
     const deadline = performance.now() + STOP_TOTAL_BUDGET_MS;
     const child = this.#child;
@@ -573,7 +772,13 @@ export class SkydiveModule implements Module {
   }
 
   async open(anchor?: SkydiveAnchor): Promise<void> {
+    const revision = ++this.#openRevision;
     const engine = this.#requireEngine();
+    const current = () =>
+      revision === this.#openRevision &&
+      !this.#stopping &&
+      this.#engine === engine &&
+      engine.getStatus().enabled;
     if (!this.isAvailable()) {
       throw new Error("Skydive companion is not available on this platform");
     }
@@ -581,23 +786,59 @@ export class SkydiveModule implements Module {
       engine.setEnabled(true);
       this.#persistSettingsFromEngine();
     }
+    if (this.#inputRecovery && !(await this.#verifyExitedInput())) {
+      throw new Error(
+        "Input release could not be verified. Check the device before continuing.",
+      );
+    }
+    if (!current()) return;
     await this.#syncSharedVoiceKeysAndMaybeAutoEnable();
+    if (!current()) return;
     if (engine.getSettingsState().voiceMode === "xai-live") {
       await this.#refreshVoiceProxyUrl();
+      if (!current()) return;
     }
     await engine.reconfigureVoice();
+    if (!current()) return;
     await this.#ensureCompanionConnected();
+    if (!current()) return;
     engine.open(anchor, true);
     this.#emitStatus();
   }
 
   async hide(): Promise<void> {
+    this.#openRevision++;
     const engine = this.#requireEngine();
     engine.hide();
     this.#emitStatus();
   }
 
+  async tryReserveHostMicrophone(): Promise<(() => void) | undefined> {
+    const engine = this.#engine;
+    if (!engine || this.#stopping || this.#switching || this.#publisher)
+      return undefined;
+    const revision = this.#accountRevision;
+    const release = await engine.tryReserveHostMicrophone();
+    if (!release) return;
+    if (
+      this.#stopping ||
+      engine !== this.#engine ||
+      revision !== this.#accountRevision
+    ) {
+      release();
+      return undefined;
+    }
+    const publisher = { release };
+    this.#publisher = publisher;
+    return () => {
+      if (this.#publisher !== publisher) return;
+      this.#publisher = undefined;
+      publisher.release();
+    };
+  }
+
   notifyWindowShareCaptureState(active: boolean) {
+    this.#windowShareActive = active;
     return this.#engine?.notifyWindowShareCaptureState(active);
   }
 
@@ -606,6 +847,7 @@ export class SkydiveModule implements Module {
   }
 
   async stopSession(reason: SkydiveStopReason = "user_stop"): Promise<void> {
+    this.#openRevision++;
     if (!this.#engine) return;
     this.#engine.stopSession(reason);
     this.#emitStatus();
@@ -904,10 +1146,12 @@ export class SkydiveModule implements Module {
   }
 
   getHostEvents(targetRoomId?: string): readonly SkydiveHostEvent[] {
+    if (this.#switching) return [];
     return this.#engine?.getRetainedHostEvents(targetRoomId) ?? [];
   }
 
   getSnapshotConsent(): SkydiveSnapshotConsentState {
+    if (this.#switching) return { granted: false };
     return this.#engine?.getSnapshotConsent() ?? { granted: false };
   }
 
@@ -1051,7 +1295,7 @@ export class SkydiveModule implements Module {
   }
 
   #requireEngine(): SkydiveEngine {
-    if (!this.#engine) {
+    if (!this.#engine || this.#switching || this.#stopping) {
       throw new Error("SkydiveModule has not started");
     }
     return this.#engine;
@@ -1094,7 +1338,7 @@ export class SkydiveModule implements Module {
       return false;
     }
     this.#startingCompanion ??= this.#spawnAndWaitForAuth().finally(() => {
-      this.#startingCompanion = undefined;
+      if (this.#engine === engine) this.#startingCompanion = undefined;
     });
     return this.#startingCompanion;
   }
@@ -1112,8 +1356,14 @@ export class SkydiveModule implements Module {
       );
     }
 
-    if (this.#child && this.#child.exitCode === null && !this.#child.killed) {
+    if (
+      this.#child &&
+      this.#child.exitCode === null &&
+      this.#child.signalCode === null
+    ) {
       await this.#terminateChildBounded(this.#child);
+      if (this.#engine !== engine || this.#stopping) return false;
+      if (this.#child) throw new Error("Previous companion has not exited");
     }
 
     const useFdToken = companionSupportsFdToken(executablePath);
@@ -1143,17 +1393,20 @@ export class SkydiveModule implements Module {
     });
     const timer = setTimeout(() => {
       cleanupLegacyTokenFile();
-      engine.off("companionAuthenticated", onAuth);
+      // Stop waiting, but keep tracking this child until it actually exits.
       authResolve(false);
     }, this.#options.companionConnectTimeoutMs ?? COMPANION_CONNECT_TIMEOUT_MS);
     timer.unref();
 
-    const onAuth = (): void => {
+    const childSessions = new Set<string>();
+    const onAuth = (auth: { pid: number }): void => {
+      if (child.pid !== undefined && child.pid !== auth.pid) return;
+      childSessions.add(engine.sessionId);
       cleanupLegacyTokenFile();
       clearTimeout(timer);
       authResolve(true);
     };
-    engine.once("companionAuthenticated", onAuth);
+    engine.on("companionAuthenticated", onAuth);
 
     let child: ChildProcess;
     try {
@@ -1176,22 +1429,34 @@ export class SkydiveModule implements Module {
 
     this.#child = child;
     child.stderr?.on("data", (chunk: Buffer) => {
-      const line = chunk.toString("utf8").trim();
-      if (line) {
+      // Native diagnostics can include paths or provider errors.
+      if (chunk.length)
         this.#ctx?.log.warn("skydive.companion_stderr", {
-          line: line.slice(0, 400),
+          bytes: chunk.length,
         });
-      }
     });
     child.once("exit", (code, signal) => {
+      for (const session of childSessions) {
+        const confirm = engine.notifyCompanionExited(session);
+        if (confirm && !this.#stopping) {
+          this.#inputRecovery = { executable: executablePath, confirm };
+          void this.#verifyExitedInput();
+        }
+      }
       cleanupLegacyTokenFile();
       if (this.#child === child) {
         this.#child = undefined;
+        this.#resumeAfterExit?.();
       }
       clearTimeout(timer);
       engine.off("companionAuthenticated", onAuth);
       authResolve(false);
-      if (!this.#stopping && code !== 0 && code !== null) {
+      if (
+        this.#engine === engine &&
+        !this.#stopping &&
+        code !== 0 &&
+        code !== null
+      ) {
         this.#lastError = `Skydive companion exited (${code})`;
         this.#ctx?.log.warn("skydive.companion_exited", { code, signal });
       }
@@ -1199,11 +1464,11 @@ export class SkydiveModule implements Module {
     });
     child.once("error", (error) => {
       cleanupLegacyTokenFile();
-      if (this.#child === child) {
+      if (this.#child === child && child.pid === undefined) {
         this.#child = undefined;
       }
       clearTimeout(timer);
-      engine.off("companionAuthenticated", onAuth);
+      if (child.pid === undefined) engine.off("companionAuthenticated", onAuth);
       authResolve(false);
       this.#lastError = error.message;
       this.#ctx?.log.warn("skydive.companion_error", { error: error.message });
@@ -1212,18 +1477,54 @@ export class SkydiveModule implements Module {
 
     const connected = await authWait;
     cleanupLegacyTokenFile();
+    if (this.#engine !== engine || this.#stopping) return false;
     if (!connected && !engine.transport.isClientConnected) {
       this.#lastError = "Skydive companion failed to authenticate in time";
       await this.#terminateChildBounded(child);
-      if (this.#child === child) {
-        this.#child = undefined;
-      }
+      if (this.#engine !== engine || this.#stopping) return false;
       this.#emitStatus();
       throw new Error(this.#lastError);
     }
     this.#lastError = undefined;
     this.#emitStatus();
     return true;
+  }
+
+  // Only an observed child exit can create a recovery. A disconnect,
+  // timeout or unverified key state keeps the original reservation pinned.
+  #verifyExitedInput(): Promise<boolean> {
+    const pending = this.#inputRecovery;
+    if (!pending) return Promise.resolve(true);
+    pending.running ??= new Promise<boolean>((resolve) => {
+      execFile(
+        pending.executable,
+        ["--verify-input-idle"],
+        {
+          timeout: 8_000,
+          maxBuffer: 256,
+          env: companionEnvironment(),
+        },
+        (error, stdout) => {
+          if (this.#inputRecovery !== pending) return resolve(false);
+          if (
+            !error &&
+            stdout.trim() === "skydive-input-idle-v1" &&
+            pending.confirm()
+          ) {
+            this.#inputRecovery = undefined;
+            return resolve(true);
+          }
+          pending.running = undefined;
+          if (!this.#stopping) {
+            this.#lastError =
+              "Input release could not be verified. Check the device before continuing.";
+            this.#emitStatus();
+          }
+          resolve(false);
+        },
+      );
+    });
+    return pending.running;
   }
 
   async #restartCompanion(): Promise<void> {
@@ -1234,15 +1535,18 @@ export class SkydiveModule implements Module {
     if (this.#child) {
       await this.#terminateChildBounded(this.#child);
     }
-    await this.#ensureCompanionConnected();
+    if (this.#engine === engine && !this.#stopping)
+      await this.#ensureCompanionConnected();
   }
 
   async #refreshVoiceProxyUrl(): Promise<void> {
     if (!this.#options.resolveVoiceProxyUrl) return;
+    const revision = this.#accountRevision;
     try {
-      this.#voiceProxyUrl = await this.#options.resolveVoiceProxyUrl();
+      const url = await this.#options.resolveVoiceProxyUrl();
+      if (revision === this.#accountRevision) this.#voiceProxyUrl = url;
     } catch {
-      this.#voiceProxyUrl = undefined;
+      if (revision === this.#accountRevision) this.#voiceProxyUrl = undefined;
     }
   }
 

@@ -67,6 +67,32 @@ public struct OutboundFrameScheduler: Sendable {
     public var queuedROICount: Int { roiQueue.count }
     public var queuedVideoCount: Int { videoQueue.count }
 
+    mutating func invalidateCapture() {
+        // Control contains receipts, mic data and promoted screen frames.
+        // Keep unrelated traffic and preserve the actual in-flight count.
+        controlQueue.removeAll { $0.frameSeq != nil }
+        roiQueue.removeAll()
+        videoQueue.removeAll()
+        recentTransmittedSeqs.removeAll()
+    }
+
+    // AX cannot overtake its own metadata and pixels. If the source video
+    // was already shed, a newer sequence must never inherit this AX table.
+    mutating func enqueueAX(_ payload: Data, after seq: UInt32) -> Bool {
+        let chunk = OutboundScheduledUnit.WireChunk(opcode: 0x1, payload: payload)
+        if let i = videoQueue.firstIndex(where: { $0.frameSeq == seq }) {
+            let video = videoQueue.remove(at: i)
+            controlQueue.append(.init(priority: .control, frameSeq: seq, chunks: video.chunks + [chunk]))
+        } else if let i = controlQueue.firstIndex(where: { $0.frameSeq == seq }) {
+            let video = controlQueue[i]
+            controlQueue[i] = .init(priority: .control, frameSeq: seq, chunks: video.chunks + [chunk])
+        } else {
+            guard recentTransmittedSeqs.contains(seq) else { return false }
+            controlQueue.append(.init(priority: .control, frameSeq: seq, chunks: [chunk]))
+        }
+        return true
+    }
+
     public mutating func reset() {
         inFlightUnits = 0
         controlQueue.removeAll()
@@ -96,7 +122,7 @@ public struct OutboundFrameScheduler: Sendable {
 
     /// Ensures a settled frame reference can NEVER point at a video frame dropped by backpressure:
     /// - `.promoted(seq)` if `seq` was waiting in `videoQueue` (moved into `controlQueue` ahead of receipts),
-    /// - `.alreadyTransmitted(seq)` if `seq` is already transmitted or in `controlQueue`/`roiQueue`,
+    /// - `.alreadyTransmitted(seq)` if `seq` is already transmitted or in `controlQueue`,
     /// - `.substituted(newerSeq)` if `seq` was shed in favor of a fresher `newerSeq > seq` (promoting `newerSeq` if queued),
     /// - `.unavailable` if no frame `>= seq` was retained or transmitted.
     public mutating func resolveOrPinSettledVideoFrame(seq: UInt32) -> PinVideoFrameResult {
@@ -108,7 +134,6 @@ public struct OutboundFrameScheduler: Sendable {
             return .promoted(seq)
         }
         if controlQueue.contains(where: { $0.frameSeq == seq }) ||
-            roiQueue.contains(where: { $0.frameSeq == seq }) ||
             recentTransmittedSeqs.contains(seq) {
             return .alreadyTransmitted(seq)
         }
@@ -136,7 +161,8 @@ public struct OutboundFrameScheduler: Sendable {
     }
 
     private mutating func noteTransmitted(_ unit: OutboundScheduledUnit) {
-        guard let seq = unit.frameSeq else { return }
+        guard unit.priority != .roi, let seq = unit.frameSeq,
+              unit.chunks.contains(where: { $0.opcode == 0x2 }) else { return }
         recentTransmittedSeqs.append(seq)
         if recentTransmittedSeqs.count > 64 {
             recentTransmittedSeqs.removeFirst(recentTransmittedSeqs.count - 64)
@@ -273,6 +299,10 @@ public final class ControlSocketClient: @unchecked Sendable {
         return outcome
     }
 
+    func invalidateQueuedCapture() {
+        lock.withLock { scheduler.invalidateCapture() }
+    }
+
     @discardableResult
     public func pinVideoFrame(seq: UInt32) -> Bool {
         if case .promoted = resolveOrPinSettledVideoFrame(seq: seq) {
@@ -306,6 +336,19 @@ public final class ControlSocketClient: @unchecked Sendable {
         )
     }
 
+    @discardableResult
+    func sendAXElements(_ data: [String: JSONValue]) -> Bool {
+        guard let seq = data["frame_seq"]?.intValue.flatMap(UInt32.init(exactly:)) else { return false }
+        let envelope = WireEnvelope(type: "ax.elements", id: UUID().uuidString, seq: nextSeq(),
+                                    ts: Date().timeIntervalSince1970 * 1_000, data: data)
+        guard let payload = try? WireEnvelope.encode(envelope) else { return false }
+        let queued = lock.withLock {
+            !isStopped && handshakeComplete && connection != nil && scheduler.enqueueAX(payload, after: seq)
+        }
+        if queued { drainOutboundQueue() }
+        return queued
+    }
+
     public func sendBinary(_ frame: MediaFrame) {
         guard let encoded = try? MediaFrameCodec.encode(frame) else {
             return
@@ -322,7 +365,7 @@ public final class ControlSocketClient: @unchecked Sendable {
         enqueueScheduledUnit(
             OutboundScheduledUnit(
                 priority: priority,
-                frameSeq: frame.seq,
+                frameSeq: frame.kind == .screenJPEG ? frame.seq : nil,
                 chunks: [.init(opcode: 0x2, payload: encoded)]
             )
         )
@@ -356,6 +399,14 @@ public final class ControlSocketClient: @unchecked Sendable {
 
     /// Atomically pairs `media.frame.meta` + `.roiJPEG` on the non-droppable `.roi` tier.
     public func sendROIFrame(meta: [String: JSONValue]?, frame: MediaFrame) {
+        // Feature crops without their own metadata depend on the matching
+        // full image. Inspect crops carry an independent metadata envelope.
+        if meta == nil {
+            switch resolveOrPinSettledVideoFrame(seq: frame.seq) {
+            case .alreadyTransmitted, .promoted: break
+            case .substituted, .unavailable: return
+            }
+        }
         guard let mediaBytes = try? MediaFrameCodec.encode(frame) else {
             return
         }
@@ -416,10 +467,11 @@ public final class ControlSocketClient: @unchecked Sendable {
         conn.send(content: wireBytes, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             if let error {
-                self.notifyDisconnected(error)
+                self.notifyDisconnected(error, from: conn)
                 return
             }
             self.lock.withLock {
+                guard self.connection === conn else { return }
                 self.scheduler.didCompleteSend()
             }
             self.drainOutboundQueue()
@@ -427,24 +479,26 @@ public final class ControlSocketClient: @unchecked Sendable {
     }
 
     private func handleState(_ state: NWConnection.State, for conn: NWConnection) {
+        guard lock.withLock({ connection === conn && !isStopped }) else { return }
         switch state {
         case .ready:
             startWebSocketHandshake(on: conn)
         case .failed(let error):
-            notifyDisconnected(error)
+            notifyDisconnected(error, from: conn)
         case .cancelled:
-            notifyDisconnected(nil)
+            notifyDisconnected(nil, from: conn)
         case .waiting(let error):
             if case .posix(let code) = error, code == .ENOENT || code == .ECONNREFUSED {
-                notifyDisconnected(error)
+                notifyDisconnected(error, from: conn)
             }
         default:
             break
         }
     }
 
-    private func notifyDisconnected(_ error: Error?) {
+    private func notifyDisconnected(_ error: Error?, from source: NWConnection) {
         lock.lock()
+        guard connection === source else { lock.unlock(); return }
         let stopped = isStopped
         isStopped = true
         let conn = connection
@@ -464,6 +518,7 @@ public final class ControlSocketClient: @unchecked Sendable {
         let accept = computeAcceptKey(clientKey)
 
         lock.lock()
+        guard connection === conn && !isStopped else { lock.unlock(); return }
         expectedAcceptKey = accept
         lock.unlock()
 
@@ -480,7 +535,7 @@ public final class ControlSocketClient: @unchecked Sendable {
 
         conn.send(content: Data(request.utf8), completion: .contentProcessed { [weak self] error in
             if let error {
-                self?.notifyDisconnected(error)
+                self?.notifyDisconnected(error, from: conn)
                 return
             }
             self?.receiveLoop(on: conn)
@@ -489,19 +544,17 @@ public final class ControlSocketClient: @unchecked Sendable {
 
     private func receiveLoop(on conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] content, _, isComplete, error in
-            guard let self else { return }
+            guard let self, self.lock.withLock({ self.connection === conn && !self.isStopped }) else { return }
             if let error {
-                self.notifyDisconnected(error)
+                self.notifyDisconnected(error, from: conn)
                 return
             }
-            let stopped = self.lock.withLock { self.isStopped }
-            if stopped { return }
 
             if let content, !content.isEmpty {
                 self.processIncomingBytes(content, on: conn)
             }
             if isComplete {
-                self.notifyDisconnected(nil)
+                self.notifyDisconnected(nil, from: conn)
                 return
             }
             self.receiveLoop(on: conn)
@@ -514,6 +567,7 @@ public final class ControlSocketClient: @unchecked Sendable {
         var closeRequested = false
 
         lock.lock()
+        guard connection === conn && !isStopped else { lock.unlock(); return }
         readBuffer.append(data)
 
         if !handshakeComplete {
@@ -528,7 +582,7 @@ public final class ControlSocketClient: @unchecked Sendable {
             guard let headerStr = String(data: headerData, encoding: .utf8),
                   validateHandshakeResponse(headerStr, expectedAccept: expectedAcceptKey) else {
                 lock.unlock()
-                notifyDisconnected(NWError.posix(.EPROTO))
+                notifyDisconnected(NWError.posix(.EPROTO), from: conn)
                 return
             }
             handshakeComplete = true
@@ -556,6 +610,7 @@ public final class ControlSocketClient: @unchecked Sendable {
         }
 
         for item in framesToHandle {
+            guard lock.withLock({ connection === conn && !isStopped }) else { return }
             if item.opcode == 0x1 {
                 if let envelope = try? WireEnvelope.decode(item.payload) {
                     onTextFrame?(envelope)
@@ -568,7 +623,7 @@ public final class ControlSocketClient: @unchecked Sendable {
         }
 
         if closeRequested {
-            notifyDisconnected(nil)
+            notifyDisconnected(nil, from: conn)
         }
     }
 

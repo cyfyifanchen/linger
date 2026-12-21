@@ -13,18 +13,13 @@ export async function acquireVoiceMicrophone(
   acquire: () => Promise<() => Promise<void>>,
   signal: AbortSignal,
 ) {
-  let abandoned = false;
   const acquiring = acquire();
-  void acquiring.then(
-    (release) => {
-      if (abandoned || signal.aborted) void release().catch(() => undefined);
-    },
-    () => undefined,
-  );
   try {
-    return await bounded(acquiring, 5_000, signal);
+    const release = await bounded(acquiring, 5_000, signal);
+    signal.throwIfAborted();
+    return release;
   } catch (error) {
-    abandoned = true;
+    void acquiring.then((release) => release()).catch(() => undefined);
     throw error;
   }
 }

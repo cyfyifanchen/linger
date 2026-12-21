@@ -60,6 +60,7 @@ type takeoverCommand struct {
 }
 
 type handoffPage interface {
+	close()
 	frame(context.Context) (takeoverFrame, error)
 	input(context.Context, string, float64, float64, float64, float64, string) error
 	validate(context.Context) error
@@ -84,6 +85,7 @@ type handoff struct {
 	last                     time.Time
 	lastInput                time.Time
 	desktop                  chan struct{}
+	actuator                 *desktopActuator
 	hasDesktop               bool
 	version                  uint64
 	digest                   [32]byte
@@ -141,12 +143,18 @@ func (h *handoff) finish(state string) {
 		return
 	}
 	h.status = state
+	// Terminal cancellation must detach the original input session and undo
+	// any viewport override before another process can claim the desktop.
+	if h.page != nil {
+		h.page.close()
+	}
 	h.clear()
 	h.page = nil
 	close(h.done)
 }
 func (h *handoff) clear() {
 	if h.hasDesktop {
+		h.actuator.release()
 		<-h.desktop
 		h.hasDesktop = false
 	}
@@ -198,8 +206,7 @@ func (op *operation) offerTakeover(ctx context.Context, args json.RawMessage) (j
 		release()
 		return nil, false
 	}
-	defer p.close()
-	h := &handoff{desktop: op.manager.lane(desktopLane), ctx: wait, run: run, id: rand.Text(), origin: p.origin, kind: check.Kind, status: "pending", expires: expires, done: make(chan struct{}), page: p}
+	h := &handoff{desktop: op.manager.lane(desktopLane), actuator: op.manager.actuator, ctx: wait, run: run, id: rand.Text(), origin: p.origin, kind: check.Kind, status: "pending", expires: expires, done: make(chan struct{}), page: p}
 	b.mu.Lock()
 	b.current = h
 	b.notifyPending()
@@ -416,6 +423,15 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 	}
 	work, cancel := context.WithDeadline(h.ctx, deadline)
 	defer cancel()
+	// A phone can hold its page across many requests. Verify the shared
+	// inode again before dispatching any input under the retained lease.
+	if h.hasDesktop {
+		if err := h.actuator.acquire(); err != nil {
+			h.finish("lost")
+			return nil, 410
+		}
+		defer h.actuator.release()
+	}
 	if c.Action == "claim" {
 		if h.status == "controlled" && (r.PhoneID != h.phone || r.SessionID != h.session) {
 			return nil, 409
@@ -423,6 +439,10 @@ func (h *handoff) apply(ctx context.Context, r takeoverRequest, task string) (an
 		if !h.hasDesktop && h.desktop != nil {
 			select {
 			case h.desktop <- struct{}{}:
+				if err := h.actuator.acquire(); err != nil {
+					<-h.desktop
+					return nil, 409
+				}
 				h.hasDesktop = true
 			default:
 				return nil, 409

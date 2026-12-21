@@ -165,10 +165,8 @@ export class EmbeddedComputerUse {
             "embedded-cua",
             "parent_died",
           );
-          this.actuatorLeaseManager?.forceReleaseOwner(
-            "computer-daemon",
-            "parent_died",
-          );
+          // The daemon owns its lease until its own shutdown has drained.
+          // A driver restart cannot release that independent owner.
           if (Date.now() - started >= 60_000) this.#failures = 0;
           retry(reason ?? String(signal ?? code));
           resolve();

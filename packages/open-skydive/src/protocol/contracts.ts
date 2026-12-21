@@ -68,6 +68,8 @@ export const SKYDIVE_CAPABILITIES = [
   "watchdog.kqueue_parent",
   "audio.playback_gen",
   "voice.dual_track",
+  "voice.host_mic_reservation",
+  "capture.exclusion_epoch",
   "capture.idle_hibernate",
   "mic_control",
   "playback_state",
@@ -80,6 +82,11 @@ export const SKYDIVE_CAPABILITIES = [
   "select",
   "scroll_to",
   "hold_epoch",
+  "timed_key_hold",
+  "speech_hold_v2",
+  "safety_guardian_v1",
+  "click_pacing_v1",
+  "launcher_history_v1",
 ] as const;
 
 export type SkydiveCapability = (typeof SKYDIVE_CAPABILITIES)[number];
@@ -97,6 +104,8 @@ export const DEFAULT_HOST_CAPABILITIES: readonly SkydiveCapability[] = [
   "watchdog.kqueue_parent",
   "audio.playback_gen",
   "voice.dual_track",
+  "voice.host_mic_reservation",
+  "capture.exclusion_epoch",
   "capture.idle_hibernate",
   "mic_control",
   "playback_state",
@@ -109,6 +118,11 @@ export const DEFAULT_HOST_CAPABILITIES: readonly SkydiveCapability[] = [
   "select",
   "scroll_to",
   "hold_epoch",
+  "timed_key_hold",
+  "speech_hold_v2",
+  "safety_guardian_v1",
+  "click_pacing_v1",
+  "launcher_history_v1",
 ];
 
 export const DEFAULT_COMPANION_CAPABILITIES: readonly SkydiveCapability[] = [
@@ -122,6 +136,8 @@ export const DEFAULT_COMPANION_CAPABILITIES: readonly SkydiveCapability[] = [
   "watchdog.kqueue_parent",
   "audio.playback_gen",
   "voice.dual_track",
+  "voice.host_mic_reservation",
+  "capture.exclusion_epoch",
   "capture.idle_hibernate",
   "mic_control",
   "playback_state",
@@ -134,6 +150,11 @@ export const DEFAULT_COMPANION_CAPABILITIES: readonly SkydiveCapability[] = [
   "select",
   "scroll_to",
   "hold_epoch",
+  "timed_key_hold",
+  "speech_hold_v2",
+  "safety_guardian_v1",
+  "click_pacing_v1",
+  "launcher_history_v1",
 ];
 
 export interface NegotiatedSkydiveCapabilities {
@@ -482,6 +503,10 @@ export class DesktopActuatorLeaseManager {
   #active: DesktopActuatorLease | undefined;
   #expiryTimer: ReturnType<typeof setTimeout> | undefined;
   #emittingRelease = false;
+  // Losing an epoch stops new commands. It never proves that the previous
+  // owner's physical inputs are up. Keep that barrier across forced expiry.
+  #inputOwner?: DesktopActuatorLease;
+  #inputReservations = 0;
 
   constructor(options: DesktopActuatorLeaseManagerOptions = {}) {
     this.#defaultTtlMs = clampLeaseTtlMs(options.defaultTtlMs);
@@ -514,6 +539,20 @@ export class DesktopActuatorLeaseManager {
     return this.#active;
   }
 
+  /** Reserve the device before dispatch and release only on a settled receipt. */
+  reserveInput(lease: DesktopActuatorLease): (() => void) | undefined {
+    const current = this.validateEpoch(lease.owner, lease.epoch);
+    if (!current.ok || current.lease.leaseId !== lease.leaseId) return;
+    this.#inputOwner = current.lease;
+    this.#inputReservations++;
+    let settled = false;
+    return () => {
+      if (settled) return;
+      settled = true;
+      if (--this.#inputReservations === 0) this.#inputOwner = undefined;
+    };
+  }
+
   acquire(options: {
     readonly owner: ActuatorOwner;
     readonly ttlMs?: number;
@@ -534,6 +573,18 @@ export class DesktopActuatorLeaseManager {
 
     const ttlMs = clampLeaseTtlMs(options.ttlMs ?? this.#defaultTtlMs);
     const existing = this.#active;
+    if (
+      this.#inputOwner &&
+      (existing?.epoch !== this.#inputOwner.epoch ||
+        options.owner !== this.#inputOwner.owner ||
+        options.leaseId !== this.#inputOwner.leaseId)
+    ) {
+      return {
+        ok: false,
+        code: "LEASE_HELD_BY_OTHER",
+        holder: this.#inputOwner,
+      };
+    }
     let preempted: DesktopActuatorLease | undefined;
 
     if (existing) {

@@ -335,7 +335,11 @@ export type IMessageAction =
   | "start_pairing";
 
 export type SkydiveMode = "dry-run" | "background" | "drive" | "guide";
-export type SkydiveLauncherState = "closed" | "visible" | "working";
+export type SkydiveLauncherState =
+  | "closed"
+  | "returning"
+  | "visible"
+  | "working";
 export type SkydivePermissionId =
   | "screen_recording"
   | "accessibility"
@@ -450,6 +454,8 @@ export interface SkydiveDelegationResultView {
 }
 
 export interface SkydiveDesktopApi {
+  tryAcquireMicrophone(): Promise<string | undefined>;
+  releaseMicrophone(id: string): Promise<void>;
   getStatus(): Promise<SkydiveStatus>;
   onStatus(cb: (status: SkydiveStatus) => void): () => void;
   onHostEvent?(cb: (event: SkydiveHostEventView) => void): () => void;
@@ -761,6 +767,8 @@ export const IPC = {
   skydiveOpen: "skydive.open",
   skydiveHide: "skydive.hide",
   skydiveStop: "skydive.stop",
+  skydiveTryAcquireMicrophone: "skydive.microphone.try-acquire",
+  skydiveReleaseMicrophone: "skydive.microphone.release",
   skydiveSettingsGet: "skydive.settings.get",
   skydiveSettingsUpdate: "skydive.settings.update",
   skydiveSecretSet: "skydive.secret.set",

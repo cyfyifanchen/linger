@@ -166,10 +166,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/skydive"
-          swiftc -O -target arm64-apple-macos14.0 \
+          swiftc -O -package-name OpenSkydiveMacOS -target arm64-apple-macos14.0 \
             apps/desktop/packaging/mac/skydive/*.swift \
             -o "$RUNNER_TEMP/skydive/linger-skydive"
-          swiftc -O -target x86_64-apple-macos14.0 \
+          swiftc -O -package-name OpenSkydiveMacOS -target x86_64-apple-macos14.0 \
             apps/desktop/packaging/mac/skydive/*.swift \
             -o "$RUNNER_TEMP/skydive/linger-skydive-x64"
           chmod 0755 "$RUNNER_TEMP/skydive/linger-skydive" "$RUNNER_TEMP/skydive/linger-skydive-x64"

@@ -186,7 +186,12 @@ export async function openVoiceMode(input: {
     // Start the real browser microphone while TeamHub provisions the session.
     // Its track can then publish as soon as the credential and Room are ready,
     // instead of adding getUserMedia latency after both network round trips.
-    const opening = openVoiceMicrophone(livekit, input.deviceId, signal);
+    const opening = openVoiceMicrophone(
+      livekit,
+      input.deviceId,
+      signal,
+      release,
+    );
     void opening.then(
       (opened) => {
         if (closed || signal.aborted) opened.stop();
@@ -324,7 +329,7 @@ export async function openVoiceMode(input: {
     const microphone: VoiceModeMicrophone = {
       async setMuted(muted) {
         if (stopping || closed || signal.aborted || !track) return;
-        await setVoiceMicrophoneMuted(track, muted);
+        await setVoiceMicrophoneMuted(track, muted, release);
       },
     };
     input.microphone?.(microphone);
@@ -601,7 +606,8 @@ export async function openVoiceMode(input: {
     try {
       if (session) await closeVoiceSessionQuietly(client, session.id);
     } finally {
-      await release();
+      // A pending permission prompt keeps the lease after the UI times out.
+      await bounded(release(), 3_000).catch(() => undefined);
     }
     throw error;
   }

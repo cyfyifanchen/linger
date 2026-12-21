@@ -3,6 +3,7 @@ import { displayText } from "@linger/service-kit";
 import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { recordingMessages as m } from "./recording.messages";
+import { tryAcquireVoicePublisherLease } from "./voice-publisher-lease";
 import {
   describeVoiceAsrFailure,
   VoiceAsrFailureError,
@@ -184,6 +185,7 @@ export async function retryOnVoiceMediaAbort<T>(
 
 export async function discoverVoiceMicrophones(
   input: {
+    tenantId?: string;
     mediaDevices?: Pick<MediaDevices, "enumerateDevices" | "getUserMedia">;
     preferredDeviceId?: string;
     timeoutMs?: number;
@@ -230,26 +232,22 @@ export async function discoverVoiceMicrophones(
   }
   return requestVoiceMicrophones({
     mediaDevices,
+    tenantId: input.tenantId,
     preferredDeviceId: input.preferredDeviceId,
     timeoutMs: input.timeoutMs,
   });
 }
 
 export async function requestVoiceMicrophones(input: {
+  tenantId?: string;
   mediaDevices?: Pick<MediaDevices, "enumerateDevices" | "getUserMedia">;
   preferredDeviceId?: string;
   timeoutMs?: number;
 }) {
   const mediaDevices = input.mediaDevices ?? navigator.mediaDevices;
-  const permissionStream = await getUserMediaWithTimeout({
-    constraints: { audio: true },
-    getUserMedia: mediaDevices.getUserMedia.bind(mediaDevices),
-    timeoutMs: input.timeoutMs,
-  });
-  const grantedDeviceId = permissionStream
-    .getAudioTracks()[0]
-    ?.getSettings().deviceId;
-  for (const track of permissionStream.getTracks()) track.stop();
+  const grantedDeviceId = await retryOnVoiceMediaAbort(() =>
+    probeMicrophone(mediaDevices, input.tenantId, input.timeoutMs),
+  );
   return selectVoiceMicrophones(
     await listVoiceMicrophones(mediaDevices),
     input.preferredDeviceId,
@@ -364,42 +362,41 @@ function selectVoiceMicrophones(
   return { devices, selectedDeviceId };
 }
 
-function getUserMediaWithTimeout(input: {
-  constraints: MediaStreamConstraints;
-  getUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
-  timeoutMs?: number;
-}) {
-  return retryOnVoiceMediaAbort(() => getUserMediaAttempt(input));
-}
-
-function getUserMediaAttempt(input: {
-  constraints: MediaStreamConstraints;
-  getUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
-  timeoutMs?: number;
-}) {
-  const pending = input.getUserMedia(input.constraints);
-  const timeoutMs = input.timeoutMs ?? 10_000;
-  let expired = false;
-  return new Promise<MediaStream>((resolve, reject) => {
-    const timeout = globalThis.setTimeout(() => {
-      expired = true;
-      reject(new VoiceMicrophoneError("timeout"));
-    }, timeoutMs);
-    void pending.then(
-      (stream) => {
-        globalThis.clearTimeout(timeout);
-        if (expired) {
-          for (const track of stream.getTracks()) track.stop();
-          return;
-        }
-        resolve(stream);
-      },
-      (error: unknown) => {
-        globalThis.clearTimeout(timeout);
-        if (!expired) reject(error);
-      },
-    );
-  });
+async function probeMicrophone(
+  mediaDevices: Pick<MediaDevices, "getUserMedia">,
+  tenantId = "device-permission",
+  timeoutMs = 10_000,
+) {
+  const release = await tryAcquireVoicePublisherLease(tenantId);
+  if (!release) throw new Error(translate(m.hardwareVoiceOtherTab));
+  // The permission prompt can outlive the UI timeout. Only the request that
+  // owns the stream may release the microphone after all tracks are stopped.
+  const pending = (async () => {
+    try {
+      const stream = await mediaDevices.getUserMedia({ audio: true });
+      try {
+        return stream.getAudioTracks()[0]?.getSettings().deviceId;
+      } finally {
+        for (const track of stream.getTracks()) track.stop();
+      }
+    } finally {
+      await release();
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new VoiceMicrophoneError("timeout")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function waitForVoiceMediaDelay(milliseconds: number) {

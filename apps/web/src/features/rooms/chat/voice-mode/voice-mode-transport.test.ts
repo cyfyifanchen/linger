@@ -16,6 +16,10 @@ import type {
 import { openVoiceMode } from "./voice-mode-transport";
 import { VoiceModeFailureError } from "./voice-mode-errors";
 import { smoothVoiceLevel } from "./voice-media-room";
+import {
+  composerMicrophoneLease,
+  tryAcquireVoicePublisherLease,
+} from "@/features/rooms/voice-control/voice-publisher-lease";
 
 const media = vi.hoisted(() => ({
   createTrack: vi.fn(async (_options: { deviceId?: { exact: string } }) => ({
@@ -247,6 +251,65 @@ afterEach(() => {
 });
 
 describe("Voice Mode transport boundaries", () => {
+  it("reports the microphone timeout while keeping ownership until the late track stops", async () => {
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(async () => "voice"),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("window", { lingerDesktop: { platform: "darwin", skydive } });
+    const f = fixture();
+    const late = await media.createTrack({});
+    let finish!: () => void;
+    media.createTrack.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(late);
+        }),
+    );
+    const failed = vi.fn();
+    const attempt = openVoiceMode({
+      ...f.options,
+      acquireMicrophone: async () => {
+        const lease = await tryAcquireVoicePublisherLease("tenant");
+        return composerMicrophoneLease(lease!);
+      },
+    }).catch(failed);
+    await vi.advanceTimersByTimeAsync(34_000);
+    const failedDuringPrompt = failed.mock.calls.length;
+    expect(skydive.releaseMicrophone).not.toHaveBeenCalled();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    await attempt;
+    expect(failedDuringPrompt).toBe(1);
+    expect(media.stop).toHaveBeenCalledBefore(skydive.releaseMicrophone);
+    expect(skydive.releaseMicrophone).toHaveBeenCalledExactlyOnceWith("voice");
+  });
+
+  it("keeps the desktop microphone through mute and releases after dictation stops", async () => {
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(async () => "voice"),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("window", { lingerDesktop: { platform: "darwin", skydive } });
+    const f = fixture();
+    const connection = await openVoiceMode({
+      ...f.options,
+      acquireMicrophone: async () => {
+        const lease = await tryAcquireVoicePublisherLease("tenant");
+        return composerMicrophoneLease(lease!);
+      },
+    });
+    expect(skydive.tryAcquireMicrophone).toHaveBeenCalledBefore(
+      media.createTrack,
+    );
+    await connection.setMuted!(true);
+    await connection.setMuted!(false);
+    expect(skydive.releaseMicrophone).not.toHaveBeenCalled();
+    await connection.close();
+    expect(media.stop).toHaveBeenCalledBefore(skydive.releaseMicrophone);
+    expect(skydive.releaseMicrophone).toHaveBeenCalledExactlyOnceWith("voice");
+  });
+
   it("accepts TeamHub readiness for a hidden Runtime without any speech", async () => {
     media.hiddenRuntime = true;
     const f = fixture();

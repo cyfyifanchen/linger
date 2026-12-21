@@ -2314,8 +2314,10 @@ func TestLocalToolCuaMacEverydayChromeOpensTheComputersWindowAndTakesNoKeys(t *t
 		if _, err := c.call(t.Context(), "run_script", json.RawMessage(script)); err != nil {
 			t.Fatal(err)
 		}
-		if calls := fixtureCalls(t, marker); !strings.Contains(fmt.Sprint(calls[len(calls)-1]), "chrome = 42,") {
-			t.Fatalf("%s: last call=%v, want a script guarded against keys", script, calls[len(calls)-1])
+		calls := fixtureCalls(t, marker)
+		last := fmt.Sprint(calls[len(calls)-1])
+		if !strings.Contains(last, "hasRefusedKeyBrowser = true") || !strings.Contains(last, `"42":true`) {
+			t.Fatal("missing Chrome PID or keyboard guard in the dispatched script")
 		}
 	}
 	if err := c.drain(); err != nil {

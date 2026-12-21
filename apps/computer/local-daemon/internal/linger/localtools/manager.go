@@ -72,8 +72,9 @@ type Manager struct {
 	cuaGrant   *exec.Cmd
 	// lanes admit one call at a time to the desktop and to each Agent's
 	// browser; see holdLane. Guarded by laneMu.
-	laneMu sync.Mutex
-	lanes  map[string]chan struct{}
+	laneMu   sync.Mutex
+	lanes    map[string]chan struct{}
+	actuator *desktopActuator
 	// browserJournals are the action journals of browser lanes and of seats
 	// in the everyday Chrome by path, including those of earlier Daemons.
 	// Guarded by laneMu.
@@ -187,6 +188,9 @@ func New(options Options) (*Manager, error) {
 		return nil, err
 	}
 	m.takeover = bridge
+	if runtime.GOOS == "darwin" && (filepath.IsAbs(options.CuaPath) || bridge != nil) {
+		m.actuator = &desktopActuator{}
+	}
 	return m, nil
 }
 
@@ -767,20 +771,34 @@ func (m *Manager) namedJournal(name string) (*actionJournal, error) {
 // their Chrome profile, so a call never waits for a profile while it holds a
 // lane.
 func (m *Manager) holdLane(ctx context.Context, name string) (context.Context, func(), error) {
-	if ctx.Value(laneHeld{name}) != nil {
-		return ctx, func() {}, nil
-	}
-	slot := m.lane(name)
-	select {
-	case slot <- struct{}{}:
-		return context.WithValue(ctx, laneHeld{name}, true), func() { <-slot }, nil
-	case <-ctx.Done():
-		// The wait's end is detail; the call classifies as not sent only.
-		if name == desktopLane {
-			return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task was using the screen until this call ended (%v): %w", ctx.Err(), errNotSent)
+	held := ctx
+	release := func() {}
+	if ctx.Value(laneHeld{name}) == nil {
+		slot := m.lane(name)
+		select {
+		case slot <- struct{}{}:
+			release = func() { <-slot }
+		case <-ctx.Done():
+			// The wait's end is detail; the call classifies as not sent only.
+			if name == desktopLane {
+				return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task was using the screen until this call ended (%v): %w", ctx.Err(), errNotSent)
+			}
+			return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task of this Agent was using its browser until this call ended (%v): %w", ctx.Err(), errNotSent)
 		}
-		return ctx, nil, codedErrorf("COMPUTER_BUSY", "another task of this Agent was using its browser until this call ended (%v): %w", ctx.Err(), errNotSent)
+		held = context.WithValue(ctx, laneHeld{name}, true)
 	}
+	if name == desktopLane && m.actuator != nil {
+		// A nested batch step reuses the same lock but rechecks its identity.
+		if err := m.actuator.acquire(); err != nil {
+			release()
+			return ctx, nil, err
+		}
+		return held, func() {
+			m.actuator.release()
+			release()
+		}, nil
+	}
+	return held, release, nil
 }
 
 func (op *operation) markUnknown() { op.mu.Lock(); op.unknown = true; op.mu.Unlock() }

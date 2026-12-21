@@ -758,6 +758,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
         setLocalDevices(discovered);
       } else {
         const result = await discoverVoiceMicrophones({
+          tenantId,
           preferredDeviceId: selectedDeviceId || undefined,
         });
         setLocalDevices(result.devices);

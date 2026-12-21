@@ -198,6 +198,10 @@ const api: LingerDesktopApi = {
           act: (action) => ipcRenderer.invoke(IPC.imessageAct, action),
         },
         skydive: {
+          tryAcquireMicrophone: () =>
+            ipcRenderer.invoke(IPC.skydiveTryAcquireMicrophone),
+          releaseMicrophone: (id) =>
+            ipcRenderer.invoke(IPC.skydiveReleaseMicrophone, id),
           getStatus: () => ipcRenderer.invoke(IPC.skydiveStatus),
           onStatus: (callback) => {
             const listener = (_event: unknown, status: SkydiveStatus): void =>

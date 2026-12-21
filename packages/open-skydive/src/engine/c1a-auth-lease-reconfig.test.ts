@@ -9,12 +9,15 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BINARY_KIND_JPEG,
   DEFAULT_COMPANION_CAPABILITIES,
   DEFAULT_HOST_CAPABILITIES,
   DesktopActuatorLeaseManager,
+  FakeModelAdapter,
+  type ComputerCommandsData,
+  type HostToCompanionMessage,
   SOCKET_OWNER_METADATA_FILE,
   SkydiveControlClient,
   SkydiveEngine,
@@ -50,6 +53,383 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
     expect(negotiated.supportsFdToken).toBe(true);
     expect(negotiated.supportsActuatorLeaseEpoch).toBe(true);
   });
+
+  it("fences a reserved device even when its lease expires before release", () => {
+    let now = 0;
+    const manager = new DesktopActuatorLeaseManager({
+      now: () => now,
+      defaultTtlMs: 500,
+    });
+    const drive = manager.acquire({ owner: "skydive" });
+    if (!drive.ok) throw Error("expected lease");
+    const end = manager.reserveInput(drive.lease)!;
+    const second = manager.reserveInput(drive.lease)!;
+    expect(
+      manager.acquire({ owner: "computer-daemon", preempt: true }),
+    ).toMatchObject({ ok: false, code: "LEASE_HELD_BY_OTHER" });
+    now = 501;
+    expect(manager.currentSnapshot()).toBeUndefined();
+    expect(manager.reserveInput(drive.lease)).toBeUndefined();
+    end();
+    end();
+    expect(
+      manager.acquire({ owner: "computer-daemon", preempt: true }).ok,
+    ).toBe(false);
+    second();
+    expect(
+      manager.acquire({ owner: "computer-daemon", preempt: true }).ok,
+    ).toBe(true);
+  });
+
+  it("rejects queued native and direct requests immediately on shutdown while still draining receipts", async () => {
+    const adapter = new FakeModelAdapter({
+      scriptedLines: ['say "old reply"', "done"],
+    });
+    const engine = new SkydiveEngine({
+      modelAdapter: adapter,
+      dbPath: ":memory:",
+      settings: {
+        provider: "fake",
+        mode: "dry-run",
+        instantCommandsEnabled: false,
+      },
+    });
+    const client = new SkydiveControlClient({
+      socketPath: await engine.start(),
+      authToken: engine.authToken,
+      capabilities: DEFAULT_COMPANION_CAPABILITIES,
+    });
+    const planner = vi.spyOn(engine.planner, "runTurn");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const originalClose = engine.voice.close.bind(engine.voice);
+    const close = vi
+      .spyOn(engine.voice, "close")
+      .mockImplementationOnce(async (ms) => {
+        await gate;
+        await originalClose(ms);
+      });
+    let ending: Promise<void> | undefined;
+    try {
+      await client.connect(true);
+      await vi.waitFor(() =>
+        expect(engine.getStatus().companionConnected).toBe(true),
+      );
+      ending = engine.stop("shutdown");
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+      const receive = vi.fn();
+      engine.on("commandResult", receive);
+      client.sendJson("input.text", { text: "hi", mode: "dry-run" });
+      client.sendJson("computer.command.results", {
+        cmd_id: "late",
+        ok: false,
+        code: "effect_unknown",
+      });
+      await vi.waitFor(() => expect(receive).toHaveBeenCalledTimes(1));
+      const result = await engine.runTurn("hi", {
+        requiresVision: false,
+        mode: "dry-run",
+        maxTurns: 1,
+      });
+      expect(planner).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: false, cancelledReason: "shutdown" });
+      expect(engine.memory!.historyPage({ limit: 2 }).items).toHaveLength(0);
+    } finally {
+      release();
+      await ending;
+      await client.close();
+      if (!ending) await engine.stop();
+    }
+  });
+
+  it("recovers only a confirmed exited session after a native input-idle check, without resolving lost effects", async () => {
+    const manager = new DesktopActuatorLeaseManager();
+    const engine = new SkydiveEngine({
+      actuatorLeaseManager: manager,
+      awaitCommandResults: true,
+      commandResultTimeoutMs: 180,
+      dbPath: ":memory:",
+      modelAdapter: new FakeModelAdapter({
+        scriptedLines: ["click 210 190", "done"],
+      }),
+      settings: {
+        mode: "drive",
+        provider: "fake",
+        instantCommandsEnabled: false,
+      },
+    });
+    const client = new SkydiveControlClient({
+      socketPath: await engine.start(),
+      authToken: engine.authToken,
+      capabilities: DEFAULT_COMPANION_CAPABILITIES,
+    });
+    const seen: string[] = [];
+    let session = "";
+    client.on("message", (msg: HostToCompanionMessage) => {
+      if (msg.type === "session.created") session = msg.data.session_id;
+      if (msg.type === "computer.commands")
+        seen.push(...msg.data.cmds.map((c) => c.line));
+    });
+    try {
+      await client.connect(true);
+      await vi.waitFor(() => expect(session).toBeTruthy());
+      const task = engine.runTurn("Click", {
+        requiresVision: false,
+        mode: "drive",
+        maxTurns: 1,
+      });
+      await vi.waitFor(() => expect(seen).toContain("click 210 190"));
+      engine.stopSession("shutdown");
+      await vi.waitFor(() => expect(seen).toContain("release all"));
+      await client.close();
+      await task;
+      expect(engine.memory!.pendingActions()).toHaveLength(1);
+      await engine.stop();
+      const contender = () =>
+        manager.acquire({ owner: "computer-daemon", preempt: true });
+      expect(contender().ok).toBe(false);
+      expect(engine.notifyCompanionExited("different-session")).toBeUndefined();
+      expect(contender().ok).toBe(false);
+      const confirmIdle = engine.notifyCompanionExited(session);
+      expect(contender().ok).toBe(false);
+      const nextAccount = new SkydiveEngine({
+        actuatorLeaseManager: manager,
+        settings: {
+          provider: "fake",
+          mode: "drive",
+          instantCommandsEnabled: false,
+        },
+        modelAdapter: new FakeModelAdapter({ scriptedLines: ["done"] }),
+      });
+      try {
+        const attempt = await nextAccount.runTurn("Click", {
+          mode: "drive",
+          requiresVision: false,
+          maxTurns: 1,
+        });
+        expect(attempt.cancelledReason).toBe("lease_preempted");
+      } finally {
+        await nextAccount.stop();
+      }
+      expect(confirmIdle).toBeTypeOf("function");
+      expect(confirmIdle!()).toBe(true);
+      const daemon = contender();
+      expect(daemon.ok).toBe(true);
+      if (!daemon.ok) return;
+      const end = manager.reserveInput(daemon.lease)!;
+      confirmIdle!();
+      expect(manager.acquire({ owner: "skydive", preempt: true }).ok).toBe(
+        false,
+      );
+      end();
+      expect(seen.filter((line) => line !== "release all")).toEqual([
+        "click 210 190",
+      ]);
+    } finally {
+      await client.close();
+      await engine.stop();
+      manager.dispose();
+    }
+  });
+
+  it("cancels opening on real native hide and direct stops, never on hidden handshake", async () => {
+    const engine = new SkydiveEngine({
+      settings: { provider: "fake", voiceMode: "off" },
+    });
+    const client = new SkydiveControlClient({
+      socketPath: await engine.start(),
+      authToken: engine.authToken,
+      capabilities: DEFAULT_COMPANION_CAPABILITIES,
+    });
+    const invalidate = vi.fn();
+    engine.on("openCancelled", invalidate);
+    const status = (visible: boolean) =>
+      client.sendJson("launcher.state", {
+        visible,
+        working: false,
+        settings_ready: true,
+        state: "idle",
+      });
+    try {
+      await client.connect(true);
+      status(false);
+      await vi.waitFor(() =>
+        expect(engine.getStatus().settingsReady).toBe(true),
+      );
+      expect(invalidate).not.toHaveBeenCalled();
+      status(true);
+      await vi.waitFor(() => expect(engine.getStatus().state).toBe("visible"));
+      status(false);
+      await vi.waitFor(() => expect(engine.getStatus().state).toBe("closed"));
+      expect(invalidate).toHaveBeenCalledTimes(1);
+      engine.stopSession("user_stop");
+      expect(invalidate).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+      await engine.stop();
+    }
+  });
+
+  it.each(["drive", "background"] as const)(
+    "blocks CUA preemption until the %s cleanup receipt and ignores stale receipts",
+    async (mode) => {
+      const manager = new DesktopActuatorLeaseManager();
+      const engine = new SkydiveEngine({
+        actuatorLeaseManager: manager,
+        awaitCommandResults: true,
+        commandResultTimeoutMs: 1400,
+        modelAdapter: new FakeModelAdapter({
+          scriptedLines: ["move 210 190", "done"],
+        }),
+        settings: { mode, provider: "fake", instantCommandsEnabled: false },
+      });
+      const client = new SkydiveControlClient({
+        socketPath: await engine.start(),
+        authToken: engine.authToken,
+        capabilities: DEFAULT_COMPANION_CAPABILITIES,
+      });
+      const batches: ComputerCommandsData[] = [];
+      const messages: string[] = [];
+      let session: string | undefined;
+      let turn: Promise<unknown> | undefined;
+      client.on("message", (msg: HostToCompanionMessage) => {
+        if (msg.type === "session.created") session = msg.data.session_id;
+        if (msg.type === "session.lease")
+          messages.push("lease:" + msg.data.session_id + ":" + msg.data.epoch);
+        if (msg.type === "turn.cancel") messages.push("cancel");
+        if (msg.type === "computer.commands" && msg.data.cmds.length) {
+          batches.push(msg.data);
+          messages.push(msg.data.cmds[0]!.line);
+        }
+      });
+      try {
+        await client.connect(true);
+        await vi.waitFor(() => expect(session).toBeTruthy());
+        turn = engine.runTurn("Move pointer", {
+          requiresVision: false,
+          mode,
+          maxTurns: 1,
+        });
+        await vi.waitFor(() => expect(batches.length).toBe(1));
+        const first = batches[0]!;
+        expect(session).toBeTruthy();
+        expect(messages).toEqual(["lease:" + session + ":1", "move 210 190"]);
+        expect(first.mode).toBe(mode);
+        expect(first.lease_epoch).toBe(1);
+        const seize = () =>
+          manager.acquire({ owner: "computer-daemon", preempt: true });
+        expect(seize().ok).toBe(false);
+        engine.stopSession();
+        await vi.waitFor(() => expect(batches.length).toBe(2));
+        expect(messages.slice(-2)).toEqual(["cancel", "release all"]);
+        const cleanup = batches[1]!;
+        expect(cleanup.batch_seq).toBeGreaterThan(first.batch_seq!);
+        expect(cleanup).not.toHaveProperty("stream_updates");
+        expect(cleanup.mode).toBe(mode);
+        expect(seize().ok).toBe(false);
+        client.sendJson("computer.command.results", {
+          cmd_id: first.cmd_id,
+          ok: true,
+        });
+        await delay(15);
+        expect(seize().ok).toBe(false);
+        client.sendJson("computer.command.results", {
+          cmd_id: cleanup.cmd_id,
+          ok: true,
+          status: "succeeded",
+          code: "ok",
+          observed: { via: "release_all" },
+          held_modifiers: [],
+        });
+        expect(await turn).toMatchObject({
+          ok: false,
+          cancelledReason: "user_stop",
+        });
+        expect(seize().ok).toBe(true);
+        expect(batches).toHaveLength(2);
+      } finally {
+        await client.close();
+        await engine.stop();
+        manager.dispose();
+      }
+    },
+  );
+
+  it.each(["busy", "uncertain"])(
+    "reports one visible error without input when the device is %s",
+    async (reason) => {
+      const manager = new DesktopActuatorLeaseManager();
+      const engine = new SkydiveEngine({
+        actuatorLeaseManager: manager,
+        commandResultTimeoutMs: 200,
+        awaitCommandResults: true,
+        settings: { mode: "drive", instantCommandsEnabled: false },
+        modelAdapter: new FakeModelAdapter({
+          scriptedLines: ["move 210 190", "done"],
+        }),
+      });
+      const client = new SkydiveControlClient({
+        socketPath: await engine.start(),
+        authToken: engine.authToken,
+        capabilities: DEFAULT_COMPANION_CAPABILITIES,
+      });
+      const labels: string[] = [];
+      let actions = 0;
+      let release = false;
+      let ready = false;
+      client.on("message", (msg: HostToCompanionMessage) => {
+        if (msg.type === "session.created") ready = true;
+        if (msg.type === "computer.label.updated" && msg.data.state === "error")
+          labels.push(msg.data.label);
+        if (msg.type !== "computer.commands") return;
+        if (msg.data.cmds[0]?.line !== "release all") {
+          actions++;
+          return;
+        }
+        client.sendJson("computer.command.results", {
+          cmd_id: msg.data.cmd_id,
+          ok: release,
+          status: release ? "succeeded" : "failed",
+          ...(release
+            ? { observed: { via: "release_all" }, held_modifiers: [] }
+            : {}),
+        });
+      });
+      try {
+        await client.connect(true);
+        await vi.waitFor(() => expect(ready).toBe(true));
+        if (reason === "busy") {
+          expect(manager.acquire({ owner: "computer-daemon" }).ok).toBe(true);
+        } else {
+          const first = engine.runTurn("Move pointer", {
+            requiresVision: false,
+            maxTurns: 1,
+          });
+          await vi.waitFor(() => expect(actions).toBe(1));
+          engine.stopSession();
+          await first;
+        }
+        const previous = actions;
+        const result = await engine.runTurn(
+          reason === "busy" ? "Move pointer" : "89+89",
+          { fromEditor: true, requiresVision: false },
+        );
+        expect(result.cancelledReason).toBe(
+          reason === "busy" ? "lease_preempted" : "input_release_failed",
+        );
+        await vi.waitFor(() => expect(labels).toHaveLength(1));
+        expect(labels[0]).toMatch(reason === "busy" ? /desktop/i : /release/i);
+        expect(actions).toBe(previous);
+      } finally {
+        release = true;
+        await engine.stop();
+        await client.close();
+        manager.dispose();
+      }
+    },
+  );
 
   it("writes owner.json and cleans up only dead-PID stale socket directories [D4-07]", () => {
     const baseDir = makeTempDir("skydive-c1a-sock-");
@@ -145,6 +525,7 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
     const engine = new SkydiveEngine({
       baseDir,
       actuatorLeaseManager: leaseManager,
+      preemptActuatorLease: true,
       awaitCommandResults: true,
       modelAdapter: slowDriveAdapter,
       excludedWindowIds: [901, 404, 901],
@@ -176,7 +557,7 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
           cmd_id: d.cmd_id,
           ok: true,
           post_state: {
-            settled_frame_seq: 2,
+            settled_frame_seq: 4,
             settle_ms: 12,
             settle_reason: "frames_stable",
           },
@@ -193,6 +574,8 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
     );
     expect(sessionCreated?.data.excluded_window_ids).toEqual([404, 901]);
 
+    expect(sessionCreated?.data.exclusion_epoch).toBe(0);
+
     // Live update of excluded windows (`FloatingPIP` + `VoiceWindow`)
     engine.setExcludedWindowIds([1200, 404]);
     await delay(25);
@@ -202,9 +585,11 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
     expect(uiExcluded?.data.window_ids).toEqual([404, 1200]);
 
     // Push initial screen frames so planner can observe
-    const pushFrame = (seq: number): void => {
+    expect(uiExcluded?.data.exclusion_epoch).toBe(1);
+    const pushFrame = (seq: number, exclusion_epoch?: number): void => {
       client.sendJson("media.frame.meta", {
         seq,
+        exclusion_epoch,
         frame_gen: 1,
         display_id: 1,
         width: 1280,
@@ -230,9 +615,34 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
         new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
       );
     };
-    pushFrame(1);
+    const available: number[] = [];
+    engine.on("frame", (frame) => available.push(frame.seq));
+    const sendAx = (seq: number): void => {
+      client.sendJson("ax.elements", {
+        table_id: "ax-" + seq,
+        frame_seq: seq,
+        target_bundle_id: "com.apple.finder",
+        target_pid: 123,
+        truncated: false,
+        elements: [],
+      });
+    };
+    pushFrame(1, 0);
     pushFrame(2);
+    sendAx(1);
+    await delay(25);
+    expect(engine.frameRing.size).toBe(0);
+    expect(available).toEqual([]);
+    expect(engine.frameRing.latestAx).toBeUndefined();
+    pushFrame(3, 1);
+    pushFrame(4, 1);
+    sendAx(4);
+    pushFrame(5, 0);
+    sendAx(5);
     await delay(30);
+    expect(available).toEqual([3, 4]);
+    expect(engine.frameRing.latestAx?.frame_seq).toBe(4);
+    expect(engine.frameRing.latestComplete()?.seq).toBe(4);
 
     // Start Drive turn -> preempts computer-daemon lease -> epoch 2
     const turnPromise = engine.runTurn("Move pointer slightly", {
@@ -263,6 +673,86 @@ describe("C1A capabilities, socket owner cleanup, actuator lease & serialized re
 
     await client.close();
     await engine.stop();
+  });
+
+  it("invalidates requests submitted behind a model swap when Escape cancels the session", async () => {
+    let unlock!: () => void;
+    let entered!: () => void;
+    const old = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    const active = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let calls = 0;
+    const model: ModelAdapter = {
+      provider: "fake",
+      id: "old",
+      model: "old",
+      supportsVision: false,
+      async *planStream() {
+        entered();
+        await old;
+        yield 'done "old"\n';
+      },
+    };
+    const engine = new SkydiveEngine({
+      modelAdapter: model,
+      settings: { mode: "dry-run", instantCommandsEnabled: false },
+    });
+    const current = engine.runTurn("First", { requiresVision: false });
+    await active;
+    const swap = engine.reconfigureModelAdapter({
+      ...model,
+      id: "second",
+      model: "second",
+      async *planStream() {
+        calls++;
+        yield 'done "stale"\n';
+      },
+    });
+    const pending = engine.runTurn("Second", { requiresVision: false });
+    engine.stopSession("escape_killswitch");
+    unlock();
+    const [, , skipped] = await Promise.all([current, swap, pending]);
+    expect(calls).toBe(0);
+    expect(skipped.ok).toBe(false);
+    expect(skipped.records).toHaveLength(0);
+    await engine.stop();
+  });
+
+  it("honors a synchronous host stop before beginTurn even with a drive lease", async () => {
+    const manager = new DesktopActuatorLeaseManager();
+    let calls = 0;
+    const engine = new SkydiveEngine({
+      actuatorLeaseManager: manager,
+      settings: { mode: "drive", instantCommandsEnabled: false },
+      modelAdapter: {
+        provider: "fake",
+        id: "test",
+        model: "test",
+        supportsVision: false,
+        async *planStream() {
+          calls++;
+          yield 'done "not allowed"\n';
+        },
+      },
+    });
+    let started = false;
+    const off = engine.hostEvents.subscribe((event) => {
+      if (event.kind === "turn.started") {
+        started = true;
+        engine.stopSession("escape_killswitch");
+      }
+    });
+    const skipped = await engine.runTurn("Continue", { requiresVision: false });
+    off();
+    expect(started).toBe(true);
+    expect(calls).toBe(0);
+    expect(skipped.ok).toBe(false);
+    expect(manager.currentSnapshot()).toBeUndefined();
+    await engine.stop();
+    manager.dispose();
   });
 
   it("serializes mid-turn provider/model reconfiguration without interleaving old and new adapters [D2-07]", async () => {

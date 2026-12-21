@@ -53,6 +53,9 @@ type cuaSession struct {
 	// cancelled read leaves stdio busy; mutated sessions must confirm end_session.
 	mutated bool
 	unknown *actionReceipt
+	// A cancelled write can outlive the call's desktop lane. Only the
+	// original driver's end_session receipt or process exit releases this pin.
+	actuator *desktopActuator
 	// servicePID is the macOS Cua service this session talks to, or 0.
 	servicePID int
 	// lost marks a session whose service has exited; the Operation opens a
@@ -982,6 +985,13 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	arguments["session"] = label
 	if !cuaReadTools[name] {
 		c.mu.Lock()
+		if c.actuator == nil && c.op.manager.actuator != nil {
+			if err := c.op.manager.actuator.acquire(); err != nil {
+				c.mu.Unlock()
+				return nil, err
+			}
+			c.actuator = c.op.manager.actuator
+		}
 		c.mutated = true
 		c.mu.Unlock()
 	}
@@ -7419,7 +7429,13 @@ func (c *cuaSession) drain() error {
 	}
 	c.unknown = nil
 	c.ended = true
+	c.releaseActuatorLocked()
 	return nil
+}
+
+func (c *cuaSession) releaseActuatorLocked() {
+	c.actuator.release()
+	c.actuator = nil
 }
 
 func (c *cuaSession) desktopLabel() string { return c.label + "-desktop" }

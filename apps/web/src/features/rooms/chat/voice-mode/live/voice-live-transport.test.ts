@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHttpTeamHubClient } from "@/features/teamhub/teamhub-client";
 import { setLanguage } from "@/i18n/language";
 import {
+  composerMicrophoneLease,
+  tryAcquireVoicePublisherLease,
+} from "@/features/rooms/voice-control/voice-publisher-lease";
+import {
   TeamHubTestServer,
   type TestRouteHandler,
 } from "@/test/teamhub-test-server";
@@ -155,6 +159,39 @@ afterEach(() => {
 });
 
 describe("live Voice Mode transport", () => {
+  it("returns a late desktop grant without opening LiveKit after cancellation", async () => {
+    let finish!: (id: string) => void;
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { platform: "darwin", skydive });
+    const f = fixture();
+    const opening = openVoiceLive({
+      ...f.options,
+      acquireMicrophone: async () => {
+        const lease = await tryAcquireVoicePublisherLease("tenant");
+        return composerMicrophoneLease(lease!);
+      },
+    });
+    await vi.waitFor(() =>
+      expect(skydive.tryAcquireMicrophone).toHaveBeenCalledOnce(),
+    );
+    f.abort.abort();
+    await expect(opening).rejects.toBeDefined();
+    finish("late");
+    await vi.waitFor(() =>
+      expect(skydive.releaseMicrophone).toHaveBeenCalledExactlyOnceWith("late"),
+    );
+    expect(media.createLocalAudioTrack).not.toHaveBeenCalled();
+    expect(f.routes.createVoiceSession).not.toHaveBeenCalled();
+  });
+
   it("starts listening on the runtime readiness attribute without waiting for TeamHub", async () => {
     media.present = [
       {

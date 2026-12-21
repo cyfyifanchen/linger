@@ -17,6 +17,27 @@ import {
 import { deviceStorageKey, readDeviceBinding } from "./voice-control-storage";
 
 describe("requestVoiceMicrophones", () => {
+  it("waits for the desktop microphone before asking for device access", async () => {
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(async () => undefined),
+      releaseMicrophone: vi.fn(),
+    };
+    vi.stubGlobal("window", { lingerDesktop: { platform: "darwin", skydive } });
+    const getUserMedia = vi.fn();
+    try {
+      await expect(
+        requestVoiceMicrophones({
+          tenantId: "tenant",
+          mediaDevices: { getUserMedia, enumerateDevices: vi.fn() },
+        }),
+      ).rejects.toThrow();
+      expect(skydive.tryAcquireMicrophone).toHaveBeenCalledOnce();
+      expect(getUserMedia).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not reopen a microphone after cancellation during retry backoff", async () => {
     vi.useFakeTimers();
     try {
@@ -40,6 +61,11 @@ describe("requestVoiceMicrophones", () => {
   });
   it("times out a pending device connection and closes a late stream", async () => {
     vi.useFakeTimers();
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(async () => "owner"),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("window", { lingerDesktop: { platform: "darwin", skydive } });
     const stop = vi.fn();
     let resolveStream!: (stream: MediaStream) => void;
     const opening = requestVoiceMicrophones({
@@ -60,10 +86,14 @@ describe("requestVoiceMicrophones", () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
     await assertion;
+    expect(skydive.releaseMicrophone).not.toHaveBeenCalled();
     resolveStream({ getTracks: () => [{ stop }] } as unknown as MediaStream);
     await vi.runAllTimersAsync();
 
     expect(stop).toHaveBeenCalledOnce();
+    expect(skydive.releaseMicrophone).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledBefore(skydive.releaseMicrophone);
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 

@@ -13,7 +13,9 @@ import {
   type VoiceRequestScope,
   waitForVoiceDelay as delay,
 } from "@/features/teamhub/voice-request-scope";
+import { translate } from "@/i18n/language";
 
+import { recordingMessages as m } from "./recording.messages";
 import {
   elapsedSessionMS,
   isActiveCapture,
@@ -22,6 +24,7 @@ import {
   voiceTargetRoomPath,
 } from "./voice-control-helpers";
 import { voicePollRetryDelay } from "./voice-poll-retry";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
 
 const captureStartMaxRetries = 4;
@@ -85,9 +88,10 @@ export function useVoiceCaptureCommands({
         refs.voiceSessionGenerationRef.current += 1;
         refs.voiceSessionRef.current = undefined;
         if (refs.mountedRef.current) setVoiceSessionId(undefined);
-        await cleanupMedia();
-        refs.publisherLeaseRef.current?.();
-        refs.publisherLeaseRef.current = undefined;
+        await Promise.all([
+          cleanupMedia(),
+          releaseVoicePublisherLease(refs.publisherLeaseRef),
+        ]);
         await teamHubData(
           runtime.client.api.DELETE("/v0/voice-sessions/{voiceSessionId}", {
             params: { path: { voiceSessionId: currentSession.id } },
@@ -105,24 +109,44 @@ export function useVoiceCaptureCommands({
         await enable();
       }
       controller.signal.throwIfAborted();
-      const session = refs.voiceSessionRef.current;
-      if (!session) throw new Error("VoiceSession is unavailable");
       if (
         refs.captureRef.current &&
         isForegroundCapture(refs.captureRef.current)
       )
         return refs.captureRef.current;
-      // Pausing mutes the shared microphone, and that outlives the Capture it
-      // paused; a new Capture starts with the microphone on, as its window shows.
-      if (refs.microphoneMutedRef.current) await setMicrophoneMuted(false);
-      controller.signal.throwIfAborted();
+      // A stopped capture can leave its session visible while the next enable
+      // returns in standby. A session id alone never grants publishing rights.
+      const session = refs.voiceSessionRef.current;
       const generation = refs.voiceSessionGenerationRef.current;
-      const previousCaptureId = refs.captureRef.current?.id;
+      const lease = refs.publisherLeaseRef.current;
+      const room = refs.roomRef.current;
+      const track = refs.trackRef.current;
+      if (!lease || refs.composerLeaseRef.current)
+        throw new Error(translate(m.microphoneBusy));
+      if (!session || session.room_id !== target.roomId || !room || !track)
+        throw new Error(translate(m.microphoneUnavailable));
       const isCurrent = () =>
         refs.mountedRef.current &&
         !controller.signal.aborted &&
         refs.voiceSessionRef.current?.id === session.id &&
-        refs.voiceSessionGenerationRef.current === generation;
+        refs.voiceSessionGenerationRef.current === generation &&
+        refs.targetRef.current?.roomId === target.roomId;
+      const canPublish = () =>
+        refs.voiceSessionRef.current?.room_id === target.roomId &&
+        refs.voiceSessionRef.current.status !== "closed" &&
+        refs.publisherLeaseRef.current === lease &&
+        !refs.composerLeaseRef.current &&
+        refs.roomRef.current === room &&
+        refs.trackRef.current === track &&
+        !refs.microphoneMutedRef.current &&
+        !track.isMuted &&
+        track.mediaStreamTrack.readyState === "live" &&
+        track.mediaStreamTrack.enabled;
+      // Pausing mutes the shared microphone, and that outlives the Capture it
+      // paused; a new Capture starts with the microphone on, as its window shows.
+      if (refs.microphoneMutedRef.current) await setMicrophoneMuted(false);
+      controller.signal.throwIfAborted();
+      const previousCaptureId = refs.captureRef.current?.id;
       const started = await requestVoiceCaptureStart({
         client: runtime.client,
         requests,
@@ -133,6 +157,7 @@ export function useVoiceCaptureCommands({
         startOffsetMs: elapsedSessionMS(refs.sessionStartedAtRef.current),
         currentCapture: () => refs.captureRef.current,
         isCurrent,
+        canPublish,
         recovering: () => setCaptureSyncStatus("recovering"),
       });
       if (started.superseded) return started.capture;
@@ -272,6 +297,7 @@ interface VoiceCaptureStartRequest {
   startOffsetMs: number;
   currentCapture: () => TeamHubVoiceCapture | undefined;
   isCurrent: () => boolean;
+  canPublish: () => boolean;
   recovering: () => void;
 }
 
@@ -299,6 +325,10 @@ async function requestVoiceCaptureStart(
     const currentBeforeRequest = request.currentCapture();
     if (currentBeforeRequest?.id !== previousCaptureId)
       return { capture: currentBeforeRequest, superseded: true };
+    // Unmute and retry delays can both outlive the original publisher.
+    // A later mute must not hide a capture already accepted by the server.
+    if (!request.canPublish())
+      throw new Error(translate(m.microphoneInterrupted));
     try {
       capture = await request.requests.run(
         (requestSignal) =>

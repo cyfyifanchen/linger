@@ -66,6 +66,7 @@ function fixture(
   planStream: ModelAdapter["planStream"],
   overrides: Partial<PlannerDispatchSink> = {},
   turnTimeoutMs = 1500,
+  capabilities: readonly string[] = [],
 ) {
   const composition = new MultiDisplayComposition();
   const ring = new FrameRing(6);
@@ -102,7 +103,7 @@ function fixture(
     model: {
       provider: "codex-cli",
       id: "test",
-      model: "test",
+      model: "gpt-6.1-terra",
       supportsVision: true,
       planStream,
     },
@@ -111,6 +112,8 @@ function fixture(
     fence: new DisplayFrameFence(composition),
     sink,
     safetyGate: new SafetyGate(),
+    getCompanionCapabilities: () =>
+      new Set(["safety_guardian_v1", "post_state", ...capabilities]),
     awaitCommandResults: true,
     commandResultTimeoutMs: 120,
     settleTimeoutMs: 100,
@@ -119,7 +122,1084 @@ function fixture(
   return { add, ring, planner, commands };
 }
 
+describe("Field entry receipts", () => {
+  const fill = "Fill in the Name field with Rose";
+  const write = 'set_value #2 "Rose"';
+  const type = 'type "Rose"';
+  const save = "click #3";
+  const savePoint = "click 1070 240";
+  const namePoint = "click 660 240";
+  type Pause = "takeover" | "speech" | "retry";
+
+  async function runForm(
+    steps: string[],
+    options: {
+      request?: string;
+      pause?: Pause;
+      fail?: "stale_context" | "execution_failed";
+      screenshot?: boolean;
+      fromSpeech?: boolean;
+    } = {},
+  ) {
+    const sent: string[] = [];
+    const states: (string | undefined)[] = [];
+    let seq = 1;
+    let index = 0;
+    let paused = false;
+    const { planner, ring, add } = fixture(
+      async function* (input) {
+        if (options.pause === "retry" && index === 1 && !paused) {
+          paused = true;
+          input.onRateLimited?.();
+          yield 'type "stale"\n';
+          return;
+        }
+        states.push(input.fieldEntry);
+        yield (steps[index++] ?? "done") + "\n";
+      },
+      {
+        sendInspectRequest({ request_id }) {
+          observe({ request_id });
+          return true;
+        },
+        sendCommands(d) {
+          const cmd = d.cmds[0]!;
+          sent.push(cmd.line);
+          const failed = options.fail && sent.length === 1;
+          planner.handleCommandResult({
+            cmd_id: d.cmd_id,
+            ok: !failed,
+            status: failed
+              ? options.fail === "stale_context"
+                ? "skipped"
+                : "error"
+              : "succeeded",
+            code: failed ? options.fail : "ok",
+            completed_monotonic_ms: seq * 100 + 10,
+          });
+          if (options.pause === "takeover" && sent.length === 1) {
+            planner.recordPhysicalInterrupt(seq * 100 + 30);
+            planner.notifyUserInteraction("click", 9);
+            observe({ interruption_revision: 9, resume_ready: true });
+          } else if (options.pause === "speech" && sent.length === 1) {
+            planner.holdExecution();
+            observe();
+            planner.releaseHold();
+          } else observe();
+          return true;
+        },
+      },
+      1500,
+      ["set_value", "menu"],
+    );
+    function observe(extra: Partial<MediaFrameMetaData> = {}) {
+      const labels = options.screenshot
+        ? [{ text: "\u4fdd\u5b58", bounds: [600, 206, 84, 25] as const }]
+        : undefined;
+      add(meta(++seq, { visual_labels: labels, ...extra }));
+      ring.setAxElements({
+        ...table(seq),
+        elements: options.screenshot
+          ? []
+          : ["Company", "Name", "Save", "\u9886\u53d6\u4e00\u5f20"].map(
+              (name, i) => ({
+                n: i + 1,
+                name,
+                role: i >= 2 ? "AXButton" : "AXTextField",
+                actions: i >= 2 ? ["AXPress"] : [],
+                bounds: [150 + i * 205, 200, 150, 40] as const,
+                is_default: i === 2,
+              }),
+            ),
+      });
+    }
+    observe();
+    const result = await planner.runTurn({
+      ...params,
+      userText: options.request ?? fill,
+      fromSpeech: options.fromSpeech,
+      maxTurns: steps.length + 2,
+    });
+    return { result, sent, states };
+  }
+
+  it.each([
+    save,
+    savePoint,
+    "press #3",
+    "press cmd+s",
+    "press return",
+    'menu "File > Save"',
+  ])("blocks %s until the requested field was written", async (early) => {
+    const { result, sent } = await runForm([early, write + "\n" + save], {
+      request: fill + " and save",
+    });
+    expect(sent).toEqual([write, save]);
+    expect(result.ok, result.error).toBe(true);
+  });
+
+  it("distinguishes a visible Save label from the initial field click without AX", async () => {
+    const { result, sent } = await runForm(
+      [savePoint, [namePoint, type, savePoint].join("\n")],
+      {
+        request:
+          "\u8bf7\u5728\u59d3\u540d\u6846\u91cc\u586b\u5199 Rose\uff0c\u7136\u540e\u4fdd\u5b58\u3002",
+        screenshot: true,
+        fromSpeech: true,
+      },
+    );
+    expect(sent).toEqual([namePoint, type, savePoint]);
+    expect(result.ok, result.error).toBe(true);
+  });
+
+  it.each(["stale_context", "execution_failed"] as const)(
+    "refuses Save and done after a write returned %s",
+    async (fail) => {
+      const { result, sent } = await runForm([write, save], {
+        request: fill + " and save",
+        fail,
+      });
+      expect(sent).toEqual([write]);
+      expect(result.ok).toBe(false);
+      const retry = await runForm([write, write + "\n" + save], {
+        request: fill + " and save",
+        fail,
+      });
+      expect(retry.sent).toEqual([write, write, save]);
+      expect(retry.result.ok, retry.result.error).toBe(true);
+    },
+  );
+
+  it("requires a write receipt even when saving was not requested", async () => {
+    const wrong = await runForm(['set_value #1 "Rose"', "click #2"]);
+    expect(wrong.sent).toEqual(["click #2"]);
+    expect(wrong.result.ok).toBe(false);
+    const skipped = await runForm([write], { fail: "stale_context" });
+    expect(skipped.result.ok).toBe(false);
+  });
+
+  it.each(["takeover", "speech", "retry"] as const)(
+    "invalidates field focus across %s, keeping a successful write",
+    async (pause) => {
+      const lost = await runForm(["click #2", type, write], { pause });
+      expect(lost.states[1]).toBe("needs_focus");
+      expect(lost.sent).toEqual(["click #2", write]);
+      expect(lost.result.ok, lost.result.error).toBe(true);
+      const written = await runForm([write, save], {
+        pause,
+        request: fill + " and save",
+      });
+      expect(written.states[1]).toBe("entered");
+      expect(written.sent).toEqual([write, save]);
+      expect(written.result.ok, written.result.error).toBe(true);
+    },
+  );
+
+  it.each(["press cmd+s", 'menu "File > Save"', "press return"])(
+    "refuses a second save via %s after a successful click",
+    async (extra) => {
+      const { result, sent } = await runForm([write + "\n" + save, extra], {
+        request: fill + " and save once",
+      });
+      expect(sent).toEqual([write, save]);
+      expect(result.ok, result.error).toBe(true);
+    },
+  );
+
+  it.each([
+    ["press #3", "wrong_activation_target"],
+    [savePoint, "wrong_activation_target"],
+    ["click 1460 240 right", "primary_click_required"],
+    ["drag 1460 240 1250 240", "primary_click_required"],
+  ])(
+    "reserves the single activation after rejecting %s",
+    async (bad, reason) => {
+      const { result, sent } = await runForm([bad, "press #4"], {
+        request:
+          "\u70b9\u51fb\u4e00\u6b21\u300c\u9886\u53d6\u4e00\u5f20\u300d\uff0c\u8bf7\u53ea\u70b9\u4e00\u6b21\u3002",
+      });
+      expect(sent).toEqual(["press #4"]);
+      expect(result.records[0]?.verdict.reason).toBe(reason);
+      expect(result.ok, result.error).toBe(true);
+    },
+  );
+
+  it.each([
+    "\u70b9\u51fb\u300c\u9886\u53d6\u4e00\u5f20\u300d\u4e00\u6b21",
+    "\u70b9\u51fb\u4e00\u6b21\u300c\u9886\u53d6\u4e00\u5f20\u300d\uff0c\u4e0d\u8981\u518d\u6b21\u70b9\u51fb",
+    "\u8bf7\u5355\u51fb\u300c\u9886\u53d6\u4e00\u5f20\u300d",
+    "\u70b9\u51fb\u300c\u9886\u53d6\u4e00\u5f20\u300d\uff0c\u4ec5\u4e00\u6b21",
+  ])("recognizes a single named activation in %s", async (request) => {
+    const { sent, result } = await runForm(["press #4", "press #4"], {
+      request,
+    });
+    expect(sent).toEqual(["press #4"]);
+    expect(result.ok, result.error).toBe(true);
+  });
+
+  it.each([
+    ["Click the Name field", "click #2"],
+    ["Click Save", save],
+    ["Press Command+S", "press cmd+s"],
+  ])("does not infer a required edit for %s", async (request, action) => {
+    const { result, sent } = await runForm([action], { request });
+    expect(sent).toEqual([action]);
+    expect(result.ok, result.error).toBe(true);
+  });
+});
+
 describe("Command observations and receipts", () => {
+  it.each(["clipped", "screen_edge", "pointer_position_required"] as const)(
+    "drops the pending hold and requests a fresh image after %s",
+    async (outcome) => {
+      const sent: string[] = [];
+      const seen: Array<[number | undefined, string]> = [];
+      const { planner, add } = fixture(
+        async function* (input) {
+          seen.push([input.frameMeta?.seq, input.feedback?.join(" ") ?? ""]);
+          if (input.turnNumber === 1) yield "move 320 2\nhold mouse left\n";
+          else yield 'done "edge"\n';
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            const clipped = outcome === "clipped";
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: clipped,
+              status: clipped ? "succeeded" : "error",
+              code: clipped ? "ok" : "execution_failed",
+              error: clipped ? undefined : outcome,
+              observed: clipped
+                ? { pointer_clipped: "true", pointer_x: "320", pointer_y: "31" }
+                : undefined,
+              completed_monotonic_ms: 125,
+            });
+            add(meta(2));
+            return true;
+          },
+        },
+      );
+      await planner.runTurn({
+        ...params,
+        userText: "Move above the document and hold",
+        maxTurns: 2,
+      });
+      expect(sent).toEqual(["move"]);
+      expect(seen[1]?.[0]).toBe(2);
+      expect(seen[1]?.[1]).toContain("menu path");
+    },
+  );
+
+  it("formats spoken digits only for a named field and keeps typed text unchanged", async () => {
+    const seen: string[] = [];
+    const { planner } = fixture(async function* (input) {
+      seen.push(input.userText);
+      yield 'done "checked"\n';
+    });
+    const field =
+      "\u8bf7\u5728\u90e8\u95e8\u6846\u586b\u5199\u6570\u5b57\u516d\u5341\u4e94\u3002";
+    const other =
+      "\u5e2e\u6211\u8bfb\u51fa\u6570\u5b57\u516d\u5341\u4e94\u3002";
+    await planner.runTurn({ ...params, userText: field, fromSpeech: true });
+    await planner.runTurn({ ...params, userText: field });
+    await planner.runTurn({ ...params, userText: other, fromSpeech: true });
+    expect(seen).toEqual([
+      "\u8bf7\u5728\u90e8\u95e8\u6846\u586b\u5199\u6570\u5b5765\u3002",
+      field,
+      other,
+    ]);
+  });
+
+  it.each([
+    ["press cmd+a\npress delete", [], "field_not_focused"],
+    ["press delete", [], "field_not_focused"],
+    ["hold cmd\npress v", ["hold"], "field_not_focused"],
+    ["click 800 544\npress cmd+a", ["click"], "field_not_focused"],
+    ["click #1\npress cmd+a", ["click"], "wrong_entry_field"],
+    ['set_value #1 "Rose"', [], "wrong_entry_field"],
+    ['type #2 "Rose"', [], "replace_entire_field"],
+    ["click #3", [], "replace_before_save"],
+    ["press cmd+s", [], "replace_before_save"],
+    [
+      "click #2\nmove 200 300\npress cmd+a\npress delete",
+      ["click", "move"],
+      "field_not_focused",
+    ],
+    [
+      'set_value #2 "Rose"\npress tab\nclick #3',
+      ["set_value", "press", "click"],
+      undefined,
+      true,
+    ],
+    [
+      'set_value #2 "Rose"\npress tab\nset_value #2 "Rose"',
+      ["set_value", "press"],
+      "text_already_entered",
+    ],
+    [
+      'set_value #2 "Rose"\npress tab\nset_value #2 "Rose"\nclick #3',
+      ["set_value", "press"],
+      "text_already_entered",
+    ],
+    [
+      'set_value #2 "Rose"\nclick #3\nset_value #2 "Rose"',
+      ["set_value", "click"],
+      "text_already_entered",
+      true,
+    ],
+    [
+      'set_value #2 "Rose"\nset_value #2 "Rose"',
+      ["set_value"],
+      "text_already_entered",
+    ],
+    [
+      'click #2\npress cmd+a\ntype "Rose"\nclick #3',
+      ["click", "press", "type", "click"],
+      undefined,
+      true,
+    ],
+    ['set_value #2 "Rose"\nclick #3', ["set_value", "click"], undefined, true],
+    [
+      'set_value #2 "Rose"\npress cmd+s',
+      ["set_value", "press"],
+      undefined,
+      true,
+    ],
+    ['set_value #2 "Rose"\nclick #1', ["set_value", "click"], undefined],
+    ['set_value #2 "Rose"\ndone', ["set_value"], undefined],
+  ] as const)(
+    "checks replacement before dispatching %s",
+    async (actions, expected, reason, saved: boolean = false) => {
+      const sent: string[] = [];
+      const { planner, add, ring } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield actions + "\n";
+          else yield "done\n";
+        },
+        {
+          sendConfirmRequest(id, cmdId, _, _seconds, binding) {
+            // Permit a held modifier in this isolated queue. It must not
+            // let a subsequent paste reach an unrelated focused field.
+            const held = binding?.command.verb === "hold";
+            planner.handleConfirmResponse({
+              confirm_id: id,
+              approved: held,
+              source: held ? "tab" : "cancel",
+              cmd_id: cmdId,
+              check_id: binding?.check_id,
+            });
+          },
+          sendCommands(d) {
+            const verb = d.cmds[0]!.verb;
+            if (verb !== "release") sent.push(verb);
+            const seq = sent.length + 1;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              post_state:
+                verb === "set_value"
+                  ? { value_changed: true, value_readback: "Rose" }
+                  : {},
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+        1500,
+        ["set_value"],
+      );
+      ring.setAxElements({
+        ...table(1),
+        elements: ["Company", "Name", "Save"].map((name, i) => ({
+          n: i + 1,
+          name,
+          role: i === 2 ? "AXButton" : "AXTextField",
+          value: i === 2 ? undefined : "Daisy",
+          actions: i === 2 ? ["AXPress"] : [],
+          bounds: [150 + i * 205, 200, 150, 40] as const,
+        })),
+      });
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Replace the entire Name field with Rose and save",
+        maxTurns: 2,
+        singleActionConfirmed: true,
+      });
+      expect(sent).toEqual(expected);
+      expect(
+        result.records.find((r) => r.verdict.rule === "text_focus")?.verdict
+          .reason,
+      ).toBe(reason);
+      expect(result.ok, result.error).toBe(saved);
+    },
+  );
+
+  it.each([
+    ["click 860 438", true],
+    ["wait 20", false],
+  ] as const)(
+    "checks the remaining save action after a duplicate write on a screenshot-only form (%s)",
+    async (followUp, completed) => {
+      const sent: string[] = [];
+      const { planner, ring, add } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1)
+            yield 'click 330 220\ntype "Rose"\ntype "Rose"\n';
+          else if (input.turnNumber === 2) yield followUp + "\n";
+          else yield "done\n";
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.line);
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: sent.length * 100 + 5,
+            });
+            add(meta(sent.length + 1));
+            return true;
+          },
+        },
+      );
+      ring.setAxElements({ ...table(1), elements: [] });
+      const result = await planner.runTurn({
+        ...params,
+        userText:
+          "\u8bf7\u5728\u90e8\u95e8\u6846\u586b\u5199 Rose\uff0c\u518d\u4fdd\u5b58\u3002",
+        maxTurns: 3,
+      });
+      expect(sent).toEqual(["click 330 220", 'type "Rose"', followUp]);
+      expect(result.ok, result.error).toBe(completed);
+    },
+  );
+
+  it.each([
+    ["\u5e2e\u6211\u9886\u4e24\u5f20\u7968\u3002", 'type #2 "invented"', true],
+    ["Click the add button twice", 'set_value #2 "invented"', true],
+    [
+      "\u70b9\u51fb\u4e00\u6b21\u300c\u9886\u53d6\u4e00\u5f20\u300d\uff0c\u8bf7\u53ea\u70b9\u4e00\u6b21\u3002",
+      'type #2 "invented"',
+      true,
+    ],
+    ["\u70b9\u51fb\u4e00\u6b21\u9886\u53d6\u4e00\u5f20", "press cmd+v", true],
+    ["Please click the counter once.", "press return", true],
+    ["\u5e2e\u6211\u9886\u4e24\u5f20\u80f8\u724c\u3002", "click #2", true],
+    ["Claim two tickets", "click 800 224", true],
+    [
+      "Collect two passes. The button moves each time, please verify the count.",
+      'type #2 "invented"',
+      true,
+    ],
+    [
+      "\u8bf7\u9886\u53d6\u4e24\u5f20\u7968\u3002\u6bcf\u6b21\u70b9\u51fb\u540e\u4f4d\u7f6e\u4f1a\u53d8\uff0c\u8bf7\u786e\u8ba4\u6570\u91cf\u3002",
+      'type #2 "invented"',
+      true,
+    ],
+    ["Click New, then rename the title", 'set_value #2 "User"', false],
+    ["Click Continue. Sign in to the next screen.", 'type #2 "User"', false],
+    [
+      "\u70b9\u51fb\u786e\u8ba4\uff0c\u7136\u540e\u628a\u59d3\u540d\u6539\u6210 User",
+      'type #2 "User"',
+      false,
+    ],
+    ["Click Next and enter a name in the field", 'type #2 "User"', false],
+    [
+      "\u70b9\u51fb\u4e0b\u4e00\u6b65\u518d\u586b\u5199\u59d3\u540d",
+      'set_value #2 "User"',
+      false,
+    ],
+  ] as const)(
+    "limits an activation request without breaking mixed entry: %s",
+    async (userText, write, blocked) => {
+      const sent: string[] = [];
+      const { planner, ring, add } = fixture(
+        async function* (input) {
+          expect(input.activationOnly).toBe(blocked);
+          if (input.turnNumber === 1) yield "click #1\n" + write + "\n";
+          else yield "done\n";
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            const seq = sent.length + 1;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+        1500,
+        ["set_value"],
+      );
+      ring.setAxElements({
+        ...table(1),
+        elements: [
+          { ...table(1).elements[0]!, bounds: [150, 200, 150, 40] },
+          {
+            n: 2,
+            role: "AXTextField",
+            name: "Name",
+            bounds: [450, 200, 150, 40],
+            actions: [],
+          },
+        ],
+      });
+      const result = await planner.runTurn({
+        ...params,
+        userText,
+        maxTurns: 2,
+      });
+      expect(sent).toEqual(
+        blocked ? ["click"] : ["click", write.split(" ")[0]],
+      );
+      expect(
+        result.records.some(
+          (r) => r.verdict.reason === "entry_not_requested" && !r.executed,
+        ),
+      ).toBe(blocked);
+      expect(result.ok, result.error).toBe(true);
+    },
+  );
+
+  it.each([
+    ["Click Name", "Name"],
+    ["Click the empty text field", ""],
+    ["\u70b9\u51fb\u6536\u4ef6\u4eba", "\u6536\u4ef6\u4eba"],
+    ["\u8bf7\u70b9\u51fb\u4e0b\u65b9\u7684\u5730\u5740\u680f", "\u540d\u5b57"],
+  ] as const)(
+    "permits a requested editor target for %s",
+    async (userText, name) => {
+      const { planner, commands, ring } = fixture(async function* () {
+        yield "click #1\n";
+      });
+      ring.setAxElements({
+        ...table(1),
+        elements: [
+          { ...table(1).elements[0]!, role: "AXTextField", name, actions: [] },
+        ],
+      });
+      await planner.runTurn({ ...params, userText });
+      expect(commands).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['click 246 244\nset_value #2 "abc"', "def", 0],
+    ['open "Notes"', "def", 0],
+    ["click 246 244\npress tab", "abc", 0],
+    ['click 246 244\ntype "abc"\nclick 340 244', "abc", 1],
+    ['click 246 244\ntype #2 "abc"', "abc", 1],
+    ['click 246 244\ntype "abc"\nclick 780 244', "abc", 2],
+  ] as const)(
+    "binds form input to a text target after %s",
+    async (before, word, count) => {
+      const sent: string[] = [];
+      const { planner, add, ring } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield before + '\ntype "' + word + '"\n';
+          else yield "done\n";
+        },
+        {
+          sendCommands(d) {
+            const verb = d.cmds[0]!.verb;
+            sent.push(verb);
+            const seq = sent.length + 1;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              post_state: { focus_changed: verb === "open" },
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+        1500,
+        ["set_value"],
+      );
+      ring.setAxElements({
+        ...table(1),
+        elements: [1, 2].map((n) => ({
+          n,
+          name: "Field " + n,
+          role: "AXTextField",
+          actions: [],
+          bounds: [150 + (n - 1) * 300, 200, 150, 40] as const,
+        })),
+      });
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Fill in the form",
+        maxTurns: 2,
+      });
+      expect(sent.filter((v) => v === "type")).toHaveLength(count);
+      expect(
+        result.records.some(
+          (r) => r.verdict.rule === "text_focus" && !r.executed,
+        ),
+      ).toBe(count !== 2);
+    },
+  );
+
+  it.each([
+    ["click 336 222", true],
+    ["click 800 430", false],
+    ["press cmd+a", false],
+  ] as const)(
+    "checks repeated form entry after %s against the successful target",
+    async (next, blocked) => {
+      const sent: string[] = [];
+      let seq = 1;
+      const { planner, add } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield 'click 330 220\ntype "preview"\n';
+          else if (input.turnNumber === 2) {
+            expect(input.fieldEntry).toBe("entered");
+            yield next + '\ntype "preview"\n';
+          } else yield "done\n";
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            seq++;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Fill in the form",
+        maxTurns: 3,
+      });
+      expect(result.ok, result.error).toBe(true);
+      expect(
+        result.records.some((r) => r.verdict.reason === "text_already_entered"),
+      ).toBe(blocked);
+      expect(sent.filter((v) => v === "type")).toHaveLength(blocked ? 1 : 2);
+    },
+  );
+
+  it.each([
+    "Fill in the name field and save",
+    "Replace the name field with preview",
+    "\u8bf7\u628a\u59d3\u540d\u6846\u7684\u539f\u5185\u5bb9\u5168\u90e8\u66ff\u6362\u4e3a preview",
+    "\u5728\u6807\u9898\u6846\u91cc\u586b\u5165 preview",
+  ])(
+    "prevents untargeted text entry before focusing a requested field: %s",
+    async (userText) => {
+      const sent: string[] = [];
+      let seq = 1;
+      const replacing =
+        userText.includes("Replace") || userText.includes("\u66ff\u6362");
+      const { planner, add } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield 'type "preview"\nclick 520 260\n';
+          else if (input.turnNumber === 2) {
+            expect(input.feedback?.join(" ")).toContain("input field first");
+            yield "click 330 220\n" +
+              (replacing ? "press cmd+a\n" : "") +
+              'type "preview"\n' +
+              (userText.endsWith("and save") ? "press cmd+s\n" : "");
+          } else {
+            expect(input.fieldEntry).toBe("entered");
+            expect(input.feedback?.join(" ") ?? "").not.toContain(
+              "input field first",
+            );
+            yield "done\n";
+          }
+        },
+        {
+          sendInspectRequest(req) {
+            expect(req.tier).toBe("standard");
+            add(
+              meta(++seq, {
+                request_id: req.request_id,
+                tile_budget_tier: req.tier,
+              }),
+            );
+            return true;
+          },
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            seq++;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText,
+        maxTurns: 3,
+      });
+      expect(result.ok, result.error).toBe(true);
+      expect(result.records[0]?.verdict.reason).toBe("field_not_focused");
+      expect(sent).toEqual([
+        "click",
+        ...(replacing ? ["press"] : []),
+        "type",
+        ...(userText.endsWith("and save") ? ["press"] : []),
+      ]);
+    },
+  );
+
+  it.each([
+    "",
+    "press cmd+a\n",
+    'set_value #2 "test"\n',
+    "click 716 326 right\n",
+  ])(
+    "requires focus after a hover and %s, then accepts an explicit click",
+    async (key) => {
+      const sent: string[] = [];
+      const { planner, add, ring } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1)
+            yield "move 716 326\n" + key + 'type "preview"\nclick 604 481\n';
+          else if (input.turnNumber === 2) {
+            expect(input.feedback?.join(" ")).toContain("does not focus");
+            yield 'click 716 326\ntype "preview"\n';
+          } else yield "done\n";
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            const seq = sent.length + 1;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+        1500,
+        ["set_value"],
+      );
+      ring.setAxElements({
+        ...table(1),
+        elements: [1, 2].map((n) => ({
+          n,
+          name: "Field " + n,
+          role: "AXTextField",
+          actions: [],
+          bounds: [80 + (n - 1) * 300, 240, 160, 40] as const,
+        })),
+      });
+      const result = await planner.runTurn({ ...params, maxTurns: 3 });
+      expect(result.ok, result.error).toBe(true);
+      expect(
+        result.records.some(
+          (r) => r.verdict.rule === "text_focus" && !r.executed,
+        ),
+      ).toBe(true);
+      expect(sent).toEqual([
+        "move",
+        ...(key ? [key.split(" ")[0]] : []),
+        "click",
+        "type",
+      ]);
+    },
+  );
+  it.each([
+    ["Save my changes", 1],
+    ["Click the counter twice", 2],
+  ] as const)(
+    "only suppresses a repeated one-off activation for %s",
+    async (userText, count) => {
+      const dispatched: string[] = [];
+      const { planner, add } = fixture(
+        async function* (input) {
+          yield input.turnNumber === 1
+            ? "click 800 400\n"
+            : input.turnNumber === 2
+              ? "click 805 408\n"
+              : 'done "Verified"\n';
+        },
+        {
+          sendCommands(d) {
+            dispatched.push(d.cmd_id);
+            const seq = dispatched.length + 2;
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: (seq - 1) * 100 + 5,
+            });
+            add(meta(seq));
+            return true;
+          },
+        },
+      );
+      const res = await planner.runTurn({ ...params, userText, maxTurns: 3 });
+      expect(dispatched).toHaveLength(count);
+      expect(res.ok).toBe(true);
+    },
+  );
+  it.each([
+    ["\u70b9\u4e00\u6b21\u6253\u5f00", "press #1", "press #1", 1],
+    ["\u70b9\u4e00\u6b21\u6253\u5f00", "press #1\npress #1", "done", 1],
+    [
+      "\u6309\u4e00\u6b21\u7ee7\u7eed\uff0c\u8bf7\u4e0d\u8981\u91cd\u590d\u70b9\u51fb",
+      "press #1\nclick #1",
+      "done",
+      1,
+    ],
+    [
+      "\u70b9\u51fb\u4e00\u6b21\u6253\u5f00\uff0c\u4e0d\u8981\u91cd\u590d",
+      "press #1",
+      "press #1",
+      1,
+    ],
+    ["Click Next once, do not repeat", "click #1", "press #1", 1],
+    [
+      "\u70b9\u51fb\u4e00\u6b21\u9886\u53d6\u4e00\u5f20",
+      "press #1",
+      "press #1",
+      1,
+    ],
+    [
+      "\u70b9\u51fb\u4e00\u6b21\u300c\u9886\u53d6\u4e00\u5f20\u300d\uff0c\u8bf7\u53ea\u70b9\u4e00\u6b21\u3002",
+      "press #1",
+      "click #1",
+      1,
+    ],
+    ["Please click the badge once", "click #1", "click 285 241", 1],
+    ["Click once", "double #1", "click #1", 1],
+    ["\u8bf7\u53ea\u70b9\u4e00\u6b21", "click #1 x3", "press #1", 1],
+    ["Click the counter twice", "press #1", "press #1", 2],
+    ["Click Next once then click Finish", "press #1", "press #1", 2],
+  ] as const)(
+    "limits explicit single clicks across layout changes for %s (%s)",
+    async (userText, first, second, total) => {
+      const sent: string[] = [];
+      let seq = 1;
+      const { planner, ring, add } = fixture(
+        async function* (input) {
+          yield (input.turnNumber === 1
+            ? first
+            : input.turnNumber === 2
+              ? second
+              : "done") + "\n";
+        },
+        {
+          sendInspectRequest({ request_id }) {
+            add(meta(++seq, { request_id }));
+            ring.setAxElements(table(seq));
+            return true;
+          },
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.line);
+            seq++;
+            add(meta(seq));
+            ring.setAxElements(table(seq));
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: seq * 100,
+            });
+            return true;
+          },
+        },
+      );
+      const res = await planner.runTurn({ ...params, userText, maxTurns: 3 });
+      expect(res.ok, res.error).toBe(true);
+      expect(sent).toHaveLength(total);
+      expect(sent).not.toContain("double #1");
+      expect(sent).not.toContain("click #1 x3");
+    },
+  );
+  it.each([
+    ["press return", "done", false],
+    ['type #2 "invented"', "done", false],
+    ['type #2 "invented"', "wait 30", false],
+    ["press return", "move 50 50", false],
+    ["press return", "press #1", true],
+    ["click #1", 'type #2 "invented"', true],
+    ["click #1", "done", false, "stale_context"],
+  ] as const)(
+    "requires a successful single activation after %s and %s",
+    async (first, second, completed, code?: "stale_context") => {
+      let seq = 1;
+      const sent: string[] = [];
+      const { planner, ring, add } = fixture(
+        async function* (input) {
+          yield (input.turnNumber === 1
+            ? first
+            : input.turnNumber === 2
+              ? second
+              : "done") + "\n";
+        },
+        {
+          sendInspectRequest({ request_id }) {
+            add(meta(++seq, { request_id }));
+            ring.setAxElements(table(seq));
+            return true;
+          },
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.verb);
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: !code,
+              status: code ? "skipped" : "succeeded",
+              code,
+              completed_monotonic_ms: seq * 100 + 10,
+            });
+            add(meta(++seq));
+            ring.setAxElements(table(seq));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Please click Next once",
+        maxTurns: 3,
+      });
+      expect(
+        sent.filter((verb) => verb === "click" || verb === "press"),
+      ).toHaveLength(completed || code ? 1 : 0);
+      expect(result.ok, result.error).toBe(completed);
+      if (!completed) expect(result.errorCode).toBe("command_failed");
+    },
+  );
+  it.each([
+    ["press #1", "press #1", "stale"],
+    ["press #1", "press #1", "settled later"],
+    ["press #1", "click 760 320", "stale"],
+    ["click 760 320", "press #1", "stale"],
+    ["click 760 320", "click 760 320", "stale"],
+    ["click 760 320", "press #1", "fresh"],
+  ] as const)(
+    "requires a post-receipt scan for %s then %s (%s)",
+    async (first, second, condition) => {
+      const sent: string[] = [];
+      let scans = 0;
+      function controls(seq: number) {
+        return {
+          ...table(seq),
+          elements: [
+            { ...table(seq).elements[0]!, bounds: [450, 240, 60, 40] as const },
+          ],
+        };
+      }
+      const { planner, ring, add } = fixture(
+        async function* () {
+          add(meta(2));
+          ring.setAxElements(controls(2));
+          yield first + "\n" + second + "\n";
+        },
+        {
+          sendInspectRequest({ request_id }) {
+            scans++;
+            if (condition !== "fresh") return false;
+            add(meta(3, { request_id }));
+            ring.setAxElements(controls(3));
+            return true;
+          },
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.line);
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: condition === "settled later" ? 180 : 205,
+              post_state:
+                condition === "settled later"
+                  ? { settled_frame_seq: 3 }
+                  : { settle_reason: "timeout" },
+            });
+            return true;
+          },
+        },
+      );
+      ring.setAxElements(controls(1));
+      const res = await planner.runTurn(params);
+      expect(sent).toEqual(condition === "fresh" ? [first, second] : [first]);
+      expect(scans).toBe(1);
+      if (condition !== "fresh")
+        expect(res.records[1]?.commandResult?.code).toBe("stale_context");
+    },
+  );
+  it.each(["moved", "disabled", "changed owner", "hidden", "same"] as const)(
+    "checks a repeated button against the first receipt before dispatch (%s)",
+    async (change) => {
+      const sent: string[] = [];
+      const { planner, ring, add } = fixture(
+        async function* () {
+          yield "press #1\npress #1\npress tab\n";
+        },
+        {
+          sendCommands(d) {
+            sent.push(d.cmds[0]!.line);
+            const seq = sent.length + 1;
+            add(meta(seq));
+            ring.setAxElements({
+              ...table(seq, change === "changed owner" ? 12 : 10),
+              elements:
+                change === "hidden"
+                  ? []
+                  : [
+                      {
+                        ...table(1).elements[0]!,
+                        enabled: change !== "disabled",
+                        bounds:
+                          change === "moved"
+                            ? [300, 20, 54, 24]
+                            : [50, 20, 54, 24],
+                      },
+                    ],
+            });
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: true,
+              status: "succeeded",
+              post_state: { settled_frame_seq: seq },
+              completed_monotonic_ms: seq * 100,
+            });
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn(params);
+      expect(sent).toEqual(
+        change === "same"
+          ? ["press #1", "press #1", "press tab"]
+          : ["press #1"],
+      );
+      if (change !== "same")
+        expect(result.records[1]).toMatchObject({
+          executed: false,
+          commandResult: { code: "stale_context" },
+        });
+    },
+  );
+
   it("dispatches a complete line immediately and keeps its original coordinates and AX table", async () => {
     const { planner, commands, add, ring } = fixture(async function* (input) {
       expect(input.frameMeta?.seq).toBe(1);
@@ -437,10 +1517,16 @@ describe("Command observations and receipts", () => {
           yield "click 50 50\npress tab\n";
         },
         {
-          sendConfirmRequest(id) {
+          sendConfirmRequest(id, cmdId, _summary, _seconds, binding) {
             put(3, "Other");
             queueMicrotask(() =>
-              planner.handleConfirmResponse({ confirm_id: id, approved: true }),
+              planner.handleConfirmResponse({
+                confirm_id: id,
+                approved: true,
+                source: "tab",
+                cmd_id: cmdId,
+                check_id: binding.check_id,
+              }),
             );
           },
         },
@@ -552,6 +1638,94 @@ describe("Command observations and receipts", () => {
       expect(labels.filter((state) => state === "done")).toHaveLength(
         failed ? 0 : 1,
       );
+    },
+  );
+
+  it.each([
+    ["Press W", "press w", "checked", false, false],
+    ["What is on the screen?", "", "The button is ready", false, true],
+    ["Tell me what happened", "press w", "Moved", true, true],
+    ["Point to the button", "point 100 100", "Here it is", true, false],
+    ["Hello", "", "Hello!", true, true],
+    ["Hello", "", "Done", true, false],
+  ] as const)(
+    "reports completion separately from a conversational reply (%s, %s, %s)",
+    async (userText, command, summary, fromSpeech, shouldReply) => {
+      const labels: Array<[string, string | undefined]> = [];
+      const replies: Array<[string, boolean]> = [];
+      const { planner, add } = fixture(
+        async function* (input) {
+          if (command && input.turnNumber !== 2) yield command + "\n";
+          yield 'done "' + summary + '"\n';
+        },
+        {
+          sendCommands(data) {
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok: true,
+              status: "succeeded",
+              completed_monotonic_ms: 120,
+            });
+            add(meta(2));
+            return true;
+          },
+          sendSay(text, speak) {
+            replies.push([text, speak]);
+          },
+          sendLabelUpdated(state, label) {
+            labels.push([state, label]);
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText,
+        fromSpeech,
+        maxTurns: 2,
+      });
+      expect(result.ok).toBe(true);
+      expect(result.parseErrors).toEqual([]);
+      expect(labels.at(-1)).toEqual(["done", "Done"]);
+      expect(replies).toEqual(
+        shouldReply ? [[summary, fromSpeech && !command]] : [],
+      );
+    },
+  );
+
+  it.each(["ordinary", "rm -rf /"])(
+    "previews typing but never sends a prefix before checking the suffix %s",
+    async (suffix) => {
+      const labels: string[] = [];
+      const prefix = "A long progress message containing several words ";
+      const { planner, commands } = fixture(
+        async function* () {
+          yield 'type "' + prefix;
+          expect(labels).toContain("Preparing text");
+          expect(commands).toHaveLength(0);
+          yield suffix + '"\n';
+        },
+        { sendLabelUpdated: (_state, label) => labels.push(label) },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        requiresVision: false,
+        enableLiveTyping: true,
+        awaitCommandResults: true,
+      });
+      const inputs = commands.flatMap((data) =>
+        data.cmds.filter((cmd) => cmd.verb === "type"),
+      );
+      expect(
+        commands.flatMap((data) => data.stream_updates ?? []),
+      ).toHaveLength(0);
+      if (suffix === "ordinary") {
+        expect(inputs).toHaveLength(1);
+        expect(inputs[0]?.args).toContain(prefix + suffix);
+        expect(result.records[0]?.commandResult?.ok).toBe(true);
+      } else {
+        expect(inputs).toHaveLength(0);
+        expect(result.records[0]?.verdict.outcome).toBe("block");
+      }
     },
   );
 
@@ -729,6 +1903,39 @@ describe("Command observations and receipts", () => {
     ).toBe("read");
   });
 
+  it.each([false, true])(
+    "requires a successful correction after a rejected click (corrected=%s)",
+    async (corrected) => {
+      let attempts = 0;
+      const { planner, add, ring } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield "click 510 420\n";
+          else if (corrected && input.turnNumber === 2) yield "click 820 610\n";
+          else yield 'done "Finished"\n';
+        },
+        {
+          sendCommands(data) {
+            if (data.cmds[0]?.verb !== "click") return true;
+            const ok = ++attempts === 2;
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok,
+              status: ok ? "succeeded" : "error",
+              completed_monotonic_ms: 100 * attempts + 10,
+            });
+            add(meta(attempts + 1));
+            ring.setAxElements(table(attempts + 1));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({ ...params, maxTurns: 3 });
+      expect(attempts).toBe(corrected ? 2 : 1);
+      expect(result.ok).toBe(corrected);
+      if (!corrected) expect(result.errorCode).toBe("command_failed");
+    },
+  );
+
   it.each(["skipped", "error"] as const)(
     "halts the batch and rejects done on an old screen after status %s",
     async (status) => {
@@ -798,6 +2005,196 @@ describe("Command observations and receipts", () => {
     },
   );
 
+  it("only observes after following a link, even when loading changes its index", async () => {
+    const clear = vi.fn();
+    const phases: (string | undefined)[] = [];
+    const { planner, ring, add, commands } = fixture(
+      async function* (input) {
+        phases.push(input.linkPhase);
+        if (phases.length === 1) yield "click #1\nclick #1\ndone\n";
+        else if (phases.length === 2) yield "click #2\n";
+        else yield "done\n";
+      },
+      {
+        sendInkClear: clear,
+        sendCommands(data) {
+          commands.push(data);
+          planner.handleCommandResult({
+            cmd_id: data.cmd_id,
+            ok: true,
+            status: "succeeded",
+            completed_monotonic_ms: 225,
+          });
+          add(meta(3));
+          ring.setAxElements({
+            ...table(3),
+            elements: [
+              {
+                ...table(3).elements[0]!,
+                role: "AXLink",
+                n: 2,
+                name: "New page",
+              },
+            ],
+          });
+          return true;
+        },
+      },
+    );
+    const r = await planner.runTurn({
+      ...params,
+      userText: "Click the reference link in this tab",
+      maxTurns: 3,
+    });
+    expect(r.ok, r.error).toBe(true);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(phases).toEqual(["locate", "loading", "loading"]);
+    expect(commands.map((d) => d.cmds[0]!.line)).toEqual(["click #1"]);
+  });
+
+  it("retires the previous page mark after a screenshot-only link click", async () => {
+    const clear = vi.fn();
+    const { planner, ring, add, commands } = fixture(
+      async function* (input) {
+        expect(input.axElements).toBeUndefined();
+        yield input.linkPhase === "locate" ? "click 242 145\n" : "done\n";
+      },
+      {
+        sendInkClear: clear,
+        sendCommands(d) {
+          commands.push(d);
+          expect(clear).not.toHaveBeenCalled();
+          planner.handleCommandResult({
+            cmd_id: d.cmd_id,
+            ok: true,
+            status: "succeeded",
+            completed_monotonic_ms: 225,
+          });
+          add(meta(3));
+          return true;
+        },
+      },
+    );
+    ring.clearSensitive();
+    add(meta(2));
+    const result = await planner.runTurn({
+      ...params,
+      userText: "Click the reference link in this tab",
+      maxTurns: 3,
+    });
+    expect(result.ok, result.error).toBe(true);
+    expect(commands).toHaveLength(1);
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a post-submit page change without clicking the departing page", async () => {
+    const seen: number[] = [];
+    const phases: (string | undefined)[] = [];
+    const results = (seq: number, name: string) => ({
+      ...table(seq),
+      elements: [
+        {
+          ...table(seq).elements[0]!,
+          name,
+          role: name === "Results" ? "AXLink" : "AXComboBox",
+          bounds: [250, 170, 70, 36] as const,
+        },
+      ],
+    });
+    const { planner, add, ring, commands } = fixture(
+      async function* (input) {
+        seen.push(input.frameMeta!.seq);
+        phases.push(input.searchPhase);
+        if (seen.length === 1)
+          yield 'click #1\ntype "orchard"\npress return\nclick #1\n';
+        else if (seen.length === 2)
+          yield 'click #1\ntype "orchard"\npress return\n';
+        else yield "done\n";
+      },
+      {
+        sendCommands(data) {
+          commands.push(data);
+          planner.handleCommandResult({
+            cmd_id: data.cmd_id,
+            ok: true,
+            status: "succeeded",
+            completed_monotonic_ms: 205,
+          });
+          if (data.cmds[0]!.verb === "press") {
+            add(meta(3));
+            ring.setAxElements(results(3, "Suggest"));
+            setTimeout(() => {
+              add(meta(4));
+              ring.setAxElements(results(4, "Results"));
+            }, 70);
+          }
+          return true;
+        },
+      },
+    );
+    ring.setAxElements(results(1, "Search"));
+    const r = await planner.runTurn({
+      ...params,
+      userText: "Search Google for orchard",
+      maxTurns: 3,
+    });
+    expect(r.ok, r.error).toBe(true);
+    expect(commands.flatMap((c) => c.cmds.map((i) => i.verb))).toEqual([
+      "click",
+      "type",
+      "press",
+    ]);
+    expect(seen).toEqual([1, 4, 4]);
+    expect(phases).toEqual(["query", "results", "results"]);
+  });
+
+  it("keeps a stale game retry on one decision per new frame", async () => {
+    const observations: number[] = [];
+    const inputs: string[] = [];
+    let feedback = "";
+    const { planner, add } = fixture(
+      async function* (input) {
+        observations.push(input.frameMeta!.seq);
+        if (observations.length === 1) yield "click 300 350\n";
+        else if (observations.length === 2) {
+          feedback = input.feedback?.join(" ") ?? "";
+          yield "steer d\n";
+        } else yield "done\n";
+      },
+      {
+        sendCommands(data) {
+          inputs.push(data.cmds[0]!.line);
+          const skipped = inputs.length === 1;
+          planner.handleCommandResult({
+            cmd_id: data.cmd_id,
+            ok: !skipped,
+            status: skipped ? "skipped" : "succeeded",
+            code: skipped ? "stale_context" : "ok",
+            ...(skipped
+              ? {
+                  aborted_at: 0,
+                  observed: { skipped_before_down: "image_superseded" },
+                }
+              : {}),
+            completed_monotonic_ms: 100 * inputs.length + 20,
+          });
+          add(meta(inputs.length + 1));
+          return true;
+        },
+      },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      userText: "Play Poke Survivor. Dodge enemies until death.",
+      maxTurns: 3,
+    });
+    expect(result.ok).toBe(true);
+    expect(observations).toEqual([1, 2, 3]);
+    expect(inputs).toEqual(["click 300 350", "hold d", "release all"]);
+    expect(feedback).toMatch(/steer/);
+    expect(feedback).not.toContain("hold, wait, release");
+  });
+
   it("stops when cancellation arrives before the input interruption", async () => {
     const sent: string[] = [];
     const { planner, add } = fixture(
@@ -825,36 +2222,91 @@ describe("Command observations and receipts", () => {
     expect(sent).toEqual(["wait"]);
   });
 
-  it("replans from a fresh observation after a known failure", async () => {
-    const { planner, add, ring } = fixture(
-      async function* (input) {
-        if (input.turnNumber === 1) yield "click 50 50\n";
-        else {
-          expect(input.frameMeta?.seq).toBe(3);
-          expect(input.axElements?.frame_seq).toBe(3);
-          expect(input.feedback?.length).toBeGreaterThan(0);
-          yield 'done "verified"';
-        }
-      },
-      {
-        sendCommands(d) {
-          planner.handleCommandResult({
-            cmd_id: d.cmd_id,
-            ok: false,
-            status: "skipped",
-            code: "stale_context",
-            completed_monotonic_ms: 205,
-          });
-          add(meta(3));
-          ring.setAxElements(table(3));
-          return true;
-        },
-      },
-    );
-    const result = await planner.runTurn({ ...params, maxTurns: 2 });
-    expect(result.ok).toBe(true);
-    expect(result.telemetry?.steps?.[0]?.postFrameSeq).toBe(3);
+  it("does not use a later network timestamp as a freshness proof after input", async () => {
+    const { planner, add, commands } = fixture(async function* () {
+      yield "press w";
+    });
+    planner.recordPhysicalInterrupt(150);
+    add(meta(2, { capture_monotonic_ms: undefined, capture_ntp_ms: 999999 }));
+    const result = await planner.runTurn(params);
+    expect(commands).toHaveLength(0);
+    expect(result.errorCode).toBe("stale_context");
   });
+
+  it.each([
+    ["error", undefined],
+    ["skipped", 1],
+    [undefined, undefined],
+  ] as const)(
+    "does not replay an ambiguous stale receipt (%s, index %s)",
+    async (status, aborted_at) => {
+      let calls = 0;
+      const { planner, add } = fixture(
+        async function* () {
+          calls++;
+          yield 'click 50 50\ndone "bad"';
+        },
+        {
+          sendCommands(data) {
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok: false,
+              status,
+              code: "stale_context",
+              aborted_at,
+            });
+            add(meta(3));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({ ...params, maxTurns: 4 });
+      expect(result).toMatchObject({ ok: false, errorCode: "stale_context" });
+      expect(calls).toBe(1);
+    },
+  );
+
+  it.each([undefined, 0])(
+    "replans from a fresh observation after a known failure (index %s)",
+    async (aborted_at) => {
+      const { planner, add, ring } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 1) yield "click 50 50\n";
+          else {
+            expect(input.frameMeta?.seq).toBe(6);
+            expect(input.axElements?.frame_seq).toBe(6);
+            expect(input.feedback?.length).toBeGreaterThan(0);
+            yield 'done "verified"';
+          }
+        },
+        {
+          sendCommands(d) {
+            planner.handleCommandResult({
+              cmd_id: d.cmd_id,
+              ok: false,
+              status: "skipped",
+              code: "stale_context",
+              aborted_at,
+              completed_monotonic_ms: 205,
+            });
+            add(meta(2)); // Captured before completion.
+            add(meta(3, { capture_pid: 33 }));
+            add(meta(4, { capture_bundle_id: "other" }));
+            add(meta(5, { capture_monotonic_ms: undefined }));
+            ring.setAxElements(table(3, 33));
+            setImmediate(() => {
+              add(meta(6));
+              ring.setAxElements(table(6));
+            });
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({ ...params, maxTurns: 2 });
+      expect(result.ok).toBe(true);
+      expect(result.telemetry?.steps?.[0]?.postFrameSeq).toBe(6);
+    },
+  );
 
   it("checks the held modifier at execution and refuses a late confirmation", async () => {
     let confirm = "";
@@ -863,11 +2315,17 @@ describe("Command observations and receipts", () => {
         yield "hold cmd\npress return\npress tab\n";
       },
       {
-        sendConfirmRequest(id) {
+        sendConfirmRequest(id, cmdId, _summary, _seconds, binding) {
           const approved = confirm === "";
           confirm = id;
           queueMicrotask(() =>
-            planner.handleConfirmResponse({ confirm_id: id, approved }),
+            planner.handleConfirmResponse({
+              confirm_id: id,
+              approved,
+              source: "tab",
+              cmd_id: cmdId,
+              check_id: binding.check_id,
+            }),
           );
         },
       },
@@ -929,6 +2387,186 @@ describe("Command observations and receipts", () => {
     expect(beforeAck).toEqual(["hold a", "release all"]);
     expect(afterOldExit).toEqual(["hold a", "release all", "hold b"]);
     expect(sent).toEqual([...afterOldExit, "release all"]);
+  });
+
+  it.each(["drive", "background"] as const)(
+    "cleans up %s holds on a display switch without attaching the new target",
+    async (mode) => {
+      const sent: ComputerCommandsData[] = [];
+      const planned: string[] = [];
+      let finish!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const { planner, add } = fixture(
+        async function* (input) {
+          planned.push(input.userText);
+          if (input.userText === "first") {
+            yield "hold a\n";
+            await wait;
+          } else yield 'done "verified"';
+        },
+        {
+          sendCommands(d) {
+            sent.push(d);
+            if (d.cmds[0]?.verb !== "release")
+              planner.handleCommandResult({ cmd_id: d.cmd_id, ok: true });
+            return true;
+          },
+        },
+      );
+      const first = planner.runTurn({
+        ...params,
+        mode,
+        targetBundleId: "test",
+        userText: "first",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      add(meta(2, { frame_gen: 2, display_id: 3, capture_pid: 21 }));
+      planner.onDisplayOrAppStateChanged(2, "other");
+      finish();
+      expect((await first).cancelledReason).toBe("stale_display_frame");
+      expect(sent.map((d) => d.cmds[0]?.line)).toEqual([
+        "hold a",
+        "release all",
+      ]);
+      const cleanup = sent[1]!;
+      expect(cleanup).toEqual({
+        cmd_id: expect.any(String),
+        mode,
+        target_bundle_id: "test",
+        frame_seq: 2,
+        frame_gen: 2,
+        batch_seq: expect.any(Number),
+        cmds: [{ line: "release all", verb: "release", args: ["all"] }],
+      });
+      expect(cleanup.batch_seq).toBeGreaterThan(sent[0]!.batch_seq!);
+      const second = planner.runTurn({ ...params, userText: "second" });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(planned).toEqual(["first"]);
+      expect(
+        planner.handleCommandResult({ cmd_id: sent[0]!.cmd_id, ok: true }),
+      ).toBe(false);
+      expect(
+        planner.handleCommandResult({ cmd_id: cleanup.cmd_id, ok: true }),
+      ).toBe(true);
+      expect((await second).ok).toBe(true);
+      expect(planned).toEqual(["first", "second"]);
+    },
+  );
+
+  it.each(["stale", "timeout", "held", "not_sent"])(
+    "retries a %s cleanup only for the old owner and ignores its late result",
+    async (failure) => {
+      const planned: string[] = [];
+      const drains: ComputerCommandsData[] = [];
+      const { planner, add } = fixture(
+        async function* (input) {
+          planned.push(input.userText);
+          yield input.userText === "first" ? "hold a\n" : 'done "verified"';
+        },
+        {
+          sendCommands(d) {
+            if (d.cmds[0]?.verb !== "release") {
+              planner.handleCommandResult({ cmd_id: d.cmd_id, ok: true });
+              return true;
+            }
+            drains.push(d);
+            if (drains.length > 1) return true;
+            if (failure === "not_sent") return false;
+            if (failure === "held")
+              planner.handleCommandResult({
+                cmd_id: d.cmd_id,
+                ok: true,
+                held_modifiers: ["shift"],
+              });
+            if (failure === "stale")
+              planner.handleCommandResult({
+                cmd_id: d.cmd_id,
+                ok: false,
+                code: "stale_display_frame",
+              });
+            return true;
+          },
+        },
+      );
+      await planner.runTurn({
+        ...params,
+        userText: "first",
+        targetBundleId: "test",
+      });
+      const blocked = await planner.runTurn({ ...params, userText: "blocked" });
+      expect(blocked.cancelledReason).toBe("input_release_failed");
+      add(meta(4, { frame_gen: 3, display_id: 4 }));
+      const third = planner.runTurn({
+        ...params,
+        mode: "guide",
+        userText: "third",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(drains).toHaveLength(2);
+      const retry = drains[1]!;
+      expect(retry).toMatchObject({
+        mode: "drive",
+        target_bundle_id: "test",
+        frame_seq: 4,
+        frame_gen: 3,
+      });
+      expect(retry.cmd_id).not.toBe(drains[0]!.cmd_id);
+      expect(
+        planner.handleCommandResult({ cmd_id: drains[0]!.cmd_id, ok: true }),
+      ).toBe(false);
+      expect(planned).toEqual(["first"]);
+      expect(
+        planner.handleCommandResult({ cmd_id: retry.cmd_id, ok: true }),
+      ).toBe(true);
+      expect((await third).ok).toBe(true);
+      expect(planned).toEqual(["first", "third"]);
+    },
+  );
+
+  it("keeps the cleanup receipt registered through synchronous cancellation", async () => {
+    let cleanup = "";
+    const { planner } = fixture(
+      async function* (input) {
+        yield input.userText === "first" ? "hold a\n" : 'done "verified"';
+      },
+      {
+        sendCommands(d) {
+          if (d.cmds[0]?.verb === "release") {
+            cleanup = d.cmd_id;
+            planner.cancelActiveTurn("user_takeover");
+          } else planner.handleCommandResult({ cmd_id: d.cmd_id, ok: true });
+          return true;
+        },
+      },
+    );
+    await planner.runTurn({ ...params, userText: "first" });
+    expect(planner.handleCommandResult({ cmd_id: cleanup, ok: true })).toBe(
+      true,
+    );
+    expect((await planner.runTurn(params)).ok).toBe(true);
+  });
+
+  it("retains a rejected cleanup on a transport without receipts", async () => {
+    let attempts = 0;
+    const { planner } = fixture(
+      async function* (input) {
+        yield input.userText === "first" ? "hold a\n" : 'done "verified"';
+      },
+      {
+        sendCommands(d) {
+          return d.cmds[0]?.verb !== "release" || ++attempts > 1;
+        },
+      },
+    );
+    const legacy = { ...params, awaitCommandResults: false };
+    await planner.runTurn({ ...legacy, userText: "first" });
+    expect((await planner.runTurn(legacy)).cancelledReason).toBe(
+      "input_release_failed",
+    );
+    expect((await planner.runTurn(legacy)).ok).toBe(true);
+    expect(attempts).toBe(2);
   });
 
   it.each(["cancelled", "skipped"])(
@@ -1971,4 +3609,768 @@ describe("On-device text observations", () => {
       }
     },
   );
+});
+
+describe("physical takeover and receipts", () => {
+  it("drops a late command from the old stream after a stale speech hold", async () => {
+    const seen: number[] = [];
+    const { planner, add, commands } = fixture(async function* (input) {
+      seen.push(input.frameMeta!.seq);
+      if (seen.length === 1) {
+        planner.holdExecution();
+        add(meta(2));
+        planner.releaseHold();
+        // A second brief hold cannot revive the first observation.
+        planner.holdExecution();
+        planner.releaseHold();
+        yield 'click 410 200\ndone "old"\n';
+      } else yield 'done "fresh"\n';
+    });
+    const result = await planner.runTurn({ ...params, maxTurns: 2 });
+    expect(commands).toEqual([]);
+    expect(seen).toEqual([1, 2]);
+    expect(result.doneSummary).toBe("fresh");
+  });
+
+  it.each(["takeover", "speech"])(
+    "never lets a stale done hide an unknown effect after %s",
+    async (pause) => {
+      const labels: string[] = [];
+      let count = 0;
+      const { planner, add } = fixture(
+        async function* (input) {
+          if (input.turnNumber === 2) {
+            yield 'done "old success"\n';
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (pause === "speech") {
+              planner.holdExecution();
+              add(meta(3));
+              planner.releaseHold();
+            } else {
+              planner.notifyUserInteraction("keyboard", 9);
+              add(meta(3, { interruption_revision: 9, resume_ready: true }));
+            }
+          } else
+            yield input.turnNumber === 1
+              ? "click 310 320\n"
+              : "click 460 320\n";
+        },
+        {
+          sendLabelUpdated(state, text) {
+            if (state === "done") labels.push(text);
+          },
+          sendCommands(data) {
+            count++;
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok: count === 1,
+              status: count === 1 ? "succeeded" : "error",
+              code: count === 1 ? "ok" : "effect_unknown",
+            });
+            if (count === 1) add(meta(2));
+            return true;
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Collect two tickets",
+        maxTurns: 3,
+      });
+      expect(count).toBe(2);
+      expect(result).toMatchObject({ ok: false, errorCode: "effect_unknown" });
+      expect(
+        result.records.some((r) => r.command.verb === "done" && r.executed),
+      ).toBe(false);
+      expect(labels).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["steer none", "Invalid answer", "parse_error"],
+    ["Invalid answer", "", "empty_response"],
+    ["", "Invalid answer", "parse_error"],
+  ] as const)(
+    "limits mixed validation failures to one retry (%s → %s)",
+    async (first, second, code) => {
+      let calls = 0;
+      const { planner, commands } = fixture(async function* () {
+        yield [first, second, "press w"][calls++] ?? "done";
+      });
+      const result = await planner.runTurn({
+        ...params,
+        userText: "Play Poke Survivor. Move using WASD.",
+        maxTurns: 6,
+      });
+      expect(result.errorCode).toBe(code);
+      expect(calls).toBe(2);
+      expect(commands).toHaveLength(0);
+      expect(result.telemetry).toMatchObject({
+        emptyActionCount: 1,
+        validationRetryCount: 1,
+      });
+    },
+  );
+
+  it.each(["hi", "89+89"])(
+    "preserves a screen-free reply to %s across a display refresh",
+    async (text) => {
+      const replies: string[] = [];
+      const { planner, add, commands } = fixture(
+        async function* (input) {
+          expect(input.frameJpeg).toBeUndefined();
+          expect(input.axElements).toBeUndefined();
+          add(meta(2, { frame_gen: 2 }));
+          planner.onDisplayOrAppStateChanged(2, "test");
+          yield 'done "complete reply"\n';
+        },
+        {
+          sendSay: (value) => {
+            replies.push(value);
+          },
+        },
+      );
+      const r = await planner.runTurn({
+        ...params,
+        userText: text,
+        mode: "guide",
+        answerOnly: true,
+        requiresVision: false,
+      });
+      expect(r.ok).toBe(true);
+      expect(replies).toEqual(["complete reply"]);
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each(["click 150 250", 'type "no"', "hold w", "circle 20 40 120 150"])(
+    "refuses a non-reply %s on a refreshed text-only turn",
+    async (line) => {
+      const inks: unknown[] = [];
+      const { planner, add, commands } = fixture(
+        async function* () {
+          add(meta(2, { frame_gen: 2 }));
+          planner.onDisplayOrAppStateChanged(2, "test");
+          yield line + '\ndone "bad"\n';
+        },
+        {
+          sendInkDraw: (i) => {
+            inks.push(i);
+          },
+        },
+      );
+      const r = await planner.runTurn({
+        ...params,
+        userText: "hi",
+        mode: "guide",
+        answerOnly: true,
+        requiresVision: false,
+      });
+      expect(r.ok).toBe(false);
+      expect(inks).toHaveLength(0);
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each(["user_stop", "secure_input", "protected_app"])(
+    "honors %s on a refreshed screen-free reply",
+    async (reason) => {
+      const replies: string[] = [];
+      const { planner, add, commands } = fixture(
+        async function* () {
+          add(meta(2, { frame_gen: 2 }));
+          planner.onDisplayOrAppStateChanged(2, "test");
+          planner.cancelActiveTurn(reason);
+          yield 'done "late"';
+        },
+        {
+          sendSay: (value) => {
+            replies.push(value);
+          },
+        },
+      );
+      const r = await planner.runTurn({
+        ...params,
+        userText: "hi",
+        mode: "guide",
+        answerOnly: true,
+        requiresVision: false,
+      });
+      expect(r.cancelledReason).toBe(reason);
+      expect(replies).toHaveLength(0);
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it("still cancels a screen-based answer on a display refresh", async () => {
+    const { planner, add, commands } = fixture(async function* () {
+      add(meta(2, { frame_gen: 2 }));
+      planner.onDisplayOrAppStateChanged(2, "test");
+      yield 'done "stale"';
+    });
+    const r = await planner.runTurn({
+      ...params,
+      userText: "What does this say?",
+      mode: "guide",
+      readScreen: true,
+    });
+    expect(r.cancelledReason).toBe("stale_display_frame");
+    expect(commands).toHaveLength(0);
+  });
+
+  it("reports provider throttling on a timed out text turn without replaying it", async () => {
+    const labels: string[] = [];
+    const { planner, commands } = fixture(
+      async function* (input) {
+        input.onRateLimited?.();
+        planner.cancelActiveTurn("turn_timeout");
+        yield 'done "late"';
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "error") labels.push(label);
+        },
+      },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      mode: "guide",
+      userText: "hi",
+      requiresVision: false,
+      answerOnly: true,
+    });
+    expect(result.cancelledReason).toBe("turn_timeout");
+    expect(result.telemetry?.rateLimited).toBe(true);
+    expect(labels).toEqual(["Model rate limit reached"]);
+    expect(commands).toEqual([]);
+  });
+
+  it("refreshes the picture on transport retry without reporting a rate limit", async () => {
+    const seen: number[] = [];
+    const { planner, commands, add } = fixture(
+      async function* (input) {
+        seen.push(input.frameMeta?.seq ?? 0);
+        if (input.turnNumber === 1) {
+          input.onProviderRetry?.();
+          add(meta(2));
+          yield "click 420 360\n";
+        } else yield 'done "Rechecked"\n';
+      },
+      {
+        sendInspectRequest({ request_id }) {
+          add(meta(3, { request_id }));
+          return true;
+        },
+      },
+    );
+    const result = await planner.runTurn({ ...params, maxTurns: 2 });
+    expect(seen).toEqual([1, 3]);
+    expect(commands).toHaveLength(0);
+    expect(result.telemetry?.rateLimited).toBeUndefined();
+    expect(result.doneSummary).toBe("Rechecked");
+  });
+
+  it("keeps release cleanup when an interrupted stream resumes", async () => {
+    const sent: string[] = [];
+    const { planner, add } = fixture(
+      async function* (input) {
+        if (input.turnNumber === 1) {
+          yield "hold shift\n";
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          planner.holdExecution();
+          add(meta(2));
+          planner.releaseHold();
+          yield "click 410 200\nrelease shift\n";
+        } else yield "done\n";
+      },
+      {
+        sendConfirmRequest(id, cmdId, _, _seconds, binding) {
+          planner.handleConfirmResponse({
+            confirm_id: id,
+            approved: true,
+            source: "tab",
+            cmd_id: cmdId,
+            check_id: binding?.check_id,
+          });
+        },
+        sendCommands(d) {
+          sent.push(d.cmds[0]!.line);
+          planner.handleCommandResult({
+            cmd_id: d.cmd_id,
+            ok: true,
+            status: "succeeded",
+          });
+          return true;
+        },
+      },
+    );
+    const result = await planner.runTurn({ ...params, maxTurns: 2 });
+    expect(result.ok, result.error).toBe(true);
+    expect(sent.slice(0, 2)).toEqual(["hold shift", "release shift"]);
+    expect(sent.at(-1)).toBe("release all");
+  });
+
+  it("resumes only with a complete post-quiet image from this interruption", async () => {
+    const seen: number[] = [];
+    const { planner, add, ring } = fixture(async function* (input) {
+      seen.push(input.frameMeta?.seq ?? -1);
+      if (seen.length === 1) {
+        yield "wait 1\n";
+        planner.recordPhysicalInterrupt(150);
+        planner.notifyUserInteraction("keyboard", 9);
+        add(meta(2, { interruption_revision: 8, resume_ready: true }));
+        add(meta(3, { interruption_revision: 9, resume_ready: false }));
+        add(meta(4, { interruption_revision: 9, resume_ready: true }), false);
+        setTimeout(() => ring.pushJpeg(4, Date.now(), new Uint8Array([4])), 30);
+      } else yield 'done "resumed"\n';
+    });
+    const result = await planner.runTurn({ ...params, maxTurns: 2 });
+    expect(result.ok).toBe(true);
+    expect(seen).toEqual([1, 4]);
+  });
+  it("never replays a cursor-relative instant action after the user takes over", async () => {
+    let sent = 0;
+    const { planner, add } = fixture(
+      async function* () {
+        yield "done";
+      },
+      {
+        sendCommands(data) {
+          if (data.cmds[0]?.verb === "click") {
+            sent++;
+            if (sent === 1) {
+              planner.notifyUserInteraction("click", 3);
+              add(meta(2, { interruption_revision: 3, resume_ready: true }));
+            }
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok: true,
+              status: "succeeded",
+              code: "ok",
+            });
+          }
+          return true;
+        },
+      },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      resolveInstantLines: () => ["click 12 50"],
+    });
+    expect(result.cancelledReason).toBe("user_takeover");
+    expect(sent).toBe(1);
+  });
+  it("does not replan a click whose receipt was lost during takeover", async () => {
+    let calls = 0;
+    const { planner, add } = fixture(
+      async function* () {
+        calls += 1;
+        yield "click 17 25\n";
+      },
+      {
+        sendCommands(data) {
+          if (data.cmds[0]?.verb === "click") {
+            planner.notifyUserInteraction("click", 2);
+            add(meta(2, { interruption_revision: 2, resume_ready: true }));
+            planner.handleCommandResult({
+              cmd_id: data.cmd_id,
+              ok: false,
+              status: "error",
+              code: "effect_unknown",
+            });
+          }
+          return true;
+        },
+      },
+    );
+    const result = await planner.runTurn({ ...params, maxTurns: 2 });
+    expect(result.ok).toBe(false);
+    expect(calls).toBe(1);
+    expect(result.error).toContain("effect_unknown");
+  });
+});
+
+describe("Display navigation and post-action observations", () => {
+  function mosaic() {
+    return meta(2, {
+      displays: [
+        {
+          display_id: 2,
+          scale: 2,
+          is_active: true,
+          rect: [100, 100, 800, 450],
+        },
+        { display_id: 3, scale: 1, rect: [-800, -150, 800, 450] },
+      ],
+      tiles: [
+        { display_id: 2, pixel_rect: [0, 0, 1600, 810] },
+        { display_id: 3, pixel_rect: [720, 820, 160, 70] },
+      ],
+    });
+  }
+
+  it("uses only the large view to map input and annotation coordinates", () => {
+    const display = new MultiDisplayComposition();
+    display.updateFromMeta(mosaic());
+    expect(display.toGlobalPoint(1000, 0, "norm1000").x).toBe(899);
+    for (const space of ["pixels", "norm1000"] as const) {
+      const xy = display.fromGlobalPoint(500, 325, space);
+      expect(xy).toEqual(space === "pixels" ? [800, 405] : [500, 450]);
+      expect(display.toGlobalPoint(...xy, space)).toEqual({
+        x: 500,
+        y: 325,
+        displayId: 2,
+      });
+      expect(display.toGlobalRect(0, 0, ...xy, space)).toMatchObject({
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 225,
+      });
+    }
+  });
+
+  it.each(["move", "click"])(
+    "treats %s on a thumbnail as navigation without moving the physical pointer",
+    async (verb) => {
+      const seen: number[] = [];
+      const { planner, add, commands } = fixture(
+        async function* (input) {
+          seen.push(input.frameMeta!.display_id);
+          if (input.turnNumber === 1) {
+            yield verb + " 800 855\nclick 40 40\n";
+          } else {
+            expect(input.frameJpeg?.[0]).toBe(3);
+            expect(input.axElements).toBeUndefined();
+            yield 'done "Observed the other display"';
+          }
+        },
+        {
+          sendInspectRequest(req) {
+            expect(req).toMatchObject({
+              tier: "standard",
+              peek_display_id: 3,
+              source_frame_gen: 1,
+            });
+            add(
+              meta(3, {
+                frame_gen: 2,
+                request_id: req.request_id,
+                display_id: 3,
+                active_display_rect: [-800, -150, 800, 450],
+              }),
+            );
+            planner.onDisplayOrAppStateChanged(2, "test", req.request_id);
+            return true;
+          },
+        },
+      );
+      add(mosaic());
+      const result = await planner.runTurn({ ...params, maxTurns: 2 });
+      expect(result.ok, result.error).toBe(true);
+      expect(seen).toEqual([2, 3]);
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each(["unrelated display", "wrong request", "rejected"])(
+    "prevents a stale action when a display request returns %s",
+    async (scenario) => {
+      const { planner, add, commands } = fixture(
+        async function* () {
+          yield "click 800 855\nclick 50 50\n";
+        },
+        {
+          sendInspectRequest(req) {
+            if (scenario === "rejected") return false;
+            const id = scenario === "wrong request" ? "stale" : req.request_id;
+            add(
+              meta(3, {
+                frame_gen: 2,
+                request_id: id,
+                display_id: scenario === "unrelated display" ? 4 : 3,
+              }),
+            );
+            planner.onDisplayOrAppStateChanged(2, "test", id);
+            return true;
+          },
+        },
+      );
+      add(mosaic());
+      const result = await planner.runTurn({ ...params, maxTurns: 2 });
+      expect(result.ok).toBe(false);
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each(["click 700 820", "drag 200 40 800 850"])(
+    "never maps an invalid strip target to the desktop for %s",
+    async (line) => {
+      const inspect = vi.fn(() => true);
+      const { planner, add, commands } = fixture(
+        async function* () {
+          yield line + "\n";
+        },
+        { sendInspectRequest: inspect },
+      );
+      add(mosaic());
+      const result = await planner.runTurn({ ...params, maxTurns: 2 });
+      expect(result.ok).toBe(false);
+      expect(inspect).not.toHaveBeenCalled();
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    "click 1544 56",
+    "click 1488 100",
+    "drag 100 200 1544 168",
+    "inspect 1480 60 10 30",
+    "box 1450 40 50 50",
+    "circle 1480 200 12",
+    "circle 1400 200 1510 240",
+    "ink pen3 120 200 1544 168 50 160",
+  ])(
+    "blocks input, inspection, or ink across the right strip for %s",
+    async (line) => {
+      const inspect = vi.fn(() => true),
+        draw = vi.fn();
+      const { planner, add, commands } = fixture(
+        async function* () {
+          yield line + "\nclick 100 100\n";
+        },
+        { sendInspectRequest: inspect, sendInkDraw: draw },
+      );
+      add({
+        ...mosaic(),
+        tiles: [
+          { display_id: 2, pixel_rect: [0, 0, 1488, 900] },
+          { display_id: 3, pixel_rect: [1494, 140, 100, 56] },
+        ],
+      });
+      const result = await planner.runTurn({ ...params, maxTurns: 2 });
+      expect(result.ok).toBe(false);
+      expect(inspect).not.toHaveBeenCalled();
+      expect(draw).not.toHaveBeenCalled();
+      expect(commands).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    "missing",
+    "refresh",
+    "late old frame",
+    "missing timestamp",
+    "optional vision",
+  ])(
+    "requires new pixels after local vision input with %s",
+    async (scenario) => {
+      const seen: number[] = [];
+      const { planner, commands, add } = fixture(
+        () => {
+          throw new Error("Expected local adapter");
+        },
+        {
+          sendInspectRequest(req) {
+            if (scenario !== "refresh") return false;
+            add(
+              meta(3, {
+                request_id: req.request_id,
+                tile_budget_tier: "inspect",
+              }),
+            );
+            return true;
+          },
+        },
+      );
+      planner.setModelAdapter({
+        provider: "openai-compatible",
+        id: "local",
+        model: "local",
+        supportsVision: true,
+        async *planStream(input) {
+          seen.push(input.frameMeta!.seq);
+          if (input.turnNumber === 1) {
+            yield "click 350 300\n";
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (scenario === "late old frame") add(meta(2));
+            if (scenario === "missing timestamp")
+              add(meta(2, { capture_monotonic_ms: undefined }));
+          } else {
+            yield 'done "Confirmed"';
+          }
+        },
+      });
+      const result = await planner.runTurn({
+        ...params,
+        requiresVision: scenario === "optional vision" ? false : undefined,
+        maxTurns: 2,
+      });
+      expect(commands).toHaveLength(1);
+      expect(seen).toEqual(scenario === "refresh" ? [1, 3] : [1]);
+      if (scenario === "refresh") expect(result.ok, result.error).toBe(true);
+      else expect(result.errorCode).toBe("no_post_action_frame");
+    },
+  );
+});
+
+describe("Guide annotations", () => {
+  it("fits an AX text line without swallowing neighboring rows", async () => {
+    const draw = vi.fn<PlannerDispatchSink["sendInkDraw"]>();
+    const { planner, commands, ring } = fixture(
+      async function* () {
+        yield "circle #4\ndone\n";
+      },
+      { sendInkDraw: draw },
+    );
+    ring.setAxElements({
+      ...table(1),
+      elements: [
+        {
+          n: 4,
+          name: "16 July",
+          role: "AXStaticText",
+          bounds: [325, 451, 113, 46],
+          actions: [],
+        },
+      ],
+    });
+    const result = await planner.runTurn({ ...params, mode: "guide" });
+    expect(result.ok, result.error).toBe(true);
+    expect(draw.mock.calls[0]![0].rect).toEqual([313, 443, 137, 50]);
+    expect(commands).toHaveLength(0);
+  });
+
+  it("projects both corners of a text box before enclosing it", async () => {
+    const draw = vi.fn<PlannerDispatchSink["sendInkDraw"]>();
+    const { planner, commands } = fixture(
+      async function* () {
+        yield "circle 100 100 385 240\ndone\n";
+      },
+      { sendInkDraw: draw },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      mode: "guide",
+      coordinateSpace: "norm1000",
+    });
+    expect(result.ok, result.error).toBe(true);
+    expect(draw.mock.calls[0]![0].rect).toEqual([180, 145, 228, 63]);
+    expect(commands).toHaveLength(0);
+  });
+  it.each(["circle 250 400 50", "arc 250 400 50 30 300"])(
+    "preserves one physical radius and the projected center for %s on a 16:9 screen",
+    async (shape) => {
+      const draw = vi.fn<PlannerDispatchSink["sendInkDraw"]>();
+      const { planner, commands } = fixture(
+        async function* () {
+          yield shape + "\ndone\n";
+        },
+        { sendInkDraw: draw },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        mode: "guide",
+        coordinateSpace: "norm1000",
+      });
+      expect(result.ok, result.error).toBe(true);
+      expect(draw.mock.calls[0]![0].rect).toEqual([260, 240, 80, 80]);
+      expect(commands).toHaveLength(0);
+    },
+  );
+  it.each([
+    ["line 20 30 100 200", "line", undefined],
+    ["polyline 20 30 100 200 120 40", "polyline", undefined],
+    ["rect 20 30 100 200", "rect", undefined],
+    ["fill 20 30 100 200", "fill", undefined],
+    ["arc 200 200 100 30 300", "arc", undefined],
+    ['platter 20 30 "Drag this"', "platter", undefined],
+    ["ink pen 20 30 100 200", "ink", "pen"],
+    ["ink pen7 20 30 100 200", "ink", "pen7"],
+    ["ink marker 20 30 100 200", "ink", "marker"],
+    ["ink eraser 20 30", "ink", "eraser"],
+    ['ink text1 20 30 "Notice"', "ink", "text1"],
+  ] as const)(
+    "converts %s once and never sends system input",
+    async (line, shape, tool) => {
+      const draw = vi.fn<PlannerDispatchSink["sendInkDraw"]>();
+      const { planner, commands } = fixture(
+        async function* () {
+          yield line.slice(0, 4);
+          yield line.slice(4) + "\ndone\n";
+        },
+        { sendInkDraw: draw },
+      );
+      const result = await planner.runTurn({ ...params, mode: "guide" });
+      expect(result.ok, result.error).toBe(true);
+      expect(commands).toHaveLength(0);
+      expect(draw).toHaveBeenCalledTimes(1);
+      const ink = draw.mock.calls[0]![0];
+      expect(ink.shape).toBe(shape);
+      expect(ink.tool).toBe(tool);
+      expect(ink.clip).toEqual([100, 100, 800, 450]);
+      if (shape === "line") expect(ink.end).toEqual([150, 200]);
+      if (shape === "arc") expect(ink.angles).toEqual([30, 300]);
+      if (shape === "polyline" || shape === "ink")
+        expect(ink.points?.[0]).toEqual([110, 115]);
+      if (shape === "rect" || shape === "fill")
+        expect(ink.rect).toEqual([110, 115, 50, 100]);
+    },
+  );
+
+  it.each([
+    "ink pen8 20 30",
+    "ink pen 20 30 50",
+    "ink eraser 20 920",
+    "arc 200 200 100 1 361",
+    "polyline 200 200",
+    "polyline " + "20 20 ".repeat(257),
+  ])("rejects malformed or out-of-bounds drawing commands", async (line) => {
+    const draw = vi.fn();
+    const { planner, commands } = fixture(
+      async function* () {
+        yield line + "\n";
+      },
+      { sendInkDraw: draw },
+    );
+    await planner.runTurn({ ...params, mode: "guide" });
+    expect(draw).not.toHaveBeenCalled();
+    expect(commands).toHaveLength(0);
+  });
+});
+
+it("hides other-display controls without changing their stable AX identifiers", async () => {
+  const { planner, add, ring, commands } = fixture(async function* (input) {
+    expect(input.axElements?.elements.map((el) => el.n)).toEqual([9]);
+    expect(input.axRendered?.body).not.toContain("Foreign");
+    yield "press #1\n";
+  });
+  add(
+    meta(2, {
+      displays: [
+        { display_id: 2, scale: 2 },
+        { display_id: 3, scale: 1 },
+      ],
+    }),
+  );
+  const observed = table(2);
+  ring.setAxElements({
+    ...observed,
+    elements: [
+      {
+        ...observed.elements[0]!,
+        name: "Foreign",
+        bounds: [-400, 200, 100, 50],
+      },
+      {
+        ...observed.elements[0]!,
+        n: 9,
+        name: "Local",
+        bounds: [140, 200, 100, 50],
+      },
+    ],
+  });
+  const result = await planner.runTurn(params);
+  expect(result.records[0]?.commandResult?.code).toBe("stale_context");
+  expect(commands).toHaveLength(0);
 });

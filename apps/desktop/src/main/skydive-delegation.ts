@@ -591,6 +591,10 @@ export class SkydiveDelegationBridge implements SkydiveDelegationHandler {
 
   stop(): void {
     this.#stopped = true;
+    this.cancelActive();
+  }
+
+  cancelActive(): void {
     for (const controller of [...this.#activeAborts]) {
       controller.abort();
     }

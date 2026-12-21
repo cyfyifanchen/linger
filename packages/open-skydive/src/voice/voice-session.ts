@@ -21,9 +21,9 @@ import {
 import { resamplePcm16Bytes } from "./resampler.js";
 import { encodePcm16ToWav, type SttAdapter } from "./stt-adapter.js";
 import type { TtsAdapter } from "./tts-adapter.js";
-import {
+import type {
   XaiRealtimeVoiceSession,
-  type XaiDelegatedTurnRequest,
+  XaiDelegatedTurnRequest,
 } from "./xai-realtime.js";
 
 const DEFAULT_SAMPLE_RATE = 24_000;
@@ -84,13 +84,14 @@ export interface VoiceSessionControllerOptions {
   readonly onTranscript: (text: string) => void;
   readonly onRealtimeTranscript?: (text: string, isFinal: boolean) => void;
   readonly onAssistantText?: (text: string) => void;
+  readonly onConversation?: (user: string, reply: string) => void;
   readonly onSpeechOnset?: (seq: number) => void;
   readonly onSpeculativeTranscript?: (text: string, generation: number) => void;
   readonly onSpeculativeCancelled?: (generation: number) => void;
   readonly onExecuteDelegatedTurn?: (
     request: XaiDelegatedTurnRequest,
   ) => Promise<TurnRunResult>;
-  readonly onStopRequested: (reason: "user_stop") => void;
+  readonly onStopRequested: (reason: "user_stop", automatic?: boolean) => void;
   readonly onBargeIn?: () => void;
   readonly onVoiceError?: (code: string) => void;
 }
@@ -125,7 +126,8 @@ function computeFrameDbfs(pcm16: Uint8Array): number {
 }
 
 export class VoiceSessionController {
-  readonly #vad: EnergyVAD;
+  readonly #vadOptions?: EnergyVadOptions;
+  #vad: EnergyVAD;
   readonly #baseThresholdDb: number;
   readonly #minVoicedMs: number;
   readonly #logger: SkydiveLogger;
@@ -145,6 +147,7 @@ export class VoiceSessionController {
     | ((text: string, isFinal: boolean) => void)
     | undefined;
   readonly #onAssistantText: ((text: string) => void) | undefined;
+  readonly #onConversation: VoiceSessionControllerOptions["onConversation"];
   readonly #onSpeechOnset: ((seq: number) => void) | undefined;
   readonly #onSpeculativeTranscript:
     | ((text: string, generation: number) => void)
@@ -153,7 +156,7 @@ export class VoiceSessionController {
   readonly #onExecuteDelegatedTurn:
     | ((request: XaiDelegatedTurnRequest) => Promise<TurnRunResult>)
     | undefined;
-  readonly #onStopRequested: (reason: "user_stop") => void;
+  readonly #onStopRequested: (reason: "user_stop", automatic?: boolean) => void;
   readonly #onBargeIn?: () => void;
   readonly #onVoiceError?: (code: string) => void;
   readonly #owner: VoiceSessionOwner;
@@ -165,6 +168,7 @@ export class VoiceSessionController {
   #closeEpoch = 0;
   #voiceMode: SkydiveVoiceMode;
   #handsFree: boolean;
+  #untilRelease = false;
   #sttAdapter?: SttAdapter;
   #ttsAdapter?: TtsAdapter;
   #xaiConfig?: XaiLiveEndpointConfig;
@@ -199,13 +203,14 @@ export class VoiceSessionController {
     this.#xaiConfig = options.xaiConfig;
     this.#realtimeConfig = options.realtimeConfig;
     this.#fallbackTrack = options.fallbackTrack;
-    this.#owner = options.owner ?? new VoiceSessionOwner();
+    this.#owner = options.owner ?? new VoiceSessionOwner(this.activeTrack);
     this.#handsFree = options.handsFree ?? this.#voiceMode === "local-live";
     this.#speculativePrefetchEnabled =
       options.speculativePrefetchEnabled ?? true;
     this.#baseThresholdDb = options.vadOptions?.minDb ?? -38;
     this.#minVoicedMs = options.minVoicedMs ?? MIN_VOICED_UTTERANCE_MS;
-    this.#vad = new EnergyVAD(options.vadOptions);
+    this.#vadOptions = options.vadOptions;
+    this.#vad = new EnergyVAD(this.#vadOptions);
     this.#watchdogMs = options.watchdogMs ?? DEFAULT_WATCHDOG_MS;
     this.#logger = options.logger ?? createNoopLogger();
     this.#getUserMode = options.getUserMode ?? (() => "dry-run");
@@ -218,6 +223,7 @@ export class VoiceSessionController {
     this.#onTranscript = options.onTranscript;
     this.#onRealtimeTranscript = options.onRealtimeTranscript;
     this.#onAssistantText = options.onAssistantText;
+    this.#onConversation = options.onConversation;
     this.#onSpeechOnset = options.onSpeechOnset;
     this.#onSpeculativeTranscript = options.onSpeculativeTranscript;
     this.#onSpeculativeCancelled = options.onSpeculativeCancelled;
@@ -236,7 +242,11 @@ export class VoiceSessionController {
   }
 
   get isHandsFree(): boolean {
-    return this.#handsFree;
+    return this.#handsFree && !this.#untilRelease;
+  }
+
+  get waitsForRelease(): boolean {
+    return this.isRecording && this.#untilRelease;
   }
 
   get isRecording(): boolean {
@@ -394,7 +404,12 @@ export class VoiceSessionController {
     _pauseMs: number,
     partialText?: string,
   ): void {
-    if (this.#disposed || !this.#speculativePrefetchEnabled) return;
+    if (
+      this.#disposed ||
+      !this.#speculativePrefetchEnabled ||
+      this.waitsForRelease
+    )
+      return;
     const trimmed = partialText?.trim();
     if (trimmed) {
       this.#cancelSpeculativePrefetch(false);
@@ -406,6 +421,7 @@ export class VoiceSessionController {
       this.#sttAdapter &&
       this.#recording &&
       !this.#handsFree &&
+      this.#voicedSamplesInCurrentRecording >= this.#minVoicedSamples &&
       this.#manualBufferedBytes > 0
     ) {
       const pcm = new Uint8Array(this.#manualBufferedBytes);
@@ -427,8 +443,29 @@ export class VoiceSessionController {
     this.#disposed = false;
   }
 
-  handleAudioStart(sampleRate: number): void {
-    if (this.#disposed) return;
+  /** A native onset can arrive after the first PCM packets. Preserve them. */
+  supersedePendingRecognition(reason?: SkydiveAudioClearReason): void {
+    if (this.#voiceMode === "xai-live") return;
+    this.#generation++;
+    this.#cancelSpeculativePrefetch();
+    this.#inFlightStt?.abort(
+      reason ? new Error(`audio_clear:${reason}`) : undefined,
+    );
+    this.#inFlightStt = undefined;
+  }
+
+  /** Typed input supersedes both active recognition and buffered speech. */
+  supersedeRecognition(): void {
+    if (this.#voiceMode === "xai-live") return;
+    this.supersedePendingRecognition();
+    this.#zeroAndClearManualChunks();
+    this.#vad.reset();
+    this.#voicedSamplesInCurrentRecording = 0;
+  }
+
+  handleAudioStart(sampleRate: number, untilRelease = false): void {
+    if (this.#disposed || this.#owner.isSwitching) return;
+    this.#untilRelease = untilRelease && this.#voiceMode !== "xai-live";
     this.#cancelSpeculativePrefetch();
     this.#sampleRate = sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE;
     this.#recording = true;
@@ -437,17 +474,28 @@ export class VoiceSessionController {
     this.#voicedSamplesInCurrentRecording = 0;
     this.#echoConsecutiveSpeechFrames = 0;
     this.#wasEchoGated = false;
-    this.#vad.reset();
+    // Hands-free PCM and the native VoiceActivityEndpointDetector must
+    // agree on the end of a sentence (30 x 40 ms). An earlier pause is
+    // only for speculative recognition, never for executing a partial task.
+    this.#vad = new EnergyVAD({
+      sampleRate: this.#sampleRate,
+      ...(this.isHandsFree ? { hangoverMs: 1_200, maxUtteranceS: 25 } : {}),
+      ...this.#vadOptions,
+    });
 
     if (this.#voiceMode === "xai-live") {
       void this.#ensureXaiSessionConnected();
     } else if (
       this.#voiceMode !== "off" &&
       this.#sttAdapter &&
-      !this.#handsFree
+      !this.isHandsFree
     ) {
       this.#armWatchdog();
     }
+  }
+
+  get #minVoicedSamples(): number {
+    return Math.floor((this.#sampleRate * this.#minVoicedMs) / 1000);
   }
 
   handleMicPcm16(pcm: Uint8Array, seq: number): void {
@@ -527,6 +575,8 @@ export class VoiceSessionController {
         }
       } else if (evt.kind === "speculative_pause") {
         if (
+          !this.#untilRelease &&
+          evt.voicedMs >= this.#minVoicedMs &&
           this.#speculativePrefetchEnabled &&
           this.#recording &&
           this.#sttAdapter
@@ -536,22 +586,29 @@ export class VoiceSessionController {
       } else if (evt.kind === "speech_resumed") {
         this.#cancelSpeculativePrefetch();
       } else if (evt.kind === "end" && this.#recording && this.#sttAdapter) {
+        if (this.#untilRelease) continue;
+        if (evt.reason === "limit") {
+          // No silence or explicit release: the remaining words could qualify
+          // or cancel an apparent instruction. Discard both halves.
+          this.handleAudioClear("stop");
+          this.#onStopRequested("user_stop", true);
+          this.#onVoiceError?.("voice_request_too_long");
+          return;
+        }
         if (this.#handsFree) {
           // In handsFree mode, ONLY VAD segment completion owns submission (P1-03, A12).
-          void this.#transcribeAndDispatch(evt.pcm, captureGen);
-        } else {
-          const minVoicedSamples = Math.floor(
-            (this.#sampleRate * this.#minVoicedMs) / 1000,
-          );
-          if (this.#voicedSamplesInCurrentRecording >= minVoicedSamples) {
-            void this.handleAudioEnd(true);
-            return;
-          }
+          if (evt.voicedMs >= this.#minVoicedMs)
+            void this.#transcribeAndDispatch(evt.pcm, captureGen);
+        } else if (
+          this.#voicedSamplesInCurrentRecording >= this.#minVoicedSamples
+        ) {
+          void this.handleAudioEnd(true);
+          return;
         }
       }
     }
 
-    if (!this.#recording || this.#handsFree || !this.#sttAdapter) {
+    if (!this.#recording || this.isHandsFree || !this.#sttAdapter) {
       return;
     }
 
@@ -563,6 +620,13 @@ export class VoiceSessionController {
           buffered_bytes: this.#manualBufferedBytes,
           max_bytes: maxBytes,
         });
+        if (this.#untilRelease) {
+          // A cap is not the user's release. Never execute a truncated command.
+          this.handleAudioClear("stop");
+          this.#onStopRequested("user_stop", true);
+          this.#onVoiceError?.("voice_hold_too_long");
+          return;
+        }
         void this.handleAudioEnd(true);
       }
       return;
@@ -576,7 +640,11 @@ export class VoiceSessionController {
   }
 
   handleAudioClear(reason: SkydiveAudioClearReason): void {
-    this.#cancelSpeculativePrefetch();
+    this.#untilRelease = false;
+    // A final VAD dispatch may already be awaiting a prefetch. Invalidate its
+    // generation before aborting so it cannot retry the discarded recording.
+    if (this.#voiceMode === "xai-live") this.#cancelSpeculativePrefetch();
+    else this.supersedePendingRecognition(reason);
     this.#clearWatchdog();
     this.#recording = false;
     this.#maxTalkCapLogged = false;
@@ -585,10 +653,6 @@ export class VoiceSessionController {
     this.#echoConsecutiveSpeechFrames = 0;
     this.#wasEchoGated = false;
     this.#vad.reset();
-    if (this.#inFlightStt) {
-      this.#inFlightStt.abort(new Error(`audio_clear:${reason}`));
-      this.#inFlightStt = undefined;
-    }
     if (this.#voiceMode === "xai-live" && this.#realtimeProvider) {
       if (reason === "escape" || reason === "stop") {
         this.#realtimeProvider.handleAudioEnd(false);
@@ -602,6 +666,13 @@ export class VoiceSessionController {
 
   async handleAudioEnd(commit: boolean): Promise<string | undefined> {
     if (this.#disposed) return undefined;
+    if (!commit && this.#voiceMode !== "xai-live") {
+      this.handleAudioClear("stop");
+      return undefined;
+    }
+    const handsFree = this.isHandsFree;
+    const held = this.#untilRelease;
+    this.#untilRelease = false;
     const captureGen = this.#generation;
     this.#clearWatchdog();
     this.#recording = false;
@@ -623,29 +694,25 @@ export class VoiceSessionController {
     this.#manualBufferedBytes = 0;
     this.#voicedSamplesInCurrentRecording = 0;
 
-    if (!commit) {
-      for (const chunk of recordedChunks) chunk.fill(0);
-      return undefined;
-    }
-
-    if (this.#handsFree) {
+    if (handsFree) {
       // Hands-free only flushes uncommitted active VAD tail that meets the
       // minimum voiced duration; already-emitted VAD segments were already
       // transcribed once (P1-03, A01, A12).
-      const minVoicedSamples = Math.floor(
-        (this.#sampleRate * this.#minVoicedMs) / 1000,
-      );
       if (
         vadFlush &&
         vadFlush.kind === "end" &&
-        voicedSamples >= minVoicedSamples
+        vadFlush.voicedMs >= this.#minVoicedMs
       ) {
         return this.#transcribeAndDispatch(vadFlush.pcm, captureGen);
       }
       return undefined;
     }
 
-    if (totalBytes <= 0) {
+    if (
+      !totalBytes ||
+      !voicedSamples ||
+      (held && voicedSamples < this.#minVoicedSamples)
+    ) {
       return undefined;
     }
 
@@ -708,6 +775,7 @@ export class VoiceSessionController {
     this.#generation += 1;
     this.#sessionId = nextSessionId ?? `voice-${this.#generation}`;
     this.#clearWatchdog();
+    this.#untilRelease = false;
     this.#recording = false;
     this.#zeroAndClearManualChunks();
     this.#voicedSamplesInCurrentRecording = 0;
@@ -812,6 +880,10 @@ export class VoiceSessionController {
           if (this.#disposed || this.#generation !== expectedGen) return;
           this.#onAssistantText?.(text);
         },
+        onConversation: (user, reply) => {
+          if (this.#disposed || this.#generation !== expectedGen) return;
+          this.#onConversation?.(user, reply);
+        },
         onExecuteTurn: async (req) => {
           if (
             this.#disposed ||
@@ -891,12 +963,6 @@ export class VoiceSessionController {
     ) {
       return;
     }
-    const minBytes =
-      Math.floor((this.#sampleRate * this.#minVoicedMs) / 1000) * 2;
-    if (pcm.byteLength < minBytes) {
-      return;
-    }
-
     this.#cancelSpeculativePrefetch(false);
     const specGen = this.#speculativeGen;
     const controller = new AbortController();
@@ -952,12 +1018,6 @@ export class VoiceSessionController {
       !adapter ||
       pcm.byteLength < 2
     ) {
-      return undefined;
-    }
-
-    const minBytes =
-      Math.floor((this.#sampleRate * this.#minVoicedMs) / 1000) * 2;
-    if (this.#handsFree && pcm.byteLength < minBytes) {
       return undefined;
     }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,82 @@ func TestTakeoverRejectsAmbiguousTargets(t *testing.T) {
 	p.unknown = true
 	if p.solePage() != "" {
 		t.Fatal("allowed takeover with a pending action")
+	}
+}
+
+func TestTakeoverInterruptedDrag(t *testing.T) {
+	for _, test := range []struct {
+		loader string
+		want   []string
+	}{
+		{"doc", []string{"mousePressed", "mouseMoved", "mouseReleased"}},
+		{"replacement", []string{"mousePressed", "mouseMoved"}},
+	} {
+		t.Run(test.loader, func(t *testing.T) {
+			const origin = "https://app.example"
+			observed := make(chan []string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				socket, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer socket.Close()
+				var events []string
+				defer func() { observed <- events }()
+				loader := "doc"
+				for {
+					var cmd struct {
+						ID                uint64
+						Method, SessionID string
+						Params            struct{ Type string }
+					}
+					if socket.ReadJSON(&cmd) != nil {
+						return
+					}
+					reply := map[string]any{"id": cmd.ID, "sessionId": cmd.SessionID}
+					switch cmd.Method {
+					case "Target.getTargets":
+						reply["result"] = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "targetId": "tab", "url": origin, "attached": true}}}
+					case "Page.getFrameTree":
+						reply["result"] = map[string]any{"frameTree": map[string]any{"frame": map[string]string{"id": "tab", "loaderId": loader, "url": origin, "securityOrigin": origin}}}
+					case "Page.getLayoutMetrics":
+						reply["result"] = map[string]any{"cssVisualViewport": map[string]int{"clientWidth": 600, "clientHeight": 400, "scale": 1}}
+					case "Performance.getMetrics":
+						reply["result"] = map[string]any{"metrics": []any{map[string]any{"name": "LayoutCount", "value": 1}}}
+					case "Input.dispatchMouseEvent":
+						events = append(events, cmd.Params.Type)
+						if cmd.Params.Type == "mouseMoved" {
+							reply["error"] = map[string]string{"message": "interrupted"}
+							loader = test.loader
+						} else {
+							reply["result"] = map[string]any{}
+						}
+					default:
+						t.Errorf("unexpected command %s", cmd.Method)
+						return
+					}
+					if socket.WriteJSON(reply) != nil {
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := &takeoverPage{origin: origin, targetID: "tab", sessionID: "session", ws: ws, seen: takeoverView{
+				ClientWidth: 600, ClientHeight: 400, Scale: 1, loader: "doc", url: origin, layout: 1,
+			}}
+			err = page.input(t.Context(), "drag", .3, .2, .5, .7, "")
+			page.close()
+			if !errors.Is(err, errTakeoverPageLost) {
+				t.Fatalf("interrupted drag returned %v", err)
+			}
+			if got := <-observed; !slices.Equal(got, test.want) {
+				t.Fatalf("events %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

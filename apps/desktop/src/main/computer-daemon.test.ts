@@ -1,3 +1,4 @@
+import { DesktopActuatorLeaseManager } from "@open-skydive/core";
 import { getDefaultResultOrder, setDefaultResultOrder } from "node:dns";
 import {
   createHash,
@@ -114,6 +115,7 @@ class FakeChild implements DaemonChild {
 const setup = (
   options: {
     createEmbeddedDriver?: ComputerDaemonOptions["createEmbeddedDriver"];
+    actuatorLeaseManager?: ComputerDaemonOptions["actuatorLeaseManager"];
     enrolled?: boolean;
     credential?: boolean;
     env?: Record<string, string> | Promise<Record<string, string>>;
@@ -173,6 +175,9 @@ const setup = (
     directory: path.join(directory, "computer"),
     teamhubCliDirectory: "/Applications/Linger.app/teamhub-cli",
     env: options.env ?? { HOME: "/Users/me", LINGER_CODEX_PATH: "/opt/codex" },
+    ...(options.actuatorLeaseManager
+      ? { actuatorLeaseManager: options.actuatorLeaseManager }
+      : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.relaunch ? { relaunch: options.relaunch } : {}),
     ...(options.protect ? { protect: options.protect } : {}),
@@ -558,6 +563,46 @@ describe("ComputerDaemonModule", () => {
     expect(daemon.modelInvokes()).toBe(0);
     expect(modelActivity).toEqual([2, 0]);
     await daemon.stop();
+  });
+
+  it("waits for an already draining daemon before yielding the desktop on quit", async () => {
+    const manager = new DesktopActuatorLeaseManager();
+    const { daemon, ctx, bus, children } = setup({
+      actuatorLeaseManager: manager,
+    });
+    await daemon.start(ctx);
+    const child = children[0]!;
+    const stop = vi.spyOn(child, "stop").mockImplementation(() => {});
+    child.send({
+      type: "status",
+      gateway_state: "connected",
+      active_operations: 1,
+      computer_use_apps: [
+        {
+          bundle_id: "com.apple.TextEdit",
+          app_name: "TextEdit",
+          pid: 44,
+          window_ids: [7],
+        },
+      ],
+    });
+    expect(manager.currentSnapshot()?.owner).toBe("computer-daemon");
+    bus.emit("computer.changed", "re-enrolled");
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    let done = false;
+    const closing = daemon.stop().then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    const earlyOwner = manager.currentSnapshot()?.owner;
+    const stoppedEarly = done;
+    child.exit(0);
+    await closing;
+    expect(earlyOwner).toBe("computer-daemon");
+    expect(stoppedEarly).toBe(false);
+    expect(manager.currentSnapshot()).toBeUndefined();
+    expect(children).toHaveLength(1);
+    manager.dispose();
   });
 
   it("restarts on grant changes without waiting on background model invokes", async () => {
@@ -1577,6 +1622,23 @@ describe("ComputerDaemonModule system proxy", () => {
     };
   };
 
+  // Verified fixture directories are sealed read-only by the installer.
+  // Restore owner write access on these exact test directories at teardown.
+  function unsealFixture(kit: ReturnType<typeof stageVerifiedKit>): void {
+    if (process.platform === "win32") return;
+    for (const dir of [
+      "",
+      "python",
+      "python/bin",
+      "modules",
+      "modules/localmodels",
+    ]) {
+      const target = path.join(kit.kitDir, dir);
+      if (fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory())
+        chmodSync(target, 0o700);
+    }
+  }
+
   const writeSignedActiveKit = async (
     toolsRoot: string,
     kit: ReturnType<typeof stageVerifiedKit>,
@@ -1792,6 +1854,8 @@ describe("ComputerDaemonModule system proxy", () => {
     } finally {
       await daemon.stop();
       await localServer.stop("quit");
+      unsealFixture(bundledKit);
+      unsealFixture(nextKit);
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
@@ -2020,6 +2084,8 @@ describe("ComputerDaemonModule system proxy", () => {
     } finally {
       await daemon.stop();
       await localServer.stop("quit");
+      unsealFixture(bundledKit);
+      unsealFixture(nextKit);
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

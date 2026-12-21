@@ -86,6 +86,8 @@ vi.mock("livekit-client", () => ({
       throw new DOMException("gone", "OverconstrainedError");
     const deviceId = requested ?? media.openedDeviceId;
     const track = Object.assign(new EventTarget(), {
+      readyState: "live",
+      enabled: true,
       getSettings: () => ({ deviceId }),
     });
     media.tracks.push(track);
@@ -217,6 +219,146 @@ function spyVoiceRoute(
 }
 
 describe("LiveKit voice input lifecycle", () => {
+  async function desktopPublisher() {
+    const runtime = createTestTeamHubRuntime();
+    const accepted = acceptVoice(runtime);
+    const start = spyVoiceRoute(
+      runtime,
+      accepted,
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+    );
+    const skydive = {
+      tryAcquireMicrophone: vi
+        .fn()
+        .mockResolvedValueOnce("meeting")
+        .mockResolvedValue(undefined),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("lingerDesktop", { platform: "darwin", skydive });
+    let voice!: VoiceControlContextValue;
+    function CaptureVoice() {
+      const current = useVoiceControl();
+      useEffect(() => {
+        voice = current;
+      }, [current]);
+      return <ListenerState />;
+    }
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <CaptureVoice />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    await waitFor(() => expect(voice.listenerStatus).toBe("listening"));
+    return {
+      runtime,
+      start,
+      skydive,
+      view,
+      get voice() {
+        return voice;
+      },
+    };
+  }
+
+  it("does not post to a completed meeting's session when the desktop denies the new lease", async () => {
+    const f = await desktopPublisher();
+    await act(async () => {
+      await f.voice.startCapture();
+    });
+    expect(f.start).toHaveBeenCalledOnce();
+    await act(async () => {
+      await f.voice.stopCapture();
+    });
+    await waitFor(() => expect(f.voice.captureState.status).toBe("completed"));
+    await waitFor(() =>
+      expect(f.skydive.releaseMicrophone).toHaveBeenCalledWith("meeting"),
+    );
+    f.start.mockClear();
+    await act(async () => {
+      await expect(f.voice.startNewCapture()).rejects.toThrow();
+    });
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.voice.listenerStatus).toBe("standby");
+    expect(f.skydive.tryAcquireMicrophone).toHaveBeenCalledTimes(2);
+    expect(media.tracks).toHaveLength(1);
+    f.view.unmount();
+  });
+
+  it("keeps an existing recording visible while the desktop has the microphone", async () => {
+    const f = await desktopPublisher();
+    await act(async () => {
+      await f.voice.startCapture();
+    });
+    const current = f.voice.captureState;
+    expect(current.status).toBe("recording");
+    act(() => {
+      media.listeners.get("disconnected")!();
+    });
+    await waitFor(() =>
+      expect(f.skydive.releaseMicrophone).toHaveBeenCalledWith("meeting"),
+    );
+    await act(() => f.voice.startNewCapture());
+    expect(f.start).toHaveBeenCalledOnce();
+    expect(f.voice.captureState).toEqual(current);
+    f.view.unmount();
+  });
+
+  it("does not post if the microphone ends during unmute", async () => {
+    const f = await desktopPublisher();
+    await act(() => f.voice.setMicrophoneMuted(true));
+    media.unmute.mockImplementationOnce(async () => {
+      Object.assign(media.tracks[0]!, { readyState: "ended" });
+      return undefined;
+    });
+    await act(async () => {
+      await expect(f.voice.startCapture()).rejects.toThrow();
+    });
+    expect(f.start).not.toHaveBeenCalled();
+    f.view.unmount();
+  });
+
+  it("does not retry Start after losing the microphone", async () => {
+    const f = await desktopPublisher();
+    const submit = vi.fn(() => {
+      Object.assign(media.tracks[0]!, { readyState: "ended" });
+      return teamHubErrorResponse(503, "UNAVAILABLE", "Retry later");
+    });
+    f.runtime.server.on(
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+      submit,
+    );
+    await act(async () => {
+      await expect(f.voice.startCapture()).rejects.toThrow();
+    });
+    expect(submit).toHaveBeenCalledOnce();
+    f.view.unmount();
+  });
+
+  it("keeps a new recording if the microphone is paused after Start was accepted", async () => {
+    const f = await desktopPublisher();
+    f.runtime.server.on(
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+      async (request) => {
+        const accepted = await f.start(request);
+        await f.voice.setMicrophoneMuted(true);
+        return accepted;
+      },
+    );
+    await act(async () => {
+      await f.voice.startCapture();
+    });
+    expect(f.start).toHaveBeenCalledOnce();
+    expect(f.voice.captureState.status).toBe("recording");
+    f.view.unmount();
+  });
+
   it("lends the microphone to Voice Mode while the Meeting is saving", async () => {
     const runtime = createTestTeamHubRuntime();
     const accepted = acceptVoice(runtime);

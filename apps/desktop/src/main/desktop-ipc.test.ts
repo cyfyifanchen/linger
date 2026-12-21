@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -203,7 +204,11 @@ const fixture = async (
   };
   const send = vi.fn();
   const mainFrame = { origin: SERVER };
-  const webContents = { send, mainFrame };
+  const webContents = Object.assign(new EventEmitter(), {
+    send,
+    mainFrame,
+    isDestroyed: () => false,
+  });
   const windows = {
     ...stubModule("WindowManager"),
     webContents: () => webContents,
@@ -217,6 +222,9 @@ const fixture = async (
   };
   const skydive = {
     ...stubModule("Skydive"),
+    tryReserveHostMicrophone: vi.fn<() => Promise<(() => void) | undefined>>(
+      async () => vi.fn<() => void>(),
+    ),
     getStatus: vi.fn(() => ({
       available: true,
       enabled: true,
@@ -1410,10 +1418,114 @@ describe("DesktopIpcModule iMessage", () => {
 });
 
 describe("DesktopIpcModule Skydive", () => {
+  it("checks the active main frame again after native ownership arrives", async () => {
+    const f = await fixture({}, { withSkydive: true });
+    const contents = f.windows.webContents();
+    const release = vi.fn();
+    f.skydive.tryReserveHostMicrophone.mockResolvedValueOnce(release);
+    const pending = f.invoke(IPC.skydiveTryAcquireMicrophone);
+    contents.mainFrame = { origin: SERVER };
+    expect(await pending).toBeUndefined();
+    expect(release).toHaveBeenCalledOnce();
+    expect(contents.listenerCount("did-navigate")).toBe(0);
+    await f.host.stop("quit");
+  });
+
+  it("binds one microphone reservation to its WebContents and opaque id", async () => {
+    const f = await fixture({}, { withSkydive: true });
+    const contents = f.windows.webContents();
+    const release = vi.fn();
+    const nextRelease = vi.fn();
+    f.skydive.tryReserveHostMicrophone
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(release)
+      .mockResolvedValueOnce(nextRelease);
+    const acquire = () => f.invoke(IPC.skydiveTryAcquireMicrophone);
+    const close = (id: unknown) =>
+      f.invoke(IPC.skydiveReleaseMicrophone, SERVER, id);
+    expect(await acquire()).toBeUndefined();
+    const id = await acquire();
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await acquire()).toBeUndefined();
+    expect(f.skydive.tryReserveHostMicrophone).toHaveBeenCalledTimes(2);
+    expect(() =>
+      handlers.get(IPC.skydiveReleaseMicrophone)!(
+        { sender: { ...contents }, senderFrame: contents.mainFrame },
+        id,
+      ),
+    ).toThrow("Not allowed");
+    contents.emit("did-navigate-in-page");
+    contents.emit("did-start-navigation");
+    expect(release).not.toHaveBeenCalled();
+    contents.emit("did-navigate");
+    expect(release).toHaveBeenCalledOnce();
+    const next = await acquire();
+    expect(next).not.toBe(id);
+    await close(id);
+    expect(nextRelease).not.toHaveBeenCalled();
+    await close(next);
+    await close(next);
+    expect(nextRelease).toHaveBeenCalledOnce();
+    expect(contents.listenerCount("did-navigate")).toBe(0);
+    await f.host.stop("quit");
+  });
+
+  it.each(["did-navigate", "destroyed", "render-process-gone"])(
+    "discards a late grant after %s without releasing a newer grant",
+    async (event) => {
+      const f = await fixture({}, { withSkydive: true });
+      let finish!: (release: () => void) => void;
+      const release = vi.fn();
+      const nextRelease = vi.fn();
+      f.skydive.tryReserveHostMicrophone
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValueOnce(nextRelease);
+      const acquire = () => f.invoke(IPC.skydiveTryAcquireMicrophone);
+      const pending = acquire();
+      expect(await acquire()).toBeUndefined();
+      expect(f.skydive.tryReserveHostMicrophone).toHaveBeenCalledOnce();
+      const contents = f.windows.webContents();
+      contents.emit(event);
+      expect(await acquire()).toBeTypeOf("string");
+      finish(release);
+      expect(await pending).toBeUndefined();
+      expect(release).toHaveBeenCalledOnce();
+      expect(nextRelease).not.toHaveBeenCalled();
+      contents.emit(event);
+      expect(nextRelease).toHaveBeenCalledOnce();
+      expect(contents.listenerCount("destroyed")).toBe(0);
+      expect(contents.listenerCount("render-process-gone")).toBe(0);
+      await f.host.stop("quit");
+    },
+  );
+
+  it("cleans up a failed reservation and releases on IPC shutdown", async () => {
+    const f = await fixture({}, { withSkydive: true });
+    const release = vi.fn();
+    f.skydive.tryReserveHostMicrophone
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce(release);
+    const acquire = () => f.invoke(IPC.skydiveTryAcquireMicrophone);
+    await expect(acquire()).rejects.toThrow("unavailable");
+    expect(f.windows.webContents().listenerCount("did-navigate")).toBe(0);
+    expect(await acquire()).toBeTypeOf("string");
+    await f.host.stop("quit");
+    expect(release).toHaveBeenCalledOnce();
+    expect(f.windows.webContents().listenerCount("did-navigate")).toBe(0);
+    expect(handlers.has(IPC.skydiveTryAcquireMicrophone)).toBe(false);
+    expect(handlers.has(IPC.skydiveReleaseMicrophone)).toBe(false);
+  });
+
   it("registers no Skydive channels without the module", async () => {
     const f = await fixture();
     expect(handlers.has(IPC.skydiveStatus)).toBe(false);
     expect(handlers.has(IPC.skydiveSettingsUpdate)).toBe(false);
+    expect(handlers.has(IPC.skydiveTryAcquireMicrophone)).toBe(false);
+    expect(handlers.has(IPC.skydiveReleaseMicrophone)).toBe(false);
     await f.host.stop("quit");
   });
 
@@ -1426,6 +1538,8 @@ describe("DesktopIpcModule Skydive", () => {
       IPC.skydiveOpen,
       IPC.skydiveHide,
       IPC.skydiveStop,
+      IPC.skydiveTryAcquireMicrophone,
+      IPC.skydiveReleaseMicrophone,
       IPC.skydiveSettingsGet,
       IPC.skydiveSettingsUpdate,
       IPC.skydiveSecretSet,
@@ -1442,6 +1556,13 @@ describe("DesktopIpcModule Skydive", () => {
     }
 
     expect(() => f.invoke(IPC.skydiveOpen, SERVER, { x: "bad" })).toThrow();
+    expect(() =>
+      f.invoke(IPC.skydiveReleaseMicrophone, SERVER, "bad"),
+    ).toThrow();
+    await expect(
+      f.invoke(IPC.skydiveTryAcquireMicrophone, SERVER, "extra"),
+    ).rejects.toThrow();
+    expect(f.skydive.tryReserveHostMicrophone).not.toHaveBeenCalled();
     expect(() =>
       f.invoke(IPC.skydiveSnapshotConsentSet, SERVER, {
         granted: true,

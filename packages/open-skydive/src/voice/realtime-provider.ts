@@ -142,35 +142,24 @@ export function buildVoiceTurnSummaryPayload(
             : "failed";
 
   const trimmedDone = result.doneSummary?.trim() || undefined;
-  let extractedAnswer = trimmedDone;
-  if (!extractedAnswer) {
-    for (let i = result.records.length - 1; i >= 0; i -= 1) {
-      const rec = result.records[i]!;
-      if (!rec.executed) continue;
-      if (
-        (rec.command.verb === "say" ||
-          rec.command.verb === "answer" ||
-          rec.command.verb === "done") &&
-        typeof rec.command.text === "string" &&
-        rec.command.text.trim().length > 0
-      ) {
-        extractedAnswer = rec.command.text.trim();
-        break;
-      }
-      const firstStrArg = rec.command.args.find(
-        (a): a is string => typeof a === "string" && a.trim().length > 0,
-      );
-      if (
-        (rec.command.verb === "say" ||
-          rec.command.verb === "answer" ||
-          rec.command.verb === "done") &&
-        firstStrArg
-      ) {
-        extractedAnswer = firstStrArg.trim();
-        break;
-      }
-    }
+  const replies = new Set<string>();
+  let lastDone: string | undefined;
+  for (const { executed, command } of result.records) {
+    if (!executed || !["say", "answer", "done"].includes(command.verb))
+      continue;
+    const text =
+      command.text?.trim() ||
+      command.args
+        .find(
+          (arg): arg is string =>
+            typeof arg === "string" && arg.trim().length > 0,
+        )
+        ?.trim();
+    if (!text) continue;
+    if (command.verb === "done") lastDone = text;
+    else replies.add(text);
   }
+  const extractedAnswer = [...replies].join("\n") || trimmedDone || lastDone;
 
   const pendingConfirm: SummarizedVoicePendingConfirm | undefined =
     awaitingConfirm && unexecutedConfirm
@@ -214,6 +203,7 @@ export interface RealtimeVoiceProviderCallbacks {
   readonly onSpeechStarted: () => void;
   readonly onTranscript: (text: string, isFinal: boolean) => void;
   readonly onAssistantText: (text: string) => void;
+  readonly onConversation?: (user: string, reply: string) => void;
   readonly onExecuteTurn: (
     request: XaiDelegatedTurnRequest,
   ) => Promise<TurnRunResult>;
@@ -425,7 +415,7 @@ export class OpenAiRealtimeVoiceProvider implements RealtimeVoiceProvider {
   #activeResponseId: string | undefined;
   #activeAssistantItemId: string | undefined;
   #emittedAudioBytesForItem = 0;
-  #lastActivityAtMs = Date.now();
+  #lastActivityAtMs = performance.now();
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #reconnectAttempts = 0;
   #reconnecting = false;
@@ -1225,23 +1215,25 @@ export class OpenAiRealtimeVoiceProvider implements RealtimeVoiceProvider {
   }
 
   #touchActivity(): void {
-    this.#lastActivityAtMs = Date.now();
+    this.#lastActivityAtMs = performance.now();
     this.#armIdleTimer();
   }
 
-  #armIdleTimer(): void {
+  #armIdleTimer(delayMs = this.#idleSleepMs): void {
     this.#clearIdleTimer();
     this.#idleTimer = setTimeout(() => {
       if (this.#closed || this.hasActiveResponse) {
         if (!this.#closed) this.#armIdleTimer();
         return;
       }
-      if (Date.now() - this.#lastActivityAtMs >= this.#idleSleepMs) {
+      const remaining =
+        this.#idleSleepMs - (performance.now() - this.#lastActivityAtMs);
+      if (remaining <= 0) {
         this.#hibernateForIdle();
       } else {
-        this.#armIdleTimer();
+        this.#armIdleTimer(Math.ceil(remaining));
       }
-    }, this.#idleSleepMs);
+    }, delayMs);
     this.#idleTimer.unref?.();
   }
 
@@ -1285,7 +1277,7 @@ export class XaiRealtimeVoiceProviderAdapter implements RealtimeVoiceProvider {
   #connecting: Promise<void> | undefined;
   #closed = false;
   #hibernated = false;
-  #lastActivityAtMs = Date.now();
+  #lastActivityAtMs = performance.now();
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #wakePreRollChunks: Uint8Array[] = [];
   #wakePreRollBytes = 0;
@@ -1546,6 +1538,10 @@ export class XaiRealtimeVoiceProviderAdapter implements RealtimeVoiceProvider {
         if (!isCurrent()) return;
         this.#cb.onAssistantText(text);
       },
+      onConversation: (user, reply) => {
+        if (!isCurrent()) return;
+        this.#cb.onConversation?.(user, reply);
+      },
       onExecuteTurn: async (req) => {
         if (!isCurrent()) {
           return {
@@ -1573,18 +1569,20 @@ export class XaiRealtimeVoiceProviderAdapter implements RealtimeVoiceProvider {
   }
 
   #touchActivity(): void {
-    this.#lastActivityAtMs = Date.now();
+    this.#lastActivityAtMs = performance.now();
     this.#armIdleTimer();
   }
 
-  #armIdleTimer(): void {
+  #armIdleTimer(delayMs = this.#idleSleepMs): void {
     this.#clearIdleTimer();
     this.#idleTimer = setTimeout(() => {
       if (this.#closed || this.hasActiveResponse) {
         if (!this.#closed) this.#armIdleTimer();
         return;
       }
-      if (Date.now() - this.#lastActivityAtMs >= this.#idleSleepMs) {
+      const remaining =
+        this.#idleSleepMs - (performance.now() - this.#lastActivityAtMs);
+      if (remaining <= 0) {
         this.#hibernated = true;
         const s = this.#session;
         this.#session = undefined;
@@ -1597,9 +1595,9 @@ export class XaiRealtimeVoiceProviderAdapter implements RealtimeVoiceProvider {
         });
         this.#cb.onIdleSleep?.();
       } else {
-        this.#armIdleTimer();
+        this.#armIdleTimer(Math.ceil(remaining));
       }
-    }, this.#idleSleepMs);
+    }, delayMs);
     this.#idleTimer.unref?.();
   }
 
@@ -1648,7 +1646,11 @@ export interface VoiceSessionOwnerSnapshot {
  * microphone or emit overlapping TTS concurrently.
  */
 export class VoiceSessionOwner {
-  #activeTrack: VoiceTrackId = "off";
+  #activeTrack: VoiceTrackId;
+
+  constructor(initial: VoiceTrackId = "off") {
+    this.#activeTrack = initial;
+  }
   #epoch = 0;
   #switching = false;
   #teardownAckCount = 0;

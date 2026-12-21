@@ -85,6 +85,7 @@ export interface XaiRealtimeVoiceSessionOptions {
   readonly onSpeechStarted?: () => void;
   readonly onTranscript?: (text: string, isFinal: boolean) => void;
   readonly onAssistantText?: (text: string) => void;
+  readonly onConversation?: (user: string, reply: string) => void;
   readonly onExecuteTurn: (
     request: XaiDelegatedTurnRequest,
   ) => Promise<TurnRunResult>;
@@ -317,7 +318,7 @@ export class XaiRealtimeVoiceSession {
   #playingItemBaseMs = 0;
   #playingItemEmittedBytes = 0;
   #lastInputId: string | undefined;
-  readonly #inputTexts = new Map<string, string>();
+  #conversationInput?: { id: string; text: string };
   readonly #completedInputs = new Set<string>();
   readonly #pendingCallsByResponse = new Map<string, Set<string>>();
   readonly #writtenCalls = new Set<string>();
@@ -460,6 +461,7 @@ export class XaiRealtimeVoiceSession {
 
     // Always cancel ALL queued/pending tools across `response.done` boundaries (`R2-P0-04`).
     this.#responseEpoch += 1;
+    this.#conversationInput = undefined;
     this.#pendingFollowUpResponse = false;
     this.#toolQueue.cancelAllPending();
     this.#pendingCallsByResponse.clear();
@@ -549,6 +551,7 @@ export class XaiRealtimeVoiceSession {
   abort(): void {
     this.#closed = true;
     this.#responseEpoch += 1;
+    this.#conversationInput = undefined;
     this.#pendingFollowUpResponse = false;
     this.#pendingInputEdit = undefined;
     this.#authorizer.rotateSession("", -1);
@@ -570,6 +573,7 @@ export class XaiRealtimeVoiceSession {
     if (this.#closed) return;
     this.#closed = true;
     this.#responseEpoch += 1;
+    this.#conversationInput = undefined;
     this.#pendingFollowUpResponse = false;
     this.#pendingInputEdit = undefined;
     this.#authorizer.rotateSession("", -1);
@@ -810,6 +814,7 @@ export class XaiRealtimeVoiceSession {
           this.#authorizer.cancelActiveInput(itemId);
           return;
         }
+        this.#conversationInput = undefined;
         this.#authorizer.onSpeechStarted(itemId);
         this.#lastInputId = itemId;
         this.#options.onSpeechStarted?.();
@@ -828,7 +833,6 @@ export class XaiRealtimeVoiceSession {
         const itemId = str("item_id");
         if (this.#completedInputs.has(itemId)) return;
         const transcript = str("transcript");
-        this.#inputTexts.set(itemId, transcript);
         if (transcript) {
           this.#options.onTranscript?.(transcript, false);
         }
@@ -840,7 +844,6 @@ export class XaiRealtimeVoiceSession {
         if (this.#completedInputs.has(itemId)) return;
         const transcript = str("transcript");
         const isInterim = event.status === "in_progress";
-        this.#inputTexts.set(itemId, transcript);
         if (isInterim) {
           // Interim completions must NOT grant tool authorization (P0-01, A02).
           if (transcript) {
@@ -870,6 +873,8 @@ export class XaiRealtimeVoiceSession {
           this.#authorizer.bindActiveGrantToResponse(this.#response.id, itemId);
         }
         if (granted && transcript.trim().length > 0) {
+          if (this.#options.onConversation && itemId === this.#lastInputId)
+            this.#conversationInput = { id: itemId, text: transcript.trim() };
           this.#options.onTranscript?.(transcript.trim(), true);
         }
         return;
@@ -999,6 +1004,11 @@ export class XaiRealtimeVoiceSession {
         const status = (event.response as Record<string, unknown> | undefined)
           ?.status;
         const canceled = resp?.canceled === true || status === "cancelled";
+        // Only pair the final, authenticated utterance with its own completed
+        // free-form reply. Delegated actions already own a planner history row.
+        const input = this.#conversationInput;
+        if (input && input.id === resp?.inputId)
+          this.#conversationInput = undefined;
         if (resp && !canceled) {
           if (resp.markupBuf !== undefined) {
             const parsed = parseWrittenToolCall(resp.markupBuf);
@@ -1025,6 +1035,22 @@ export class XaiRealtimeVoiceSession {
           const hasPendingTools =
             (this.#pendingCallsByResponse.get(resp.id)?.size ?? 0) > 0;
           this.#authorizer.onReplyCompleted(hasPendingTools);
+          if (
+            input &&
+            input.id === resp.inputId &&
+            (status === undefined || status === "completed") &&
+            !resp.called &&
+            !resp.afterTool &&
+            !resp.isBackgroundUpdate &&
+            !resp.silenced &&
+            !hasPendingTools &&
+            resp.assistantText.trim()
+          ) {
+            this.#options.onConversation?.(
+              input.text,
+              resp.assistantText.trim(),
+            );
+          }
         }
         if (this.#pendingFollowUpResponse) {
           this.#pendingFollowUpResponse = false;

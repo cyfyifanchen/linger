@@ -641,25 +641,37 @@ func (p *takeoverPage) input(ctx context.Context, action string, x, y, toX, toY 
 		}
 		delete(params, "text")
 		params["type"] = "keyUp"
-		return p.call(ctx, "Input.dispatchKeyEvent", params, nil)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		return p.call(cleanup, "Input.dispatchKeyEvent", params, nil)
 	case "scroll":
 		return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": x, "y": y, "deltaX": x - toX, "deltaY": y - toY}, nil)
 	case "tap", "drag":
-		mouse := func(kind string, px, py float64, buttons int) error {
-			return p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": kind, "x": px, "y": py, "button": "left", "buttons": buttons, "clickCount": 1}, nil)
+		mouse := func(work context.Context, kind string, px, py float64, buttons int) error {
+			return p.call(work, "Input.dispatchMouseEvent", map[string]any{"type": kind, "x": px, "y": py, "button": "left", "buttons": buttons, "clickCount": 1}, nil)
 		}
-		if mouse("mousePressed", x, y, 1) != nil {
+		if mouse(ctx, "mousePressed", x, y, 1) != nil {
 			return errTakeoverPageLost
 		}
+		lastX, lastY := x, y
 		if action == "drag" {
 			for i := 1; i <= 12; i++ {
-				if mouse("mouseMoved", x+(toX-x)*float64(i)/12, y+(toY-y)*float64(i)/12, 1) != nil {
+				px, py := x+(toX-x)*float64(i)/12, y+(toY-y)*float64(i)/12
+				if mouse(ctx, "mouseMoved", px, py, 1) != nil {
+					// Never replay a move. Release only on the same verified document.
+					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+					defer cancel()
+					if current, err := p.view(cleanup); err == nil && current.sameViewport(v) {
+						_ = mouse(cleanup, "mouseReleased", lastX, lastY, 0)
+					}
 					return errTakeoverPageLost
 				}
+				lastX, lastY = px, py
 			}
-			x, y = toX, toY
 		}
-		return mouse("mouseReleased", x, y, 0)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		return mouse(cleanup, "mouseReleased", lastX, lastY, 0)
 	default:
 		return errTakeoverStale
 	}

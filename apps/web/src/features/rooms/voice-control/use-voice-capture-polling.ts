@@ -7,6 +7,7 @@ import { waitForVoiceDelay as delay } from "@/features/teamhub/voice-request-sco
 import { isVoiceAbortError } from "./microphone-devices";
 import { describeError, isActiveCapture } from "./voice-control-helpers";
 import { voicePollRetryDelay } from "./voice-poll-retry";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import type { VoiceControlState } from "./use-voice-control-state";
 
 const capturePollIntervalMs = 500;
@@ -172,8 +173,7 @@ export function useVoiceCapturePolling(
     // This also covers a successful Stop read that is already terminal and
     // therefore never renders finalizing. Detach before releasing the lease.
     void cleanupMedia();
-    refs.publisherLeaseRef.current?.();
-    refs.publisherLeaseRef.current = undefined;
+    void releaseVoicePublisherLease(refs.publisherLeaseRef);
   }, [cleanupMedia, refs, setListenerStatus, stoppedCaptureId]);
   useEffect(() => {
     if (!finalizingCaptureId) return;

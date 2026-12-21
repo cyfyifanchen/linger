@@ -2,7 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
-import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
+import {
+  composerMicrophoneLease,
+  tryAcquireVoicePublisherLease,
+} from "@/features/rooms/voice-control/voice-publisher-lease";
 import { useVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
 import { translate } from "@/i18n/language";
 
@@ -89,7 +92,7 @@ export function usePocketDictation({
               });
             const release = await tryAcquireVoicePublisherLease(tenantId);
             if (!release) throw new Error(translate(m.microphoneOtherTab));
-            return async () => release();
+            return composerMicrophoneLease(release);
           },
         });
       },

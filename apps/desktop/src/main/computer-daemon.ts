@@ -643,12 +643,15 @@ export class ComputerDaemonModule implements Module {
     );
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#stopActuatorLeaseHeartbeat();
+    clearTimeout(this.#retry);
+    // A restart detaches the child reference before its exit callback.
+    // Keep ownership until the existing shutdown has actually drained.
+    await this.#restarting;
+    await this.#terminate();
     this.#options.actuatorLeaseManager?.forceReleaseOwner(
       "computer-daemon",
       "shutdown",
     );
-    clearTimeout(this.#retry);
-    await this.#terminate();
     this.#setState("stopped");
   }
 
@@ -664,6 +667,7 @@ export class ComputerDaemonModule implements Module {
     this.#restartPending = true;
     const restart = (): void => {
       this.#restartPending = false;
+      if (this.#stopping) return;
       this.#failures = 0;
       this.#startFailures = 0;
       this.#setFailure(undefined);
@@ -965,10 +969,16 @@ export class ComputerDaemonModule implements Module {
         "daemon_exited",
         reason ?? `Local computer daemon exited (${String(code)})`,
       );
-      void this.#closeDriver();
+      const closing = this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
-      this.#setComputerUseApps([]);
+      if (closing) {
+        void closing.then(() => {
+          if (!this.#child) this.#setComputerUseApps([]);
+        });
+      } else {
+        this.#setComputerUseApps([]);
+      }
       this.#setConnection("disconnected");
       if (this.#stopping) return;
       if (Date.now() - this.#startedAt >= HEALTHY_AFTER_MS) this.#failures = 0;
@@ -1054,7 +1064,6 @@ export class ComputerDaemonModule implements Module {
     this.#child = undefined;
     this.#setRunning(0);
     this.#setModelInvokes(0);
-    this.#setComputerUseApps([]);
     this.#setConnection("disconnected");
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -1068,6 +1077,7 @@ export class ComputerDaemonModule implements Module {
       child.stop();
     });
     await closingDriver;
+    this.#setComputerUseApps([]);
   }
 
   #writeConfig(
@@ -1141,7 +1151,8 @@ export class ComputerDaemonModule implements Module {
     }
     const acquired = leaseMgr.acquire({
       owner: "computer-daemon",
-      preempt: true,
+      // A status sample can be older than the current input holder.
+      preempt: false,
     });
     if (!acquired.ok) {
       this.#computerUseStoppingForLeaseLoss = true;

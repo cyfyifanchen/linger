@@ -1,12 +1,15 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_COMPANION_CAPABILITIES,
   DEFAULT_HOST_CAPABILITIES,
+  createInMemoryCompanionTransportPair,
+  type HostToCompanionMessage,
   FakeModelAdapter,
   FakeSttAdapter,
   FakeTtsAdapter,
@@ -44,6 +47,114 @@ function createVoicedPcm16(sampleCount = 960, amplitude = 12_000): Uint8Array {
 }
 
 describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k bridge", () => {
+  it("gates microphone ownership on the exact native release reply and closes races on reacquire", async () => {
+    const pair = createInMemoryCompanionTransportPair();
+    const engine = new SkydiveEngine({
+      transport: pair.hostTransport,
+      settings: { opensWithVoice: true },
+    });
+    await engine.start();
+    const client = pair.createCompanionClient();
+    const sent: HostToCompanionMessage[] = [];
+    client.on("message", (m: HostToCompanionMessage) => sent.push(m));
+    const reply = (id: string, reserved: boolean) =>
+      client.sendEnvelope("mic.state", {
+        state: "off",
+        reservation_id: id,
+        reserved_for_host: reserved,
+      });
+    try {
+      client.connect();
+      client.sendEnvelope("auth", {
+        token: engine.authToken,
+        app_version: "1.1",
+        pid: 1211,
+        protocol_version: 1,
+        protocol_minor: 1,
+        capabilities: [...DEFAULT_COMPANION_CAPABILITIES, "mic_control"],
+      });
+      const acquire = engine.tryReserveHostMicrophone();
+      const request = sent.at(-1);
+      if (
+        request?.type !== "mic.control" ||
+        request.data.action !== "reserve_for_host"
+      )
+        throw Error("Missing reservation");
+      const id = request.data.reservation_id;
+      expect(await engine.tryReserveHostMicrophone()).toBeUndefined();
+      reply("unrelated", true);
+      engine.open();
+      expect(engine.controlCompanionMic("start")).toBe(false);
+      expect(
+        sent.some((m) => m.type === "mic.control" && m.data.action === "start"),
+      ).toBe(false);
+      reply(id, true);
+      const release = await acquire;
+      expect(release).toBeTypeOf("function");
+      expect(await engine.tryReserveHostMicrophone()).toBeUndefined();
+      release!();
+      expect(sent.at(-1)).toMatchObject({
+        type: "mic.control",
+        data: { action: "release_from_host", reservation_id: id },
+      });
+      const next = engine.tryReserveHostMicrophone();
+      const newer = sent.at(-1);
+      if (
+        newer?.type !== "mic.control" ||
+        newer.data.action !== "reserve_for_host"
+      )
+        throw Error("Missing next reservation");
+      release!();
+      reply(id, true);
+      expect(engine.controlCompanionMic("start")).toBe(false);
+      reply(newer.data.reservation_id, false);
+      expect(await next).toBeUndefined();
+      expect(engine.controlCompanionMic("start")).toBe(true);
+      client.sendEnvelope("mic.state", { state: "listening" });
+      expect(await engine.tryReserveHostMicrophone()).toBeUndefined();
+      const activeSession = engine.sessionId;
+      client.close();
+      expect(await engine.tryReserveHostMicrophone()).toBeUndefined();
+      engine.notifyCompanionExited("an-earlier-session");
+      expect(await engine.tryReserveHostMicrophone()).toBeUndefined();
+      engine.notifyCompanionExited(activeSession);
+      const hostOnly = await engine.tryReserveHostMicrophone();
+      expect(hostOnly).toBeTypeOf("function");
+      hostOnly?.();
+    } finally {
+      await engine.stop();
+    }
+  });
+  it("restores the publisher lock in session.created if the app launches mid-call", async () => {
+    const pair = createInMemoryCompanionTransportPair();
+    const engine = new SkydiveEngine({ transport: pair.hostTransport });
+    await engine.start();
+    const release = await engine.tryReserveHostMicrophone();
+    const client = pair.createCompanionClient();
+    let id: string | undefined;
+    client.on("message", (msg: HostToCompanionMessage) => {
+      if (msg.type === "session.created") id = msg.data.host_mic_reservation_id;
+    });
+    try {
+      client.connect();
+      client.sendEnvelope("auth", {
+        token: engine.authToken,
+        app_version: "1.1",
+        pid: 1211,
+        protocol_version: 1,
+        protocol_minor: 1,
+        capabilities: [...DEFAULT_COMPANION_CAPABILITIES, "mic_control"],
+      });
+      expect(id).toBeTruthy();
+      engine.open();
+      expect(engine.controlCompanionMic("start")).toBe(false);
+      release!();
+      expect(engine.controlCompanionMic("start")).toBe(true);
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it("promotes voice.dual_track capability and enforces strict FIFO cancel -> teardownAck -> zeroPcm -> startNewTrack mutex [D2-05]", async () => {
     expect(DEFAULT_HOST_CAPABILITIES).toContain("voice.dual_track");
     expect(DEFAULT_COMPANION_CAPABILITIES).toContain("voice.dual_track");
@@ -131,6 +242,7 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
       onTranscript: () => {},
       onStopRequested: () => {},
     });
+    expect(controller.getOwnerSnapshot().activeTrack).toBe("local-sidecar");
     controller.handleAudioStart(24_000);
     const sample = createVoicedPcm16(480);
     controller.handleMicPcm16(sample, 1);
@@ -269,12 +381,18 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
     });
 
     // 3. Spin up real loopback RFC6455 WebSocket server speaking OpenAI Realtime v1 protocol
+    const loopbackId = randomUUID();
     const receivedClientEvents: Record<string, unknown>[] = [];
     let serverSendJson: ((obj: Record<string, unknown>) => void) | undefined;
 
     const httpServer = http.createServer();
     httpServer.on("upgrade", (req, socket) => {
-      expect(req.headers.authorization).toBe("Bearer short-lived-gpt-live-key");
+      const components = req.headers.authorization?.split(" ") ?? [];
+      expect(
+        components.length === 2 &&
+          components[0] === "Bearer" &&
+          components[1] === loopbackId,
+      ).toBe(true);
       expect(req.headers["openai-beta"]).toBe("realtime=v1");
       const accept = computeAcceptKey(String(req.headers["sec-websocket-key"]));
       socket.write(
@@ -325,7 +443,7 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
     const provider = new OpenAiRealtimeVoiceProvider(
       {
         provider: "openai",
-        apiKey: "short-lived-gpt-live-key",
+        apiKey: loopbackId,
         webSocketUrl: `ws://127.0.0.1:${port}/v1/realtime?model=gpt-live-1.1`,
         loopbackTestToken: SKYDIVE_LOOPBACK_WS_TEST_TOKEN,
         idleSleepMs: 1_100,
@@ -559,7 +677,7 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
       const decision = await router.routeAndCommit(zhUtterance);
       expect(decision).toEqual({ intent: "open_app", app: "Calculator" });
 
-      // SkydiveEngine serializes concurrent reconfigureVoice calls cleanly
+      // Stale engine requests must never activate an obsolete microphone.
       const engine = new SkydiveEngine({
         settings: { voiceMode: "off" },
       });
@@ -575,11 +693,83 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
         }),
       ]);
       expect(engine.getActiveVoiceTrack()).toBe("off");
-      expect(engine.getVoiceOwnerSnapshot().teardownAckCount).toBe(2);
+      expect(engine.getVoiceOwnerSnapshot()).toEqual({
+        activeTrack: "off",
+        epoch: 1,
+        switching: false,
+        teardownAckCount: 1,
+        pcmZeroedCount: 1,
+      });
+
+      // Explicit sequential requests each require their own teardown and zeroing.
+      await engine.reconfigureVoice({
+        voiceMode: "local-live",
+        handsFree: true,
+        fallbackTrack: "native",
+      });
+      expect(engine.getActiveVoiceTrack()).toBe("native");
+      expect(engine.getVoiceOwnerSnapshot()).toEqual({
+        activeTrack: "native",
+        epoch: 2,
+        switching: false,
+        teardownAckCount: 2,
+        pcmZeroedCount: 2,
+      });
+      await engine.reconfigureVoice({ voiceMode: "off", handsFree: false });
+      expect(engine.getActiveVoiceTrack()).toBe("off");
+      expect(engine.getVoiceOwnerSnapshot()).toEqual({
+        activeTrack: "off",
+        epoch: 3,
+        switching: false,
+        teardownAckCount: 3,
+        pcmZeroedCount: 3,
+      });
     } finally {
       await new Promise<void>((r) => httpRouterServer.close(() => r()));
     }
   });
+
+  it.each(["openai", "xai"] as const)(
+    "keeps the original %s idle deadline when the callback fires one millisecond early",
+    (provider) => {
+      vi.useFakeTimers();
+      const timer = vi.spyOn(globalThis, "setTimeout");
+      const voice = createRealtimeVoiceProvider(
+        { provider, apiKey: "", idleSleepMs: 1_000 },
+        {
+          sessionId: "idle",
+          generation: 1,
+          getUserMode: () => "drive",
+          onAudioDelta: () => {},
+          onSpeechStarted: () => {},
+          onTranscript: () => {},
+          onAssistantText: () => {},
+          onExecuteTurn: async () => ({
+            turnId: "idle",
+            ok: true,
+            records: [],
+            parseErrors: [],
+          }),
+          onStopRequested: () => {},
+          onError: () => {},
+        },
+      );
+      try {
+        voice.sendMicPcm16(createVoicedPcm16(960));
+        const fire = timer.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+        expect(typeof fire).toBe("function");
+        vi.advanceTimersByTime(999);
+        (fire as () => void)();
+        expect(voice.isHibernatedForIdle).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(voice.isHibernatedForIdle).toBe(true);
+      } finally {
+        voice.abort();
+        timer.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("enforces Round-1 security & concurrency invariants: endpoint/proxy pinning, tool whitelist & transcript gate, wake pre-roll, close vs reconfigure, teardown failure recovery, and in-flight tool abort [P1-1..P1-7, P2-2..P2-4]", async () => {
     const noopCallbacks = {
@@ -668,7 +858,7 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
     const untrustedXaiController = new VoiceSessionController({
       voiceMode: "xai-live",
       xaiConfig: {
-        apiKey: "xai-live-secret",
+        apiKey: randomUUID(),
         webSocketUrl: "ws://127.0.0.1:9999/v1/realtime",
         allowInsecureLoopbackWsForTesting: true,
       } as unknown as ConstructorParameters<
@@ -1031,7 +1221,7 @@ describe("C2A VoiceSessionOwner 3-track mutex, RealtimeVoiceProvider & 16k/24k b
     const wakeProvider = new OpenAiRealtimeVoiceProvider(
       {
         provider: "openai",
-        apiKey: "sk-wake-test",
+        apiKey: randomUUID(),
         webSocketUrl: `ws://127.0.0.1:${wakePort}/v1/realtime`,
         loopbackTestToken: SKYDIVE_LOOPBACK_WS_TEST_TOKEN,
         idleSleepMs: 1_000,

@@ -22,7 +22,10 @@ import type {
   VoiceModeEvent,
   VoiceModeMicrophone,
 } from "../voice-mode-controller";
-import { openVoiceMicrophone } from "@/features/rooms/voice-control/voice-media-connection";
+import {
+  openVoiceMicrophone,
+  setVoiceMicrophoneMuted,
+} from "@/features/rooms/voice-control/voice-media-connection";
 import {
   acquireVoiceMicrophone,
   bounded,
@@ -202,6 +205,7 @@ export async function openVoiceLive(input: {
     replyAudible = false;
   };
   try {
+    signal.throwIfAborted();
     creating = teamHubData(
       client.api.POST("/v0/rooms/{roomId}/voice-sessions", {
         params: { path: { roomId: input.roomId } },
@@ -213,7 +217,12 @@ export async function openVoiceLive(input: {
     closeAbandonedVoiceSession(client, creating, () => !live());
     const livekit = await livekitModulePromise;
     const { Room, RoomEvent, Track } = livekit;
-    const creatingTrack = openVoiceMicrophone(livekit, input.deviceId, signal);
+    const creatingTrack = openVoiceMicrophone(
+      livekit,
+      input.deviceId,
+      signal,
+      release,
+    );
     void creatingTrack.then(
       (created) => {
         if (closed || signal.aborted) created.stop();
@@ -322,8 +331,7 @@ export async function openVoiceLive(input: {
     const microphone: VoiceModeMicrophone = {
       async setMuted(muted) {
         if (!live() || !track) return;
-        if (muted) await track.mute();
-        else await track.unmute();
+        await setVoiceMicrophoneMuted(track, muted, release);
       },
     };
     input.microphone?.(microphone);
@@ -518,7 +526,8 @@ export async function openVoiceLive(input: {
       ).catch(() => undefined);
       if (session) await closeVoiceSessionQuietly(client, session.id);
     } finally {
-      await release();
+      // A pending permission prompt keeps the lease after the UI times out.
+      await bounded(release(), 3_000).catch(() => undefined);
     }
     throw error;
   }

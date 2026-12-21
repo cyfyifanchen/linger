@@ -3,7 +3,10 @@ import { useCallback } from "react";
 import { translate } from "@/i18n/language";
 
 import { composerMessages } from "../chat/composer.messages";
-import { tryAcquireVoicePublisherLease } from "./voice-publisher-lease";
+import {
+  composerMicrophoneLease,
+  tryAcquireVoicePublisherLease,
+} from "./voice-publisher-lease";
 import type { VoiceControlState } from "./use-voice-control-state";
 
 /**
@@ -51,34 +54,52 @@ export function useComposerMicrophone(
         if (!release)
           throw new Error(translate(composerMessages.microphoneOtherTab));
         if (
+          !refs.mountedRef.current ||
           refs.composerLeaseRef.current ||
           refs.startPromiseRef.current ||
           refs.enablePromiseRef.current ||
           recording()
         ) {
-          release();
+          await release();
           throw new Error(translate(composerMessages.microphoneInUse));
         }
         refs.publisherLeaseRef.current = release;
       }
+      const lease = refs.publisherLeaseRef.current;
       refs.composerLeaseRef.current = true;
       setComposerMicrophoneActive(true);
       await cleanupMedia();
+      if (
+        !refs.mountedRef.current ||
+        refs.publisherLeaseRef.current !== lease
+      ) {
+        refs.composerLeaseRef.current = false;
+        if (refs.publisherLeaseRef.current === lease)
+          refs.publisherLeaseRef.current = undefined;
+        await lease();
+        if (refs.mountedRef.current) setComposerMicrophoneActive(false);
+        throw new DOMException("Microphone request cancelled", "AbortError");
+      }
       setListenerStatus("composer_recording");
       let released = false;
-      return async () => {
+      return composerMicrophoneLease(lease, async () => {
         if (released) return;
         released = true;
         refs.composerLeaseRef.current = false;
         setComposerMicrophoneActive(false);
-        if (refs.bindingRef.current && !refs.manuallyDisabledRef.current)
+        if (
+          refs.mountedRef.current &&
+          refs.bindingRef.current &&
+          !refs.manuallyDisabledRef.current
+        )
           await enable(true);
         else {
-          refs.publisherLeaseRef.current?.();
-          refs.publisherLeaseRef.current = undefined;
+          if (refs.publisherLeaseRef.current === lease)
+            refs.publisherLeaseRef.current = undefined;
+          await lease();
           setListenerStatus("disabled");
         }
-      };
+      });
     },
     [
       cleanupMedia,

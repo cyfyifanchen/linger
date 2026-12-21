@@ -216,9 +216,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       repoRoot,
       "apps/desktop/packaging/mac/package.py",
     );
-    const upstreamSmokeScriptPath = path.join(
+    const upstreamBundleScriptPath = path.join(
       repoRoot,
-      "scripts/e2e-macos-smoke.sh",
+      "scripts/package-macos-app.sh",
     );
 
     let companionKeys: Record<string, string>;
@@ -282,10 +282,12 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
         }
       }
     } else {
-      expect(existsSync(upstreamSmokeScriptPath)).toBe(true);
-      companionKeys = extractPlistUsageKeysFromXml(
-        readFileSync(upstreamSmokeScriptPath, "utf8"),
+      expect(existsSync(upstreamBundleScriptPath)).toBe(true);
+      const plist = readFileSync(upstreamBundleScriptPath, "utf8").match(
+        /<plist version="1\.0">[\s\S]*?<\/plist>/u,
       );
+      expect(plist).not.toBeNull();
+      companionKeys = extractPlistUsageKeysFromXml(plist![0]);
       outerKeys = { ...companionKeys };
     }
 
@@ -461,6 +463,8 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
     let confirmPayload:
       | {
           confirm_id: string;
+          cmd_id: string;
+          check_id: string;
           session_id?: string;
           turn_id?: string;
           action_id?: string;
@@ -473,6 +477,8 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       if (msg.type === "confirm.request") {
         confirmPayload = {
           confirm_id: msg.data.confirm_id,
+          check_id: msg.data.check_id,
+          cmd_id: msg.data.cmd_id,
           session_id: msg.data.session_id,
           turn_id: msg.data.turn_id,
           action_id: msg.data.action_id,
@@ -619,6 +625,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       "confirm.response",
       {
         confirm_id: confirmPayload!.confirm_id,
+        cmd_id: confirmPayload!.cmd_id,
+        check_id: confirmPayload!.check_id,
+        source: "tab",
         approved: true,
         session_id: confirmPayload!.session_id,
         turn_id: confirmPayload!.turn_id,
@@ -634,6 +643,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       "confirm.response",
       {
         confirm_id: confirmPayload!.confirm_id,
+        cmd_id: confirmPayload!.cmd_id,
+        check_id: confirmPayload!.check_id,
+        source: "tab",
         approved: true,
         session_id: confirmPayload!.session_id,
         turn_id: confirmPayload!.turn_id,
@@ -648,6 +660,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       "confirm.response",
       {
         confirm_id: confirmPayload!.confirm_id,
+        cmd_id: confirmPayload!.cmd_id,
+        check_id: confirmPayload!.check_id,
+        source: "tab",
         approved: true,
         session_id: confirmPayload!.session_id,
         turn_id: confirmPayload!.turn_id,
@@ -658,6 +673,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
     expect(
       engine.planner.handleConfirmResponse({
         confirm_id: confirmPayload!.confirm_id,
+        cmd_id: confirmPayload!.cmd_id,
+        check_id: confirmPayload!.check_id,
+        source: "tab",
         approved: true,
         session_id: confirmPayload!.session_id,
         turn_id: confirmPayload!.turn_id,
@@ -805,6 +823,8 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
     let guiInjectionConfirm:
       | {
           confirm_id: string;
+          cmd_id: string;
+          check_id: string;
           session_id?: string;
           turn_id?: string;
           action_id?: string;
@@ -816,6 +836,8 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       } else if (msg.type === "confirm.request") {
         guiInjectionConfirm = {
           confirm_id: msg.data.confirm_id,
+          check_id: msg.data.check_id,
+          cmd_id: msg.data.cmd_id,
           session_id: msg.data.session_id,
           turn_id: msg.data.turn_id,
           action_id: msg.data.action_id,
@@ -938,6 +960,9 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
       "confirm.response",
       {
         confirm_id: guiInjectionConfirm!.confirm_id,
+        cmd_id: guiInjectionConfirm!.cmd_id,
+        check_id: guiInjectionConfirm!.check_id,
+        source: "cancel",
         approved: false,
         session_id: guiInjectionConfirm!.session_id,
         turn_id: guiInjectionConfirm!.turn_id,
@@ -1075,11 +1100,13 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
     await engine.start();
 
     const client = pair.createCompanionClient();
+    let exclusionEpoch: number | undefined;
     const emitSecondary4kFrame = (): number => {
       nextSeq += 1;
       const seq = nextSeq;
       const ts = Date.now();
       client.sendEnvelope("media.frame.meta", {
+        exclusion_epoch: exclusionEpoch,
         seq,
         frame_gen: 1,
         display_id: 2,
@@ -1113,7 +1140,12 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
     let powerGen = 0;
     let inFlightCompanionCommands = 0;
     client.on("message", (msg: HostToCompanionMessage) => {
-      if (msg.type === "computer.inspect.request") {
+      if (
+        msg.type === "session.created" ||
+        msg.type === "ui.excluded_windows"
+      ) {
+        exclusionEpoch = msg.data.exclusion_epoch;
+      } else if (msg.type === "computer.inspect.request") {
         if (!streamRunning) {
           streamRunning = true;
         }
@@ -1124,6 +1156,7 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
         const rect = msg.data.rect ?? [-1120, 380, 320, 320];
         const isRoi = Boolean(msg.data.roi_native_1x);
         client.sendEnvelope("media.frame.meta", {
+          exclusion_epoch: exclusionEpoch,
           seq,
           frame_gen: 1,
           display_id: 2,
@@ -1315,6 +1348,7 @@ describe("C3B: v2.0 Dual-Arch 12-Gate Release Safety Suite (G01..G12) [D3-06, D4
         new AbortController().signal,
       );
       expect(postWakeFrame).toBeDefined();
+      expect(postWakeFrame?.meta?.exclusion_epoch).toBeGreaterThan(0);
       expect(streamRunning).toBe(true);
     } finally {
       clearInterval(streamTicker);

@@ -11,6 +11,7 @@ import {
   removeStorage,
 } from "./voice-control-storage";
 import { releaseVoiceSession, VoiceStopError } from "./voice-session-release";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
 import { translate } from "@/i18n/language";
 import { recordingMessages as m } from "./recording.messages";
@@ -61,8 +62,9 @@ export function useVoiceSessionLifecycle(
       refs.capturePollGenerationRef.current += 1;
     refs.voiceSessionRef.current = undefined;
     const mediaCleanup = cleanupMedia();
-    refs.publisherLeaseRef.current?.();
-    refs.publisherLeaseRef.current = undefined;
+    const publisherReleased = releaseVoicePublisherLease(
+      refs.publisherLeaseRef,
+    );
     if (refs.mountedRef.current) {
       setVoiceSessionId(undefined);
       setAsrFailure(undefined);
@@ -115,6 +117,7 @@ export function useVoiceSessionLifecycle(
     const released = session ? release(session) : Promise.resolve();
     const operation = Promise.all([
       released,
+      publisherReleased,
       Promise.allSettled([starting, enabling]),
     ]).then(() => undefined);
     refs.leavePromiseRef.current = operation;
@@ -269,10 +272,9 @@ export function useVoiceMountLifecycle(
       requests.cancel();
       refs.manuallyDisabledRef.current = true;
       refs.capturePollGenerationRef.current += 1;
-      void cleanupMedia().finally(() => {
-        refs.publisherLeaseRef.current?.();
-        refs.publisherLeaseRef.current = undefined;
-      });
+      const lease = refs.publisherLeaseRef.current;
+      refs.publisherLeaseRef.current = undefined;
+      void cleanupMedia().finally(() => lease?.());
     };
   }, [cleanupMedia, ensureTarget, refs, requests, setListenerError]);
 }

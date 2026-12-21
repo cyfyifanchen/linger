@@ -174,6 +174,7 @@ func (c *cuaSession) serviceProcessExited() bool {
 func (c *cuaSession) retireStoppedDriverLocked() {
 	if !c.lost {
 		c.lost, c.ended, c.started, c.desktop = true, true, false, false
+		c.releaseActuatorLocked()
 		if c.unknown.finish(true) == nil {
 			c.unknown = nil
 		}

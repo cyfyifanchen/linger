@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { useVoiceControlState } from "./use-voice-control-state";
@@ -18,6 +18,41 @@ const recording = {
 } as TeamHubVoiceCapture;
 
 describe("leaving the page", () => {
+  it("waits for microphone handoff without clearing a newer owner", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const { result } = renderHook(() => {
+      const state = useVoiceControlState("tenant-northstar", runtime);
+      const lifecycle = useVoiceSessionLifecycle(
+        state,
+        runtime,
+        "tenant-northstar",
+        async () => undefined,
+        async () => undefined,
+      );
+      return { state, lifecycle };
+    });
+    const { refs } = result.current.state;
+    refs.enablePromiseRef.current = Promise.resolve();
+    let finish!: () => void;
+    refs.publisherLeaseRef.current = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const next = vi.fn(() => undefined);
+    const departed = vi.fn();
+    await act(async () => {
+      const leaving = result.current.lifecycle.leavePage().then(departed);
+      expect(refs.publisherLeaseRef.current).toBeUndefined();
+      refs.publisherLeaseRef.current = next;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(departed).not.toHaveBeenCalled();
+      finish();
+      await leaving;
+    });
+    expect(refs.publisherLeaseRef.current).toBe(next);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("keeps a recording without a voice session out of saving", async () => {
     const runtime = createTestTeamHubRuntime();
     const { result } = renderHook(() => {

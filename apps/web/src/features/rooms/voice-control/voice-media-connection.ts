@@ -16,6 +16,10 @@ import {
 } from "./microphone-devices";
 import { translate } from "@/i18n/language";
 import { recordingMessages as m } from "./recording.messages";
+import {
+  beforeVoiceMicrophoneRelease,
+  type VoicePublisherLease,
+} from "./voice-publisher-lease";
 
 /**
  * The LiveKit steps the recording window and Voice Mode share. Each caller
@@ -28,28 +32,44 @@ type LiveKit = typeof import("livekit-client");
  * Opens the bound microphone, or the system default when that device is gone,
  * so it is ready when the Room is. An attempt abandoned meanwhile stops it.
  */
-export function openVoiceMicrophone(
+export async function openVoiceMicrophone(
   livekit: LiveKit,
   deviceId: string | undefined,
   signal: AbortSignal,
+  lease?: VoicePublisherLease,
 ) {
+  const cancel = new AbortController();
+  const active = AbortSignal.any([signal, cancel.signal]);
+  // getUserMedia itself cannot be aborted. Keep ownership until the underlying
+  // LiveKit request settles, even after the caller's shorter deadline.
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    cancel.abort();
+    return (stopping ??= opening.then(
+      (track) => {
+        if (track.mediaStreamTrack.readyState !== "ended") track.stop();
+      },
+      () => undefined,
+    ));
+  };
+  const unregister = beforeVoiceMicrophoneRelease(lease, stop);
   const opening = retryOnVoiceMediaAbort(
     () =>
-      openBoundMicrophone(deviceId, (device) =>
-        livekit.createLocalAudioTrack({
+      openBoundMicrophone(deviceId, (device) => {
+        active.throwIfAborted();
+        return livekit.createLocalAudioTrack({
           ...voiceMicrophoneConstraints,
           deviceId: device,
-        }),
-      ),
-    signal,
+        });
+      }),
+    active,
   );
-  void opening.then(
-    (track) => {
-      if (signal.aborted) track.stop();
-    },
-    () => undefined,
-  );
-  return bounded(opening, 30_000, signal);
+  try {
+    return await bounded(opening, 30_000, active);
+  } catch (error) {
+    void stop().then(unregister, () => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -139,9 +159,29 @@ export async function publishVoiceMicrophone(input: {
 export async function setVoiceMicrophoneMuted(
   track: LocalAudioTrack,
   muted: boolean,
+  lease?: VoicePublisherLease,
 ) {
   if (muted) await track.mute();
-  else await track.unmute();
+  else await updateVoiceMicrophone(track, lease, () => track.unmute());
+}
+
+/** Changing input or unmuting can replace the underlying MediaStreamTrack. */
+export async function updateVoiceMicrophone(
+  track: LocalAudioTrack,
+  lease: VoicePublisherLease | undefined,
+  update: () => Promise<unknown>,
+) {
+  let changing: Promise<unknown> | undefined;
+  const unregister = beforeVoiceMicrophoneRelease(lease, async () => {
+    await changing?.catch(() => undefined);
+    if (track.mediaStreamTrack.readyState !== "ended") track.stop();
+  });
+  try {
+    changing = update();
+    await changing;
+  } finally {
+    unregister?.();
+  }
 }
 
 export async function bounded<T>(

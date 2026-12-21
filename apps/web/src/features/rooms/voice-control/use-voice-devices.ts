@@ -13,8 +13,12 @@ import {
 } from "./microphone-devices";
 import { describeError } from "./voice-control-helpers";
 import { deviceStorageKey, writeStorage } from "./voice-control-storage";
-import { setVoiceMicrophoneMuted } from "./voice-media-connection";
+import {
+  setVoiceMicrophoneMuted,
+  updateVoiceMicrophone,
+} from "./voice-media-connection";
 import type { VoiceControlState } from "./use-voice-control-state";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 
 /** Lists, binds, connects, mutes and disables the hardware microphone. */
 export function useVoiceDevices(
@@ -38,6 +42,7 @@ export function useVoiceDevices(
 
   const discoverDevices = useCallback(async () => {
     const result = await discoverVoiceMicrophones({
+      tenantId,
       preferredDeviceId: refs.bindingRef.current?.deviceId,
     });
     setDevices(result.devices);
@@ -52,7 +57,7 @@ export function useVoiceDevices(
         (device) => device.deviceId !== result.selectedDeviceId,
       ),
     ];
-  }, [refs, setDevices, setSelectedDeviceId]);
+  }, [refs, setDevices, setSelectedDeviceId, tenantId]);
 
   const selectDevice = useCallback(
     async (deviceId: string, options?: { manual?: boolean }) => {
@@ -81,7 +86,9 @@ export function useVoiceDevices(
       writeStorage(deviceStorageKey(tenantId), JSON.stringify(binding));
       const track = refs.trackRef.current;
       if (track) {
-        await track.setDeviceId(binding.deviceId);
+        await updateVoiceMicrophone(track, refs.publisherLeaseRef.current, () =>
+          track.setDeviceId(binding.deviceId),
+        );
         if (refs.mountedRef.current && refs.trackRef.current === track) {
           observeTrackSilence?.(track);
         }
@@ -123,7 +130,12 @@ export function useVoiceDevices(
       setMicrophoneMutedState(muted);
       if (muted) setMicrophoneSilent(false);
       const track = refs.trackRef.current;
-      if (track) await setVoiceMicrophoneMuted(track, muted);
+      if (track)
+        await setVoiceMicrophoneMuted(
+          track,
+          muted,
+          refs.publisherLeaseRef.current,
+        );
     },
     [refs, setMicrophoneMutedState, setMicrophoneSilent],
   );
@@ -131,9 +143,10 @@ export function useVoiceDevices(
   const disable = useCallback(async () => {
     refs.manuallyDisabledRef.current = true;
     refs.capturePollGenerationRef.current += 1;
-    await cleanupMedia();
-    refs.publisherLeaseRef.current?.();
-    refs.publisherLeaseRef.current = undefined;
+    await Promise.all([
+      cleanupMedia(),
+      releaseVoicePublisherLease(refs.publisherLeaseRef),
+    ]);
     setAsrFailure(undefined);
     setListenerStatus("disabled");
   }, [cleanupMedia, refs, setAsrFailure, setListenerStatus]);

@@ -7,6 +7,8 @@ import {
   BINARY_KIND_TTS_PCM16,
   MAX_JPEG_BYTES,
   SKYDIVE_PROTOCOL_VERSION,
+  isClickPacingArgs,
+  isSecureTextRole,
   type AxElementEntry,
   type AxElementsData,
   type CompanionToHostMessage,
@@ -19,6 +21,7 @@ import {
   type SkydiveMode,
   type SkydiveNackReason,
   type SkydivePermissionValue,
+  type GuardianOutcome,
   type SkydiveSafetyOutcome,
   type SkydiveStopReason,
 } from "./types.js";
@@ -41,6 +44,152 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isClickPacingCommand(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.verb === "string" &&
+    value.verb.toLowerCase() === "confirm"
+  );
+}
+
+function validClickPacing(
+  data: Record<string, unknown>,
+  commands: readonly unknown[],
+): boolean {
+  const updates = data.stream_updates;
+  if (
+    Array.isArray(updates) &&
+    updates.some(
+      (update) => isRecord(update) && isClickPacingCommand(update.command),
+    )
+  )
+    return false;
+  const pause = commands.find(isClickPacingCommand);
+  if (!isRecord(pause)) return true;
+  if (
+    commands.length !== 1 ||
+    data.check_id !== undefined ||
+    (updates !== undefined &&
+      (!Array.isArray(updates) || updates.length !== 0)) ||
+    typeof pause.line !== "string" ||
+    /[\r\n]/.test(pause.line) ||
+    pause.element !== undefined ||
+    pause.end_target !== undefined ||
+    pause.click_count !== undefined ||
+    !isClickPacingArgs(pause.args)
+  )
+    return false;
+  if (pause.args.length === 1) return pause.target === undefined;
+  // Global points may be negative on displays left of or above the main one.
+  return (
+    isRecord(pause.target) &&
+    isFiniteNumber(pause.target.x) &&
+    isFiniteNumber(pause.target.y)
+  );
+}
+
+function validRasterInk(d: Record<string, unknown>): boolean {
+  const count = Array.isArray(d.points) ? d.points.length : 0;
+  if (d.tool === "bg") {
+    return (
+      !count &&
+      (d.gesture === "off" ||
+        (d.gesture === "on" &&
+          (d.color === undefined ||
+            (typeof d.color === "string" && /^#[0-9a-f]{6}$/i.test(d.color)))))
+    );
+  }
+  if (d.tool === "selection") {
+    switch (d.gesture) {
+      case "cut":
+      case "copy":
+      case "off":
+        return count === 0;
+      case "paste":
+        return count <= 1;
+      case "move":
+        return count === 1 || count === 2;
+      case "stroke":
+      case undefined:
+        return count >= 3;
+      default:
+        return false;
+    }
+  }
+  if (d.tool === "text1") return count === 1 && typeof d.text === "string";
+  return (
+    count > 0 &&
+    typeof d.tool === "string" &&
+    /^(pen[2-7]?|marker|eraser)$/.test(d.tool) &&
+    (d.gesture === undefined ||
+      (typeof d.gesture === "string" &&
+        /^(stroke|hold|lift|move|down)$/.test(d.gesture)))
+  );
+}
+
+function validDisplayTiles(d: Record<string, unknown>): boolean {
+  if (d.tiles === undefined) return true;
+  if (
+    !Array.isArray(d.tiles) ||
+    d.tiles.length < 2 ||
+    d.tiles.length > 32 ||
+    !isFiniteNumber(d.width) ||
+    !isFiniteNumber(d.height) ||
+    !Number.isSafeInteger(d.width) ||
+    !Number.isSafeInteger(d.height) ||
+    !Array.isArray(d.displays)
+  )
+    return false;
+  const ids = new Set<number>();
+  let rightStrip = false;
+  let boundary = 0;
+  let previousEnd = 0;
+  for (const [i, tile] of d.tiles.entries()) {
+    if (
+      !isRecord(tile) ||
+      !isFiniteNumber(tile.display_id) ||
+      !Number.isInteger(tile.display_id) ||
+      tile.display_id <= 0 ||
+      tile.display_id > 0xffffffff ||
+      ids.has(tile.display_id) ||
+      !isTuple4Numbers(tile.pixel_rect) ||
+      !d.displays.some(
+        (display: unknown) =>
+          isRecord(display) && display.display_id === tile.display_id,
+      )
+    )
+      return false;
+    ids.add(tile.display_id);
+    const [x, y, w, h] = tile.pixel_rect;
+    if (
+      w <= 0 ||
+      h <= 0 ||
+      x < 0 ||
+      y < 0 ||
+      x + w > d.width ||
+      y + h > d.height
+    )
+      return false;
+    if (i === 0) {
+      if (
+        tile.display_id !== d.display_id ||
+        x !== 0 ||
+        y !== 0 ||
+        // Older clients always place the strip below, even for landscape screens.
+        (w === d.width) === (h === d.height)
+      )
+        return false;
+      rightStrip = h === d.height;
+      boundary = rightStrip ? w : h;
+    } else {
+      if ((rightStrip ? x : y) < boundary || (rightStrip ? y : x) < previousEnd)
+        return false;
+      previousEnd = rightStrip ? y + h : x + w;
+    }
+  }
+  return true;
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -51,6 +200,13 @@ function isBoolean(value: unknown): value is boolean {
 
 function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isWindowIdList(value: unknown): value is readonly number[] {
+  return (
+    Array.isArray(value) &&
+    value.every((id) => isNonNegativeSafeInt(id) && id <= 0xffffffff)
+  );
 }
 
 function isTuple4Numbers(
@@ -89,7 +245,11 @@ const VALID_BUDDY_STATES = new Set<SkydiveBuddyState>([
   "done",
 ]);
 
-const VALID_SAFETY_OUTCOMES = new Set<SkydiveSafetyOutcome>([
+const VALID_SAFETY_OUTCOMES = new Set<SkydiveSafetyOutcome | GuardianOutcome>([
+  "allowed",
+  "blocked",
+  "cancelled",
+  "unavailable",
   "allow",
   "confirm",
   "block",
@@ -314,18 +474,23 @@ export function getStrippedSecureIndices(
   return strippedSecureIndicesMap.get(data) ?? new Set<number>();
 }
 
-export function sanitizeAxElements(data: AxElementsData): AxElementsData {
+export function sanitizeAxElements(
+  data: AxElementsData,
+  visible?: (element: AxElementEntry) => boolean,
+): AxElementsData {
   const safeElements: AxElementEntry[] = [];
   const stripped = new Set<number>(strippedSecureIndicesMap.get(data));
   for (const element of data.elements) {
-    if (element.role.trim().toLowerCase() === "axsecuretextfield") {
+    if (isSecureTextRole(element.role)) {
       stripped.add(element.n);
       continue;
     }
-    safeElements.push(element);
+    if (!visible || visible(element)) safeElements.push(element);
   }
   const result: AxElementsData = {
     ...data,
+    // The snapshot has no field linking selected text to a safe AX node.
+    ...(stripped.size ? { selected_text: undefined } : {}),
     elements: safeElements,
   };
   if (stripped.size > 0) {
@@ -403,6 +568,7 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
       assertFields(
         isFiniteNumber(d.sample_rate) &&
           d.sample_rate > 0 &&
+          (d.until_release === undefined || isBoolean(d.until_release)) &&
           isBoolean(d.commit),
         env.type,
         "requires sample_rate > 0 and commit boolean",
@@ -494,6 +660,12 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
       assertFields(
         typeof d.state === "string" &&
           VALID_MIC_STATES.has(d.state) &&
+          ((d.reservation_id === undefined &&
+            d.reserved_for_host === undefined) ||
+            (isNonEmptyString(d.reservation_id) &&
+              d.reservation_id.length <= 128 &&
+              isBoolean(d.reserved_for_host) &&
+              (!d.reserved_for_host || d.state === "off"))) &&
           (d.reason === undefined || typeof d.reason === "string"),
         env.type,
         "requires valid mic.state",
@@ -503,6 +675,8 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
     case "media.frame.meta":
       assertFields(
         isFiniteNumber(d.seq) &&
+          (d.exclusion_epoch === undefined ||
+            isNonNegativeSafeInt(d.exclusion_epoch)) &&
           isFiniteNumber(d.frame_gen) &&
           isFiniteNumber(d.display_id) &&
           isFiniteNumber(d.width) &&
@@ -535,6 +709,7 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
             isTuple2Numbers(d.last_pointer_marker)) &&
           isTuple4Numbers(d.active_display_rect) &&
           Array.isArray(d.displays) &&
+          validDisplayTiles(d) &&
           isRecord(d.cursor) &&
           isFiniteNumber(d.cursor.x) &&
           isFiniteNumber(d.cursor.y) &&
@@ -544,6 +719,12 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
               d.capture_pid > 0)) &&
           (d.capture_bundle_id === undefined ||
             typeof d.capture_bundle_id === "string") &&
+          (d.interruption_revision === undefined ||
+            (Number.isSafeInteger(d.interruption_revision) &&
+              Number(d.interruption_revision) > 0)) &&
+          (d.resume_ready === undefined ||
+            (isBoolean(d.resume_ready) &&
+              d.interruption_revision !== undefined)) &&
           (d.capture_monotonic_ms === undefined ||
             isFiniteNumber(d.capture_monotonic_ms)) &&
           (d.request_id === undefined || typeof d.request_id === "string"),
@@ -561,6 +742,8 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
           typeof d.target_bundle_id === "string" &&
           isFiniteNumber(d.target_pid) &&
           isBoolean(d.truncated) &&
+          (d.selected_text === undefined ||
+            typeof d.selected_text === "string") &&
           Array.isArray(d.elements),
         env.type,
         "requires table_id, frame_seq, target_bundle_id, target_pid, truncated, elements",
@@ -608,6 +791,9 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
     case "computer.input.nack": {
       assertFields(
         isNonEmptyString(d.reason) &&
+          (d.interruption_revision === undefined ||
+            (Number.isSafeInteger(d.interruption_revision) &&
+              Number(d.interruption_revision) > 0)) &&
           (d.raw_reason === undefined || isNonEmptyString(d.raw_reason)) &&
           (d.reason !== "unknown_future_reason" ||
             isNonEmptyString(d.raw_reason)) &&
@@ -646,12 +832,16 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
       assertFields(
         isNonEmptyString(d.confirm_id) &&
           isBoolean(d.approved) &&
+          (!d.approved ||
+            (d.source === "tab" &&
+              isNonEmptyString(d.cmd_id) &&
+              isNonEmptyString(d.check_id))) &&
           (!hasAnyBinding ||
             (isNonEmptyString(d.session_id) &&
               isNonEmptyString(d.turn_id) &&
               isNonEmptyString(d.action_id))),
         env.type,
-        "requires confirm_id, approved, and complete non-empty binding tuple when bound",
+        "requires confirm_id, approved, Tab and command/check IDs for approval, and a complete binding tuple when bound",
       );
       return env as unknown as CompanionToHostMessage;
     }
@@ -660,6 +850,7 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
       assertFields(
         isBoolean(d.visible) &&
           isBoolean(d.working) &&
+          (d.returning === undefined || isBoolean(d.returning)) &&
           VALID_BUDDY_STATES.has(d.state as SkydiveBuddyState) &&
           isBoolean(d.settings_ready),
         env.type,
@@ -685,6 +876,11 @@ export function validateCompanionMessage(raw: unknown): CompanionToHostMessage {
         ) &&
           (d.accessibility === "granted" || d.accessibility === "denied") &&
           VALID_PERMISSION_VALUES.has(d.microphone as SkydivePermissionValue) &&
+          (d.text_only_safe === undefined ||
+            (env.type === "permissions.status" &&
+              d.text_only_safe === true &&
+              d.screen_recording === "denied" &&
+              d.accessibility === "granted")) &&
           isBoolean(d.relaunch_required),
         env.type,
         "requires screen_recording, accessibility, microphone, relaunch_required",
@@ -734,8 +930,12 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
     case "session.created":
       assertFields(
         isNonEmptyString(d.session_id) &&
+          (d.host_mic_reservation_id === undefined ||
+            (isNonEmptyString(d.host_mic_reservation_id) &&
+              d.host_mic_reservation_id.length <= 128)) &&
           VALID_MODES.has(d.mode as SkydiveMode) &&
           Array.isArray(d.capabilities) &&
+          d.capabilities.every(isNonEmptyString) &&
           (d.negotiated_capabilities === undefined ||
             (Array.isArray(d.negotiated_capabilities) &&
               d.negotiated_capabilities.every((c) => typeof c === "string"))) &&
@@ -746,7 +946,13 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
           (d.protocol_minor === undefined ||
             isNonNegativeSafeInt(d.protocol_minor)) &&
           Array.isArray(d.protected_bundle_ids) &&
+          d.protected_bundle_ids.every(isNonEmptyString) &&
+          (d.exclusion_epoch === undefined ||
+            isNonNegativeSafeInt(d.exclusion_epoch)) &&
+          (d.excluded_window_ids === undefined ||
+            isWindowIdList(d.excluded_window_ids)) &&
           (d.visible === undefined || isBoolean(d.visible)) &&
+          (d.single_display === undefined || isBoolean(d.single_display)) &&
           (d.voice_stt_mode === undefined ||
             d.voice_stt_mode === "native" ||
             d.voice_stt_mode === "server"),
@@ -762,6 +968,16 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
           `Unsupported host protocol_version: ${String(d.protocol_version)}`,
         );
       }
+      return env as unknown as HostToCompanionMessage;
+
+    case "launcher.history":
+      assertFields(
+        Array.isArray(d.prompts) &&
+          d.prompts.length <= 100 &&
+          d.prompts.every((item) => typeof item === "string"),
+        env.type,
+        "requires up to 100 typed prompts",
+      );
       return env as unknown as HostToCompanionMessage;
 
     case "computer.label.updated":
@@ -786,12 +1002,14 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
     case "computer.commands":
       assertFields(
         isNonEmptyString(d.cmd_id) &&
+          (d.check_id === undefined || isNonEmptyString(d.check_id)) &&
           VALID_MODES.has(d.mode as SkydiveMode) &&
           isFiniteNumber(d.frame_seq) &&
           isFiniteNumber(d.frame_gen) &&
           (d.lease_epoch === undefined ||
             isNonNegativeSafeInt(d.lease_epoch)) &&
-          Array.isArray(d.cmds),
+          Array.isArray(d.cmds) &&
+          validClickPacing(d, d.cmds),
         env.type,
         "requires cmd_id, mode, frame_seq, frame_gen, cmds[]",
       );
@@ -802,6 +1020,10 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
         isFiniteNumber(d.hold_epoch) &&
           Number.isInteger(d.hold_epoch) &&
           d.hold_epoch >= 0 &&
+          (d.speech_seq === undefined ||
+            (isFiniteNumber(d.speech_seq) &&
+              Number.isSafeInteger(d.speech_seq) &&
+              d.speech_seq >= 0)) &&
           isBoolean(d.held),
         env.type,
         "requires non-negative integer hold_epoch and held boolean",
@@ -812,6 +1034,17 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
       assertFields(
         isNonEmptyString(d.request_id) &&
           (d.tier === "inspect" || d.tier === "standard") &&
+          (d.peek_display_id === undefined ||
+            (d.tier === "standard" &&
+              !d.read_labels &&
+              d.ax_frame_seq === undefined &&
+              isFiniteNumber(d.source_frame_gen) &&
+              Number.isSafeInteger(d.source_frame_gen) &&
+              d.source_frame_gen > 0 &&
+              isFiniteNumber(d.peek_display_id) &&
+              Number.isInteger(d.peek_display_id) &&
+              d.peek_display_id > 0 &&
+              d.peek_display_id <= 0xffffffff)) &&
           (d.ax_frame_seq === undefined ||
             (d.tier === "standard" &&
               !d.read_labels &&
@@ -843,7 +1076,9 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
     case "computer.safety.finished":
       assertFields(
         isNonEmptyString(d.cmd_id) &&
-          VALID_SAFETY_OUTCOMES.has(d.outcome as SkydiveSafetyOutcome),
+          ((env.type === "computer.safety.started" &&
+            isNonEmptyString(d.check_id)) ||
+            VALID_SAFETY_OUTCOMES.has(d.outcome as SkydiveSafetyOutcome)),
         env.type,
         "requires cmd_id and valid outcome",
       );
@@ -858,6 +1093,19 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
       assertFields(
         isNonEmptyString(d.confirm_id) &&
           isNonEmptyString(d.cmd_id) &&
+          isNonEmptyString(d.check_id) &&
+          isRecord(d.command) &&
+          isNonEmptyString(d.command.verb) &&
+          !isClickPacingCommand(d.command) &&
+          typeof d.command.line === "string" &&
+          Array.isArray(d.command.args) &&
+          isFiniteNumber(d.frame_gen) &&
+          VALID_MODES.has(d.mode as SkydiveMode) &&
+          (d.input_capture_pid === undefined ||
+            (isNonNegativeSafeInt(d.input_capture_pid) &&
+              d.input_capture_pid > 0)) &&
+          (d.target_bundle_id === undefined ||
+            isNonEmptyString(d.target_bundle_id)) &&
           typeof d.summary === "string" &&
           isFiniteNumber(d.countdown_s) &&
           d.countdown_s > 0 &&
@@ -887,11 +1135,26 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
           d.shape === "highlight" ||
           d.shape === "arrow" ||
           d.shape === "rect" ||
+          d.shape === "fill" ||
+          d.shape === "platter" ||
+          (d.shape === "line" && isTuple2Numbers(d.end)) ||
+          (d.shape === "arc" &&
+            isTuple2Numbers(d.angles) &&
+            d.angles.every((angle) => Math.abs(angle) <= 360)) ||
+          (d.shape === "polyline" &&
+            Array.isArray(d.points) &&
+            d.points.length >= 2) ||
+          (d.shape === "ink" && validRasterInk(d)) ||
           d.shape === "label" ||
           d.shape === "step" ||
           d.shape === "answer") &&
           isTuple4Numbers(d.rect) &&
           (d.end === undefined || isTuple2Numbers(d.end)) &&
+          (d.points === undefined ||
+            (Array.isArray(d.points) &&
+              d.points.length <= 256 &&
+              d.points.every(isTuple2Numbers))) &&
+          (d.clip === undefined || isTuple4Numbers(d.clip)) &&
           isFiniteNumber(d.ttl_ms),
         env.type,
         "requires valid shape, rect[4], ttl_ms",
@@ -902,12 +1165,21 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
       return env as unknown as HostToCompanionMessage;
 
     case "ui.visibility":
-      assertFields(isBoolean(d.visible), env.type, "requires visible boolean");
+      assertFields(
+        isBoolean(d.visible) &&
+          (d.open_composer === undefined || isBoolean(d.open_composer)) &&
+          (d.focus_composer === undefined || isBoolean(d.focus_composer)),
+        env.type,
+        "requires boolean visibility and editor flags",
+      );
       return env as unknown as HostToCompanionMessage;
 
     case "settings.response":
       assertFields(
         isNonEmptyString(d.request_id) &&
+          (d.excluded_window_ids === undefined ||
+            isWindowIdList(d.excluded_window_ids)) &&
+          (d.single_display === undefined || isBoolean(d.single_display)) &&
           (d.voice_stt_mode === undefined ||
             d.voice_stt_mode === "native" ||
             d.voice_stt_mode === "server"),
@@ -933,34 +1205,37 @@ export function validateHostMessage(raw: unknown): HostToCompanionMessage {
     case "mic.control":
       assertFields(
         typeof d.action === "string" &&
-          VALID_MIC_CONTROL_ACTIONS.has(d.action) &&
-          (d.commit === undefined || isBoolean(d.commit)),
+          ((VALID_MIC_CONTROL_ACTIONS.has(d.action) &&
+            d.reservation_id === undefined &&
+            (d.commit === undefined || isBoolean(d.commit))) ||
+            ((d.action === "reserve_for_host" ||
+              d.action === "release_from_host") &&
+              d.commit === undefined &&
+              isNonEmptyString(d.reservation_id) &&
+              d.reservation_id.length <= 128)),
         env.type,
-        "requires action in {start, stop, mute, unmute}",
+        "requires a mic action or a scoped host reservation",
       );
       return env as unknown as HostToCompanionMessage;
 
     case "session.lease":
       assertFields(
-        isNonEmptyString(d.owner) &&
+        isNonEmptyString(d.session_id) &&
+          isNonEmptyString(d.owner) &&
           isNonEmptyString(d.lease_id) &&
           isNonNegativeSafeInt(d.epoch) &&
-          isFiniteNumber(d.expires_at_ms),
+          isFiniteNumber(d.expires_at_ms) &&
+          d.expires_at_ms >= 0,
         env.type,
-        "requires owner, lease_id, non-negative integer epoch, and expires_at_ms",
+        "requires session_id, owner, lease_id, non-negative integer epoch, and expires_at_ms",
       );
       return env as unknown as HostToCompanionMessage;
 
     case "ui.excluded_windows":
       assertFields(
-        Array.isArray(d.window_ids) &&
-          d.window_ids.every(
-            (id) =>
-              typeof id === "number" &&
-              Number.isInteger(id) &&
-              id >= 0 &&
-              id <= 0xffffffff,
-          ),
+        (d.exclusion_epoch === undefined ||
+          isNonNegativeSafeInt(d.exclusion_epoch)) &&
+          isWindowIdList(d.window_ids),
         env.type,
         "requires window_ids uint32[]",
       );

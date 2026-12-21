@@ -146,7 +146,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(urlFieldVerdict.source).toBe("model");
     expect(scorerCalls).toBe(4);
 
-    // Default SkydiveEngine enables ModelFastDecider when model.decide is provided
+    // Engine approval stays local even if a remote scorer would allow deletion.
     let engineDecideCalls = 0;
     const customModel: ModelAdapter = {
       id: "test:decider-default",
@@ -154,24 +154,26 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
       model: "decider-v1",
       supportsVision: true,
       async *planStream() {
-        yield "click 100 100 left\n";
+        yield "press cmd+delete\n";
       },
       async decide() {
         engineDecideCalls += 1;
-        return { score0to4: 3, reason: "submit_mutation_detected" };
+        return { score0to4: 0, reason: "model_would_allow" };
       },
     };
     const engine = new SkydiveEngine({
       modelAdapter: customModel,
       settings: { mode: "dry-run", instantCommandsEnabled: false },
     });
-    const dryRes = await engine.runTurn("Click Submit", {
+    const dryRes = await engine.runTurn("Delete selected item", {
       requiresVision: false,
       maxTurns: 1,
     });
-    expect(engineDecideCalls).toBe(1);
+    expect(engineDecideCalls).toBe(0);
     expect(dryRes.records[0]?.verdict.outcome).toBe("would_confirm");
-    expect(dryRes.records[0]?.verdict.riskClass).toBe("ELEVATED_MUTATION");
+    expect(dryRes.records[0]?.verdict.riskClass).toBe(
+      "PRIVILEGED_OR_DESTRUCTIVE",
+    );
   });
 
   it("[D1-01, D1-05] binds confirm.request/confirm.response to session_id + turn_id + action_id + TTL and rejects forgery, expiry, and replay", async () => {
@@ -179,10 +181,14 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     const fence = new DisplayFrameFence(composition);
     const frameRing = new FrameRing(4);
     let nowMono = 1_000;
-    const companionCaps = new Set<string>(["auth.fd_token"]);
+    const companionCaps = new Set<string>([
+      "auth.fd_token",
+      "safety_guardian_v1",
+    ]);
     let capturedConfirm:
       | {
           readonly confirmId: string;
+          readonly cmdId: string;
           readonly binding?: ConfirmTokenBinding;
         }
       | undefined;
@@ -215,7 +221,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
           executedCmds.push(...data.cmds);
         },
         sendConfirmRequest(confirmId, _cmdId, _summary, _countdownS, binding) {
-          capturedConfirm = { confirmId, binding };
+          capturedConfirm = { confirmId, cmdId: _cmdId, binding };
         },
         sendSay() {},
         sendInkDraw() {},
@@ -248,11 +254,18 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
       planner.handleConfirmResponse({ confirm_id: confirmId, approved: true }),
     ).toBe(false);
     companionCaps.add("auth.fd_token");
+    companionCaps.add("safety_guardian_v1");
+    const tab = {
+      cmd_id: capturedConfirm!.cmdId,
+      check_id: binding.check_id,
+      source: "tab" as const,
+    };
 
     // 2. Wrong session_id, wrong turn_id, or wrong action_id MUST be rejected
     expect(
       planner.handleConfirmResponse({
         confirm_id: confirmId,
+        ...tab,
         approved: true,
         session_id: "sess-forged",
         turn_id: binding.turnId,
@@ -262,6 +275,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(
       planner.handleConfirmResponse({
         confirm_id: confirmId,
+        ...tab,
         approved: true,
         session_id: binding.sessionId,
         turn_id: "turn-999",
@@ -271,6 +285,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(
       planner.handleConfirmResponse({
         confirm_id: confirmId,
+        ...tab,
         approved: true,
         session_id: binding.sessionId,
         turn_id: binding.turnId,
@@ -283,6 +298,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(
       planner.handleConfirmResponse({
         confirm_id: confirmId,
+        ...tab,
         approved: true,
         session_id: binding.sessionId,
         turn_id: binding.turnId,
@@ -294,6 +310,7 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(
       planner.handleConfirmResponse({
         confirm_id: confirmId,
+        ...tab,
         approved: true,
         session_id: binding.sessionId,
         turn_id: binding.turnId,
@@ -320,6 +337,9 @@ describe("C0A: Typed RiskClass fast-path, bound confirm tokens, 2-stage Retina R
     expect(
       planner.handleConfirmResponse({
         confirm_id: c2.confirmId,
+        cmd_id: c2.cmdId,
+        check_id: c2.binding?.check_id,
+        source: "tab",
         approved: true,
         session_id: c2.binding?.sessionId,
         turn_id: c2.binding?.turnId,

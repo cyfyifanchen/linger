@@ -10,6 +10,7 @@ import type { VoiceControlState } from "./use-voice-control-state";
 import { useVoiceDeviceChange, useVoiceDevices } from "./use-voice-devices";
 import { useVoiceSessionLifecycle } from "./use-voice-session-lifecycle";
 import { deviceStorageKey, readDeviceBinding } from "./voice-control-storage";
+import { tryAcquireVoicePublisherLease } from "./voice-publisher-lease";
 
 const microphone = {
   deviceId: "mic-2",
@@ -69,6 +70,46 @@ function mountDevices(
 afterEach(() => cleanup());
 
 describe("useVoiceDevices.selectDevice", () => {
+  it.each(["switch", "unmute"])(
+    "keeps host ownership until a pending %s stops its replacement track",
+    async (operation) => {
+      const skydive = {
+        tryAcquireMicrophone: vi.fn(async () => "owner"),
+        releaseMicrophone: vi.fn(async () => undefined),
+      };
+      vi.stubGlobal("lingerDesktop", { platform: "darwin", skydive });
+      const release = await tryAcquireVoicePublisherLease("tenant-1");
+      let finish!: () => void;
+      const restart = () =>
+        new Promise<void>((done) => {
+          finish = done;
+        });
+      const stop = vi.fn();
+      const track = {
+        setDeviceId: restart,
+        unmute: restart,
+        mediaStreamTrack: { readyState: "live" },
+        stop,
+      } as unknown as LocalAudioTrack;
+      const state = makeState(track);
+      state.refs.publisherLeaseRef.current = release;
+      const api = mountDevices(state, vi.fn());
+      const changing =
+        operation === "switch"
+          ? api.selectDevice(microphone.deviceId)
+          : api.setMicrophoneMuted(false);
+      state.refs.trackRef.current = undefined;
+      const released = release!();
+      expect(skydive.releaseMicrophone).not.toHaveBeenCalled();
+      finish();
+      await Promise.all([changing, released]);
+      await waitFor(() =>
+        expect(skydive.releaseMicrophone).toHaveBeenCalledOnce(),
+      );
+      expect(stop).toHaveBeenCalledBefore(skydive.releaseMicrophone);
+    },
+  );
+
   it("re-attaches silence observation to the active track after switching devices", async () => {
     const track = {
       setDeviceId: vi.fn(async () => undefined),
@@ -278,7 +319,7 @@ describe("useVoiceSessionLifecycle.clearDeviceBinding", () => {
     const activeSession = { id: "sess-active" } as never;
     state.refs.bindingRef.current = { ...microphone, manual: true };
     state.refs.composerLeaseRef = { current: true };
-    state.refs.publisherLeaseRef = { current: vi.fn() };
+    state.refs.publisherLeaseRef = { current: vi.fn(() => undefined) };
     state.refs.voiceSessionRef = { current: activeSession };
     state.refs.voiceSessionGenerationRef = { current: 0 };
     state.refs.startControllerRef = { current: undefined };

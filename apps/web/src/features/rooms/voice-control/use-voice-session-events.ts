@@ -9,6 +9,7 @@ import {
   mergeVoiceTranscriptItems,
 } from "./voice-control-helpers";
 import type { VoiceControlState } from "./use-voice-control-state";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import { translate } from "@/i18n/language";
 import { recordingMessages as m } from "./recording.messages";
 
@@ -88,8 +89,7 @@ export function useVoiceSessionEvents(
               setAsrFailure(undefined);
               setListenerStatus("disabled");
               void cleanupMedia();
-              refs.publisherLeaseRef.current?.();
-              refs.publisherLeaseRef.current = undefined;
+              void releaseVoicePublisherLease(refs.publisherLeaseRef);
             }
           }
           if (event.transcript?.voice_session_id === voiceSessionId)
@@ -114,8 +114,7 @@ export function useVoiceSessionEvents(
         setListenerError(translate(m.accessExpired));
         setListenerStatus("error");
         void cleanupMedia();
-        refs.publisherLeaseRef.current?.();
-        refs.publisherLeaseRef.current = undefined;
+        void releaseVoicePublisherLease(refs.publisherLeaseRef);
       },
     });
     return () => {

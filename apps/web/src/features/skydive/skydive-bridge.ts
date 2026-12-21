@@ -1,5 +1,9 @@
 export type SkydiveMode = "dry-run" | "background" | "drive" | "guide";
-export type SkydiveLauncherState = "closed" | "visible" | "working";
+export type SkydiveLauncherState =
+  | "closed"
+  | "returning"
+  | "visible"
+  | "working";
 export type SkydivePermissionId =
   | "screen_recording"
   | "accessibility"
@@ -71,6 +75,8 @@ export interface SkydiveDryRunResult {
 }
 
 export interface SkydiveDesktopApi {
+  tryAcquireMicrophone?(): Promise<string | undefined>;
+  releaseMicrophone?(id: string): Promise<void>;
   getStatus(): Promise<SkydiveStatus>;
   onStatus(cb: (status: SkydiveStatus) => void): () => void;
   open(anchor?: SkydiveAnchor): Promise<void>;

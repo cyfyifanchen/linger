@@ -2,7 +2,10 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { useOptionalVoiceControl } from "@/features/rooms/voice-control/voice-control-context";
-import { tryAcquireVoicePublisherLease } from "@/features/rooms/voice-control/voice-publisher-lease";
+import {
+  composerMicrophoneLease,
+  tryAcquireVoicePublisherLease,
+} from "@/features/rooms/voice-control/voice-publisher-lease";
 import {
   VoiceModeController,
   VoiceModeReopen,
@@ -271,7 +274,7 @@ export function runVoiceModeSession({
       });
     const release = await tryAcquireVoicePublisherLease(tenantId);
     if (!release) throw new Error(translate(m.microphoneOtherTab));
-    return async () => release();
+    return composerMicrophoneLease(release);
   };
   const openLive = (
     receive: Parameters<typeof openVoiceMode>[0]["receive"],

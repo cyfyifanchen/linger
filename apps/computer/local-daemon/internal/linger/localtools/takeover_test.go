@@ -13,9 +13,16 @@ import (
 )
 
 type handoffFixture struct {
-	writes int
-	lost   bool
-	focus  string
+	writes  int
+	lost    bool
+	focus   string
+	onClose func()
+}
+
+func (f *handoffFixture) close() {
+	if f.onClose != nil {
+		f.onClose()
+	}
 }
 
 func (f *handoffFixture) input(context.Context, string, float64, float64, float64, float64, string) error {

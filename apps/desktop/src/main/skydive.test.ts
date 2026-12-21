@@ -22,8 +22,10 @@ import { inflateRawSync } from "node:zlib";
 import {
   DEFAULT_COMPANION_CAPABILITIES,
   DesktopActuatorLeaseManager,
+  FakeModelAdapter,
   SOCKET_OWNER_METADATA_FILE,
   SkydiveControlClient,
+  SkydiveEngine,
   SkydiveModelError,
   closeAllCodexAppServers,
   createSkydiveSettingsState,
@@ -211,7 +213,7 @@ else {
       const { model, effort } = params;
       require("node:fs").appendFileSync(${JSON.stringify(requests)}, JSON.stringify({ method, model, effort }) + "\n");
     }
-    send({ id, result: { data: [], thread: { id: "t" }, turn: { id: "r" } } });
+    send({ id, result: { data: [], model: params?.model, thread: { id: "t" }, turn: { id: "r" } } });
     if (method === "turn/start") {
       const turn = { threadId: "t", turnId: "r" };
       const item = { id: "m", type: "agentMessage", phase: "final_answer" };
@@ -845,6 +847,401 @@ describe("SkydiveModule", () => {
 
     await host.stop("quit");
     await client?.close();
+  });
+
+  it.each(["stop", "hide", "disable"] as const)(
+    "does not revive an opening session after %s while authentication is pending",
+    async (action) => {
+      const messages: string[] = [];
+      const modelBridge = new SkydiveModelBridge({
+        secretStore: new SkydiveSecretStore(
+          path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+          createFakeCipher(),
+        ),
+      });
+      let client: SkydiveControlClient | undefined;
+      let child!: FakeChildProcess;
+      const skydive = new SkydiveModule({
+        platform: "darwin",
+        executablePath: "/fake/linger-skydive",
+        modelBridge,
+        spawnCompanion: (opts) => {
+          child = new FakeChildProcess();
+          client = new SkydiveControlClient({
+            socketPath: opts.socketPath,
+            authToken: opts.authToken,
+            capabilities: DEFAULT_COMPANION_CAPABILITIES,
+          });
+          client.on("message", (message) => {
+            if (message.type === "ui.visibility" && message.data.visible)
+              messages.push("open");
+            if (
+              message.type === "mic.control" &&
+              message.data.action === "start"
+            )
+              messages.push("start");
+            if (message.type === "session.stop") child.terminateCleanly();
+          });
+          return child as unknown as ChildProcess;
+        },
+      });
+      const host = testHost(
+        [stubModule("Config"), stubModule("PowerGuard"), skydive],
+        {},
+        new EventBus(),
+      );
+      await host.start();
+      try {
+        const pending = skydive.open();
+        await vi.waitFor(() => expect(client).toBeDefined());
+        if (action === "stop") await skydive.stopSession();
+        else if (action === "hide") await skydive.hide();
+        else await skydive.updateSetting("enabled", "false");
+        await client!.connect(true);
+        await pending;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        expect(messages).toEqual([]);
+        expect(skydive.getStatus().state).toBe("closed");
+      } finally {
+        await host.stop("quit");
+        await client?.close();
+      }
+    },
+  );
+
+  it("keeps an exited companion's input pinned until the read-only OS probe succeeds", async () => {
+    const dir = tempDirectory();
+    const exe = path.join(dir, "probe");
+    const manager = new DesktopActuatorLeaseManager();
+    const start = vi.spyOn(SkydiveEngine.prototype, "start");
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(dir, SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+    });
+    vi.spyOn(modelBridge, "createAdapter").mockImplementation(
+      () => new FakeModelAdapter({ scriptedLines: ["click 200 170", "done"] }),
+    );
+    const children: FakeChildProcess[] = [];
+    const clients: SkydiveControlClient[] = [];
+    const clicks: string[] = [];
+    const probe = (exit: number) =>
+      writeFileSync(
+        exe,
+        [
+          "#!/bin/sh",
+          '[ "$1" = "--verify-input-idle" ] || exit 90',
+          "echo skydive-input-idle-v1",
+          "exit " + exit,
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+    probe(3);
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      modelBridge,
+      executablePath: exe,
+      actuatorLeaseManager: manager,
+      spawnCompanion: (opts) => {
+        const client = new SkydiveControlClient({
+          socketPath: opts.socketPath,
+          authToken: opts.authToken,
+          capabilities: DEFAULT_COMPANION_CAPABILITIES,
+        });
+        const child = new FakeChildProcess();
+        client.on("message", (msg) => {
+          if (msg.type === "computer.commands")
+            for (const cmd of msg.data.cmds)
+              if (cmd.verb === "click") clicks.push(cmd.line);
+          if (msg.type === "session.stop") child.terminateCleanly();
+        });
+        clients.push(client);
+        children.push(child);
+        void client.connect(true);
+        return child as unknown as ChildProcess;
+      },
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { skydive: { instantCommandsEnabled: false } },
+    );
+    const contend = () =>
+      manager.acquire({ owner: "computer-daemon", preempt: true });
+    try {
+      await host.start();
+      await skydive.open();
+      const engine = start.mock.contexts[0] as SkydiveEngine;
+      const task = engine.runTurn("Click", {
+        requiresVision: false,
+        mode: "drive",
+        maxTurns: 1,
+      });
+      await vi.waitFor(() => expect(clicks).toEqual(["click 200 170"]));
+      await clients[0]!.close();
+      await task;
+      expect(contend().ok).toBe(false);
+      children[0]!.terminateCleanly();
+      await expect(skydive.open()).rejects.toThrow(
+        "Input release could not be verified",
+      );
+      expect(contend().ok).toBe(false);
+      expect(children).toHaveLength(1);
+      probe(0);
+      await skydive.open();
+      expect(children).toHaveLength(2);
+      expect(contend().ok).toBe(true);
+      expect(clicks).toHaveLength(1);
+      expect(engine.memory!.pendingActions()).toHaveLength(1);
+    } finally {
+      await host.stop("quit");
+      await Promise.all(clients.map((client) => client.close()));
+      start.mockRestore();
+      manager.dispose();
+    }
+  }, 12000);
+
+  it("revokes snapshots immediately on logout and on a server change without enrollment, ignoring routine session renewal", async () => {
+    const sessions = new EventEmitter();
+    const start = vi.spyOn(SkydiveEngine.prototype, "start");
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+    });
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      modelBridge,
+      sessionCookies: sessions as unknown as Electron.Cookies,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { serverUrl: "https://one.example" },
+    );
+    const changed = (
+      domain: string,
+      cause: string,
+      removed: boolean,
+      value = "first",
+    ) =>
+      sessions.emit(
+        "changed",
+        {},
+        { name: "teamhub_session", domain, path: "/", httpOnly: true, value },
+        cause,
+        removed,
+      );
+    try {
+      await host.start();
+      skydive.setSnapshotConsent({ granted: true, allowedRoomId: "room-a" });
+      changed("other.example", "explicit", true);
+      changed("one.example", "overwrite", true);
+      changed("one.example", "explicit", false);
+      await new Promise<void>((r) => setImmediate(r));
+      expect(skydive.getSnapshotConsent().granted).toBe(true);
+      expect(start).toHaveBeenCalledTimes(1);
+      changed("one.example", "explicit", true);
+      expect(skydive.getSnapshotConsent().granted).toBe(false);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      skydive.setSnapshotConsent({ granted: true, allowedRoomId: "room-a" });
+      changed("one.example", "overwrite", true);
+      changed("one.example", "explicit", false, "second");
+      expect(skydive.getSnapshotConsent().granted).toBe(false);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+      skydive.setSnapshotConsent({ granted: true, allowedRoomId: "room-a" });
+      host.ctx.config.update({ serverUrl: "https://two.example" });
+      host.ctx.bus.emit("server.changed", "https://two.example");
+      expect(skydive.getSnapshotConsent().granted).toBe(false);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(4));
+      expect(skydive.getSnapshotConsent().granted).toBe(false);
+    } finally {
+      await host.stop("quit");
+      start.mockRestore();
+      expect(sessions.listenerCount("changed")).toBe(0);
+    }
+  });
+
+  it("waits for a late companion exit before opening the new account", async () => {
+    const start = vi.spyOn(SkydiveEngine.prototype, "start");
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+    });
+    const child = new FakeChildProcess();
+    let client: SkydiveControlClient | undefined;
+    vi.spyOn(child, "kill").mockImplementation((signal) => {
+      child.killSignals.push(signal ?? "SIGTERM");
+      return true;
+    });
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      modelBridge,
+      executablePath: "/fake/linger-skydive",
+      spawnCompanion: (opts) => {
+        client = new SkydiveControlClient({
+          socketPath: opts.socketPath,
+          authToken: opts.authToken,
+          capabilities: DEFAULT_COMPANION_CAPABILITIES,
+        });
+        void client.connect(true);
+        return child as unknown as ChildProcess;
+      },
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      { computerId: "old" },
+    );
+    try {
+      await host.start();
+      await skydive.open();
+      host.ctx.config.update({ computerId: "next" });
+      host.ctx.bus.emit("computer.changed", "next");
+      await vi.waitFor(() => expect(child.killSignals).toContain("SIGKILL"), {
+        timeout: 3500,
+      });
+      await new Promise((r) => setTimeout(r, 600));
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await skydive.tryReserveHostMicrophone()).toBeUndefined();
+      child.terminateCleanly();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2), {
+        timeout: 1600,
+      });
+      const release = await skydive.tryReserveHostMicrophone();
+      expect(release).toBeTypeOf("function");
+      release?.();
+    } finally {
+      child.terminateCleanly();
+      await host.stop("quit");
+      await client?.close();
+      start.mockRestore();
+    }
+  }, 9000);
+
+  it("isolates uncertain actions on account change and carries a live host microphone reservation", async () => {
+    const start = vi.spyOn(SkydiveEngine.prototype, "start");
+    const delegationHandler = {
+      execute: vi.fn(),
+      cancelActive: vi.fn(),
+      stop: vi.fn(),
+    };
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+    });
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      executablePath: "/fake/linger-skydive",
+      modelBridge,
+      delegationHandler,
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {
+        tenantId: "tenant",
+        ownerActorId: "owner-a",
+        computerId: "computer-a",
+      },
+    );
+    try {
+      await host.start();
+      const first = start.mock.contexts[0] as SkydiveEngine;
+      const memory = first.memory!;
+      const turn = memory.beginTurn("Private task");
+      memory.beforeDispatch("unconfirmed", "click 400 300");
+      memory.endTurn(turn, "incomplete");
+      const release = await skydive.tryReserveHostMicrophone();
+      expect(release).toBeTypeOf("function");
+      host.ctx.bus.emit("computer.changed", "computer-a");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(memory.pendingActions()).toHaveLength(1);
+      host.ctx.config.update({
+        ownerActorId: "owner-b",
+        computerId: "computer-b",
+      });
+      host.ctx.bus.emit("computer.changed", "computer-b");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      await start.mock.results[1]!.value;
+      const second = start.mock.contexts[1] as SkydiveEngine;
+      expect(first.memory).toBeUndefined();
+      expect(second.sessionId).not.toBe(first.sessionId);
+      expect(second.memory!.pendingActions()).toEqual([]);
+      expect(second.memory!.historyPage({ limit: 10 }).items).toEqual([]);
+      expect(delegationHandler.cancelActive).toHaveBeenCalledTimes(1);
+      expect(delegationHandler.stop).not.toHaveBeenCalled();
+      expect(await second.tryReserveHostMicrophone()).toBeUndefined();
+      release!();
+      const next = await skydive.tryReserveHostMicrophone();
+      expect(next).toBeTypeOf("function");
+      release!();
+      expect(await second.tryReserveHostMicrophone()).toBeUndefined();
+      next!();
+      host.ctx.config.update({
+        ownerActorId: undefined,
+        computerId: undefined,
+        tenantId: undefined,
+      });
+      host.ctx.bus.emit("computer.changed", undefined);
+      await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+      expect(second.memory).toBeUndefined();
+    } finally {
+      await host.stop("quit");
+      start.mockRestore();
+    }
+  });
+
+  it("releases a microphone owner authenticated after the host wait timed out", async () => {
+    const modelBridge = new SkydiveModelBridge({
+      secretStore: new SkydiveSecretStore(
+        path.join(tempDirectory(), SKYDIVE_SECRETS_FILENAME),
+        createFakeCipher(),
+      ),
+    });
+    let late!: Promise<void>;
+    const skydive = new SkydiveModule({
+      platform: "darwin",
+      executablePath: "/fake/linger-skydive",
+      modelBridge,
+      companionConnectTimeoutMs: 20,
+      spawnCompanion: (opts) => {
+        const child = new FakeChildProcess();
+        const client = new SkydiveControlClient({
+          socketPath: opts.socketPath,
+          authToken: opts.authToken,
+          capabilities: DEFAULT_COMPANION_CAPABILITIES,
+        });
+        late = (async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          await client.connect(true);
+          await client.close();
+          child.terminateCleanly();
+        })();
+        return child as unknown as ChildProcess;
+      },
+    });
+    const host = testHost(
+      [stubModule("Config"), stubModule("PowerGuard"), skydive],
+      {},
+      new EventBus(),
+    );
+    await host.start();
+    try {
+      await expect(skydive.open()).rejects.toThrow("authenticate in time");
+      await late;
+      await vi.waitFor(async () => {
+        const release = await skydive.tryReserveHostMicrophone();
+        expect(release).toBeTypeOf("function");
+        release?.();
+      });
+    } finally {
+      await host.stop("quit");
+    }
   });
 
   it("terminates timed-out companion child without ever writing a disk control.token [D1-05]", async () => {
@@ -2042,8 +2439,17 @@ describe("SkydiveModule", () => {
       // Dead-PID stale socket dir was cleaned on start [D4-07]
       expect(existsSync(staleDir)).toBe(false);
 
+      const releaseCall = await skydive.tryReserveHostMicrophone();
+      expect(releaseCall).toBeTypeOf("function");
+      expect(await skydive.tryReserveHostMicrophone()).toBeUndefined();
       await skydive.open();
       await new Promise((r) => setTimeout(r, 30));
+
+      const created = hostMessages.find((m) => m.type === "session.created");
+      const owner = created?.data.host_mic_reservation_id;
+      expect(owner).toEqual(expect.any(String));
+      releaseCall?.();
+      releaseCall?.();
 
       // Dynamic VoiceWindow exclusion update over bus
       bus.emit("voice_window.changed", 902);
@@ -2052,6 +2458,15 @@ describe("SkydiveModule", () => {
         (m) => m.type === "ui.excluded_windows",
       );
       expect(uiExcluded?.data.window_ids).toEqual([501, 902]);
+      expect(uiExcluded?.data.exclusion_epoch).toBe(1);
+      expect(
+        hostMessages.filter(
+          (m) =>
+            m.type === "mic.control" &&
+            m.data.action === "release_from_host" &&
+            m.data.reservation_id === owner,
+        ),
+      ).toHaveLength(1);
 
       // ComputerDaemon reports active CUA desktop app -> acquires "computer-daemon" lease
       for (const emitLine of daemonLines) {
@@ -2098,6 +2513,31 @@ describe("SkydiveModule", () => {
                 app_name: "Safari",
                 pid: 3210,
                 window_ids: [42],
+              },
+            ],
+          }),
+        );
+      }
+      expect(leaseManager.currentSnapshot()?.owner).toBe("skydive");
+      expect(
+        daemonWrites.some((line) => line.includes('"computer_use.stop_all"')),
+      ).toBe(true);
+
+      // A status sample can also report a different pid while the old
+      // session drains. Neither snapshot can revoke the current owner.
+      daemonWrites.length = 0;
+      for (const emitLine of daemonLines) {
+        emitLine(
+          JSON.stringify({
+            type: "status",
+            gateway_state: "connected",
+            active_operations: 1,
+            computer_use_apps: [
+              {
+                bundle_id: "com.apple.Safari",
+                app_name: "Safari",
+                pid: 3211,
+                window_ids: [45],
               },
             ],
           }),

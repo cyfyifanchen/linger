@@ -10,6 +10,7 @@ import { recordingMessages as m } from "./recording.messages";
 import { VoiceAsrFailureError } from "./voice-asr-failure";
 import { describeError, withTimeout } from "./voice-control-helpers";
 import { connectVoiceListener } from "./voice-listener-connection";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
 
 const voiceConnectTimeoutMs = 45_000;
@@ -98,9 +99,9 @@ export function useVoiceListener({
         },
       ).catch(async (error: unknown) => {
         if (refs.connectionControllerRef.current === controller) {
-          await cleanupMedia();
-          refs.publisherLeaseRef.current?.();
-          refs.publisherLeaseRef.current = undefined;
+          const cleanup = cleanupMedia();
+          void releaseVoicePublisherLease(refs.publisherLeaseRef);
+          await cleanup;
           if (refs.mountedRef.current) {
             setConnectingPhase(undefined);
             setAsrFailure(

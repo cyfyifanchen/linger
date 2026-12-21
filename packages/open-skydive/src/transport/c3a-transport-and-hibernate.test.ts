@@ -29,11 +29,14 @@ function sendFrameToHost(
   >,
   seq: number,
   requestId?: string,
+  exclusionEpoch?: number,
+  frameGen = 1,
 ): void {
   const ts = Date.now();
   client.sendEnvelope("media.frame.meta", {
     seq,
-    frame_gen: 1,
+    exclusion_epoch: exclusionEpoch,
+    frame_gen: frameGen,
     display_id: 1,
     width: 1280,
     height: 800,
@@ -459,10 +462,37 @@ describe("C3A: SkydiveCompanionTransport freeze, Protocol v1.0/v1.1 compat, and 
     expect(hibOutcome.companionAcked).toBe(true);
     expect(engine.getCapturePowerSnapshot().hostState).toBe("hibernated");
 
+    expect(engine.frameRing.size).toBe(0);
+    sendFrameToHost(client, 3, undefined, 0);
+    expect(engine.frameRing.size).toBe(0);
     // 2. Opening capsule wakes capture immediately (`capture.power: active`)
     engine.open({ x: 300, y: 120, diameter: 36 }, false);
     expect(engine.getCapturePowerSnapshot().hostState).toBe("active");
     expect(capturePowerCommands.at(-1)?.state).toBe("active");
+
+    // A voice delegation can arrive before the first post-wake sample.
+    const observed: (number | undefined)[] = [];
+    engine.setModelAdapter({
+      id: "capture-test",
+      model: "capture-test",
+      provider: "fake",
+      supportsVision: true,
+      async *planStream(input) {
+        observed.push(input.frameMeta?.seq);
+        yield 'done "verified"\n';
+      },
+    });
+    const afterWake = engine.runTurn("Inspect the new screen", {
+      mode: "guide",
+      requiresVision: true,
+    });
+    sendFrameToHost(client, 4, undefined, 0);
+    expect(engine.frameRing.size).toBe(0);
+    expect(observed).toEqual([]);
+    sendFrameToHost(client, 5, undefined, 1, 2);
+    expect(engine.frameRing.latestComplete()?.seq).toBe(5);
+    expect((await afterWake).ok).toBe(true);
+    expect(observed).toEqual([5]);
 
     // 3. Mid-drain wake race: start draining with a pending frame waiter, then call engine.open() mid-drain!
     const midAbort = new AbortController();

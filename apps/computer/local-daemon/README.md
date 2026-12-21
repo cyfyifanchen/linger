@@ -1593,6 +1593,18 @@ Daemon stops the old service before starting the new one. The Daemon takes the
 service's pid from the socket peer rather than a file in /tmp, which macOS cleans
 after 3 days unused.
 
+On macOS the Daemon and Skydive share an exclusive, nonblocking `flock` on
+`~/Library/Caches/com.simplexai.linger/desktop-actuator.lock` in the login
+account's home. The account must own the private directory (0700) and its
+single-link regular file (0600). The Daemon rejects symlinks and keeps the file
+in place across releases. A competing desktop call returns `COMPUTER_BUSY`
+before dispatch. A phone claim returns HTTP 409 if the desktop is occupied.
+The Daemon holds the lock across input calls until the driver confirms session
+cleanup or exits. A pending phone offer holds no desktop slot. A successful
+claim retains the lock until control ends, including idle expiry or revocation.
+Replacing the locked file invalidates further input. An interrupted phone drag
+releases only on the same verified document and never replays a move.
+
 On one computer, a desktop call holds the screen and clipboard until it ends, and
 other tasks' desktop calls queue. Browser calls run in lanes of their own, one
 per Agent: the tasks of one Agent take turns in its browser, and different

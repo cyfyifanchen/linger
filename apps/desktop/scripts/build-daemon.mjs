@@ -279,6 +279,8 @@ async function stageSkydiveHelper(target, go) {
       "-O",
       "-target",
       go.swiftTarget,
+      "-package-name",
+      "OpenSkydiveMacOS",
       ...swiftSources,
       "-o",
       output,

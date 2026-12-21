@@ -301,6 +301,13 @@ describe("Skydive launcher and minimalist settings UI", () => {
     fireEvent.click(hideButton);
     await waitFor(() => expect(mock.api.hide).toHaveBeenCalledTimes(1));
 
+    act(() => mock.emitStatus({ state: "returning" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open Skydive" }),
+    );
+    await waitFor(() => expect(mock.api.open).toHaveBeenCalledTimes(2));
+    expect(mock.api.stop).not.toHaveBeenCalled();
+
     act(() => mock.emitStatus({ state: "working" }));
     const stopButton = await screen.findByRole("button", {
       name: "Stop Skydive",

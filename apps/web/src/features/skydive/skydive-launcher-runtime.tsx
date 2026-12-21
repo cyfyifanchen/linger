@@ -72,7 +72,7 @@ export function SkydiveLauncherRuntime() {
     setPending(true);
     setActionError(null);
     let action: Promise<void>;
-    if (status.state === "closed") {
+    if (status.state === "closed" || status.state === "returning") {
       action = bridge.open(measureAnchor(buttonRef.current));
     } else if (status.state === "visible") {
       action = bridge.hide();

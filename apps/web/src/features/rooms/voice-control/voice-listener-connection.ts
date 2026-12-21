@@ -48,7 +48,10 @@ import {
   publishVoiceMicrophone,
 } from "./voice-media-connection";
 import { voicePollRetryDelay } from "./voice-poll-retry";
-import { tryAcquireVoicePublisherLease } from "./voice-publisher-lease";
+import {
+  releaseVoicePublisherLease,
+  tryAcquireVoicePublisherLease,
+} from "./voice-publisher-lease";
 import { releaseVoiceSession } from "./voice-session-release";
 import type { VoiceControlRefs, VoiceTarget } from "./use-voice-control-state";
 
@@ -116,7 +119,7 @@ export async function connectVoiceListener(
     if (!refs.publisherLeaseRef.current) {
       const release = await tryAcquireVoicePublisherLease(tenantId);
       if (controller.signal.aborted || !refs.mountedRef.current) {
-        release?.();
+        await release?.();
         controller.signal.throwIfAborted();
         return;
       }
@@ -138,6 +141,7 @@ export async function connectVoiceListener(
       livekit,
       binding.deviceId,
       controller.signal,
+      refs.publisherLeaseRef.current,
     );
     // A superseded or failed connection must never leave it open.
     microphone.catch(() => undefined);
@@ -154,9 +158,9 @@ export async function connectVoiceListener(
     }
   } catch (error) {
     if (controller.signal.aborted) throw error;
-    await connection.cleanupMedia();
-    refs.publisherLeaseRef.current?.();
-    refs.publisherLeaseRef.current = undefined;
+    const cleanup = connection.cleanupMedia();
+    void releaseVoicePublisherLease(refs.publisherLeaseRef);
+    await cleanup;
     if (refs.mountedRef.current) {
       connection.setConnectingPhase(undefined);
       connection.setAsrFailure(
@@ -190,8 +194,7 @@ async function joinVoiceSession(
       refs.manuallyDisabledRef.current = true;
       connection.setConnectingPhase(undefined);
       connection.setListenerStatus("disabled");
-      refs.publisherLeaseRef.current?.();
-      refs.publisherLeaseRef.current = undefined;
+      void releaseVoicePublisherLease(refs.publisherLeaseRef);
       return;
     }
   }

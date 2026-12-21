@@ -32,6 +32,7 @@ import type {
   VoiceTranscriptStatus,
 } from "./voice-control-context";
 import { isActiveCapture, projectCapture } from "./voice-control-helpers";
+import type { VoicePublisherLease } from "./voice-publisher-lease";
 import {
   readDeviceBinding,
   rememberVoiceListeningCapture,
@@ -72,7 +73,7 @@ export interface VoiceControlRefs {
     | { captureId: string; promise: Promise<TeamHubVoiceCapture | undefined> }
     | undefined
   >;
-  publisherLeaseRef: RefObject<(() => void) | undefined>;
+  publisherLeaseRef: RefObject<VoicePublisherLease | undefined>;
   capturePollGenerationRef: RefObject<number>;
   eventStreamLiveRef: RefObject<boolean>;
   // The event feed starts at its bootstrap snapshot; one Capture read after

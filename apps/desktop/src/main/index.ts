@@ -1062,6 +1062,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     safeStorage,
   );
   const skydive = new SkydiveModule({
+    sessionCookies: session.defaultSession.cookies,
     actuatorLeaseManager,
     delegationHandler: new SkydiveDelegationBridge({
       computerToolsDir: () => computerToolsDirectory(),

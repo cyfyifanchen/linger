@@ -42,6 +42,8 @@ vi.mock("livekit-client", () => ({
   createLocalAudioTrack: async () => ({
     stop: media.stop,
     mediaStreamTrack: Object.assign(new EventTarget(), {
+      readyState: "live",
+      enabled: true,
       getSettings: () => ({ deviceId: "microphone" }),
     }),
   }),

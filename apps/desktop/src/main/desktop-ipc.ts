@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
 import { LOCAL_MODEL_ID_PATTERN } from "@linger/service-kit/local-model-id";
 import { z } from "zod";
@@ -191,6 +192,8 @@ const skydiveAnchorInput = z
   .strict()
   .optional();
 const skydiveSettingIdInput = z.string().min(1).max(128);
+const skydiveAcquireMicrophoneInput = z.tuple([]);
+const skydiveReleaseMicrophoneInput = z.tuple([z.string().uuid()]);
 const skydiveSettingValueInput = z.string().max(16_384);
 const skydiveSecretProviderInput = z.enum(SKYDIVE_SECRET_PROVIDERS);
 const skydiveApiKeyInput = z.string().max(4096);
@@ -563,9 +566,9 @@ export class DesktopIpcModule implements Module {
       });
     }
 
-    const handleMainFrame = (
+    const handleMainFrameEvent = (
       channel: string,
-      handler: (...args: unknown[]) => unknown,
+      handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
     ): void => {
       ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args) => {
         const serverUrl = ctx.config.get().serverUrl;
@@ -583,10 +586,14 @@ export class DesktopIpcModule implements Module {
           ctx.log.warn("ipc.rejected_origin", { channel });
           throw new Error("Not allowed");
         }
-        return handler(...args);
+        return handler(event, ...args);
       });
       this.#unsubscribe.push(() => ipcMain.removeHandler(channel));
     };
+    const handleMainFrame = (
+      channel: string,
+      handler: (...args: unknown[]) => unknown,
+    ): void => handleMainFrameEvent(channel, (_, ...args) => handler(...args));
 
     handleMainFrame(IPC.voiceWindowShowMain, () => {
       windows.show();
@@ -688,6 +695,76 @@ export class DesktopIpcModule implements Module {
 
     if (this.#skydive) {
       const skydive = ctx.get<SkydiveModule>("Skydive");
+      let microphone:
+        | {
+            id: string;
+            contents: IpcMainInvokeEvent["sender"];
+            frame: IpcMainInvokeEvent["senderFrame"];
+            close: () => void;
+          }
+        | undefined;
+      handleMainFrameEvent(
+        IPC.skydiveTryAcquireMicrophone,
+        async (event, ...args) => {
+          skydiveAcquireMicrophoneInput.parse(args);
+          const contents = event.sender;
+          const frame = event.senderFrame;
+          if (microphone || contents.isDestroyed() || !frame || frame.detached)
+            return;
+          const id = randomUUID();
+          let release: (() => void) | undefined;
+          const close = () => {
+            if (microphone?.id !== id) return;
+            microphone = undefined;
+            contents.off("did-navigate", close);
+            contents.off("render-process-gone", close);
+            contents.off("destroyed", close);
+            release?.();
+          };
+          // Reserve the slot before awaiting native ownership. A committed main
+          // navigation replaces this document even if Electron reuses its frame.
+          // In-page routes and cancelled navigations keep the current recording.
+          microphone = { id, contents, frame, close };
+          contents.on("did-navigate", close);
+          contents.on("render-process-gone", close);
+          contents.on("destroyed", close);
+          try {
+            release = await skydive.tryReserveHostMicrophone();
+            if (microphone?.id !== id) {
+              release?.();
+              return;
+            }
+            const serverUrl = ctx.config.get().serverUrl;
+            if (
+              !release ||
+              !serverUrl ||
+              contents.isDestroyed() ||
+              contents !== windows.webContents() ||
+              frame !== contents.mainFrame ||
+              frame.detached ||
+              !sameOrigin(frame.origin, serverUrl)
+            ) {
+              close();
+              return;
+            }
+            return id;
+          } catch (error) {
+            close();
+            throw error;
+          }
+        },
+      );
+      handleMainFrameEvent(IPC.skydiveReleaseMicrophone, (event, ...args) => {
+        const [id] = skydiveReleaseMicrophoneInput.parse(args);
+        if (
+          microphone?.id === id &&
+          microphone.contents === event.sender &&
+          !event.senderFrame?.detached &&
+          microphone.frame === event.senderFrame
+        )
+          microphone.close();
+      });
+      this.#unsubscribe.push(() => microphone?.close());
       handleMainFrame(IPC.skydiveStatus, () => skydive.getStatus());
       handleMainFrame(IPC.skydiveOpen, (anchor) =>
         skydive.open(skydiveAnchorInput.parse(anchor)),

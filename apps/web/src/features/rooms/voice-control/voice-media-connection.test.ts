@@ -9,6 +9,7 @@ import {
   openVoiceMicrophone,
   publishVoiceMicrophone,
 } from "./voice-media-connection";
+import { tryAcquireVoicePublisherLease } from "./voice-publisher-lease";
 
 const credential = () => ({
   endpoint: "ws://fixture",
@@ -85,9 +86,75 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("shared voice microphone connection", () => {
+  it.each(["abort", "timeout", "release"])(
+    "stops a late LiveKit track before returning the host microphone after %s",
+    async (reason) => {
+      const skydive = {
+        tryAcquireMicrophone: vi.fn(async () => "owner"),
+        releaseMicrophone: vi.fn(async () => undefined),
+      };
+      vi.stubGlobal("window", {
+        lingerDesktop: { platform: "darwin", skydive },
+      });
+      const release = await tryAcquireVoicePublisherLease("tenant");
+      let resolve!: (opened: Track) => void;
+      const media = livekit({
+        createLocalAudioTrack: () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      });
+      const abort = new AbortController();
+      const opening = openVoiceMicrophone(
+        media.module,
+        "usb",
+        abort.signal,
+        release,
+      );
+      const failed = opening.then(
+        () => false,
+        () => true,
+      );
+      if (reason === "abort") abort.abort();
+      if (reason === "timeout") await vi.advanceTimersByTimeAsync(30_000);
+      const released = release!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(skydive.releaseMicrophone).not.toHaveBeenCalled();
+      const late = track();
+      resolve(late);
+      await vi.advanceTimersByTimeAsync(0);
+      await released;
+      expect(await failed).toBe(true);
+      expect(late.stop).toHaveBeenCalledOnce();
+      expect(skydive.releaseMicrophone).toHaveBeenCalledOnce();
+      expect(late.stop).toHaveBeenCalledBefore(skydive.releaseMicrophone);
+    },
+  );
+
+  it("cannot start a delayed microphone open with an expired lease", async () => {
+    const skydive = {
+      tryAcquireMicrophone: vi.fn(async () => "owner"),
+      releaseMicrophone: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal("window", { lingerDesktop: { platform: "darwin", skydive } });
+    const release = await tryAcquireVoicePublisherLease("tenant");
+    await release!();
+    const media = livekit({});
+    await expect(
+      openVoiceMicrophone(
+        media.module,
+        "usb",
+        new AbortController().signal,
+        release,
+      ),
+    ).rejects.toBeDefined();
+    expect(media.createLocalAudioTrack).not.toHaveBeenCalled();
+  });
+
   it("opens the exact bound microphone and the system default once it is gone", async () => {
     const media = livekit({
       createLocalAudioTrack: async (constraints) => {

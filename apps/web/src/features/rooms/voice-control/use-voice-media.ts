@@ -19,6 +19,7 @@ import {
   isForegroundCapture,
 } from "./voice-control-helpers";
 import { deviceStorageKey, writeStorage } from "./voice-control-storage";
+import { releaseVoicePublisherLease } from "./voice-publisher-lease";
 import type { VoiceControlState } from "./use-voice-control-state";
 
 /** Tears down media, restores the Room's active Capture and adopts devices. */
@@ -94,8 +95,7 @@ export function useVoiceMedia(
       // Detach and stop the current track synchronously before allowing
       // another tab to publish. Late events from this room are now fenced.
       void cleanupMedia();
-      refs.publisherLeaseRef.current?.();
-      refs.publisherLeaseRef.current = undefined;
+      void releaseVoicePublisherLease(refs.publisherLeaseRef);
     },
     [cleanupMedia, refs, setAsrFailure, setListenerError, setListenerStatus],
   );
