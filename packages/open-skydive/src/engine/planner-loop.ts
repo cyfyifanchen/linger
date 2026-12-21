@@ -38,6 +38,7 @@ import {
   formatSpokenField,
   requestsFieldEntry,
   requestsSingleDrag,
+  collectionLimit,
   requestsWebSearchOnly,
   activationRequest,
   sameActivation,
@@ -1212,6 +1213,11 @@ export class PlannerLoop {
       turn.activation === "single" &&
       /(?:\blink\b|\u94fe\u63a5)/iu.test(params.userText);
 
+    const collection =
+      turn.activation === "controls" && needsVerification && awaitCommandResults
+        ? collectionLimit(params.userText)
+        : undefined;
+    let unitReceipts = 0;
     const confirmed: string[] = [];
     const feedback: string[] = [];
     const { history, compactor, notes } = taskContext;
@@ -1293,6 +1299,7 @@ export class PlannerLoop {
     const progress = new UIProgress();
     let refusedRepeat = false;
     let validationRetryUsed = false;
+    let formatRetryStep = 0;
     let rejectedActivations = 0;
     let refreshedBeforeOutput = false;
     let pendingCanvas: CanvasReplacement | undefined;
@@ -1782,6 +1789,10 @@ export class PlannerLoop {
             : feedback.length > 0
               ? [...feedback]
               : undefined,
+          formatRetry: step === formatRetryStep || undefined,
+          collection: collection
+            ? { limit: collection.limit, receipts: unitReceipts }
+            : undefined,
           activationOnly: !!turn.activation,
           linkPhase: linkOnly
             ? turn.activationStatus === "completed"
@@ -1937,6 +1948,7 @@ export class PlannerLoop {
         let rejectedDone = false;
         let duplicateSkipped = false;
         let rejectedGesture = false;
+        let rejectedUnit = false;
         let pendingActivation: Activation | undefined;
         const plannedSteeringKeys = new Set<string>(activeSteeringKeys);
         let settledFrameSeqFromReceipt: number | undefined;
@@ -2025,9 +2037,9 @@ export class PlannerLoop {
                 turn.abort.abort();
                 break;
               }
-              feedback.push(
-                `Parse error (${outcome.code}): ${outcome.error} for line "${outcome.line.slice(0, 80)}"`,
-              );
+              // Retain the code only. Never make a rejected command or
+              // model prose part of the next planning instruction.
+              feedback.push("Parse error: " + outcome.code);
               this.#logger.warn("skydive.parser.rejected_line", {
                 code: outcome.code,
               });
@@ -2043,6 +2055,7 @@ export class PlannerLoop {
             let cmd = outcome.command;
             if (
               (dragSent ||
+                (collection && unitReceipts >= collection.limit) ||
                 calculatorEqualsSent ||
                 searchSubmitted ||
                 (linkOnly && turn.activationStatus === "completed")) &&
@@ -2312,6 +2325,23 @@ export class PlannerLoop {
                 args: [...point, "left"],
                 targetPoint: point,
               };
+            }
+            const unitActivation = collection?.matches(
+              cmd,
+              actionObservation,
+              effectiveSpace,
+            );
+            if (
+              unitActivation &&
+              (cmd.verb === "double" ||
+                (cmd.verb === "click" && cmd.args.at(-1) !== "left"))
+            ) {
+              feedback.push(
+                "The target may move. Select just one item with a single primary click or press and verify its effect.",
+              );
+              rejectedUnit = true;
+              generation.abort();
+              break;
             }
             const activation =
               needsFrame && params.mode !== "dry-run" && !binding
@@ -2777,6 +2807,7 @@ export class PlannerLoop {
                         (params.mode === "drive" ||
                           params.mode === "background")
                       ) {
+                        if (unitActivation && execCmd === cmd) unitReceipts++;
                         taskContext.sideEffectEpoch++;
                         progress.acknowledge(
                           execCmd,
@@ -3106,6 +3137,7 @@ export class PlannerLoop {
               dispatchParsedCommand(cmd);
               if (
                 cmd.verb === "confirm" ||
+                unitActivation ||
                 (linkOnly && isControlActivation(cmd)) ||
                 (singleDrag && cmd.verb === "drag") ||
                 endsCalculation(cmd) ||
@@ -3765,12 +3797,13 @@ export class PlannerLoop {
           validationRetryUsed = true;
           validationRetryCount++;
           continue;
-        } else if (rejectedGesture) {
+        } else if (rejectedGesture || rejectedUnit) {
           incompleteReason = "unverified_result";
           if (validationRetryUsed || step >= maxTurns) break;
-          feedback.push(
-            "No input sent. Locate the source and destination centers. Use a single drag X1 Y1 X2 Y2 on the full image.",
-          );
+          if (rejectedGesture)
+            feedback.push(
+              "No input sent. Locate the source and destination centers. Use a single drag X1 Y1 X2 Y2 on the full image.",
+            );
           validationRetryUsed = true;
           validationRetryCount += 1;
           continue;
@@ -3793,7 +3826,7 @@ export class PlannerLoop {
             feedback.push(
               stepSawPlaceholderRefError
                 ? 'Format rescue: literal placeholder refs like "#N" are invalid. Use a real element number from the AX list (e.g. click #3) or numeric X Y coordinates (e.g. click 500 300 left).'
-                : 'Format rescue: your reply contained prose or invalid syntax instead of Skydive DSL. Reply ONLY with 1-4 raw DSL command lines (e.g. click 500 300 left, press cmd+l, or done "summary"). No explanations or markdown.',
+                : "Format rescue: the previous reply was invalid. Correct only the syntax. Do not repeat a completed action.",
             );
           }
           if (validationRetryUsed || step >= maxTurns) {
@@ -3802,6 +3835,7 @@ export class PlannerLoop {
           }
           validationRetryCount += 1;
           validationRetryUsed = true;
+          formatRetryStep = step + 1;
           continue;
         }
 
