@@ -644,9 +644,84 @@ computer` group. An absent model is downloadable unless the Computer refuses
   the microphone track can outlive it, so a new recording turns the
   microphone back on before it starts, and Start on a running paused
   recording keeps it paused.
-- Gmail and Outlook message approvals show the subject and recipients once.
-  The subject row toggles the preview and owns its hover highlight; the
-  recipient line stays outside the control. The shared AutoHeight transition
+- TeamHub owns the decision status and version. Timeline and task dialog
+  reads keep a newer card received during the request, including the first
+  dialog load. Only a known decision with one matching view can show controls
+  or mark the Agent as waiting. Other cards keep the original Message text.
+  A submission error belongs to the active decision version and status.
+  `useCardDecision` checks the owner, deadline and submission state, binds
+  each answer to its Message and version, and leaves provider calls to the
+  view. Check that the same decision and version are still active after an
+  asynchronous lookup and before starting an external connection.
+- Room cards use `CardBox` (pure-white `#FFFFFF` porcelain surface with soft floating shadow and `18px` radius) and `CardHeader` (`38×38 r=10` icon-tile Hero Row with optional trailing business status badge; single-line titles vertically center when no subtitle is shown). Expanded approval, mail, meeting summaries, online documents and folder views use the wider chat width (`500px`), bounded by the column, compact decision cards use `420px`, and file attachments use `340px`.
+  Files, folders and embedded HTML use the same `.card-surface` rules in
+  `src/app/card.css`, imported once by `globals.css`. Edit the card tokens
+  and shared rules there, and the shared markup in `card-shell.tsx`.
+  Login, message copy, the composer and standalone editors keep their own
+  sizing and colors. Action rows (`CardActions`) render right-aligned compact
+  pills (`34px` high, satin ink-black primary in both themes and porcelain
+  secondary) with an optional left slot for the rounded account selector
+  capsule (`connection_auth`, multi-account mail canvas) or single-line
+  remember checkbox (`can_remember_active`, `can_remember`, `approval_scope`).
+  Place the alternative first in reading and tab order. A question selection
+  renders in a pure-white `CardFlushList` as a draft until Next or Send.
+  Search key and Composio key cards use the minimal 2-row `CardDockedInput`
+  layout with a top-right `Get key ↗` link (only when key saving is enabled)
+  and dismiss `×`. Search key cards silently auto-detect provider prefixes
+  (`tvly-`, `exa-`, `fc-`, `BSA`) while preserving the pasted key, with no
+  manual provider switcher. WeChat authorizations render as a 64px single-row
+  3-state bar (`WeChatConnectionBar`: pending amber pill, connected mint
+  surface, timed-out Retry button). All other settled decision cards collapse
+  in place inside the author's message lane into a 40px translucent porcelain
+  `CardReceipt` (`SettledCardReceipt`) with a 24px icon, 12px status badge,
+  and `View ›` toggle that expands in place to restore the original card with
+  `CardDone` and `Collapse`. File attachment cards (`MessageFileItem`
+  `variant="attachment"`) composite the 4 Figma PNG glow layers from
+  `public/card-artwork/` (`lilac`, `apricot`, `orchid`, `pearl`) behind tilted
+  2-page cover art (`FileCoverArt`, palette derived from `data-kind` and
+  extension via CSS custom properties) and top-right floating circular actions
+  (preserving desktop default-app open, download-to-reveal, executable-file
+  blocks, and expandable error banners), while native collaborative online
+  documents (`format === "blocknote"`, `variant="online-document"`) use a
+  pure-white full-width card with a soft-blue document tile and trailing
+  chevron. Computer permissions share one request with
+  one step per permission. Decline only answers the request. Only TeamHub's
+  computer status check confirms a grant. Chrome's checkbox selects whether
+  skipping is remembered. Only the skip button submits that choice.
+  `RoomMessageCard` loads the matching view. Approval views share
+  `ApprovalDetails` and `ApprovalFooter`. They show a field, patch excerpt
+  or Agent description above their full details. The excerpt names deleted
+  files and counts omitted changes.
+  While writing a denial, only Cancel and Deny are available. Cancel keeps
+  the draft for that decision. Expiry retires pending approval controls even
+  without a Room event. TeamHub owns the recorded outcome.
+  Room members and the first message are visible inline.
+- Delivery cards group the title, original message text and file items.
+  File rows fill the delivery width. In Voice Mode, adding a file shares the
+  download controls' row. Images and videos keep the button inside their bounds.
+  Keep sender fields, status and errors outside the `CardActions` button row.
+  Use `CardButton` for labeled actions and `CardIconButton` for icon-only
+  card controls.
+  Embedded content inherits surface tokens without parent selectors reaching
+  into the child controls.
+  File icons follow the source file type even after a display rename.
+  Retire the previous download before the new target becomes interactive so
+  its cleanup cannot cancel the first click on the new file.
+  Only a confirmed personal Profile delivery gains the Profile details and link.
+  The Composio and web search key cards use `CardDockedInput` inside the
+  owner's card and hide the `Get key` link when key storage is disabled.
+  Search key cards omit filler subtitles on routine `missing` requests while
+  surfacing failure/quota/retired reasons and non-owner context. Keys go
+  directly to provider settings and never into a message or a decision. After
+  a key save, read the Message again.
+  A successful save does not guarantee that TeamHub settled the request.
+  Retry only the status read and keep a confirmed pending request dismissible.
+- The optional AnotherMe web search step lets the owner skip without a key.
+  Enable confirmation when TeamHub reports a recommended provider as `ready`.
+  Providers without a key-check endpoint can have a usable, unverified key.
+- Gmail, Outlook and Feishu Mail message approvals show the subject and recipients once.
+  The read-only approval shows a short plain-text preview when available.
+  The subject toggles the preview. The compact recipient line also opens it. The shared AutoHeight transition
   and chevron rotation use the chat resize timing and reduced-motion setting.
   Expanding replaces the compact recipient line with read-only
   From/To/Cc/Bcc headers, followed by the full body and attachments. An empty
@@ -657,7 +732,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   open OAuth. The connect action starts authorization after setup is ready.
 - A mail canvas (`gmail` or `feishu_mail` target) message segment renders as its email card
   (`rooms/chat/message-mail-canvas.tsx`), laid out like a message approval:
-  subject row with open-in-panel and expand controls, recipient line, then
+  subject and recipient line with open-in-panel and expand controls, then
   Send and Don't send, or one receipt line once decided; an unknown result
   keeps Send again and Don't send. Only members who can edit see the actions,
   and with several Gmail accounts a Send from picker chooses the sender.
@@ -742,6 +817,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   when expanded. Homogeneous folders keep extension badges neutral gray;
   `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
   the expanded rail and Web directory modal off the initial JS bundle budget.
+  The rail steps by at most the number of previews that fit in its viewport.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

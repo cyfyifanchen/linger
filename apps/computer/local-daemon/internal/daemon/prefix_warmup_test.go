@@ -822,3 +822,108 @@ func TestResolvePrefixWarmupEffortsEdgeCases(t *testing.T) {
 		t.Fatalf("server fallback = (%q, %v), want (\"\", [max])", ram, disk)
 	}
 }
+
+func TestPrefixWarmupRunnerRequireTransactionalLayerSeparation(t *testing.T) {
+	contentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/conn/static-prefixes/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":                    1,
+			"marker":                     lingercontext.StaticPrefixEndMarker,
+			"compact_max_context_tokens": 128 * 1024,
+			"prefixes": map[string]any{
+				"meta":      map[string]any{"full": "Meta prefix", "compact": "Meta prefix"},
+				"alter_ego": map[string]any{"full": "Alter-ego prefix", "compact": "Alter-ego prefix"},
+			},
+		})
+	}))
+	defer contentServer.Close()
+
+	polyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/status" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"reasoning_effort":{"effort_position":"start","default_effort":"low","supported_efforts":["low","xhigh"]}}`))
+	}))
+	defer polyServer.Close()
+
+	var layer1Pins []native.StrataPinSpec
+	var layer2Pins []native.StrataPinSpec
+	runner := &PrefixWarmupRunner{
+		ContentURL:          func() string { return contentServer.URL + "/conn" },
+		ManagedMCPExtension: "/tmp/pi-mcp.mjs",
+		PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+			return lingercontext.ProviderInstallation{ExecutablePath: "/tmp/pi"}, true
+		},
+		TempBase:           t.TempDir(),
+		HTTPClient:         contentServer.Client(),
+		EndpointHTTPClient: polyServer.Client(),
+		RunWarmup: func(_ context.Context, _ native.Profile, _ string, _ string, _ string, _ string, pin native.StrataPinSpec, _ json.RawMessage) error {
+			layer1Pins = append(layer1Pins, pin)
+			return nil
+		},
+		RunRoomWarmup: func(_ context.Context, _ native.Profile, _ native.PiPrefixWarmupOptions, _ string, _ string, _ string, pin native.StrataPinSpec, _ json.RawMessage) (int, error) {
+			layer2Pins = append(layer2Pins, pin)
+			return 250, nil
+		},
+	}
+
+	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:         "qwen4",
+		PiModel:         "localmodels/qwen4",
+		Engine:          "polystrata",
+		EndpointBaseURL: polyServer.URL + "/v1",
+		Efforts:         []string{"low", "xhigh"},
+		DefaultEffort:   "low",
+	})
+	if err != nil || !done {
+		t.Fatalf("Layer-1 Warmup = (%t, %v), want (true, nil)", done, err)
+	}
+	if len(layer1Pins) != 4 {
+		t.Fatalf("len(layer1Pins) = %d, want 4 (2 ram + 2 disk)", len(layer1Pins))
+	}
+	for _, pin := range layer1Pins {
+		if pin.RequireTransactional {
+			t.Fatalf("Layer-1 pin %+v unexpectedly set RequireTransactional=true", pin)
+		}
+		raw, marshalErr := json.Marshal(pin)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if strings.Contains(string(raw), "require_transactional") {
+			t.Fatalf("Layer-1 pin JSON unexpectedly contained require_transactional: %s", raw)
+		}
+	}
+
+	tokens, err := runner.WarmupRoomPrefix(t.Context(), RoomPrefixWarmupRequest{
+		Model:        "localmodels/qwen4",
+		Effort:       "low",
+		Engine:       "polystrata",
+		WorkingDir:   t.TempDir(),
+		SystemPrompt: "Cold Room instructions",
+	})
+	if err != nil || tokens != 250 {
+		t.Fatalf("Layer-2 WarmupRoomPrefix = (%d, %v), want (250, nil)", tokens, err)
+	}
+	wantLayer2Pin := native.StrataPinSpec{
+		Name:                 "linger-room-ephemeral",
+		PrefillOnly:          true,
+		Resident:             "cache",
+		RequireTransactional: true,
+	}
+	if len(layer2Pins) != 1 || layer2Pins[0] != wantLayer2Pin {
+		t.Fatalf("layer2Pins = %+v, want [%+v]", layer2Pins, wantLayer2Pin)
+	}
+	rawLayer2, err := json.Marshal(layer2Pins[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawLayer2), `"require_transactional":true`) {
+		t.Fatalf("Layer-2 pin JSON = %s, want require_transactional:true", rawLayer2)
+	}
+}

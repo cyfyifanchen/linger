@@ -65,6 +65,15 @@ export type SetupModelRecommendationReason =
   | "long_context"
   | "best_quality_for_hardware"
   | "prefix_cache";
+export type SetupModelUnavailableCode =
+  | "MEMORY_INSUFFICIENT"
+  | "DISK_INSUFFICIENT"
+  | "PLATFORM_UNSUPPORTED"
+  | "GPU_UNSUPPORTED"
+  | "DRIVER_UPDATE_REQUIRED"
+  | "RUNTIME_DEPENDENCY_MISSING"
+  | "UNAVAILABLE";
+export type SetupModelMemoryKind = "vram" | "ram" | "unified";
 
 export interface SetupModelBaselineComparison {
   readonly referenceQuant: string;
@@ -146,6 +155,10 @@ export interface SetupModelOption {
   ramUnlockBytes?: number;
   /** Whether it can never fit this computer, rather than not fitting now. */
   tooLarge?: boolean;
+  /** Structured availability reason code when the model does not fit. */
+  unavailableCode?: SetupModelUnavailableCode;
+  /** Which memory pool (`vram`, `ram`, `unified`) failed when unavailable. */
+  memoryKind?: SetupModelMemoryKind;
   recommended?: boolean;
   role?: "smartest" | "fastest";
 }
@@ -228,6 +241,21 @@ export const SETUP_RECOMMENDATION_REASONS: ReadonlySet<SetupModelRecommendationR
     "best_quality_for_hardware",
     "prefix_cache",
   ]);
+export const SETUP_UNAVAILABLE_CODES: ReadonlySet<SetupModelUnavailableCode> =
+  new Set([
+    "MEMORY_INSUFFICIENT",
+    "DISK_INSUFFICIENT",
+    "PLATFORM_UNSUPPORTED",
+    "GPU_UNSUPPORTED",
+    "DRIVER_UPDATE_REQUIRED",
+    "RUNTIME_DEPENDENCY_MISSING",
+    "UNAVAILABLE",
+  ]);
+export const SETUP_MEMORY_KINDS: ReadonlySet<SetupModelMemoryKind> = new Set([
+  "vram",
+  "ram",
+  "unified",
+]);
 
 export function parseSetupModelEnum<T extends string>(
   value: unknown,
@@ -432,19 +460,33 @@ export function setupModelsFromDocuments(
     const tooLarge =
       !loaded && (fit === "none" || availability?.downloadable === false);
     const fits = loaded || (!tooLarge && model.fits_now !== false);
+    const unavailableCode = !fits
+      ? parseSetupModelEnum(reason?.code, SETUP_UNAVAILABLE_CODES)
+      : undefined;
+    const memoryKind = !fits
+      ? parseSetupModelEnum(reason?.memory_kind, SETUP_MEMORY_KINDS)
+      : undefined;
+    const isDiskInsufficient = unavailableCode === "DISK_INSUFFICIENT";
+    const minimumMemoryBytes = byteCount(model.minimum_memory_bytes)
+      ? model.minimum_memory_bytes
+      : undefined;
+    // Disk refusals carry disk bytes in reason.need_bytes; never fall back to
+    // RAM minimums for disk needs or copy disk needs into memoryBytes.
     const fallbackNeeds = byteCount(reason?.need_bytes)
       ? reason.need_bytes
-      : byteCount(model.minimum_memory_bytes)
-        ? model.minimum_memory_bytes
+      : !isDiskInsufficient
+        ? minimumMemoryBytes
         : undefined;
     const ramUnlockBytes =
-      !tooLarge && !fits
+      !tooLarge && !fits && !isDiskInsufficient
         ? resolveRamUnlockBytes(model, fit, hostAvailableRamBytes)
         : undefined;
     const needs = ramUnlockBytes ?? fallbackNeeds;
     const memoryBytes = byteCount(model.memory_bytes)
       ? model.memory_bytes
-      : (fallbackNeeds ?? needs ?? 0);
+      : isDiskInsufficient
+        ? (minimumMemoryBytes ?? 0)
+        : (fallbackNeeds ?? needs ?? 0);
     const name = text(model.name) ?? library;
     const displayName = text(model.display_name, 120);
     const rawGroupId = text(model.group_id, 120);
@@ -551,6 +593,8 @@ export function setupModelsFromDocuments(
       ...(!fits && needs !== undefined ? { needsMemoryBytes: needs } : {}),
       ...(ramUnlockBytes !== undefined ? { ramUnlockBytes } : {}),
       ...(tooLarge ? { tooLarge: true } : {}),
+      ...(unavailableCode ? { unavailableCode } : {}),
+      ...(memoryKind ? { memoryKind } : {}),
       ...(model.recommended === true ? { recommended: true } : {}),
       ...(role ? { role } : {}),
     });

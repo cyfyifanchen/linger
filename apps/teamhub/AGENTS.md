@@ -885,3 +885,16 @@ newest_at]`, sampled newest first up to `600` bytes/message and `16 KiB`
   20-per-10-minute burst cap (`429 rate_limited`), omits Task document bindings
   and `local_run_id`, and publishes an inline image attachment message with
   `continues=true`.
+- Room presence (`POST /v0/rooms/{roomId}/presence`) accepts an optional JSON
+  body `{"intent": "browse" | "compose"}` (default `"browse"` when the body or
+  `intent` field is omitted, `400 INVALID_REQUEST` on malformed JSON, unknown
+  fields, or empty/null/unknown intent). `compose` uses a separate per-process
+  throttle (`roomComposePresence`) so active drafting penetrates the 15-second
+  browse throttle without affecting `roomPresence.recentlyPresent` /
+  `presentFor`, emits cursorless `realtime.ContextPrepareComposeKind`
+  (`context.prepare.compose`, keeping `Notification` fields unchanged for
+  rolling deploys) only when the Room has exactly one matched recipient and one
+  preparable Context (multi-Agent Rooms downgrade to browse-only
+  `ContextPrepareKind` even if only one Agent is active/preparable), and
+  streams SSE `event: context.prepare` with
+  `{"context_key": ..., "warm_prefix": true}`.

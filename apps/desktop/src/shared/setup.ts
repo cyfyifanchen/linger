@@ -14,10 +14,12 @@ import type {
   SetupModelEngine,
   SetupModelEngineDisplayName,
   SetupModelFit,
+  SetupModelMemoryKind,
   SetupModelOffloadMode,
   SetupModelQuantFidelity,
   SetupModelQuantMethod,
   SetupModelRecommendationReason,
+  SetupModelUnavailableCode,
 } from "@linger/local-installation/setup-models";
 import type {
   SetupChoice,
@@ -298,10 +300,12 @@ export type {
   SetupModelEngine,
   SetupModelEngineDisplayName,
   SetupModelFit,
+  SetupModelMemoryKind,
   SetupModelOffloadMode,
   SetupModelQuantFidelity,
   SetupModelQuantMethod,
   SetupModelRecommendationReason,
+  SetupModelUnavailableCode,
 };
 
 // One model the picker offers, from the localmodels kit's own data: the
@@ -346,6 +350,8 @@ export interface SetupModelOption {
   // never fit this computer rather than not fitting the memory free now.
   readonly needsMemoryBytes?: number;
   readonly tooLarge?: true;
+  readonly unavailableCode?: SetupModelUnavailableCode;
+  readonly memoryKind?: SetupModelMemoryKind;
   readonly recommended?: true;
   readonly role?: "smartest" | "fastest";
 }

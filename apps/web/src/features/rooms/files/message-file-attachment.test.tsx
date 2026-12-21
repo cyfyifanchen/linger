@@ -559,6 +559,97 @@ describe("MessageFileAttachment", () => {
     expect(screen.getByText("song.mp3")).toBeVisible();
     expect(screen.queryByLabelText("song.mp3")).not.toBeInTheDocument();
   });
+
+  it("renders watercolor cover cards for file attachments and pure-white cards for online documents", async () => {
+    const f = await fixture();
+    const { container, rerender } = render(
+      f.element({
+        filename: "architecture-spec.pdf",
+        mediaType: "application/pdf",
+        sizeBytes: 2048,
+      }),
+    );
+    const pdfCard = container.querySelector("[data-message-file-item]");
+    expect(pdfCard).toHaveAttribute("data-file-variant", "attachment");
+    expect(pdfCard).toHaveClass("card-file-watercolor");
+    expect(
+      pdfCard?.querySelectorAll(".card-file-glow-layers img"),
+    ).toHaveLength(4);
+    expect(
+      pdfCard?.querySelector('.card-file-cover-stage[data-kind="pdf"]'),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        actionLabel: "Open",
+        filename: "untitled",
+        isOnlineDocument: true,
+        mediaType: "text/markdown",
+        typeLabel: "Online document",
+      }),
+    );
+    const docCard = container.querySelector("[data-message-file-item]");
+    expect(docCard).toHaveAttribute("data-file-variant", "online-document");
+    expect(docCard).toHaveClass("card-online-doc");
+    expect(docCard).not.toHaveClass("card-file-watercolor");
+  });
+
+  it("derives cover palettes from resolved file kind and real extensions", async () => {
+    const f = await fixture();
+    const { container, rerender } = render(
+      f.element({
+        filename: "key",
+        mediaType: "application/octet-stream",
+        sizeBytes: 128,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="default"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "md",
+        mediaType: "application/octet-stream",
+        sizeBytes: 128,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="default"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "quarterly-deck",
+        mediaType:
+          "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        sizeBytes: 4096,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-kind="presentation"][data-cover-palette="pptx"]',
+      ),
+    ).not.toBeNull();
+
+    rerender(
+      f.element({
+        filename: "quarterly-brief",
+        mediaType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        sizeBytes: 4096,
+      }),
+    );
+    expect(
+      container.querySelector(
+        '.card-file-cover-stage[data-cover-palette="docx"]',
+      ),
+    ).not.toBeNull();
+  });
 });
 
 // Serves the seeded Version and records each metadata read.

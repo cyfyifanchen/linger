@@ -48,6 +48,14 @@ on:
         description: Mark 2+1 update as urgent for security or critical hotfixes
         type: boolean
         default: false
+      localmodels_version:
+        description: Optional staged/released localmodels version (PEP 440, e.g. 0.2.5) to verify via Ed25519 manifest.json(.sig) and overlay onto apps/desktop/distribution/*.json at build time; leave empty to use the committed pin
+        type: string
+        default: ""
+      allow_prerelease_localmodels:
+        description: Allow prerelease localmodels_version (e.g. 0.2.5rc1) during build-time override (fail-closed false by default)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,6 +97,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      daemon_version: ${{ steps.version.outputs.daemon_version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       publish: ${{ steps.version.outputs.publish }}
       channel: ${{ steps.version.outputs.channel }}
@@ -99,6 +108,10 @@ jobs:
       has_macos_signing: ${{ steps.version.outputs.has_macos_signing }}
       has_windows_signing: ${{ steps.version.outputs.has_windows_signing }}
       has_update_key: ${{ steps.version.outputs.has_update_key }}
+      localmodels_version: ${{ steps.version.outputs.localmodels_version }}
+      localmodels_allow_prerelease: ${{ steps.version.outputs.localmodels_allow_prerelease }}
+      localmodels_manifest_sha256: ${{ steps.localmodels_manifest.outputs.manifest_sha256 }}
+      localmodels_distributions_changed: ${{ steps.localmodels_manifest.outputs.distributions_changed || 'false' }}
     steps:
       - uses: actions/checkout@v7
       - id: version
@@ -111,6 +124,8 @@ jobs:
           INPUT_ROLLBACK_SAFE: ${{ inputs.rollback_safe }}
           INPUT_ROLLOUT_PERCENT: ${{ inputs.rollout_percent }}
           INPUT_URGENT: ${{ inputs.urgent }}
+          INPUT_LOCALMODELS_VERSION: ${{ inputs.localmodels_version }}
+          INPUT_ALLOW_PRERELEASE_LOCALMODELS: ${{ inputs.allow_prerelease_localmodels }}
           HAS_RELEASE_TOKEN: ${{ secrets.LINGER_RELEASE_TOKEN != '' }}
           HAS_MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 != '' && secrets.MACOS_DEVELOPER_ID_PASSWORD != '' }}
           HAS_MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_JSON != '' }}
@@ -122,6 +137,11 @@ jobs:
           printf '%s\n' "$version_out" | tee -a "$GITHUB_OUTPUT"
           version="$(printf '%s\n' "$version_out" | sed -n 's/^version=//p')"
           prerelease="$(printf '%s\n' "$version_out" | sed -n 's/^prerelease=//p')"
+          daemon_version="$(node -p 'String(JSON.parse(require("node:fs").readFileSync("apps/computer/package.json", "utf8")).version || "").trim()')"
+          if ! [[ "$daemon_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "::error::Invalid daemon version '$daemon_version' in apps/computer/package.json"
+            exit 1
+          fi
           if [ "$prerelease" != "true" ]; then
             channel="stable"
           elif [[ "$version" == *-beta* || "$version" == *-rc* ]]; then
@@ -134,12 +154,16 @@ jobs:
             rollback_safe="true"
             rollout_percent="100"
             urgent="false"
+            localmodels_version=""
+            allow_prerelease_localmodels="false"
           else
             min_shell_input="$(printf '%s' "${INPUT_MIN_SHELL:-auto}" | tr -d '[:space:]')"
             [ -n "$min_shell_input" ] || min_shell_input="auto"
             rollback_safe="${INPUT_ROLLBACK_SAFE:-true}"
             rollout_percent="${INPUT_ROLLOUT_PERCENT:-100}"
             urgent="${INPUT_URGENT:-false}"
+            localmodels_version="$(printf '%s' "${INPUT_LOCALMODELS_VERSION:-}" | tr -d '[:space:]')"
+            allow_prerelease_localmodels="${INPUT_ALLOW_PRERELEASE_LOCALMODELS:-false}"
           fi
           min_shell_re='^(auto|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?)$'
           if ! [[ "$min_shell_input" =~ $min_shell_re ]]; then
@@ -149,6 +173,21 @@ jobs:
           if ! [[ "$rollout_percent" =~ ^[0-9]+$ ]] || [ "$rollout_percent" -lt 0 ] || [ "$rollout_percent" -gt 100 ]; then
             echo "::error::rollout_percent must be an integer between 0 and 100 (got $rollout_percent)"
             exit 1
+          fi
+          if [ -n "$localmodels_version" ]; then
+            localmodels_ver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*)|\.dev(0|[1-9][0-9]*))?$'
+            if ! [[ "$localmodels_version" =~ $localmodels_ver_re ]]; then
+              echo "::error::Invalid localmodels_version '$localmodels_version' (expected PEP 440 version such as 0.2.5 or 0.2.5rc1)"
+              exit 1
+            fi
+            if [ "$allow_prerelease_localmodels" != "true" ] && [ "$allow_prerelease_localmodels" != "false" ]; then
+              echo "::error::Invalid allow_prerelease_localmodels '$allow_prerelease_localmodels' (expected true or false)"
+              exit 1
+            fi
+            if [ "$allow_prerelease_localmodels" != "true" ] && [[ "$localmodels_version" =~ (a|b|rc|\.dev) ]]; then
+              echo "::error::Prerelease localmodels_version '$localmodels_version' is forbidden unless allow_prerelease_localmodels=true"
+              exit 1
+            fi
           fi
           # Stop before fan-out builds when changelog or required secrets fail.
           if [ "$PUBLISH" = true ]; then
@@ -173,6 +212,7 @@ jobs:
             fi
           fi
           {
+            echo "daemon_version=$daemon_version"
             echo "publish=$PUBLISH"
             echo "channel=$channel"
             echo "min_shell_input=$min_shell_input"
@@ -182,8 +222,85 @@ jobs:
             echo "has_macos_signing=$HAS_MACOS_DEVELOPER_ID"
             echo "has_windows_signing=$HAS_WINDOWS_SIGNING"
             echo "has_update_key=$HAS_UPDATE_KEY"
+            echo "localmodels_version=$localmodels_version"
+            echo "localmodels_allow_prerelease=$allow_prerelease_localmodels"
           } >>"$GITHUB_OUTPUT"
-          echo "Release repository: $RELEASE_REPO (channel=$channel, publish=$PUBLISH)"
+          echo "Release repository: $RELEASE_REPO (channel=$channel, publish=$PUBLISH, localmodels_version=${localmodels_version:-<committed>})"
+      - name: Resolve and verify signed localmodels manifest
+        id: localmodels_manifest
+        if: steps.version.outputs.localmodels_version != ''
+        shell: bash
+        env:
+          DESKTOP_VERSION: ${{ steps.version.outputs.version }}
+          DAEMON_VERSION: ${{ steps.version.outputs.daemon_version }}
+          LOCALMODELS_VERSION: ${{ steps.version.outputs.localmodels_version }}
+          ALLOW_PRERELEASE_LOCALMODELS: ${{ steps.version.outputs.localmodels_allow_prerelease }}
+        run: |
+          set -euo pipefail
+          manifest_dir="$PWD/.linger-runtime/localmodels-manifest"
+          summary_file="$RUNNER_TEMP/localmodels-manifest-summary.json"
+          rm -rf "$manifest_dir"
+          args=(
+            --manifest-only
+            --version "$LOCALMODELS_VERSION"
+            --linger-version "$DESKTOP_VERSION"
+            --daemon-version "$DAEMON_VERSION"
+            --write-manifest-dir "$manifest_dir"
+            --apply-distributions
+            --json-summary "$summary_file"
+          )
+          if [ "$ALLOW_PRERELEASE_LOCALMODELS" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
+          manifest_sha256="$(node -e '
+            const fs = require("node:fs");
+            const summary = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            process.stdout.write(String(summary.manifestSha256 || ""));
+          ' "$summary_file")"
+          distributions_changed="$(node -e '
+            const fs = require("node:fs");
+            const summary = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            process.stdout.write(Array.isArray(summary.changedFiles) && summary.changedFiles.length > 0 ? "true" : "false");
+          ' "$summary_file")"
+          if ! [[ "$manifest_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to compute verified localmodels manifest digest"
+            exit 1
+          fi
+          {
+            echo "manifest_sha256=$manifest_sha256"
+            echo "distributions_changed=$distributions_changed"
+          } >>"$GITHUB_OUTPUT"
+          echo "Verified Ed25519 localmodels manifest ${LOCALMODELS_VERSION} (manifest_sha256=${manifest_sha256}, distributions_changed=${distributions_changed}, daemon_version=${DAEMON_VERSION})"
+      - uses: ./.github/actions/setup
+        if: steps.version.outputs.localmodels_version != ''
+        with:
+          node: "false"
+          install: "false"
+          go: "true"
+      - uses: actions/cache/restore@v6
+        if: steps.version.outputs.localmodels_version != ''
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Verify Daemon runtime minimums accept overlaid localmodels kit
+        if: steps.version.outputs.localmodels_version != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd apps/computer/local-daemon
+            go test ./internal/provider/native -run TestDesktopKitInstallsRuntimesTheDaemonAccepts -count=1
+          )
+      - name: Upload Ed25519-signed localmodels manifest
+        if: steps.version.outputs.localmodels_version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: localmodels-signed-manifest
+          path: .linger-runtime/localmodels-manifest
+          if-no-files-found: error
+          retention-days: 1
 
   build-macos-window-share:
     name: build-helper (darwin-arm64)
@@ -259,6 +376,34 @@ jobs:
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v7
+      - name: Download Ed25519-signed localmodels manifest
+        if: needs.prepare.outputs.localmodels_version != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: localmodels-signed-manifest
+          path: ${{ runner.temp }}/localmodels-manifest
+      - name: Apply Ed25519-verified localmodels distribution override
+        if: needs.prepare.outputs.localmodels_version != ''
+        shell: bash
+        env:
+          DAEMON_VERSION: ${{ needs.prepare.outputs.daemon_version }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          ALLOW_PRERELEASE_LOCALMODELS: ${{ needs.prepare.outputs.localmodels_allow_prerelease }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(
+            --apply-manifest "$RUNNER_TEMP/localmodels-manifest/manifest.json"
+            --sig "$RUNNER_TEMP/localmodels-manifest/manifest.json.sig"
+            --expected-manifest-sha256 "$LOCALMODELS_MANIFEST_SHA256"
+            --expected-version "$LOCALMODELS_VERSION"
+            --linger-version "$DESKTOP_VERSION"
+            --daemon-version "$DAEMON_VERSION"
+          )
+          if [ "$ALLOW_PRERELEASE_LOCALMODELS" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
       - uses: actions/download-artifact@v8
         if: matrix.target == 'darwin-arm64'
         with:
@@ -309,6 +454,34 @@ jobs:
       LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
     steps:
       - uses: actions/checkout@v7
+      - name: Download Ed25519-signed localmodels manifest
+        if: needs.prepare.outputs.localmodels_version != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: localmodels-signed-manifest
+          path: ${{ runner.temp }}/localmodels-manifest
+      - name: Apply Ed25519-verified localmodels distribution override
+        if: needs.prepare.outputs.localmodels_version != ''
+        shell: bash
+        env:
+          DAEMON_VERSION: ${{ needs.prepare.outputs.daemon_version }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          ALLOW_PRERELEASE_LOCALMODELS: ${{ needs.prepare.outputs.localmodels_allow_prerelease }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(
+            --apply-manifest "$RUNNER_TEMP/localmodels-manifest/manifest.json"
+            --sig "$RUNNER_TEMP/localmodels-manifest/manifest.json.sig"
+            --expected-manifest-sha256 "$LOCALMODELS_MANIFEST_SHA256"
+            --expected-version "$LOCALMODELS_VERSION"
+            --linger-version "$DESKTOP_VERSION"
+            --daemon-version "$DAEMON_VERSION"
+          )
+          if [ "$ALLOW_PRERELEASE_LOCALMODELS" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
       - uses: ./.github/actions/desktop-build
         with:
           target: win32-x64
@@ -456,12 +629,43 @@ jobs:
           node: "true"
           install: "true"
           go: "false"
+      - name: Download Ed25519-signed localmodels manifest
+        if: needs.prepare.outputs.localmodels_version != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: localmodels-signed-manifest
+          path: ${{ runner.temp }}/localmodels-manifest
+      - name: Apply Ed25519-verified localmodels distribution override
+        if: needs.prepare.outputs.localmodels_version != ''
+        shell: bash
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+          DAEMON_VERSION: ${{ needs.prepare.outputs.daemon_version }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          ALLOW_PRERELEASE_LOCALMODELS: ${{ needs.prepare.outputs.localmodels_allow_prerelease }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          args=(
+            --apply-manifest "$RUNNER_TEMP/localmodels-manifest/manifest.json"
+            --sig "$RUNNER_TEMP/localmodels-manifest/manifest.json.sig"
+            --expected-manifest-sha256 "$LOCALMODELS_MANIFEST_SHA256"
+            --expected-version "$LOCALMODELS_VERSION"
+            --linger-version "$DESKTOP_VERSION"
+            --daemon-version "$DAEMON_VERSION"
+          )
+          if [ "$ALLOW_PRERELEASE_LOCALMODELS" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
       - id: plan
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           INPUT_MIN_SHELL: ${{ needs.prepare.outputs.min_shell_input }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          LOCALMODELS_DISTRIBUTIONS_CHANGED: ${{ needs.prepare.outputs.localmodels_distributions_changed }}
           GH_TOKEN: ${{ env.RELEASE_REPO == github.repository && github.token || secrets.LINGER_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
@@ -508,10 +712,15 @@ jobs:
           fi
           rm -f "$probe_out"
 
-          node apps/desktop/scripts/build-app-bundles.mjs \
-            --mode plan \
-            --out "$plan_dir" \
-            "${prev_args[@]}" >/dev/null
+          plan_args=(
+            --mode plan
+            --out "$plan_dir"
+            "${prev_args[@]}"
+          )
+          if [ -n "$LOCALMODELS_VERSION" ]; then
+            plan_args+=(--distributions-from-fs)
+          fi
+          node apps/desktop/scripts/build-app-bundles.mjs "${plan_args[@]}" >/dev/null
 
           node scripts/ci/unified-release-plan.mjs resolve-min-shell \
             --version "$VERSION" \
@@ -520,6 +729,13 @@ jobs:
 
           min_shell="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).minShellVersion' "$plan_dir/min-shell.json")"
           min_shell_reason="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).reason' "$plan_dir/min-shell.json")"
+          if [ "$INPUT_MIN_SHELL" = "auto" ] && [ "$LOCALMODELS_DISTRIBUTIONS_CHANGED" = "true" ] && [ "$has_prev" = "true" ]; then
+            prev_has_localmodels="$(node -p 'Boolean(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles?.localmodels) ? "true" : "false"' "$plan_dir/prev-app-manifest.json")"
+            if [ "$prev_has_localmodels" != "true" ] && [ "$min_shell" != "$VERSION" ]; then
+              min_shell="$VERSION"
+              min_shell_reason="localmodels-override-requires-3plus1-shell"
+            fi
+          fi
           build_web="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.web.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
           build_backend="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles.backend.action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
           build_node_native_deps="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).bundles["node-native-deps"].action === "BUILD" ? "true" : "false"' "$plan_dir/plan.json")"
@@ -776,6 +992,8 @@ jobs:
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           MIN_SHELL_REASON: ${{ needs.plan-bundles.outputs.min_shell_reason }}
+          LOCALMODELS_VERSION: ${{ needs.prepare.outputs.localmodels_version }}
+          LOCALMODELS_MANIFEST_SHA256: ${{ needs.prepare.outputs.localmodels_manifest_sha256 }}
         run: |
           set -euo pipefail
           if [ -f "$PWD/.linger-runtime/unified-release-out/manifest/app-manifest.json" ]; then
@@ -786,4 +1004,12 @@ jobs:
               --min-shell-reason "$MIN_SHELL_REASON" \
               --publish true \
               --out "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$LOCALMODELS_VERSION" ]; then
+            {
+              echo ""
+              echo "### Localmodels build-time override"
+              echo "- Version: \`${LOCALMODELS_VERSION}\`"
+              echo "- Signed \`manifest.json\` SHA-256: \`${LOCALMODELS_MANIFEST_SHA256}\`"
+            } >>"$GITHUB_STEP_SUMMARY"
           fi

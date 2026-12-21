@@ -2,18 +2,18 @@
 set -eu
 
 # >>> release pin
-STACK_VERSION='0.2.5rc1'
-STACK_SOURCE_COMMIT='420f01370603279acec10552e76c1064bede4d0e'
-STACK_NPM_VERSION='0.2.5-rc.1'
+STACK_VERSION='0.2.5'
+STACK_SOURCE_COMMIT='e70e7492ed98f145a263ff704cfde8d23c909616'
+STACK_NPM_VERSION='0.2.5'
 STACK_CAPABILITIES='{"anthropicMessages":"1.0","engineUpgrade":"1.2","fullShutdown":"1.0","idleSleep":"1.0","kitMigrate":"1.0","library":"2.1","localImport":"1.0","memoryReclaim":"1.0","runtimeCapabilities":"1.0","runtimeIndex":"1.0","speech":"1.1","tts":"1.0"}'
 # shellcheck disable=SC2034
 STACK_RUNTIMES='antigravity=1.5.20 claude=2.1.326 codex=0.171.0 pi=1.5.2'
 # shellcheck disable=SC2034
 STACK_RUNTIME_BASELINES='antigravity=1.5.12 claude=2.1.282 codex=0.166.0 pi=1.2.0'
-STACK_KIT_darwin_arm64='294743f0f644c1fa6ee6a59a18fbb4049335e9258ae14dba9b6312b97828dfb7'
-STACK_KIT_darwin_x64='98f15518e132b224122c2154c213aaf746ff14e010f4daa1b079117beb1fe8f5'
-STACK_KIT_linux_arm64='996b128e01a4d06b667ae31401ebb2e2c1c7862981f475a4098428268e2ff899'
-STACK_KIT_linux_x64='fbcd26c13c2fec2a67bad10fe7b4b41faf8f92c5a24d99833cffa43abb28a467'
+STACK_KIT_darwin_arm64='d1d7bb2119f5b63ced19b18e49309976cfcdd78877caab78a696da5f1ecc3c52'
+STACK_KIT_darwin_x64='8541834cf3e1826ec779cd6a523bacf27e7ad630b0fd12fe4d33908211965946'
+STACK_KIT_linux_arm64='857e583c2288381ea6399dc906dc5b6d36994f128e1fcafab0aea15fd30a9d89'
+STACK_KIT_linux_x64='bb2c630135bfd8e4ecd4b82fe684d9ca3a1853143fa586874ba375b8a313b34c'
 # <<< release pin
 
 die() {
@@ -63,10 +63,10 @@ rt_package='' rt_version='' rt_py_version='' rt_py_release='' rt_source_sha=''
 rt_kit='' rt_manifest='' rt_inventory='' rt_bytes='' rt_files='' rt_entries=''
 # >>> bootstrap targets
 case "$target" in
-  darwin-arm64) manifest='5aa022ce43138f6316caeccce1471f6dc703e0c2a3162e7ca13d13a1ba4643f6'; inventory='8348e78d7d639ac7aebab7ab56695adb8ba98e3a2ca7a48790a972147889533e'; bytes='2552559'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-arm64'; rt_version='3.12.16-r20261026.h82f48b18154f'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e'; rt_kit='cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7'; rt_manifest='9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d'; rt_inventory='5947a0bfd5b8e5afc508c3e36a554a067aeb3767bdfb36b9186210b2bdeb7f4e'; rt_bytes='11374357'; rt_files='1012'; rt_entries='1135' ;;
-  darwin-x64) manifest='b4510e2caefaec413a4649e2ed17af7f28f2d47b0aa1bb1838ab392394a141b3'; inventory='2e6aa84c75771e8a2c05fde8bcac1eeb1b39c23bce09811ac604ee83737e6704'; bytes='2552560'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-x64'; rt_version='3.12.16-r20261026.h32fd714fca58'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734'; rt_kit='649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae'; rt_manifest='467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899'; rt_inventory='78896fc4f45f5bc41e84b0bb541bd7555ec40845a7e02f1e090e32749078cb27'; rt_bytes='11218377'; rt_files='1012'; rt_entries='1135' ;;
-  linux-arm64) manifest='387bcb0f950ee8f65b5af9fa6f2200b73733d49e65bdf32be10d05df1ad6168f'; inventory='26c03e68e1c46574cc0e9c4fcdf5fafd743bc67b556130d416982896fd55ed76'; bytes='2552577'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-arm64'; rt_version='3.12.16-r20261026.h28dca84b1a05'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d'; rt_kit='82bd3cb6225f65c9481f4debfa5ca44d5835978ad409d6421d45729153285679'; rt_manifest='78474c97a4e83631233ed02d58751eef912f46261a53289b38864eb8e9be19c0'; rt_inventory='17c85514b241ff2681da86c1d91c7edafd7ab7bf17ff5c7463ea4a33b3157633'; rt_bytes='12537685'; rt_files='1206'; rt_entries='1345' ;;
-  linux-x64) manifest='f024d56f9e1e5cbfabedbcdd2b9b6c2f26f932670553d422ff91b11b7b71b7e9'; inventory='cab16cb89d7f63f3476700332d49d1a8e18747d2774ebd3cdbfda5ec371b1d82'; bytes='2552566'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-x64'; rt_version='3.12.16-r20261026.h95d6e95f601e'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20'; rt_kit='b60f6e3da0e78a5314a11a4f5f2081d407a07dae49da294b34ac2b33518edc0d'; rt_manifest='3addfa618a2a791f5d18e77ba529d9cb08c891d49b89815e63f23f123846ad4c'; rt_inventory='17855f39c8f82182e7b0c71631fe606a3999833e3100d327fb77d37ebc9aacc3'; rt_bytes='15702527'; rt_files='1206'; rt_entries='1345' ;;
+  darwin-arm64) manifest='59c6b85759298a1b2dc5bf28f728a4811617140c64207b4454a0d07747d517d6'; inventory='88d835bd838be798b393fa8feaed2aa818c6e429b141f63bef7f948aef24ffe6'; bytes='2558078'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-arm64'; rt_version='3.12.16-r20261026.h82f48b18154f'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e'; rt_kit='cc6c29d6a057dc1bbad229fd65671d3736f2bbac39a2edd5ca1f6347679912a7'; rt_manifest='9f140e7f633bf42f061dd0f15eb50ab4e534c3aa350390f029445aded4d7f09d'; rt_inventory='5947a0bfd5b8e5afc508c3e36a554a067aeb3767bdfb36b9186210b2bdeb7f4e'; rt_bytes='11374357'; rt_files='1012'; rt_entries='1135' ;;
+  darwin-x64) manifest='e9aa1359141790dba76dde51665e74f7e3f0a3e05e55ec12c3d186f92691e628'; inventory='e26fc8a0128d4c80f4c2669e8973cfae665e768878bf58af4d01d7e6dfb8bbf4'; bytes='2558102'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-darwin-x64'; rt_version='3.12.16-r20261026.h32fd714fca58'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734'; rt_kit='649f04f7ce8a8b6b1bbcbef4412ed39632c1d12ffb50e15d85bf6ff7fbf114ae'; rt_manifest='467235a6d44d665bbfdc4b5e52490e4f7b59e267676fa37c4e197648f9289899'; rt_inventory='78896fc4f45f5bc41e84b0bb541bd7555ec40845a7e02f1e090e32749078cb27'; rt_bytes='11218377'; rt_files='1012'; rt_entries='1135' ;;
+  linux-arm64) manifest='0e9b28329cda4c11faab0c556bb1edb190e740b11c23c3ad28c0498da5e79859'; inventory='63f18603ea866e0e72983f576684f2e965c9c8298b34937f9bbce4a7859403f2'; bytes='2558083'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-arm64'; rt_version='3.12.16-r20261026.h28dca84b1a05'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d'; rt_kit='82bd3cb6225f65c9481f4debfa5ca44d5835978ad409d6421d45729153285679'; rt_manifest='78474c97a4e83631233ed02d58751eef912f46261a53289b38864eb8e9be19c0'; rt_inventory='17c85514b241ff2681da86c1d91c7edafd7ab7bf17ff5c7463ea4a33b3157633'; rt_bytes='12537685'; rt_files='1206'; rt_entries='1345' ;;
+  linux-x64) manifest='c709aaf2ecce94cdedb7e22e7394acbf4bcb657bb849948509a643f9185450f3'; inventory='70f7211a518ffa79f0ff60b74ae2356d69af6cdc9b749f7c4a47416e97b62387'; bytes='2558066'; files='375'; entries='388'; python='python/bin/python3.12'; modules='modules'; rt_package='@simplexai/localmodels-python-linux-x64'; rt_version='3.12.16-r20261026.h95d6e95f601e'; rt_py_version='3.12.16'; rt_py_release='20261026'; rt_source_sha='ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20'; rt_kit='b60f6e3da0e78a5314a11a4f5f2081d407a07dae49da294b34ac2b33518edc0d'; rt_manifest='3addfa618a2a791f5d18e77ba529d9cb08c891d49b89815e63f23f123846ad4c'; rt_inventory='17855f39c8f82182e7b0c71631fe606a3999833e3100d327fb77d37ebc9aacc3'; rt_bytes='15702527'; rt_files='1206'; rt_entries='1345' ;;
   *) die 'release lacks bootstrap pins' ;;
 esac
 # <<< bootstrap targets

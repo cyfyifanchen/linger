@@ -14,7 +14,8 @@ import {
 
 import { Icon } from "@/components/ui/icon";
 import {
-  artifactFileKind,
+  isExcelFile,
+  resolveWorkspaceFileIconKind,
   type ArtifactFileKind,
 } from "@/features/rooms/files/artifact-file-kind";
 
@@ -37,20 +38,6 @@ const icons = {
   document: { icon: File01Icon, tone: "bg-muted text-muted-foreground" },
 };
 
-// Presentation mapping only; file capabilities and filter categories remain unchanged.
-function iconKind(
-  filename: string,
-  mediaType?: string,
-  explicitKind?: ArtifactFileKind,
-): keyof typeof icons {
-  if (/\.(doc|docx)$/i.test(filename)) return "word";
-  if (/\.(aiff|aif)$/i.test(filename)) return "audio";
-  if (/\.(3gp|rmvb)$/i.test(filename)) return "video";
-  const kind = explicitKind ?? artifactFileKind(filename, mediaType);
-  if (kind === "markdown" || kind === "html") return "code";
-  return kind === "workflow" ? "document" : kind;
-}
-
 // Icon colors. The color only varies the look from file to file; the icon's
 // shape carries the type.
 const tints = [
@@ -70,11 +57,7 @@ function tintFor(name: string): string {
   return tints[hash % tints.length]!;
 }
 
-/**
- * A file in a chat Message: the type's line icon (PDF, slides, sheet,
- * image…), its lines colored by file name, with no tile behind it so the
- * file card holds no box inside its box.
- */
+/** Chat icons use the source metadata, independent of the editable file title. */
 export function FileTypeIcon({
   filename,
   folder = false,
@@ -86,14 +69,20 @@ export function FileTypeIcon({
   kind?: ArtifactFileKind;
   mediaType?: string;
 }) {
-  const kind = iconKind(filename, mediaType, explicitKind);
+  const kind = resolveWorkspaceFileIconKind(filename, mediaType, explicitKind);
+  const excel =
+    !folder && kind === "spreadsheet" && isExcelFile(filename, mediaType);
   return (
     <span
       aria-hidden="true"
       className={`flex size-10 shrink-0 items-center justify-center ${tintFor(filename)}`}
       data-kind={folder ? "folder" : kind}
     >
-      <Icon icon={folder ? Folder01Icon : icons[kind].icon} size={30} />
+      {excel ? (
+        <img alt="" src="/card-logos/excel.svg" className="size-10" />
+      ) : (
+        <Icon icon={folder ? Folder01Icon : icons[kind].icon} size={30} />
+      )}
     </span>
   );
 }
@@ -111,7 +100,7 @@ export function WorkspaceFileIcon({
   kind?: ArtifactFileKind;
   mediaType?: string;
 }) {
-  const kind = iconKind(filename, mediaType, explicitKind);
+  const kind = resolveWorkspaceFileIconKind(filename, mediaType, explicitKind);
   const icon = icons[kind];
   return (
     <span

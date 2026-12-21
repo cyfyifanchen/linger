@@ -210,7 +210,12 @@ describe("Session fact extraction", () => {
   const batchOf = (...texts: string[]) =>
     texts.map((text, index) => ({
       window: factWindows(
-        chunkSource(message(`2026-05-24T0${index + 1}:00:00.000Z`, text)),
+        chunkSource(
+          message(
+            `2026-05-24T${String(index + 1).padStart(2, "0")}:00:00.000Z`,
+            text,
+          ),
+        ),
       )[0]!,
       index,
       total: texts.length,
@@ -450,6 +455,123 @@ describe("Session fact extraction", () => {
         .map(({ what }) => what)
         .sort(),
     ).toEqual(["First", "Second"]);
+  });
+
+  it.each([0, 2])(
+    "keeps valid siblings when split window %i stays invalid",
+    async (bad) => {
+      const batch = batchOf("First", "Second", "Third", "Fourth");
+      const invalid = batch[bad]!.window.sha256;
+      const facts = await extractWindowBatch(
+        batch,
+        owner,
+        chainOf(async ({ input }) => {
+          if (input.includes(invalid))
+            throw new ModelCallError("invalid_output", "not valid JSON");
+          return {
+            windows: batch
+              .filter(({ window }) => input.includes(window.sha256))
+              .map(({ window, index }) => ({
+                window_sha256: window.sha256,
+                facts: index === 1 ? [] : [fact(String(index))],
+              })),
+          };
+        }),
+      );
+      expect([...facts.keys()]).toEqual(
+        batch
+          .filter((_, index) => index !== bad)
+          .map(({ window }) => window.sha256),
+      );
+      expect(facts.get(batch[1]!.window.sha256)).toEqual([]);
+    },
+  );
+
+  it("still rejects a batch when neither half produced valid output", async () => {
+    const invalid = new ModelCallError("invalid_output", "not valid JSON");
+    await expect(
+      extractWindowBatch(
+        batchOf("first", "second"),
+        owner,
+        chainOf(async () => {
+          throw invalid;
+        }),
+      ),
+    ).rejects.toBe(invalid);
+  });
+
+  it("bounds split attempts when every window gives invalid output", async () => {
+    const invalid = new ModelCallError("invalid_output", "bad response");
+    const batch = batchOf(
+      ...Array.from({ length: FACT_BATCH_WINDOWS }, (_, i) => String(i)),
+    );
+    const attempts: string[] = [];
+    await expect(
+      extractWindowBatch(
+        batch,
+        owner,
+        chainOf(async ({ step }) => {
+          attempts.push(step);
+          throw invalid;
+        }),
+      ),
+    ).rejects.toBe(invalid);
+    expect(attempts).toHaveLength(1 + 2 * Math.ceil(Math.log2(batch.length)));
+  });
+
+  it("still tries a healthy second half after the entire first half fails", async () => {
+    const batch = batchOf("first", "second", "third", "fourth");
+    const result = await extractWindowBatch(
+      batch,
+      owner,
+      chainOf(async ({ step }) => {
+        if (step !== "split-1")
+          throw new ModelCallError("invalid_output", "unreadable");
+        return {
+          windows: batch.slice(2).map(({ window }) => ({
+            window_sha256: window.sha256,
+            facts: [],
+          })),
+        };
+      }),
+    );
+    expect([...result.keys()]).toEqual(
+      batch.slice(2).map(({ window }) => window.sha256),
+    );
+  });
+
+  it.each(["split-0", "split-1"])(
+    "preserves the error from %s when the other half omits every window",
+    async (stepWithError) => {
+      const invalid = new ModelCallError("invalid_output", "invalid leaf");
+      await expect(
+        extractWindowBatch(
+          batchOf("first", "second"),
+          owner,
+          chainOf(async ({ step }) => {
+            if (step === "first")
+              throw new ModelCallError("invalid_output", "split required");
+            if (step === stepWithError) throw invalid;
+            return { windows: [] };
+          }),
+        ),
+      ).rejects.toBe(invalid);
+    },
+  );
+
+  it("propagates an offline failure during a split", async () => {
+    const offline = new ModelCallError("computer_offline", "offline");
+    await expect(
+      extractWindowBatch(
+        batchOf("first", "second"),
+        owner,
+        chainOf(async ({ step }) => {
+          if (step === "first")
+            throw new ModelCallError("invalid_output", "invalid");
+          throw offline;
+        }),
+      ),
+    ).rejects.toBe(offline);
   });
 
   it("lets an offline Computer fail the batch so every window waits", async () => {

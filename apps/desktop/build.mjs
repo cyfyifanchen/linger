@@ -205,10 +205,14 @@ const buildShellSeed = async () => {
   const target = daemonTargets.length === 1 ? daemonTargets[0] : undefined;
   const flavor = resolveBuildFlavor(desktopDir);
   const channel = flavor.overrides?.release?.defaultUpdateChannel ?? "stable";
+  // Read working-tree distribution pins so build-time localmodels_version
+  // overlays match the kit staged into the Shell while keeping Git HEAD hashes
+  // for web/backend/node-native-deps.
   const { outFile, bytes } = await writeShellSeedManifest({
     appVersion: version,
     channel,
     ...(target ? { target } : {}),
+    distributionsFromFs: true,
     outFile: path.join(seedDir, "seed-manifest.json"),
   });
   console.log(`Shell seed manifest (${version}): ${outFile} (${bytes} bytes)`);

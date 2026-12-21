@@ -4,12 +4,15 @@ import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 import {
+  blockedStatusMessage,
   byokFailureCopy,
   memoryInsufficientRefusalCopy,
   modelErrorCopy,
   modelSourceFailureCopy,
   standbyMemoryShortfallCopy,
+  unavailableCopy,
 } from "./local-models-copy";
+import { gb, localModel } from "./local-models-test-support";
 
 afterEach(() => {
   resetLanguageForTest();
@@ -174,6 +177,120 @@ describe("local-models-copy memory shortfall", () => {
       zhCN.localModels.standbyShortfallVramSizes
         .replace("{need}", "21.4 GB")
         .replace("{have}", "8 GB"),
+    );
+  });
+
+  it("distinguishes VRAM vs system RAM/unified status tags and reclaimable unavailable guidance in EN and ZH", async () => {
+    const vramBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(4),
+          memory_kind: "vram",
+          need_bytes: gb(7.5),
+        },
+      },
+      fit: "none",
+      id: "inkling-2-mini:q4",
+      name: "Inkling 2 Mini",
+      pool: undefined,
+    });
+    const ramBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(18),
+          memory_kind: "ram",
+          need_bytes: gb(64),
+        },
+      },
+      fit: "none",
+      id: "llama-70b:q4",
+      name: "Llama 70B",
+      pool: undefined,
+    });
+    const unifiedBlocked = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(12),
+          need_bytes: gb(20),
+        },
+      },
+      fit: "none",
+      id: "qwen-27b:q4",
+      name: "Qwen 27B",
+      pool: undefined,
+    });
+
+    expect(translate(blockedStatusMessage(vramBlocked, false))).toBe(
+      "Too large for this GPU",
+    );
+    expect(translate(blockedStatusMessage(vramBlocked, true))).toBe(
+      "Not enough GPU memory",
+    );
+    expect(translate(blockedStatusMessage(ramBlocked, false))).toBe(
+      "Too large for this computer",
+    );
+    expect(translate(blockedStatusMessage(ramBlocked, true))).toBe(
+      "Not enough memory",
+    );
+    expect(translate(blockedStatusMessage(unifiedBlocked, false))).toBe(
+      "Too large for this computer",
+    );
+
+    const ramPermanentEn = unavailableCopy(
+      ramBlocked.availability.reason,
+      false,
+      translate,
+    );
+    const ramReclaimableEn = unavailableCopy(
+      ramBlocked.availability.reason,
+      true,
+      translate,
+    );
+    expect(ramPermanentEn).toBe(
+      "Needs 64 GB of system memory (RAM); this computer has 18 GB available.",
+    );
+    expect(ramReclaimableEn).toBe(
+      "Needs 64 GB of system memory (RAM); 18 GB is available right now. Close memory-heavy apps and recheck memory.",
+    );
+
+    await setLanguage("zh-CN");
+    expect(translate(blockedStatusMessage(vramBlocked, false))).toBe(
+      zhCN.localModels.blockedTooLargeVram,
+    );
+    expect(zhCN.localModels.blockedTooLargeVram).not.toBe(
+      zhCN.localModels.blockedTooLarge,
+    );
+    expect(translate(blockedStatusMessage(vramBlocked, true))).toBe(
+      zhCN.localModels.blockedNotEnoughVram,
+    );
+    expect(translate(blockedStatusMessage(ramBlocked, false))).toBe(
+      zhCN.localModels.blockedTooLarge,
+    );
+    expect(translate(blockedStatusMessage(ramBlocked, true))).toBe(
+      zhCN.localModels.statusNotEnoughMemory,
+    );
+    expect(translate(blockedStatusMessage(unifiedBlocked, false))).toBe(
+      zhCN.localModels.blockedTooLarge,
+    );
+    expect(
+      unavailableCopy(ramBlocked.availability.reason, true, translate),
+    ).toBe(
+      zhCN.localModels.unavailableSystemMemorySizesReclaimable
+        .replace("{need}", "64 GB")
+        .replace("{have}", "18 GB"),
+    );
+    expect(
+      unavailableCopy(ramBlocked.availability.reason, false, translate),
+    ).toBe(
+      zhCN.localModels.unavailableSystemMemorySizes
+        .replace("{need}", "64 GB")
+        .replace("{have}", "18 GB"),
     );
   });
 });

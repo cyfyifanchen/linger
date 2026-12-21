@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectedAppsPage } from "@/features/apps/connected-apps-page";
-import { DecisionCard } from "@/features/rooms/cards/decision-card";
+import { RoomMessageCard } from "@/features/rooms/cards/room-message-card";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
@@ -108,7 +108,7 @@ describe("web search in the language on screen", () => {
     const runtime = createTestTeamHubRuntime();
     renderWith(
       runtime,
-      <DecisionCard
+      <RoomMessageCard
         card={{
           card_type: "personal_notice",
           intent: "decision_requested",
@@ -136,22 +136,25 @@ describe("web search in the language on screen", () => {
     const box = await screen.findByRole("region", {
       name: cards.labelSearchKey,
     });
-    expect(box).toHaveTextContent(cards.requested);
+    expect(box).toHaveTextContent(cards.addSearchKey);
     expect(box).toHaveTextContent(
-      cards.searchKeyNoLongerAccepted.replace("{backend}", "Tavily"),
+      zhCN.cardPrompts.searchKeyRejected.replace("{backend}", "Tavily"),
     );
     expect(
       within(box).getByRole("button", { name: cards.notNow }),
     ).toBeVisible();
-    const others = await within(box).findByRole("button", {
-      name: (name) => name.startsWith(cards.otherProviders),
-    });
-    fireEvent.click(others);
     expect(
-      within(box).getByRole("button", { name: cards.hideOtherProviders }),
+      await within(box).findByRole("link", { name: new RegExp(cards.getKey) }),
     ).toBeVisible();
+    const field = within(box).getByPlaceholderText(cards.pasteApiKey);
+    fireEvent.change(field, { target: { value: "fc-zh-demo" } });
     expect(
-      within(box).getByRole("list", { name: cards.otherProviders }),
-    ).toBeInTheDocument();
+      within(box).getByLabelText(
+        keyField.apiKey.replace("{backend}", "Firecrawl"),
+      ),
+    ).toHaveValue("fc-zh-demo");
+    expect(
+      within(box).getByRole("button", { name: zhCN.common.save }),
+    ).toBeEnabled();
   });
 });

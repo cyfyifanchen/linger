@@ -134,6 +134,8 @@ while read -r line; do
  case "$method" in
  config/read) result='{"config":{"features":{"memories":false,"memory_tool":false}}}' ;;
  thread/start|thread/resume)
+   # An empty gate withholds the reply but keeps reading so EOF stops the server.
+   [ -n "$RELEASE_GATE" ] || continue
    while [ ! -f "$RELEASE_GATE" ]; do "$LINGER_TEST_SLEEP" 0.05; done
    result='{"thread":{"id":"thread-1"}}' ;;
  turn/start)
@@ -762,7 +764,7 @@ func TestProviderPrepareAntigravityJoinedStartAdoptsPreparedProcess(t *testing.T
 	}
 }
 
-func newCrossRuntimeJoinFixture(t *testing.T, contextKey string) (d *Daemon, stream *fakeStream, codexLaunchLog, agyLaunchLog, codexRelease, agyRelease, codexPIDFile string) {
+func newCrossRuntimeJoinFixture(t *testing.T, contextKey, codexRelease string) (d *Daemon, stream *fakeStream, codexLaunchLog, agyLaunchLog, agyRelease, codexPIDFile string) {
 	t.Helper()
 	root := t.TempDir()
 	sed, err := exec.LookPath("sed")
@@ -783,7 +785,6 @@ func newCrossRuntimeJoinFixture(t *testing.T, contextKey string) (d *Daemon, str
 	}
 	codexLaunchLog = filepath.Join(root, "codex-launches")
 	agyLaunchLog = filepath.Join(root, "agy-launches")
-	codexRelease = filepath.Join(root, "codex-release")
 	agyRelease = filepath.Join(root, "agy-release")
 	codexPIDFile = filepath.Join(root, "codex-pid")
 	agyPIDFile := filepath.Join(root, "agy-pid")
@@ -820,17 +821,35 @@ func newCrossRuntimeJoinFixture(t *testing.T, contextKey string) (d *Daemon, str
 	}
 	d.operationStream = stream
 	t.Cleanup(func() {
-		_ = os.WriteFile(codexRelease, nil, 0o600)
 		_ = os.WriteFile(agyRelease, nil, 0o600)
 		d.cancelProviderPrepares(providerPrepareAll, "test_cleanup")
 		_, _ = native.StopParkedResidentsForContext(contextKey)
 		d.WaitForOperations()
 		native.FlushTimings()
 	})
-	return d, stream, codexLaunchLog, agyLaunchLog, codexRelease, agyRelease, codexPIDFile
+	return d, stream, codexLaunchLog, agyLaunchLog, agyRelease, codexPIDFile
 }
 
 func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *testing.T) {
+	assertCodexStopped := func(t *testing.T, codexPIDFile string) {
+		t.Helper()
+		codexPIDBytes, err := os.ReadFile(codexPIDFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codexPID, err := strconv.Atoi(strings.TrimSpace(string(codexPIDBytes)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for syscall.Kill(codexPID, 0) == nil && time.Now().Before(deadline) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		if syscall.Kill(codexPID, 0) == nil {
+			t.Fatalf("old codex resident pid %d is still alive", codexPID)
+		}
+	}
+
 	launchCount := func(t *testing.T, logPath string) int {
 		t.Helper()
 		data, err := os.ReadFile(logPath)
@@ -861,7 +880,8 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 
 	t.Run("parked_codex_replaced_by_antigravity_and_same_runtime_renews_idle", func(t *testing.T) {
 		const contextKey = "context-cross-parked"
-		d, stream, codexLog, agyLog, codexRelease, agyRelease, codexPIDFile := newCrossRuntimeJoinFixture(t, contextKey)
+		codexRelease := filepath.Join(t.TempDir(), "codex-release")
+		d, stream, codexLog, agyLog, agyRelease, codexPIDFile := newCrossRuntimeJoinFixture(t, contextKey, codexRelease)
 		if err := os.WriteFile(codexRelease, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -878,14 +898,6 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 		}
 		if !native.TouchParkedResidentForContextRuntime("codex", contextKey) {
 			t.Fatal("expected parked codex resident")
-		}
-		codexPIDBytes, err := os.ReadFile(codexPIDFile)
-		if err != nil {
-			t.Fatal(err)
-		}
-		codexPID, err := strconv.Atoi(strings.TrimSpace(string(codexPIDBytes)))
-		if err != nil {
-			t.Fatal(err)
 		}
 
 		// Switching the same Context to Antigravity must NOT return already_ready:
@@ -908,13 +920,7 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 		if !native.TouchParkedResidentForContextRuntime("antigravity", contextKey) {
 			t.Fatal("expected parked antigravity resident")
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for syscall.Kill(codexPID, 0) == nil && time.Now().Before(deadline) {
-			time.Sleep(15 * time.Millisecond)
-		}
-		if syscall.Kill(codexPID, 0) == nil {
-			t.Fatalf("old codex resident pid %d is still alive", codexPID)
-		}
+		assertCodexStopped(t, codexPIDFile)
 
 		// Repeated same-runtime prepare still returns already_ready and renews
 		// the parked prestart idle generation.
@@ -936,7 +942,7 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 
 	t.Run("inflight_codex_prepare_canceled_by_antigravity_prepare", func(t *testing.T) {
 		const contextKey = "context-cross-inflight"
-		d, stream, codexLog, agyLog, _, agyRelease, _ := newCrossRuntimeJoinFixture(t, contextKey)
+		d, stream, codexLog, agyLog, agyRelease, codexPIDFile := newCrossRuntimeJoinFixture(t, contextKey, "")
 		if err := os.WriteFile(agyRelease, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -945,9 +951,16 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(10 * time.Second)
-		for launchCount(t, codexLog) == 0 {
+		for {
+			methods, err := os.ReadFile(codexLog + ".methods")
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(methods), "thread/resume\n") {
+				break
+			}
 			if time.Now().After(deadline) {
-				t.Fatal("codex prepare did not spawn")
+				t.Fatal("codex prepare did not reach thread/resume")
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -958,6 +971,7 @@ func TestProviderPrepareCrossRuntimeSwitchReplacesParkedAndInFlightResidents(t *
 		if payload := waitForProviderPrepared(t, stream, "prep-codex-inflight"); payload["outcome"] != "canceled" {
 			t.Fatalf("superseded codex prepare = %v, want canceled", payload)
 		}
+		assertCodexStopped(t, codexPIDFile)
 		if payload := waitForProviderPrepared(t, stream, "prep-agy-supersede"); payload["outcome"] != "ready" {
 			t.Fatalf("antigravity replacement prepare = %v, want ready", payload)
 		}

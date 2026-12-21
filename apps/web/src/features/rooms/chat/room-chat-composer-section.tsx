@@ -9,6 +9,7 @@ import { useT } from "@/i18n/use-translation";
 import { ChannelBrandIcon } from "../channel-icon";
 import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
 import { roomDocumentsQueryKey } from "../room-queries";
+import { useRoomComposeWarmup } from "../use-room-presence";
 import { ChatComposerNotice, ChatNoticeRetryButton } from "./chat-notice-bar";
 import { MessageComposer } from "./message-composer";
 import type { MessageDocumentOption } from "./message-composer-references";
@@ -56,6 +57,28 @@ export function shouldWarnNoAgentMentionInThread(input: {
   mentionOptionKinds: readonly string[];
 }): boolean {
   return !input.direct && input.mentionOptionKinds.includes("agent");
+}
+
+/**
+ * Whether an unmentioned message in this Room wakes a single known Agent,
+ * qualifying a cold Room for Layer-2 compose prefix warm-up.
+ * Direct Rooms wake their Agent peer; non-direct Rooms only wake an unmentioned
+ * message when their sole Agent member is an Another Me.
+ */
+export function hasSingleWakeableAgentForCompose(input: {
+  agentDirectoryReady: boolean;
+  direct: boolean;
+  directPeerKind?: string;
+  memberAgentTypes: readonly (string | undefined)[];
+}): boolean {
+  if (input.direct) {
+    return input.directPeerKind === "agent";
+  }
+  return (
+    input.agentDirectoryReady &&
+    input.memberAgentTypes.length === 1 &&
+    input.memberAgentTypes[0] === "anotherme"
+  );
 }
 
 interface RoomChatComposerSectionProps {
@@ -116,12 +139,13 @@ export function RoomChatComposerSection({
   const agentRegistrations = new Map(
     (agentDirectory.data?.items ?? []).map((agent) => [agent.actor.id, agent]),
   );
+  const memberAgentTypes = data.members.items
+    .filter((member) => member.actor.kind === "agent")
+    .map((member) => agentRegistrations.get(member.actor.id)?.agent_type);
   const hasAgentMembers = shouldWarnNoAgentMention({
     agentDirectoryReady: agentDirectory.isSuccess,
     direct: room.kind === "direct",
-    memberAgentTypes: data.members.items
-      .filter((member) => member.actor.kind === "agent")
-      .map((member) => agentRegistrations.get(member.actor.id)?.agent_type),
+    memberAgentTypes,
     mentionOptionKinds: mentionOptions.map((actor) => actor.kind),
   });
   const [dismissedDocsErrorKey, setDismissedDocsErrorKey] = useState<
@@ -156,6 +180,27 @@ export function RoomChatComposerSection({
       requiresRoomBinding: !roomDocumentIds.has(option.documentId),
     }));
   }, [documentOptions, roomDocumentItems]);
+
+  const hasSingleWakeableAgent = hasSingleWakeableAgentForCompose({
+    agentDirectoryReady: agentDirectory.isSuccess,
+    direct: room.kind === "direct",
+    directPeerKind: room.direct_peer?.kind,
+    memberAgentTypes,
+  });
+  const composeWarmupEnabled =
+    room.participation !== "left" &&
+    !room.channel &&
+    data.messages.data.pages.every((page) => page.items.length === 0) &&
+    !data.linkedMessage.data &&
+    !agentStreaming.runStatuses.some(isRunWorking) &&
+    backgroundTasks.length === 0 &&
+    hasSingleWakeableAgent;
+  const { onUserDraftChange: onComposeWarmupDraftChange } =
+    useRoomComposeWarmup({
+      client,
+      roomId,
+      enabled: composeWarmupEnabled,
+    });
 
   if (room.participation === "left") {
     return null;
@@ -250,14 +295,15 @@ export function RoomChatComposerSection({
         mentionOptions={mentionOptions}
         onDocumentQueryChange={onDocumentQueryChange}
         onLoadMoreDocuments={onLoadMoreDocuments}
-        onDraftStateChange={(draft) =>
+        onDraftStateChange={(draft) => {
+          onComposeWarmupDraftChange(draft.body);
           writeRoomComposerDraft(draftScope, {
             ...draft,
             // Material selection owns this field. A late ASR drain must
             // not restore excerpts removed/replaced while it was pending.
             voiceMaterials: readRoomComposerDraft(draftScope).voiceMaterials,
-          })
-        }
+          });
+        }}
         onVoiceModePresentation={updateVoiceLiveDraft}
         onCancelAttachment={delivery.cancelAttachment}
         onOpenDocumentContext={navigation.openDocumentContext}

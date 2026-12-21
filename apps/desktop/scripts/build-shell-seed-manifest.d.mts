@@ -42,6 +42,7 @@ export interface BuildShellSeedManifestOptions {
   readonly channel?: "stable" | "beta" | "canary";
   readonly ref?: string;
   readonly useFs?: boolean;
+  readonly distributionsFromFs?: boolean;
   readonly target?: string | null;
   readonly lockfileText?: string | null;
   readonly dbSchemaEpoch?: number;

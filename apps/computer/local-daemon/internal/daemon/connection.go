@@ -38,6 +38,7 @@ func (d *Daemon) runConnection(ctx context.Context, deviceIdentity transport.Ide
 	defer d.clearDiagnosticsStream(stream)
 	connectionCtx, cancelConnection := context.WithCancel(ctx)
 	defer d.cancelPreparedOperations("")
+	defer d.cancelRoomPrefixWarmup()
 	defer d.cancelProviderPrepares(providerPrepareAll, "connection_lost")
 	defer d.cancelSessionCompacts(sessionCompactAll, "connection_lost")
 	defer d.cancelModelInvokes("connection_lost")
@@ -171,8 +172,9 @@ func (d *Daemon) handleConnectionCommand(ctx, connectionCtx context.Context, str
 		if !d.welcomeSeen || command.ConnectionEpoch != d.connectionEpoch {
 			return errors.New("Provider preparation uses a stale connection epoch")
 		}
+		composeSeq := d.reserveProviderPrepareComposeSeq(command)
 		if err := dispatch.route(command, func() error {
-			return d.handleProviderPrepare(connectionCtx, stream, command)
+			return d.handleProviderPrepareWithComposeSeq(connectionCtx, stream, command, composeSeq)
 		}); err != nil {
 			return err
 		}

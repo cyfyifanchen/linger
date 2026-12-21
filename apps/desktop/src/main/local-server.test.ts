@@ -13602,6 +13602,61 @@ describe("LocalServerModule setup sources", () => {
     expect(sanitized?.quantFidelity).toBeUndefined();
   });
 
+  it("preserves unavailableCode and memoryKind on unfitting options and strips unknown or stale values", () => {
+    const base = {
+      name: "Model",
+      quant: "Q4_K_M",
+      downloadBytes: 1,
+      memoryBytes: 1,
+    };
+    const rows = setupModelOptions([
+      {
+        ...base,
+        library: "vram:Q4_K_M",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+      },
+      {
+        ...base,
+        library: "igpu:Q4_K_M",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "GPU_UNSUPPORTED",
+      },
+      {
+        ...base,
+        library: "unknown:Q4_K_M",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "FUTURE_CODE",
+        memoryKind: "hbm",
+      },
+      {
+        ...base,
+        library: "stale-fitting:Q4_K_M",
+        fits: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+      },
+    ]);
+    expect(rows[0]).toMatchObject({
+      library: "vram:Q4_K_M",
+      unavailableCode: "MEMORY_INSUFFICIENT",
+      memoryKind: "vram",
+    });
+    expect(rows[1]).toMatchObject({
+      library: "igpu:Q4_K_M",
+      unavailableCode: "GPU_UNSUPPORTED",
+    });
+    expect(rows[1]?.memoryKind).toBeUndefined();
+    expect(rows[2]?.unavailableCode).toBeUndefined();
+    expect(rows[2]?.memoryKind).toBeUndefined();
+    expect(rows[3]?.unavailableCode).toBeUndefined();
+    expect(rows[3]?.memoryKind).toBeUndefined();
+  });
+
   it("lists the kit's models, prices a pick and installs exactly that model", async () => {
     // A 1 MiB model keeps the install's free-space check off the host disk.
     const commands = setupCommands({

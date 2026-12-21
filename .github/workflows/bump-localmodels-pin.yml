@@ -1,0 +1,438 @@
+name: Bump localmodels pin
+
+# Manual and scheduled workflow to bump all pinned localmodels release files
+# across the repository using an Ed25519-verified manifest.json(.sig) from
+# releases.heylinger.com (kit/runtime digests come from the signed manifest,
+# while unsigned release.json and stack.{sh,ps1} are cross-checked against it
+# and fail closed on launcher body changes outside pin/bootstrap blocks unless
+# allow_script_body_changes=true), run fast pin verification gates, and open or
+# update a pull request against the chosen base branch.
+# Scheduled runs poll channels/v4/next/manifest.json{.sig} (never stable) and
+# open or update one idempotent PR on main only when a strictly newer release
+# passes full Ed25519 and host-compatibility verification.
+on:
+  schedule:
+    # Non-zero minute avoids top-of-hour GitHub Actions queue congestion.
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Target localmodels release version (PEP 440, e.g. 0.2.5 or 0.2.5rc1)
+        type: string
+        required: true
+      allow_prerelease:
+        description: Allow prerelease versions (e.g. 0.2.5rc1) and non-stable manifest channels
+        type: boolean
+        default: false
+      allow_script_body_changes:
+        description: Allow unauthenticated stack.sh/stack.ps1 body changes outside managed pin/bootstrap blocks (requires human diff review)
+        type: boolean
+        default: false
+      base_branch:
+        description: Base branch to branch from and open the PR against
+        type: string
+        default: main
+
+permissions: {}
+
+concurrency:
+  group: bump-localmodels-pin-${{ inputs.base_branch || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump localmodels pin & open PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Validate workflow inputs
+        id: validate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_ALLOW_PRERELEASE: ${{ inputs.allow_prerelease }}
+          INPUT_ALLOW_SCRIPT_BODY_CHANGES: ${{ inputs.allow_script_body_changes }}
+          INPUT_BASE_BRANCH: ${{ inputs.base_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            {
+              echo "mode=schedule"
+              echo "version="
+              echo "allow_prerelease=true"
+              echo "allow_script_body_changes=false"
+              echo "base_branch=main"
+              echo "pr_branch=chore/bump-localmodels-next-auto"
+            } >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          version="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          base_branch="$(printf '%s' "$INPUT_BASE_BRANCH" | tr -d '[:space:]')"
+          allow_prerelease="${INPUT_ALLOW_PRERELEASE:-false}"
+          allow_script_body_changes="${INPUT_ALLOW_SCRIPT_BODY_CHANGES:-false}"
+
+          version_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*)|\.dev(0|[1-9][0-9]*))?$'
+          if ! [[ "$version" =~ $version_re ]]; then
+            echo "::error::Invalid localmodels version '$version' (expected PEP 440 such as 0.2.5 or 0.2.5rc1)."
+            exit 1
+          fi
+          if [ "$allow_prerelease" != "true" ] && [ "$allow_prerelease" != "false" ]; then
+            echo "::error::Invalid allow_prerelease '$allow_prerelease' (expected true or false)."
+            exit 1
+          fi
+          if [ "$allow_script_body_changes" != "true" ] && [ "$allow_script_body_changes" != "false" ]; then
+            echo "::error::Invalid allow_script_body_changes '$allow_script_body_changes' (expected true or false)."
+            exit 1
+          fi
+          if [ "$allow_prerelease" != "true" ] && [[ "$version" =~ (a|b|rc|\.dev) ]]; then
+            echo "::error::Prerelease localmodels version '$version' requires allow_prerelease=true."
+            exit 1
+          fi
+
+          branch_re='^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$'
+          if ! [[ "$base_branch" =~ $branch_re ]] || [[ "$base_branch" == *".."* ]] || [[ "$base_branch" == *"//"* ]] || [[ "$base_branch" == */ ]] || [[ "$base_branch" == *.lock ]]; then
+            echo "::error::Invalid base_branch '$base_branch'."
+            exit 1
+          fi
+          if [ "$base_branch" = "main" ]; then
+            pr_branch="chore/bump-localmodels-${version}"
+          else
+            sanitized_base="$(printf '%s' "$base_branch" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//; s/\.+$//')"
+            if [ -z "$sanitized_base" ]; then
+              echo "::error::Failed to derive PR branch suffix from base_branch '$base_branch'."
+              exit 1
+            fi
+            pr_branch="chore/bump-localmodels-${version}-${sanitized_base}"
+          fi
+          if [ "$base_branch" = "$pr_branch" ]; then
+            echo "::error::base_branch cannot equal generated PR branch '$pr_branch'."
+            exit 1
+          fi
+
+          {
+            echo "mode=manual"
+            echo "version=$version"
+            echo "allow_prerelease=$allow_prerelease"
+            echo "allow_script_body_changes=$allow_script_body_changes"
+            echo "base_branch=$base_branch"
+            echo "pr_branch=$pr_branch"
+          } >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.validate.outputs.base_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node for scheduled v4/next poll
+        if: steps.validate.outputs.mode == 'schedule'
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "false"
+          go: "false"
+
+      - name: Poll channels/v4/next manifest
+        id: poll
+        if: steps.validate.outputs.mode == 'schedule'
+        shell: bash
+        env:
+          BASE_BRANCH: ${{ steps.validate.outputs.base_branch }}
+        run: |
+          set -euo pipefail
+          poll_file="$RUNNER_TEMP/localmodels-next-poll.json"
+          node scripts/ci/localmodels-next-poll.mjs --json >"$poll_file"
+          cat "$poll_file"
+          node -e '
+            const fs = require("node:fs");
+            const out = process.env.GITHUB_OUTPUT;
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            const baseBranch = process.env.BASE_BRANCH;
+            const res = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const versionRe = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*)|\.dev(0|[1-9][0-9]*))?$/;
+            if (!versionRe.test(String(res.candidateVersion ?? ""))) {
+              throw new Error(`Invalid candidateVersion from poll: ${String(res.candidateVersion)}`);
+            }
+            const shouldBump = res.shouldBump === true;
+            const lines = [
+              `should_bump=${shouldBump ? "true" : "false"}`,
+              `reason=${String(res.reason)}`,
+              `current_version=${String(res.currentVersion)}`,
+              `candidate_version=${String(res.candidateVersion)}`,
+              `is_prerelease=${res.isPrerelease === true ? "true" : "false"}`,
+              `sequence=${String(res.sequence)}`,
+              `manifest_sha256=${String(res.manifestSha256)}`,
+            ];
+            for (const line of lines) {
+              if (/[\r\n]/.test(line)) {
+                throw new Error("Refusing multiline value in GITHUB_OUTPUT");
+              }
+            }
+            fs.appendFileSync(out, `${lines.join("\n")}\n`);
+            if (!shouldBump && summaryPath) {
+              fs.appendFileSync(
+                summaryPath,
+                [
+                  "### Localmodels v4/next Scheduled Poll",
+                  `- Status: Already up to date at \`${res.currentVersion}\`; \`v4/next\` is \`${res.candidateVersion}\` (\`${res.reason}\`, base \`${baseBranch}\`).`,
+                  `- Signed \`v4/next\` manifest SHA-256: \`${res.manifestSha256}\` (sequence \`${res.sequence}\`)`,
+                  "",
+                ].join("\n"),
+              );
+            }
+          ' "$poll_file"
+
+      - name: Set up toolchain for pin bump verification
+        if: steps.validate.outputs.mode == 'manual' || steps.poll.outputs.should_bump == 'true'
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+          install: "true"
+          go: "true"
+
+      - if: steps.validate.outputs.mode == 'manual' || steps.poll.outputs.should_bump == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Verify Ed25519 manifest and update localmodels pins
+        id: resolve
+        if: steps.validate.outputs.mode == 'manual' || steps.poll.outputs.should_bump == 'true'
+        shell: bash
+        env:
+          TARGET_VERSION: ${{ steps.validate.outputs.version || steps.poll.outputs.candidate_version }}
+          ALLOW_PRERELEASE: ${{ steps.validate.outputs.allow_prerelease }}
+          ALLOW_SCRIPT_BODY_CHANGES: ${{ steps.validate.outputs.allow_script_body_changes }}
+        run: |
+          set -euo pipefail
+          summary_file="$RUNNER_TEMP/localmodels-pin-summary.json"
+          args=(--version "$TARGET_VERSION" --json-summary "$summary_file")
+          if [ "$ALLOW_PRERELEASE" = "true" ]; then
+            args+=(--allow-prerelease)
+          fi
+          if [ "$ALLOW_SCRIPT_BODY_CHANGES" = "true" ]; then
+            args+=(--allow-script-body-changes)
+          fi
+          node scripts/ci/localmodels-pin-resolve.mjs "${args[@]}"
+          node -e '
+            const fs = require("node:fs");
+            const out = process.env.GITHUB_OUTPUT;
+            const summary = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const lines = [
+              `npm_version=${summary.npmVersion}`,
+              `source_commit=${summary.sourceCommit}`,
+              `key_id=${summary.keyId}`,
+              `channel=${summary.channel}`,
+              `manifest_sha256=${summary.manifestSha256}`,
+              `script_body_changed_files=${(summary.scriptBodyChangedFiles || []).join(", ")}`,
+            ];
+            for (const line of lines) {
+              if (/[\r\n]/.test(line)) {
+                throw new Error("Refusing multiline value in GITHUB_OUTPUT");
+              }
+            }
+            fs.appendFileSync(out, `${lines.join("\n")}\n`);
+          ' "$summary_file"
+
+      - name: Verify stack pins, desktop distributions, daemon baselines, and formatting
+        if: steps.validate.outputs.mode == 'manual' || steps.poll.outputs.should_bump == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/sync-install-stack-pin.mjs --check
+          node scripts/ci/localmodels-pin-resolve.mjs --check
+          pnpm --filter @linger/desktop exec vitest run src/main/distribution.test.ts
+          (
+            cd apps/computer/local-daemon
+            go test ./internal/provider/native -run TestDesktopKitInstallsRuntimesTheDaemonAccepts -count=1
+          )
+          pnpm exec prettier --check \
+            apps/desktop/distribution/*.json \
+            scripts/installs/README.md \
+            .agents/skills/verify-linger/features/first-run-local-model-setup.md \
+            .agents/skills/verify-linger/features/local-models-and-byok.md \
+            .agents/skills/verify-linger/models-setup.spec.ts
+
+      - name: Push branch and create or update pull request
+        if: steps.validate.outputs.mode == 'manual' || steps.poll.outputs.should_bump == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.LINGER_PR_BOT_TOKEN || github.token }}
+          HAS_PR_BOT_TOKEN: ${{ secrets.LINGER_PR_BOT_TOKEN != '' }}
+          REPO: ${{ github.repository }}
+          TRIGGER_MODE: ${{ steps.validate.outputs.mode }}
+          BASE_BRANCH: ${{ steps.validate.outputs.base_branch }}
+          PR_BRANCH: ${{ steps.validate.outputs.pr_branch }}
+          TARGET_VERSION: ${{ steps.validate.outputs.version || steps.poll.outputs.candidate_version }}
+          ALLOW_PRERELEASE: ${{ steps.validate.outputs.allow_prerelease }}
+          ALLOW_SCRIPT_BODY_CHANGES: ${{ steps.validate.outputs.allow_script_body_changes }}
+          NPM_VERSION: ${{ steps.resolve.outputs.npm_version }}
+          SOURCE_COMMIT: ${{ steps.resolve.outputs.source_commit }}
+          KEY_ID: ${{ steps.resolve.outputs.key_id }}
+          CHANNEL: ${{ steps.resolve.outputs.channel }}
+          MANIFEST_SHA256: ${{ steps.resolve.outputs.manifest_sha256 }}
+          SCRIPT_BODY_CHANGED_FILES: ${{ steps.resolve.outputs.script_body_changed_files }}
+          POLL_CURRENT_VERSION: ${{ steps.poll.outputs.current_version }}
+          POLL_SEQUENCE: ${{ steps.poll.outputs.sequence }}
+          POLL_MANIFEST_SHA256: ${{ steps.poll.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "Repository pins already match localmodels ${TARGET_VERSION}; no PR changes needed."
+            {
+              echo "### Localmodels Pin Bump (${TARGET_VERSION})"
+              echo "- Status: already up to date on \`${BASE_BRANCH}\`; no PR opened."
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          pin_paths=(
+            apps/desktop/distribution
+            scripts/installs/stack.sh
+            scripts/installs/stack.ps1
+            scripts/install/install.sh
+            scripts/install/install.ps1
+            scripts/installs/README.md
+            .agents/skills/verify-linger/features/first-run-local-model-setup.md
+            .agents/skills/verify-linger/features/local-models-and-byok.md
+            .agents/skills/verify-linger/models-setup.spec.ts
+          )
+
+          pr_title="chore(localmodels): bump localmodels pin to ${TARGET_VERSION}"
+          gh auth setup-git --hostname github.com
+
+          existing_pr_json="$(gh api "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&head=${REPO%%/*}:${PR_BRANCH}" --jq '.[0] // empty')"
+          existing_pr=""
+          existing_pr_title=""
+          existing_pr_url=""
+          if [ -n "$existing_pr_json" ]; then
+            existing_pr="$(printf '%s' "$existing_pr_json" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.stdout.write(String(d.number ?? ""));')"
+            existing_pr_title="$(printf '%s' "$existing_pr_json" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.stdout.write(String(d.title ?? ""));')"
+            existing_pr_url="$(printf '%s' "$existing_pr_json" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.stdout.write(String(d.html_url ?? ""));')"
+          fi
+
+          if [ "$TRIGGER_MODE" = "schedule" ]; then
+            if [ -n "$existing_pr" ] && [ "$existing_pr_title" = "$pr_title" ]; then
+              if git fetch --depth=1 origin "refs/heads/${PR_BRANCH}:refs/remotes/origin/${PR_BRANCH}" \
+                && git diff --quiet "origin/${PR_BRANCH}" -- "${pin_paths[@]}"; then
+                echo "Open PR #${existing_pr} already matches localmodels ${TARGET_VERSION}; skipping push."
+                {
+                  echo "### Localmodels Pin Bump (${TARGET_VERSION})"
+                  echo "- Status: open PR ${existing_pr_url} already matches \`${TARGET_VERSION}\` on \`${PR_BRANCH}\`; skipping push."
+                } >>"$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            elif [ -z "$existing_pr" ]; then
+              manual_branch="chore/bump-localmodels-${TARGET_VERSION}"
+              manual_pr_json="$(gh api "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&head=${REPO%%/*}:${manual_branch}" --jq '.[0] // empty')"
+              if [ -n "$manual_pr_json" ]; then
+                manual_pr_url="$(printf '%s' "$manual_pr_json" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0,"utf8")); process.stdout.write(String(d.html_url ?? ""));')"
+                if git fetch --depth=1 origin "refs/heads/${manual_branch}:refs/remotes/origin/${manual_branch}" \
+                  && git diff --quiet "origin/${manual_branch}" -- "${pin_paths[@]}"; then
+                  echo "Open manual PR ${manual_pr_url} already matches localmodels ${TARGET_VERSION}; skipping scheduled PR."
+                  {
+                    echo "### Localmodels Pin Bump (${TARGET_VERSION})"
+                    echo "- Status: open PR ${manual_pr_url} on \`${manual_branch}\` already matches \`${TARGET_VERSION}\`; skipping scheduled PR."
+                  } >>"$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
+              fi
+            fi
+          fi
+
+          git diff --stat
+          git checkout -B "$PR_BRANCH"
+          git add "${pin_paths[@]}"
+
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "$pr_title"
+
+          git push --force origin "HEAD:refs/heads/${PR_BRANCH}"
+
+          pr_body_file="$RUNNER_TEMP/localmodels-pin-pr-body.md"
+          node -e '
+            const fs = require("node:fs");
+            const e = process.env;
+            const prereleaseFlag =
+              e.ALLOW_PRERELEASE === "true" ? " --allow-prerelease" : "";
+            const scriptBodyFlag =
+              e.ALLOW_SCRIPT_BODY_CHANGES === "true"
+                ? " --allow-script-body-changes"
+                : "";
+            const changedBodies = e.SCRIPT_BODY_CHANGED_FILES
+              ? `Changed (explicitly allowed via \`allow_script_body_changes=true\` — review full diff carefully): \`${e.SCRIPT_BODY_CHANGED_FILES}\``
+              : "None (script bodies outside `# >>> release pin` and `# >>> bootstrap targets` matched committed launchers)";
+            const scheduleLines =
+              e.TRIGGER_MODE === "schedule"
+                ? [
+                    `- Trigger: scheduled \`channels/v4/next\` poll (upgrading from \`${e.POLL_CURRENT_VERSION}\`, channel sequence \`${e.POLL_SEQUENCE}\`)`,
+                    `- Signed \`v4/next\` channel manifest SHA-256: \`${e.POLL_MANIFEST_SHA256}\``,
+                  ]
+                : ["- Trigger: manual `workflow_dispatch`"];
+            const body = [
+              "Automated `localmodels` pin bump generated from upstream `releases.heylinger.com`.",
+              "",
+              "## Trust boundary",
+              "",
+              "- **Ed25519-authenticated (`manifest.json` + `manifest.json.sig`)**: release version, source commit, kit/runtime archive URLs, SHA-256 digests, byte sizes, and compatibility metadata.",
+              "- **Unsigned origin files (require human diff review)**: `release.json` and `scripts/installs/stack.{sh,ps1}` executable bodies outside `# >>> release pin` and `# >>> bootstrap targets` are not covered by the Ed25519 signature; the workflow cross-checks their pin headers against the signed manifest and fails closed on body changes unless `allow_script_body_changes=true`.",
+              `- Launcher body diff outside managed pin/bootstrap blocks: ${changedBodies}.`,
+              "",
+              "## Verified release metadata",
+              "",
+              ...scheduleLines,
+              `- Version: \`${e.TARGET_VERSION}\` (npm \`${e.NPM_VERSION}\`)`,
+              `- Channel: \`${e.CHANNEL}\``,
+              `- Source commit: \`${e.SOURCE_COMMIT}\``,
+              `- Ed25519 signing key: \`${e.KEY_ID}\``,
+              `- Signed \`manifest.json\` SHA-256: \`${e.MANIFEST_SHA256}\``,
+              "",
+              "## Automated verification",
+              "",
+              ...(e.TRIGGER_MODE === "schedule"
+                ? [
+                    "- `node scripts/ci/localmodels-next-poll.mjs --json` (Ed25519 `channels/v4/next` channel signature, host compatibility, PEP 440 strictly-newer guard)",
+                  ]
+                : []),
+              `- \`node scripts/ci/localmodels-pin-resolve.mjs --version ${e.TARGET_VERSION}${prereleaseFlag}${scriptBodyFlag}\` (Ed25519 manifest signature, Schema v2 compatibility, launcher pin cross-check, script-body diff guard)`,
+              "- `node scripts/sync-install-stack-pin.mjs --check`",
+              "- `node scripts/ci/localmodels-pin-resolve.mjs --check`",
+              "- `pnpm --filter @linger/desktop exec vitest run src/main/distribution.test.ts`",
+              "- `go test ./internal/provider/native -run TestDesktopKitInstallsRuntimesTheDaemonAccepts -count=1`",
+              "- `pnpm exec prettier --check` on all updated pin files",
+              "",
+            ].join("\n");
+            fs.writeFileSync(process.argv[1], body, "utf8");
+          ' "$pr_body_file"
+
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --repo "$REPO" --title "$pr_title" --body-file "$pr_body_file"
+            pr_url="$(gh pr view "$existing_pr" --repo "$REPO" --json url --jq '.url')"
+            echo "Updated existing PR: ${pr_url}"
+          else
+            pr_url="$(gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "$PR_BRANCH" --title "$pr_title" --body-file "$pr_body_file")"
+            echo "Created PR: ${pr_url}"
+          fi
+
+          {
+            echo "### Localmodels Pin Bump (${TARGET_VERSION})"
+            echo "- PR: ${pr_url}"
+            echo "- Branch: \`${PR_BRANCH}\` -> \`${BASE_BRANCH}\`"
+            echo "- Version: \`${TARGET_VERSION}\` (npm \`${NPM_VERSION}\`, channel \`${CHANNEL}\`)"
+            echo "- Source commit: \`${SOURCE_COMMIT}\` (key \`${KEY_ID}\`)"
+            echo "- Signed \`manifest.json\` SHA-256: \`${MANIFEST_SHA256}\`"
+            if [ -n "$SCRIPT_BODY_CHANGED_FILES" ]; then
+              echo "- **Review required**: launcher script bodies changed outside pin/bootstrap blocks (\`${SCRIPT_BODY_CHANGED_FILES}\`)."
+            fi
+            if [ "$HAS_PR_BOT_TOKEN" != "true" ]; then
+              echo "- **Action required to trigger CI**: \`LINGER_PR_BOT_TOKEN\` is not configured, so this PR was pushed with \`GITHUB_TOKEN\` (which does not trigger \`on: pull_request\` workflows). Close and reopen the PR (or push an empty commit) to start required CI checks."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  hasSingleWakeableAgentForCompose,
   shouldWarnNoAgentMention,
   shouldWarnNoAgentMentionInThread,
 } from "./room-chat-composer-section";
@@ -73,6 +74,71 @@ describe("shouldWarnNoAgentMentionInThread", () => {
       shouldWarnNoAgentMentionInThread({
         direct: false,
         mentionOptionKinds: ["human"],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("hasSingleWakeableAgentForCompose", () => {
+  it("enables compose warm-up in a Direct Room with an Agent peer", () => {
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: false,
+        direct: true,
+        directPeerKind: "agent",
+        memberAgentTypes: [],
+      }),
+    ).toBe(true);
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: true,
+        direct: true,
+        directPeerKind: "human",
+        memberAgentTypes: [],
+      }),
+    ).toBe(false);
+  });
+
+  it("disables compose warm-up in a non-direct Room with 1 ordinary general Agent", () => {
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: true,
+        direct: false,
+        memberAgentTypes: ["general"],
+      }),
+    ).toBe(false);
+  });
+
+  it("enables compose warm-up in a non-direct Room with 1 Another Me Agent once directory loads", () => {
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: true,
+        direct: false,
+        memberAgentTypes: ["anotherme"],
+      }),
+    ).toBe(true);
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: false,
+        direct: false,
+        memberAgentTypes: ["anotherme"],
+      }),
+    ).toBe(false);
+  });
+
+  it("disables compose warm-up in a non-direct Room with 2 Agents even when one is Another Me", () => {
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: true,
+        direct: false,
+        memberAgentTypes: ["anotherme", "general"],
+      }),
+    ).toBe(false);
+    expect(
+      hasSingleWakeableAgentForCompose({
+        agentDirectoryReady: true,
+        direct: false,
+        memberAgentTypes: ["anotherme", "anotherme"],
       }),
     ).toBe(false);
   });

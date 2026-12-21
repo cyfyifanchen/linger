@@ -207,6 +207,68 @@ The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
   simplexai-labs/linger at that repository's default branch, and its notes
   name only the version.
 
+### Automated `localmodels` pin bumps and build-time override
+
+Two workflows automate `localmodels` version pins using
+[`scripts/ci/localmodels-pin-resolve.mjs`](../scripts/ci/localmodels-pin-resolve.mjs),
+which verifies the upstream Schema v2 `manifest.json` and `manifest.json.sig`
+against the pinned Ed25519 public key (`localmodels-ed25519-2026-01`):
+
+- **Automated pin-bump PR ([`.github/workflows/bump-localmodels-pin.yml`](../.github/workflows/bump-localmodels-pin.yml))**:
+  Dispatch manually with `version` (PEP 440, e.g. `0.2.5`), optional
+  `allow_prerelease` (default `false`), optional `allow_script_body_changes`
+  (default `false`), and `base_branch` (default `main`). The workflow verifies
+  the Ed25519 signature over `manifest.json` (authenticating kit/runtime archive
+  digests and compatibility metadata), cross-checks unsigned origin files
+  (`release.json` and `scripts/installs/stack.{sh,ps1}`) against the signed
+  manifest, and fails closed if any line in `stack.sh`/`stack.ps1` outside
+  `# >>> release pin` or `# >>> bootstrap targets` changed unless
+  `allow_script_body_changes=true`. It updates all 11 pinned files, runs
+  `distribution.test.ts`, `TestDesktopKitInstallsRuntimesTheDaemonAccepts`, and
+  Prettier, and opens or updates `chore/bump-localmodels-<version>` (suffixed
+  with the sanitized base branch when `base_branch != main`). Configure the
+  optional `LINGER_PR_BOT_TOKEN` secret so pushed PRs trigger `on: pull_request`
+  CI automatically; without it, the workflow falls back to `GITHUB_TOKEN` and
+  notes in the job summary to close and reopen the PR to start CI.
+- **Build-time verified override (`desktop-release.yml`)**: Manual
+  `workflow_dispatch` runs of `desktop-release.yml` accept optional
+  `localmodels_version` (default empty) and `allow_prerelease_localmodels`
+  (default `false`, fail-closed). When `localmodels_version` is set, `prepare`
+  reads `apps/computer/package.json`'s daemon version, fetches **only** the
+  Ed25519-signed `manifest.json` and `manifest.json.sig` (never unsigned
+  `release.json`, `stack.sh`, or `stack.ps1`), enforces both
+  `minLingerVersion <= version <= maxLingerVersion` and
+  `minDaemonVersion <= daemon_version`, overlays
+  `apps/desktop/distribution/*.json` in `prepare` to run
+  `go test ./internal/provider/native -run TestDesktopKitInstallsRuntimesTheDaemonAccepts -count=1`
+  against Daemon `MinimumVersions` before fan-out, and uploads only the signed
+  `manifest.json(.sig)` plus `manifest_sha256` and
+  `localmodels_distributions_changed` to `build`, `build-win32`, and
+  `plan-bundles`. Each downstream job re-verifies the digest, Ed25519
+  signature, Linger range, and daemon version before updating
+  `apps/desktop/distribution/*.json`:
+  - `build` and `build-win32` run `desktop-build` (`fetch-kit`, `compile`,
+    `package`), where `apps/desktop/build.mjs` generates
+    `dist/seed/seed-manifest.json` with `distributionsFromFs: true` so the
+    Shell baseline records the overlaid `localmodels` and `localmodels-python`
+    pins while keeping Git `HEAD` hashes for `web`, `backend`, and
+    `node-native-deps`.
+  - `plan-bundles` invokes `build-app-bundles.mjs --mode plan --distributions-from-fs`
+    so the published Schema 3 `app-manifest.json` embeds the overridden
+    external `bundles.localmodels` and `bundles["localmodels-python"]` pins
+    without invalidating unchanged `web`/`backend`/`node-native-deps` bundles.
+    When `min_shell_version=auto` and `localmodels_distributions_changed=true`,
+    3+1-capable baselines (whose previous `app-manifest.json` already contains
+    `bundles.localmodels`) inherit `min_shell_version` for incremental
+    `localmodels` hot-swaps, whereas legacy pre-3+1 baselines bump
+    `min_shell_version` to the new release version; explicit SemVer
+    `min_shell_version` overrides are always preserved.
+  - Tag-triggered `desktop-v*` releases and manual runs with empty
+    `localmodels_version` leave committed pins untouched. `app-release.yml`
+    handles prerelease (`beta`/`canary`) incremental App Bundles using
+    committed repository pins and does not expose a build-time
+    `localmodels_version` override input.
+
 simplexai-labs/linger is public, and so are its workflow logs and release
 notes. The bundled archives come from the assets of the
 [`native-deps`](https://github.com/simplexai-labs/linger/releases/tag/native-deps)

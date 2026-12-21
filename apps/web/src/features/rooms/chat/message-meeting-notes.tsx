@@ -1,6 +1,7 @@
 import {
   ArrowRight01Icon,
   Loading03Icon,
+  Mic01Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
@@ -19,6 +20,7 @@ import type {
   TeamHubMessageMeetingNotesSegment,
 } from "@/features/teamhub/teamhub-types";
 
+import { CardBox, CardHeader } from "../cards/card-shell";
 import { captureQuickNotesQueryKey } from "../room-queries";
 import { chatMessages } from "./chat.messages";
 
@@ -82,40 +84,44 @@ export function MessageMeetingNotes({
   // transcript stand alone, with where the full notes will appear.
   if (notes?.state === "failed" || gaveUp || capture.isError) {
     return (
-      <section
-        aria-label={t(chatMessages.meetingNotes)}
-        className="w-[var(--chat-card-width)] max-w-full rounded-xl border border-app-border bg-app-surface"
-      >
+      <CardBox wide label={t(chatMessages.meetingNotes)}>
         <FullNotesStatus
           captureId={segment.capture_id}
           tenantId={tenantId}
           recovery={recovery}
         />
-      </section>
+      </CardBox>
     );
   }
   return (
-    <section
-      aria-label={t(chatMessages.meetingSummary)}
-      className="w-[var(--chat-card-width)] max-w-full overflow-hidden rounded-xl border border-app-border bg-app-surface shadow-[var(--chat-card-shadow)]"
+    <CardBox
+      wide
+      label={t(chatMessages.meetingSummary)}
+      context={
+        <CardHeader
+          icon={<Icon icon={Mic01Icon} size={19} />}
+          iconVariant="system"
+          subtitle={
+            notes?.state === "ready" && notes.title
+              ? t(chatMessages.meetingSummary)
+              : undefined
+          }
+          title={
+            notes?.state === "ready" && notes.title
+              ? notes.title
+              : t(chatMessages.meetingSummary)
+          }
+        />
+      }
     >
       {notes?.state === "ready" && notes.title && notes.sections ? (
-        <div className="px-4 pt-3 pb-1">
-          <h3 className="text-[16px] font-semibold leading-6 text-app-ink [overflow-wrap:anywhere]">
-            {notes.title}
-          </h3>
+        <div className="mt-2">
           {notes.sections.map((section, index) => (
             <div key={`${index}:${section.heading}`}>
-              <p className="mt-3 mb-1 flex gap-1.5 text-[13.5px] font-semibold text-app-ink">
-                <span
-                  aria-hidden="true"
-                  className="font-medium text-app-border-strong"
-                >
-                  #
-                </span>
+              <p className="mt-3 mb-1 text-xs font-medium text-app-muted">
                 {section.heading}
               </p>
-              <ul className="list-disc space-y-0.5 pl-[18px] text-[15px] leading-[22px] text-app-ink marker:text-app-border-strong">
+              <ul className="space-y-1 text-sm text-app-ink [&:has(li+li)]:list-disc [&:has(li+li)]:pl-4 marker:text-app-muted">
                 {section.bullets.map((bullet, bulletIndex) => (
                   <li
                     className="[overflow-wrap:anywhere]"
@@ -129,7 +135,7 @@ export function MessageMeetingNotes({
           ))}
         </div>
       ) : (
-        <div className="px-4 pt-3 pb-2" role="status">
+        <div className="mt-3" role="status">
           <div className="h-[3px] overflow-hidden rounded-full bg-app-surface-soft">
             <div className="h-full w-2/5 animate-pulse rounded-full bg-app-ink" />
           </div>
@@ -139,14 +145,14 @@ export function MessageMeetingNotes({
           </p>
         </div>
       )}
-      <div>
+      <div className="mt-4 border-t border-app-border pt-3">
         <FullNotesStatus
           captureId={segment.capture_id}
           tenantId={tenantId}
           recovery={recovery}
         />
       </div>
-    </section>
+    </CardBox>
   );
 }
 
@@ -168,7 +174,7 @@ function FullNotesStatus({
   const partial = recovery === "failed";
   const t = useT();
   return (
-    <div className="flex items-center gap-2.5 px-4 py-2.5 text-[13px] leading-[18px] text-app-muted">
+    <div className="flex items-center gap-2.5 text-[13px] leading-[18px] text-app-muted">
       {ready && meeting ? (
         <>
           <span className="grid size-4 shrink-0 place-items-center rounded-full bg-app-success text-white">
@@ -184,7 +190,7 @@ function FullNotesStatus({
             </strong>
           </span>
           <Link
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-app-action px-3 py-1.5 text-[13px] font-medium text-app-action-foreground hover:bg-app-action-hover"
+            className="card-link card-primary"
             to={meetingPath(tenantId, meeting.id)}
           >
             {t(commonMessages.open)}

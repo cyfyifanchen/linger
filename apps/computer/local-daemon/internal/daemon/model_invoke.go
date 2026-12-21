@@ -101,6 +101,9 @@ func (d *Daemon) handleModelInvoke(ctx context.Context, stream transport.Stream,
 		}
 		d.modelInvokeMu.Unlock()
 	}
+	if entry != nil {
+		d.cancelRoomPrefixWarmup()
+	}
 	d.admissionMu.Unlock()
 	if entry == nil {
 		return d.sendModelInvoked(ctx, stream, command, request.InvokeID, result, time.Since(receivedAt))

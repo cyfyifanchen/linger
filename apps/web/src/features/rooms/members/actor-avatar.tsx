@@ -102,7 +102,8 @@ export function ActorAvatar({
   const [loadedSrc, setLoadedSrc] = useState<string>();
   // Humans and Agents share one tile: the same box and the same rounded
   // square, so a mixed row of faces lines up.
-  const shapeClass = "rounded-[20%]";
+  const shapeClass =
+    size === "card" && kind === "human" ? "rounded-full" : "rounded-[20%]";
 
   if (uploadedImage && kind === "human") {
     return (

@@ -5379,6 +5379,20 @@
       // quality peers are the ones docs/local-inference.md names.
       const GB = 1024 ** 3;
       const MEMORY_SIZES = [16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512];
+      const VRAM_SIZES = [6, 8, 12, 16, 24, 32, 48, 64, 80, 96, 128, 192, 256];
+      // Firmware and iGPU reservations leave a 64 GB PC at ~63.4 GiB; snap
+      // totals within 6% of a standard tier so a host never prints its own
+      // tier as the missing requirement.
+      const HARDWARE_RESERVATION_RATIO = 0.06;
+      const nominalMemoryBytes = (total, sizes) => {
+        if (!total) return 0;
+        const snapped = sizes.find(
+          (gb) =>
+            total <= gb * GB &&
+            gb * GB - total <= gb * GB * HARDWARE_RESERVATION_RATIO,
+        );
+        return snapped ? snapped * GB : total;
+      };
       const QUALITY_PEERS = [
         [/^inkling-2-mini/, "≈ Sonnet 4.6"],
         [/^spark-x2\.6-4b-q4km/, "≈ Gemini 2.5 Pro"],
@@ -5488,15 +5502,66 @@
         option.decodeTokS != null
           ? "~" + Math.round(option.decodeTokS) + " tok/s"
           : "–";
-      // What a model too large for this computer needs: memory as a
-      // computer is sold with it, of which a model may use three quarters.
-      const needsText = (option, total) => {
-        if (!option.tooLarge) return t("needsFreeMemory");
-        const wanted = (option.needsMemoryBytes ?? option.memoryBytes) / 0.75;
+      // What a model that cannot run on this computer needs: non-memory
+      // blockers first, discrete GPU VRAM by actual card size, and system or
+      // unified memory rounded to a common computer tier (of which a model may
+      // use three quarters) with tolerance for hardware-reserved RAM.
+      const needsText = (option, total, gpuTotal) => {
+        if (option.unavailableCode === "GPU_UNSUPPORTED") {
+          return t("needsGpuUnsupported");
+        }
+        if (option.unavailableCode === "DRIVER_UPDATE_REQUIRED") {
+          return t("needsDriverUpdate");
+        }
+        if (option.unavailableCode === "DISK_INSUFFICIENT") {
+          return option.needsMemoryBytes > 0
+            ? t("needsDiskSpace", {
+                size: String(Math.ceil(option.needsMemoryBytes / GB)),
+              })
+            : t("needsMoreDiskSpace");
+        }
+        if (
+          option.unavailableCode === "PLATFORM_UNSUPPORTED" ||
+          option.unavailableCode === "RUNTIME_DEPENDENCY_MISSING" ||
+          option.unavailableCode === "UNAVAILABLE"
+        ) {
+          return t("localNotAvailable");
+        }
+        if (!option.tooLarge) {
+          return option.memoryKind === "vram"
+            ? t("needsFreeGpuMemory")
+            : t("needsFreeMemory");
+        }
+        const needed = option.needsMemoryBytes ?? option.memoryBytes;
+        if (option.memoryKind === "vram") {
+          if (!needed && !gpuTotal) return t("needsFreeGpuMemory");
+          const effectiveGpuTotal = nominalMemoryBytes(gpuTotal, VRAM_SIZES);
+          const vramSize =
+            VRAM_SIZES.find(
+              (gb) =>
+                gb * GB >= needed &&
+                (!effectiveGpuTotal || gb * GB > effectiveGpuTotal),
+            ) ??
+            Math.max(
+              Math.ceil(needed / GB),
+              effectiveGpuTotal ? Math.ceil(effectiveGpuTotal / GB) + 1 : 1,
+            );
+          return t("needsGpuMemory", {
+            size: String(vramSize),
+          });
+        }
+        const wanted = needed / 0.75;
+        const effectiveTotal = nominalMemoryBytes(total, MEMORY_SIZES);
         const size =
           MEMORY_SIZES.find(
-            (gb) => gb * GB >= wanted && (!total || gb * GB > total),
-          ) ?? Math.ceil(wanted / GB);
+            (gb) =>
+              gb * GB >= wanted &&
+              (!effectiveTotal || gb * GB > effectiveTotal),
+          ) ??
+          Math.max(
+            Math.ceil(wanted / GB),
+            effectiveTotal ? Math.ceil(effectiveTotal / GB) + 1 : 1,
+          );
         return t("needsComputer", {
           size: String(size),
         });
@@ -7956,7 +8021,14 @@
       // is here and the memory it takes on this computer.
       // While this computer is still checked it is the card's outline,
       // quietly shimmering, and fills in once the check answers.
-      const renderModelCard = (local, models, option, busy, pending) => {
+      const renderModelCard = (
+        local,
+        models,
+        option,
+        busy,
+        pending,
+        localUsable,
+      ) => {
         const options = models.models ?? [];
         const total = models.totalMemoryBytes ?? models.memoryBytes;
         const gpuTotal = models.gpuTotalMemoryBytes;
@@ -7997,8 +8069,16 @@
           icon.innerHTML = brand.html;
         }
         icon.hidden = !pending && !option;
-        $("model-change").hidden = !pending && options.length < 2;
-        $("model-change").disabled = busy || pending || held;
+        const hasFitting = options.some((item) => item.fits);
+        const canChangeModel =
+          !pending &&
+          !held &&
+          Boolean(localUsable) &&
+          hasFitting &&
+          options.length >= 2;
+        $("model-change").hidden = !pending && !canChangeModel;
+        $("model-change").disabled = busy || pending || !canChangeModel;
+        if (!canChangeModel && sheetOpen) closeSheet(false);
         // The answer fades in over the outline.
         if (wasPending && !pending && !mcard.hidden)
           for (const part of mcard.children)
@@ -8249,10 +8329,12 @@
       const renderPicker = (models, chosen, busy) => {
         const options = models.state === "checked" ? (models.models ?? []) : [];
         const total = models.totalMemoryBytes ?? models.memoryBytes;
+        const gpuTotal = models.gpuTotalMemoryBytes;
         $("model-sheet-title").textContent = t("pickerTitleComputer");
         const key = JSON.stringify([
           options,
           total,
+          gpuTotal,
           document.documentElement.lang,
         ]);
         const list = $("model-list");
@@ -8337,7 +8419,7 @@
                       )
                     : ""
                 }</span>`
-              : `<span class="needs">${esc(needsText(option, total))}</span>`;
+              : `<span class="needs">${esc(needsText(option, total, gpuTotal))}</span>`;
             const rowTitle =
               option.displayName || displayModelName(option, showEngine);
             return `<button type="button" class="mrow" role="radio"
@@ -8387,7 +8469,8 @@
           (row) => !row.disabled,
         );
       const openSheet = () => {
-        if (sheetOpen) return;
+        if (sheetOpen || $("model-change").disabled || $("model-change").hidden)
+          return;
         sheetOpen = true;
         $("model-sheet").hidden = false;
         $("model-change").setAttribute("aria-expanded", "true");
@@ -8823,7 +8906,9 @@
           option,
           busy,
           pending && !behind,
+          localUsable,
         );
+        if ((!settings || source !== "local") && sheetOpen) closeSheet(false);
         if (!option && !held && !pending) {
           setText($("local-model-why"), unavailableText);
           $("local-model-why-row").hidden = !unavailableText;

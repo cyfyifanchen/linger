@@ -582,6 +582,51 @@
   deferred-server and rolling-upgrade compatibility and `pi-mcp.mjs` strips
   `tool_search` whenever no deferred server is configured so `WarmupPiPrefix`
   and every turn of a Run declare an identical static tool schema.
+- Typing-intent Layer-2 cold-Room prefix warm-up (`internal/daemon/room_prefix_warmup.go`,
+  `internal/localmodels/prefix_warmup.go`, `internal/provider/native/pi_prefix_warmup.go`):
+  only runs when `provider.prepare` carries `warm_prefix: true` (handled across
+  cold prepare, upgrading an in-flight prepare, and already-parked Pi residents;
+  read-only `parkedOnly` compose resolves never hold a runtime home claim and
+  are canceled and skipped immediately with zero join wait on `operation.start`
+  or `session.compact`) for a single-Agent PolyStrata Meta Room with no
+  persisted Pi session history (`Executor.PiSessionHasHistory`, failing closed
+  on errors). Source builds reporting `dev` follow the current wire contract
+  (upgrading together with Agent Service), while released Daemons `< 0.80.0`
+  never receive `warm_prefix`.
+  After a 300 ms debounce it probes loopback `GET /v1/status` fresh before each
+  eligible cold-Room warm-up (affirmative capability probes are never cached;
+  negative/skip decisions are cached for 30 s and cleared on
+  `InvalidateRoomPrefixWarmups`), requires explicit
+  `ephemeral_transactional=true` so older PolyStrata servers (including
+  `poly.16` advertising only `ephemeral_non_evicting=true`) and unsupported
+  engines remain on Layer-1, applies deterministic hardware/offload gating
+  (`ShouldRunRoomPrefixWarmup`: skips `all_cached=true` or
+  `prompt_per_second >= 600`; runs on offloaded, `< 500 tok/s`, or `<= 24.5 GiB`
+  fallback), executes one prefill-only Pi turn with
+  `strata_pin: {name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: true}`
+  (Layer-1 `ram`/`disk` pins omit `require_transactional`, while Layer-2
+  includes it so a backend swapped between `GET /v1/status` and `POST` refuses
+  or skips atomically with zero eviction), deduplicates the latest warmed
+  fingerprint per model for 5 minutes (a warmed-fingerprint cache hit still
+  establishes the newest compose sequence and cancels any pending older warm-up,
+  pre-admission skips keep the prior cached fingerprint intact, and admitting a
+  different prefix to prefill retires that model's prior cached fingerprint so
+  returning to Room A after Room B was admitted re-warms A), leaves an in-flight
+  Layer-2 warm-up intact when another Room sends a bare browse
+  (`warm_prefix: false`) hint (including for another runtime) to avoid
+  cross-window cancellation, assigns compose arrival order on the receive loop
+  before per-Context worker dispatch so an older queued or delayed compose
+  completion cannot cancel or overwrite a newer eligible Room's warm-up (while
+  bare browse hints and ineligible composes remain independent), replaces an
+  obsolete in-flight Pi prepare (model mismatch or invalidated epoch) instead of
+  coalescing when a fresh local Pi compose arrives (preserving `parkedOnly` with
+  zero foreground join wait when replacing a `parkedOnly` entry while Pi remains
+  parked), invalidates outstanding prepare epochs and cancels any matching pending or active Pi
+  warm-up slot on a same-context switch to another runtime or another Pi model
+  as well as on local model changes (`InvalidateRoomPrefixWarmups`), and cancels
+  immediately on a newer eligible Room's compose warm-up, `operation.start`,
+  `session.compact`, `model_invoke`, Agent stop, same-Room multi-Agent fan-out,
+  connection loss, or Daemon drain.
 
 - Default tests use deterministic providers and real fixture child processes;
   they never call a live model.

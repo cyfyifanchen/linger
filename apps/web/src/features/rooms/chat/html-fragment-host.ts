@@ -256,8 +256,8 @@ ${fragmentThemeDeclarations(theme)}
       width: 100%;
       position: relative;
       overflow: hidden;
-      border-radius: var(--border-radius);
-      background: var(--color-background-primary);
+      /* The host frame owns the surface and clips the outer corners. */
+      background: transparent;
     }
     #vis-content {
       width: 100%;

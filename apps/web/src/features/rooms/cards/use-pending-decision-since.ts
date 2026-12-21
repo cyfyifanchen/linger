@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
+import { knownRoomMessageCard } from "./room-message-card-contract";
+
 export function usePendingDecisionSince(
   messages: readonly TeamHubMessage[],
   currentActorId: string | undefined,
@@ -38,7 +40,8 @@ export function pendingDecisionsByRequester(
   const since = new Map<string, string>();
   let nextExpiry: number | undefined;
   if (!ownerId) return { since };
-  for (const { card, created_at } of messages) {
+  for (const { card: raw, created_at } of messages) {
+    const card = knownRoomMessageCard(raw);
     if (card?.status !== "pending" || card.decision_owner.id !== ownerId)
       continue;
     // Non-blocking search_key tip cards never pause or wake the Agent.

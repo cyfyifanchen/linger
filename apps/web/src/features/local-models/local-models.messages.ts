@@ -88,7 +88,9 @@ export const localModelsMessages = defineMessages("localModels", {
   statusNotEnoughMemory: "Not enough memory",
   statusDownloadFailed: "Download failed",
   blockedDisk: "Not enough disk space",
+  blockedNotEnoughVram: "Not enough GPU memory",
   blockedTooLarge: "Too large for this computer",
+  blockedTooLargeVram: "Too large for this GPU",
   blockedUnsupported: "Not supported",
   statusDownloading: "Downloading",
   statusFailed: "Failed to start",
@@ -327,27 +329,27 @@ export const localModelsMessages = defineMessages("localModels", {
   // Why a model can't be downloaded to this Computer.
   unavailableMemory: "This computer doesn't have enough memory for it.",
   unavailableMemoryReclaimable:
-    "This computer doesn't have enough memory for it.",
+    "This computer doesn't have enough free memory right now. Close memory-heavy apps and recheck memory.",
   unavailableMemorySizes:
     "Needs {need} of memory; this computer has {have} for models.",
   unavailableMemorySizesReclaimable:
-    "Needs {need} of memory; this computer has {have} for models.",
+    "Needs {need} of memory; {have} is available right now. Close memory-heavy apps and recheck memory.",
   unavailableVram:
     "This computer doesn't have enough GPU memory (VRAM) for it.",
   unavailableVramReclaimable:
-    "This computer doesn't have enough GPU memory (VRAM) for it.",
+    "This computer doesn't have enough free GPU memory (VRAM) right now. Close GPU-heavy apps and recheck memory.",
   unavailableVramSizes:
     "Needs {need} of GPU memory (VRAM); this computer has {have} available.",
   unavailableVramSizesReclaimable:
-    "Needs {need} of GPU memory (VRAM); this computer has {have} available.",
+    "Needs {need} of GPU memory (VRAM); {have} is available right now. Close GPU-heavy apps and recheck memory.",
   unavailableSystemMemory:
     "This computer doesn't have enough system memory (RAM) for it.",
   unavailableSystemMemoryReclaimable:
-    "This computer doesn't have enough system memory (RAM) for it.",
+    "This computer doesn't have enough free system memory (RAM) right now. Close memory-heavy apps and recheck memory.",
   unavailableSystemMemorySizes:
     "Needs {need} of system memory (RAM); this computer has {have} available.",
   unavailableSystemMemorySizesReclaimable:
-    "Needs {need} of system memory (RAM); this computer has {have} available.",
+    "Needs {need} of system memory (RAM); {have} is available right now. Close memory-heavy apps and recheck memory.",
   unavailableDisk: "There isn't enough free disk for it.",
   unavailableDiskSizes: "Needs {need} of disk; {have} is free.",
   unavailableGpuAmd:

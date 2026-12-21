@@ -1,5 +1,7 @@
 import {
+  ArrowRight01Icon,
   CheckmarkCircle02Icon,
+  Doc02Icon,
   Download04Icon,
   Folder01Icon,
   LinkSquare02Icon,
@@ -10,14 +12,16 @@ import { createPortal } from "react-dom";
 
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Spinner } from "@/components/ui/spinner";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format-bytes";
 
+import { CardIconButton } from "../cards/card-shell";
 import { chatMessages } from "../chat/chat.messages";
+import type { ArtifactFileKind } from "./artifact-file-kind";
 import type { DesktopArtifactFileActions } from "./desktop-artifact-files";
+import { FileCoverArt } from "./file-cover-art";
 import {
   FileDownloadActionButton,
   FileDownloadProgressBar,
@@ -38,12 +42,12 @@ export function MessageFileItemSkeleton({ name }: { name: string }) {
   return (
     <div
       aria-label={t(chatMessages.loadingFile, { name })}
-      className="w-[var(--chat-file-width)] max-w-full rounded-xl border border-app-border bg-card shadow-[var(--chat-card-shadow)]"
+      className="card-surface card-file"
       data-message-file-item
       role="status"
     >
-      <span className="flex items-center gap-3 p-4">
-        <Skeleton className="size-10 shrink-0" />
+      <span className="flex items-center gap-3 p-(--chat-file-padding)">
+        <Skeleton className="size-10 shrink-0 rounded-[11px]" />
         <span className="min-w-0 flex-1">
           <Skeleton className="h-3.5 w-3/5" />
           <Skeleton className="mt-2 h-3 w-1/4" />
@@ -54,38 +58,48 @@ export function MessageFileItemSkeleton({ name }: { name: string }) {
 }
 
 /**
- * One file in a chat Message, whatever attached it: an uploaded or delivered
- * file, a shared Document, or a published folder. It sits in a small white box
- * outside the text, as a compact raised card with the file icon, the name
- * and one detail line; the whole card opens or previews it, and trailing action
- * slots provide download / reveal / desktop default-app actions.
+ * One file in a chat Message:
+ * - `"attachment"` (default): organic pastel watercolor card with tilted 2-page
+ *   magazine cover illustration and top-right floating circular PC actions.
+ * - `"online-document"`: pure-white full-width card with a soft-blue document
+ *   tile and trailing chevron, visually distinct from file attachments.
  */
 export function MessageFileItem({
   actionLabel = "Open",
+  extraAction,
   desktopActions,
   detail,
   disabled = false,
   downloadState = IDLE_FILE_DOWNLOAD_STATE,
+  iconKind,
+  mediaType,
   name,
   onCancelDownload,
   onDownload,
   onOpen,
+  sourceFilename,
+  variant = "attachment",
   visual,
 }: {
   actionLabel?: "Open" | "Preview";
+  extraAction?: ReactNode;
   /** Desktop-only output file actions; strictly absent in web browsers. */
   desktopActions?: DesktopArtifactFileActions;
   detail: string;
   disabled?: boolean;
   downloadState?: FileDownloadState;
+  iconKind?: ArtifactFileKind;
+  mediaType?: string;
   name: string;
   onCancelDownload?: () => void;
   /** Absent when the file cannot be downloaded here. */
   onDownload?: () => void;
   /** Absent when the file has nothing to open here. */
   onOpen?: () => void;
-  /** The icon or thumbnail shown beside the name. */
-  visual: ReactNode;
+  sourceFilename?: string;
+  variant?: "attachment" | "online-document";
+  /** Fallback icon when rendered in compact custom surfaces. */
+  visual?: ReactNode;
 }) {
   const t = useT();
   const [contextMenu, setContextMenu] = useState<{
@@ -111,6 +125,7 @@ export function MessageFileItem({
     };
   }, [contextMenu]);
 
+  const isOnlineDoc = variant === "online-document";
   const effectiveDesktop = !disabled ? desktopActions : undefined;
   const effectiveDownloadState = effectiveDesktop
     ? effectiveDesktop.downloadState
@@ -124,19 +139,14 @@ export function MessageFileItem({
     effectiveDownloadState.status === "preparing" ||
     effectiveDownloadState.status === "downloading";
   const showOpenDefault =
-    Boolean(effectiveDesktop) && !effectiveDesktop!.blockedExecutable;
+    Boolean(effectiveDesktop) &&
+    !effectiveDesktop!.blockedExecutable &&
+    !isOnlineDoc;
   const showRevealInPlace =
     Boolean(effectiveDesktop) && effectiveDesktop!.downloaded && !isDownloading;
-  const actionSlotCount =
-    (showOpenDefault ? 1 : 0) + (download || showRevealInPlace ? 1 : 0);
   const isFailed =
     effectiveDownloadState.status === "error" ||
     Boolean(effectiveDesktop?.actionError);
-
-  const row = cn(
-    "flex w-full min-w-0 items-center gap-3 rounded-xl p-4 text-left",
-    actionSlotCount >= 2 ? "pr-[5.25rem]" : actionSlotCount === 1 && "pr-14",
-  );
 
   const revealFileAriaLabel = effectiveDesktop
     ? effectiveDesktop.revealKind === "finder"
@@ -167,41 +177,169 @@ export function MessageFileItem({
     setContextMenu({ x, y });
   };
 
-  const content = (
+  const hasPrimaryFloat = Boolean(
+    (showRevealInPlace && effectiveDesktop) ||
+    (download && effectiveOnDownload),
+  );
+  const hasFloatingActions = Boolean(
+    extraAction || (showOpenDefault && effectiveDesktop) || hasPrimaryFloat,
+  );
+  const floatCount =
+    Number(Boolean(extraAction)) +
+    Number(Boolean(showOpenDefault && effectiveDesktop)) +
+    Number(hasPrimaryFloat);
+
+  const actionControls = (
     <>
-      <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden">
-        {visual}
+      {extraAction}
+      {showRevealInPlace && effectiveDesktop ? (
+        <CardIconButton
+          aria-label={revealFileAriaLabel}
+          data-file-reveal-folder
+          loading={effectiveDesktop.revealing}
+          onClick={effectiveDesktop.revealInFolder}
+          title={effectiveDesktop.revealLabel}
+          type="button"
+        >
+          <Icon icon={Folder01Icon} size={isOnlineDoc ? 15 : 13} />
+        </CardIconButton>
+      ) : download && effectiveOnDownload ? (
+        <FileDownloadActionButton
+          className="card-icon-action"
+          compact={!isOnlineDoc}
+          filename={name}
+          onCancel={effectiveOnCancel}
+          onDownload={effectiveOnDownload}
+          state={effectiveDownloadState}
+        />
+      ) : null}
+      {showOpenDefault && effectiveDesktop ? (
+        <CardIconButton
+          aria-label={t(filePreviewMessages.openFileWithDefaultApp, {
+            name,
+          })}
+          data-file-open-default
+          loading={effectiveDesktop.openingDefault}
+          onClick={effectiveDesktop.openWithDefaultApp}
+          title={t(filePreviewMessages.openWithDefaultApp)}
+          type="button"
+        >
+          <Icon icon={LinkSquare02Icon} size={isOnlineDoc ? 15 : 13} />
+        </CardIconButton>
+      ) : null}
+    </>
+  );
+
+  const onlineDocContent = (
+    <>
+      <span
+        aria-hidden="true"
+        className="card-online-doc-tile"
+        data-kind="document"
+      >
+        <Icon icon={Doc02Icon} size={20} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm text-app-ink">{name}</span>
-        <span className="mt-0.5 block truncate text-xs text-app-muted">
+        <span className="block truncate text-[15px] font-semibold leading-[20px] tracking-[-0.015em] text-app-ink">
+          {name}
+        </span>
+        <span className="mt-0.5 block truncate text-[12.5px] leading-[18px] text-app-muted">
           {detailLine}
         </span>
       </span>
     </>
   );
 
+  const watercolorContent = (
+    <>
+      <span
+        className={cn(
+          "relative z-1 flex h-[102px] min-w-0 flex-1 flex-col justify-start py-3 pl-4",
+          floatCount >= 2 ? "pr-[126px]" : "pr-[116px]",
+        )}
+      >
+        <span className="card-file-watercolor-title block truncate text-[16px] font-semibold leading-[22px] tracking-[-0.015em]">
+          {name}
+        </span>
+        <span className="card-file-watercolor-detail mt-0.5 block truncate text-[13px] leading-[18px]">
+          {detailLine}
+        </span>
+        {effectiveDownloadState.status === "done" || showRevealInPlace ? (
+          <span className="card-file-watercolor-done mt-2 inline-flex items-center gap-1.5 text-[12px] font-medium">
+            <Icon icon={CheckmarkCircle02Icon} size={15} />
+            <span>{t(filePreviewMessages.downloaded)}</span>
+          </span>
+        ) : null}
+      </span>
+      {sourceFilename || iconKind || mediaType || !visual ? (
+        <FileCoverArt
+          explicitKind={iconKind}
+          mediaType={mediaType}
+          name={name}
+          sourceFilename={sourceFilename ?? name}
+        />
+      ) : (
+        <span className="card-file-cover-stage flex items-center justify-center">
+          {visual}
+        </span>
+      )}
+    </>
+  );
+
+  const rowClass = isOnlineDoc
+    ? "flex min-w-0 flex-1 items-center gap-3 rounded-[inherit] px-4 py-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+    : "relative z-1 flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus";
+
+  const triggerBody = isOnlineDoc ? onlineDocContent : watercolorContent;
+
   return (
     <div
       className={cn(
-        "relative w-[var(--chat-file-width)] max-w-full rounded-xl border bg-card shadow-[var(--chat-card-shadow)] transition-colors duration-150 motion-reduce:transition-none",
-        isFailed ? "border-[var(--app-danger-border)]" : "border-app-border",
+        "card-surface card-file relative transition-shadow duration-150 motion-reduce:transition-none",
+        isOnlineDoc ? "card-online-doc" : "card-file-watercolor",
+        !isOnlineDoc && floatCount >= 2 && "has-dual-actions",
+        isFailed && "card-file-error",
         disabled && "opacity-55",
       )}
       data-desktop-file-downloaded={showRevealInPlace ? "true" : undefined}
       data-download-status={effectiveDownloadState.status}
+      data-file-variant={variant}
       data-message-file-item
       onContextMenu={effectiveDesktop ? handleContextMenu : undefined}
     >
-      <div className="relative">
+      {!isOnlineDoc ? (
+        <span aria-hidden="true" className="card-file-glow-layers">
+          <img
+            alt=""
+            className="card-file-glow-lilac"
+            src="/card-artwork/lilac.png"
+          />
+          <img
+            alt=""
+            className="card-file-glow-apricot"
+            src="/card-artwork/apricot.png"
+          />
+          <img
+            alt=""
+            className="card-file-glow-orchid"
+            src="/card-artwork/orchid.png"
+          />
+          <img
+            alt=""
+            className="card-file-glow-pearl"
+            src="/card-artwork/pearl.png"
+          />
+        </span>
+      ) : null}
+      <div className="flex items-center rounded-[inherit]">
         {disabled ? (
           <button
             aria-label={t(chatMessages.fileUnavailable, { name })}
-            className={cn(row, "cursor-not-allowed")}
+            className={cn(rowClass, "cursor-not-allowed")}
             disabled
             type="button"
           >
-            {content}
+            {triggerBody}
           </button>
         ) : onOpen ? (
           <button
@@ -212,70 +350,46 @@ export function MessageFileItem({
               { name },
             )}
             className={cn(
-              row,
-              "group/item transition-colors duration-150 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/40 motion-reduce:transition-none",
+              rowClass,
+              "group/item cursor-pointer transition-colors duration-150 motion-reduce:transition-none",
+              isOnlineDoc && "hover:bg-muted/35",
             )}
             onClick={onOpen}
             type="button"
           >
-            {content}
+            {triggerBody}
           </button>
         ) : (
-          <div aria-label={name} className={row} role="group">
-            {content}
+          <div aria-label={name} className={rowClass} role="group">
+            {triggerBody}
           </div>
         )}
-        {actionSlotCount > 0 ? (
-          <span className="absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-0.5">
-            {showOpenDefault && effectiveDesktop ? (
-              <button
-                aria-label={t(filePreviewMessages.openFileWithDefaultApp, {
-                  name,
-                })}
-                className="ui-button-icon relative inline-flex shrink-0 items-center justify-center font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none motion-reduce:active:scale-100"
-                data-file-open-default
-                disabled={effectiveDesktop.openingDefault}
-                onClick={effectiveDesktop.openWithDefaultApp}
-                title={t(filePreviewMessages.openWithDefaultApp)}
-                type="button"
-              >
-                {effectiveDesktop.openingDefault ? (
-                  <Spinner size={14} />
-                ) : (
-                  <Icon icon={LinkSquare02Icon} size={16} />
-                )}
-              </button>
-            ) : null}
-            {showRevealInPlace && effectiveDesktop ? (
-              <button
-                aria-label={revealFileAriaLabel}
-                className="ui-button-icon relative inline-flex shrink-0 items-center justify-center font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 hover:bg-accent hover:text-foreground active:scale-(--chat-press-scale) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 motion-reduce:transition-none motion-reduce:active:scale-100"
-                data-file-reveal-folder
-                disabled={effectiveDesktop.revealing}
-                onClick={effectiveDesktop.revealInFolder}
-                title={effectiveDesktop.revealLabel}
-                type="button"
-              >
-                {effectiveDesktop.revealing ? (
-                  <Spinner size={14} />
-                ) : (
-                  <Icon icon={Folder01Icon} size={16} />
-                )}
-              </button>
-            ) : download && effectiveOnDownload ? (
-              <FileDownloadActionButton
-                filename={name}
-                onCancel={effectiveOnCancel}
-                onDownload={effectiveOnDownload}
-                state={effectiveDownloadState}
-              />
-            ) : null}
+        {isOnlineDoc ? (
+          <span className="flex shrink-0 items-center gap-1.5 pr-3.5">
+            {actionControls}
+            <Icon
+              aria-hidden="true"
+              className="text-app-muted"
+              icon={ArrowRight01Icon}
+              size={16}
+            />
+          </span>
+        ) : hasFloatingActions ? (
+          <span className="card-file-float-actions">{actionControls}</span>
+        ) : onOpen && !disabled ? (
+          <span
+            aria-hidden="true"
+            className="card-file-float-actions pointer-events-none"
+          >
+            <span className="inline-flex size-7 items-center justify-center rounded-full bg-white/95 text-app-ink shadow-sm">
+              <Icon icon={ArrowRight01Icon} size={14} />
+            </span>
           </span>
         ) : null}
       </div>
       {effectiveDesktop?.actionError ? (
         <div
-          className="flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive rounded-b-xl"
+          className="relative z-1 flex items-center justify-between gap-2 border-t border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3.5 py-2 text-xs text-destructive"
           role="alert"
         >
           <span className="truncate">
@@ -296,7 +410,7 @@ export function MessageFileItem({
         </div>
       ) : null}
       {download ? (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden rounded-b-xl">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-1 overflow-hidden">
           <FileDownloadProgressBar
             filename={name}
             state={effectiveDownloadState}
@@ -444,18 +558,12 @@ function renderDetailLine({
     );
   }
   if (downloadState.status === "done") {
+    const typeOnly = detail.split(" · ")[0] ?? detail;
     const size =
       downloadState.totalBytes !== undefined && downloadState.totalBytes > 0
         ? formatBytes(downloadState.totalBytes)
         : undefined;
-    return (
-      <>
-        <span className="font-medium text-app-success">
-          {t(filePreviewMessages.downloaded)}
-        </span>
-        {size ? ` · ${size}` : null}
-      </>
-    );
+    return size ? `${typeOnly} · ${size}` : typeOnly;
   }
   if (downloadState.status === "error") {
     return (
@@ -468,9 +576,4 @@ function renderDetailLine({
     );
   }
   return detail;
-}
-
-/** "Markdown · 12 KB", or just the type when the size is unknown. */
-export function fileItemDetail(typeLabel: string, sizeBytes?: number) {
-  return sizeBytes ? `${typeLabel} · ${formatBytes(sizeBytes)}` : typeLabel;
 }

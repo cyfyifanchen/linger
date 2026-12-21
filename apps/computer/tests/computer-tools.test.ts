@@ -2808,6 +2808,53 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "../bad", prefill_only: true })), /Invalid strata_pin\\.name/);
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: "yes" })), /Invalid strata_pin\\.prefill_only/);
       assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "spill" })), /Invalid strata_pin\\.resident/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: false, resident: "cache" })), /Invalid strata_pin\\.resident/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "ram", require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, resident: "disk", require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "meta", prefill_only: true, require_transactional: true })), /Invalid strata_pin\\.require_transactional/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: "yes" })), /Invalid strata_pin\\.require_transactional/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: 1 })), /Invalid strata_pin\\.require_transactional/);
+      assert.throws(() => mod.parseStrataPinConfig(JSON.stringify({ name: "linger-room-ephemeral", prefill_only: true, resident: "cache", require_transactional: null })), /Invalid strata_pin\\.require_transactional/);
+
+      const parsedCache = mod.parseStrataPinConfig(JSON.stringify({
+        name: "linger-room-ephemeral",
+        prefill_only: true,
+        resident: "cache",
+      }));
+      assert.deepEqual(parsedCache, {
+        name: "linger-room-ephemeral",
+        prefill_only: true,
+        resident: "cache",
+      });
+      assert.equal("require_transactional" in parsedCache, false);
+
+      const parsedCacheTransactional = mod.parseStrataPinConfig(JSON.stringify({
+        name: "linger-room-ephemeral",
+        prefill_only: true,
+        resident: "cache",
+        require_transactional: true,
+      }));
+      assert.deepEqual(parsedCacheTransactional, {
+        name: "linger-room-ephemeral",
+        prefill_only: true,
+        resident: "cache",
+        require_transactional: true,
+      });
+
+      const cacheHandlers = new Map();
+      mod.registerStrataPinHooks(
+        { on: (event, handler) => cacheHandlers.set(event, handler) },
+        parsedCacheTransactional,
+      );
+      const cacheMutated = await cacheHandlers.get("before_provider_request")({
+        payload: { model: "localmodels/m", messages: [] },
+      });
+      assert.deepEqual(cacheMutated.strata_pin, {
+        name: "linger-room-ephemeral",
+        prefill_only: true,
+        resident: "cache",
+        require_transactional: true,
+      });
 
       const parsedDisk = mod.parseStrataPinConfig(JSON.stringify({
         name: "linger-meta-xhigh",
@@ -2821,6 +2868,20 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
         resident: "disk",
         anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
       });
+      assert.equal("require_transactional" in parsedDisk, false);
+
+      const parsedRamFalse = mod.parseStrataPinConfig(JSON.stringify({
+        name: "meta",
+        prefill_only: true,
+        resident: "ram",
+        require_transactional: false,
+      }));
+      assert.deepEqual(parsedRamFalse, {
+        name: "meta",
+        prefill_only: true,
+        resident: "ram",
+      });
+      assert.equal("require_transactional" in parsedRamFalse, false);
 
       const parsed = mod.parseStrataPinConfig(JSON.stringify({
         name: "meta",
@@ -2834,6 +2895,7 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
         resident: "ram",
         anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
       });
+      assert.equal("require_transactional" in parsed, false);
 
       const handlers = new Map();
       const pi = {
@@ -2851,6 +2913,7 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
       const originalPayload = { model: "localmodels/m", messages: [] };
       const mutatedPayload = await handlers.get("before_provider_request")({ payload: originalPayload });
       assert.equal("strata_pin" in originalPayload, false);
+      assert.equal("require_transactional" in mutatedPayload.strata_pin, false);
       assert.deepEqual(mutatedPayload, {
         model: "localmodels/m",
         messages: [],

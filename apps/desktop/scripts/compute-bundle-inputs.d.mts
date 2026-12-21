@@ -115,6 +115,7 @@ export declare function computeBundleInputHash(
     toolchain?: Record<string, string>;
     lockfileText?: string | null;
     useFs?: boolean;
+    distributionsFromFs?: boolean;
   },
 ): BundleInputHashResult;
 
@@ -154,6 +155,7 @@ export declare function planBundleBuilds(
   options?: {
     ref?: string;
     useFs?: boolean;
+    distributionsFromFs?: boolean;
     targets?: readonly string[];
     prevManifest?: unknown;
     toolchain?: Record<string, string>;

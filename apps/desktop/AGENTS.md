@@ -380,8 +380,13 @@ Gateway and runs Agents. The daemon exits with the app.
   `PolyStrata` / `Strata`, carrying `engineLabel` as its tooltip) whenever 2+
   distinct engines appear or an accelerated engine is listed, Best fit / Fastest
   / fidelity chips, and small Quality and Speed bars from the kit's numbers; a
-  model that cannot fit is dimmed with what it needs ("Needs 96 GB of memory",
-  rounded up to a common memory size, of which a model may use three quarters).
+  model that cannot fit is dimmed with its structured reason (`GPU_UNSUPPORTED`,
+  `DRIVER_UPDATE_REQUIRED`, `DISK_INSUFFICIENT`, discrete GPU VRAM size when
+  `memoryKind === "vram"`, or system/unified memory rounded up to a common tier
+  of which a model may use three quarters, with 6% tolerance for hardware- or
+  iGPU-reserved host RAM so a 64 GB machine at ~63.4 GiB never reports needing
+  64 GB). When local models are ineligible, held, or have no fitting catalog
+  model, Change stays hidden and disabled and any open model sheet closes.
   Step 4 names the accelerated engine (e.g. "Downloading PolyStrata engine")
   while downloading it. Setup's words name no operating system except
   where a step is truly specific to one (the macOS permissions). A pick other than the kit's is priced again for

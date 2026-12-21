@@ -1,4 +1,8 @@
-import { SquareLock02Icon } from "@hugeicons/core-free-icons";
+import {
+  Cursor01Icon,
+  CommandLineIcon,
+  SquareLock02Icon,
+} from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -6,18 +10,178 @@ import { useT } from "@/i18n/use-translation";
 
 import { DetailBlock, FullCallBlock } from "./approval-card-parts";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
+import { ApprovalDetails, ApprovalFooter } from "./approval-card";
+import { decisionCardHeading } from "./card-prompts";
+import { CardBox, CardHeader } from "./card-shell";
+import { useCardDecision } from "./use-card-decision";
+import type {
+  DecisionMessageCard,
+  RoomMessageCardProps,
+} from "./room-message-card-contract";
 
 type RuntimePermissionView = NonNullable<
   DecisionMessageCard["runtime_permission"]
 >;
+
+export function RuntimePermissionDecision(props: RoomMessageCardProps) {
+  const t = useT();
+  const decision = useCardDecision(props);
+  const { card, owner, submit } = decision;
+  const [open, setOpen] = useState(false);
+  const permission = card.runtime_permission;
+  if (!permission) return null;
+  const app = permission.computer_app;
+  const detail = permissionDetail(permission);
+  const title =
+    app?.app_name ||
+    app?.bundle_id ||
+    (permission.title?.trim() && permission.title.trim() !== card.title.trim()
+      ? permission.title.trim()
+      : permission.tool);
+
+  const pending = card.status === "pending";
+  const scope = card.answer?.approval_scope;
+  const command =
+    !permission.patch && permission.kind !== "gui"
+      ? extractShellCommand(permission.input)
+      : undefined;
+  const screenshot = permission.screenshot ? (
+    <PermissionScreenshot
+      canSee={owner}
+      ownerName={card.decision_owner.display_name}
+      screenshot={permission.screenshot}
+    />
+  ) : null;
+  return (
+    <CardBox
+      wide={open}
+      label={t(cardsMessages.labelPermissionRequest)}
+      context={
+        <CardHeader
+          badge={
+            app ? (
+              <span className="card-hero-badge">
+                {t(cardsMessages.windowOnlyCapture)}
+              </span>
+            ) : undefined
+          }
+          icon={
+            <Icon
+              icon={permission.kind === "gui" ? Cursor01Icon : CommandLineIcon}
+              size={19}
+            />
+          }
+          iconVariant="system"
+          subtitle={permission.rationale?.trim() || undefined}
+          title={decisionCardHeading(card, t)}
+        />
+      }
+    >
+      <ApprovalDetails
+        open={open}
+        onOpenChange={setOpen}
+        title={
+          permission.patch
+            ? t(open ? cardsMessages.hideChanges : cardsMessages.viewChanges)
+            : title
+        }
+        detail={
+          app?.bundle_id ??
+          (detail === title || permission.patch || command ? undefined : detail)
+        }
+        preview={
+          permission.patch ? (
+            <DiffBlock patch={permission.patch} compactLabel={title} />
+          ) : command ? (
+            <span className="card-inset card-command-strip mt-1 block">
+              <span aria-hidden="true" className="card-command-prompt">
+                $
+              </span>
+              <span className="min-w-0 truncate">{command}</span>
+            </span>
+          ) : null
+        }
+      >
+        {!pending ? screenshot : null}
+        <RuntimePermissionDecisionView view={permission} />
+      </ApprovalDetails>
+      {pending && screenshot ? (
+        <div className="pt-2 pb-1">{screenshot}</div>
+      ) : null}
+      <ApprovalFooter
+        decision={decision}
+        reasonMode={app ? "none" : "optional"}
+        approvalScope={app ? "task" : undefined}
+        remember={
+          app?.can_remember
+            ? {
+                label: t(cardsMessages.alwaysAllowApp, {
+                  app: app.app_name || app.bundle_id,
+                }),
+                onApprove: () =>
+                  void submit({ decision: "approve", approvalScope: "always" }),
+              }
+            : undefined
+        }
+        words={{
+          approve: app
+            ? cardsMessages.allowForThisTask
+            : cardsMessages.allowOnce,
+          approved:
+            scope === "always"
+              ? cardsMessages.alwaysAllowed
+              : app && scope === "task"
+                ? cardsMessages.allowedForThisTask
+                : cardsMessages.allowedOnce,
+          deny: cardsMessages.dontAllow,
+          denied: cardsMessages.notAllowed,
+          running: cardsMessages.running,
+        }}
+      />
+    </CardBox>
+  );
+}
+
+function permissionDetail(view: RuntimePermissionView) {
+  if (view.script) return view.script.path;
+  if (view.page) {
+    try {
+      return new URL(view.page.url).host;
+    } catch {
+      return view.page.url;
+    }
+  }
+  return view.tool;
+}
+
+/** Extracts a concise single-line shell command for the collapsed inset strip. */
+function extractShellCommand(input?: string): string | undefined {
+  const trimmed = (input ?? "").trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "command" in parsed &&
+      typeof (parsed as { command?: unknown }).command === "string"
+    ) {
+      const cmd = (parsed as { command: string }).command.trim();
+      if (cmd && !cmd.includes("\n") && !cmd.startsWith("***")) return cmd;
+    }
+    return undefined;
+  } catch {
+    if (!trimmed.includes("\n") && !trimmed.startsWith("{")) return trimmed;
+    return undefined;
+  }
+}
 
 /**
  * The full Runtime tool call waiting for approval: the call, and the diff,
  * script, or page element it acts on. The judge's reason reads in the card's
  * prompt and the screen before a GUI action shows on its own.
  */
-export function RuntimePermissionDecisionView({
+function RuntimePermissionDecisionView({
   view,
 }: {
   view: RuntimePermissionView;
@@ -36,7 +200,7 @@ export function RuntimePermissionDecisionView({
  * The screen the host captured before a GUI action, target marked. TeamHub
  * serves it to the decision owner only, so everyone else sees a note.
  */
-export function PermissionScreenshot({
+function PermissionScreenshot({
   canSee,
   ownerName,
   screenshot,
@@ -75,23 +239,73 @@ export function PermissionScreenshot({
   );
 }
 
-/** How many lines a patch adds and removes. */
-export function diffStats(patch: string) {
-  const lines = patch.split("\n");
-  return {
-    added: lines.filter(
-      (line) => line.startsWith("+") && !line.startsWith("+++"),
-    ).length,
-    lines,
-    removed: lines.filter(
-      (line) => line.startsWith("-") && !line.startsWith("---"),
-    ).length,
-  };
-}
-
-function DiffBlock({ patch }: { patch: string }) {
+/** Keep a short excerpt with the totals. The full view includes every line. */
+function DiffBlock({
+  patch,
+  compactLabel,
+}: {
+  patch: string;
+  compactLabel?: string;
+}) {
   const t = useT();
-  const { added, lines, removed } = diffStats(patch);
+  const lines = patch.split("\n");
+  const changes = lines.filter(
+    (line) => /^[+-]/.test(line) && !/^(\+\+\+|---)/.test(line),
+  );
+  const added = changes.filter((line) => line.startsWith("+")).length;
+  const removed = changes.length - added;
+  if (compactLabel !== undefined) {
+    const headers = lines.filter((line) =>
+      /^\*\*\* (Update|Add|Delete) File: /.test(line),
+    );
+    const deletions = new Set(
+      headers.filter((line) => line.startsWith("*** Delete File: ")),
+    );
+    const header =
+      headers.length === 1 && !deletions.size ? headers[0] : undefined;
+    const excerpt = changes.slice(0, 3);
+    const path = header?.slice(header.indexOf(": ") + 2);
+    return (
+      <span className="card-inset mt-3.5 block font-mono">
+        <span className="flex items-center justify-between gap-2">
+          {path ? <span className="truncate text-app-ink">{path}</span> : null}
+          <span className="truncate">{compactLabel}</span>
+          <span className="shrink-0 text-xs">
+            +{added} −{removed}
+          </span>
+        </span>
+        {[...deletions].map((line) => (
+          <span
+            key={line}
+            className="block text-app-danger [overflow-wrap:anywhere]"
+          >
+            {t(cardsMessages.deletedFile, {
+              path: line.slice("*** Delete File: ".length),
+            })}
+          </span>
+        ))}
+        {excerpt.map((line, index) => (
+          <span
+            key={`${index}:${line}`}
+            className={
+              line.startsWith("+")
+                ? "block truncate text-app-success"
+                : "block truncate text-app-danger"
+            }
+          >
+            {line}
+          </span>
+        ))}
+        {changes.length > excerpt.length ? (
+          <span className="mt-1 block font-sans text-xs">
+            {t(cardsMessages.moreChangedLines, {
+              count: changes.length - excerpt.length,
+            })}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <DetailBlock
       // Line counts keep plain digits, as a diff tool writes them.

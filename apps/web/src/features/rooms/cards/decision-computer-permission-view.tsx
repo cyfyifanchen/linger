@@ -1,6 +1,5 @@
 import {
   Cancel01Icon,
-  Clock01Icon,
   ComputerIcon,
   Cursor01Icon,
   Tick02Icon,
@@ -8,7 +7,6 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import {
   actOnComputerPermission,
@@ -28,17 +26,27 @@ import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 
-import { CardError } from "./approval-card-parts";
-import { receiptToneClass, type ReceiptTone } from "./card-shell";
+import { expiredOutcomeMeta } from "./card-expired-outcome";
+import {
+  CardBox,
+  CardButton,
+  CardDone,
+  CardError,
+  CardFlushList,
+  CardHeader,
+  type ReceiptTone,
+} from "./card-shell";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
+import type {
+  DecisionMessageCard,
+  DecisionProps,
+} from "./room-message-card-contract";
+import { useCardDecision } from "./use-card-decision";
 
 type Subject = ComputerPermissionAction["subject"];
 type PermissionId = NonNullable<ComputerPermissionAction["permission"]>;
 type Entry =
   ComputerPermissionStatus["subjects"][number]["permissions"][number];
-type CardState = "waiting" | "relaunch" | "granted" | "declined" | "expired";
-type FinishedState = Extract<CardState, "granted" | "declined" | "expired">;
 
 // The app's name as System Settings lists it, so the owner finds its switch.
 const subjectNames: Record<Subject, string> = {
@@ -66,30 +74,24 @@ const permissionCopy: Record<
     purpose: cardsMessages.permissionScreenRecordingPurpose,
   },
 };
-const finishedCopy: Record<
-  FinishedState,
-  { icon: IconSvgElement; text: Message<string>; tone: ReceiptTone }
-> = {
-  declined: { icon: Cancel01Icon, text: cardsMessages.declined, tone: "muted" },
-  expired: { icon: Clock01Icon, text: cardsMessages.expired, tone: "muted" },
-  granted: { icon: Tick02Icon, text: cardsMessages.granted, tone: "success" },
+const grantedCopy = {
+  icon: Tick02Icon,
+  text: cardsMessages.granted,
+  tone: "success" as const,
 };
 
-function cardState(
+function finishedCopyFor(
   card: DecisionMessageCard,
-  entries: readonly Entry[],
-  now: number,
-): CardState {
-  if (card.status === "answered") return "granted";
-  if (card.status === "denied") return "declined";
-  if (
-    card.status === "expired" ||
-    (card.expires_at !== undefined && Date.parse(card.expires_at) <= now)
-  )
-    return "expired";
-  return entries.some((entry) => entry.relaunch_required)
-    ? "relaunch"
-    : "waiting";
+): { icon: IconSvgElement; text: Message<string>; tone: ReceiptTone } | null {
+  if (card.status === "answered") return grantedCopy;
+  if (card.status === "denied")
+    return {
+      icon: Cancel01Icon,
+      text: cardsMessages.declined,
+      tone: "muted",
+    };
+  if (card.status === "expired") return expiredOutcomeMeta(card);
+  return null;
 }
 
 /** The one step that moves a permission forward, or none once granted. */
@@ -147,22 +149,24 @@ function desktopStep(
 
 /**
  * Asks the owner of an Agent's Local Computer to grant macOS privacy
- * permissions, one small card per permission with the one step that moves it
+ * permissions, one row per permission with the next step that moves it
  * forward. The steps run on that Mac wherever the owner clicks: the desktop
  * app running the Computer takes its own steps over IPC, and every other page
- * sends them through TeamHub to the Computer's daemon. Nothing here answers
- * the card: TeamHub answers it once a permission read sees everything
- * granted, which wakes the Agent.
+ * sends them through TeamHub to the Computer's daemon. The owner can decline
+ * the request. Only a permission read can confirm that all steps succeeded.
  */
-export function ComputerPermissionDecision({
-  card,
-  currentActorId,
-  tenantId,
-}: {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  tenantId: string;
-}) {
+export function ComputerPermissionDecision(
+  props: DecisionProps & { tenantId: string },
+) {
+  const { tenantId } = props;
+  const {
+    card,
+    canDecide,
+    submit,
+    submitting,
+    error: decisionError,
+    isCurrent,
+  } = useCardDecision(props);
   const view = card.computer_permission;
   const computerId = view?.computer_id ?? "";
   const subject: Subject = view?.subject ?? "linger";
@@ -171,16 +175,14 @@ export function ComputerPermissionDecision({
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const desktop = useDesktopComputer();
-  const [now] = useState(Date.now);
   const [error, setError] = useState("");
   // Opening CuaDriver's Settings pane only makes sense once; after it, the
   // useful step is the relaunch that sees the grant the owner made.
   const [settingsOpened, setSettingsOpened] = useState(false);
-  const owner = currentActorId === card.decision_owner.id;
-  const pending = card.status === "pending";
   const local =
     Boolean(computerId) && desktop?.status?.computerId === computerId;
-  const interactive = owner && pending && Boolean(computerId);
+  const finished = finishedCopyFor(card);
+  const interactive = canDecide && Boolean(computerId);
 
   // Each read also lets TeamHub settle the card, so it polls on every page.
   const status = useQuery({
@@ -219,6 +221,8 @@ export function ComputerPermissionDecision({
       else void queryClient.invalidateQueries({ queryKey: key });
     },
   });
+  const busy = act.isPending || submitting;
+
   const offline =
     status.error instanceof TeamHubError &&
     status.error.code === "LOCAL_COMPUTER_OFFLINE";
@@ -237,84 +241,124 @@ export function ComputerPermissionDecision({
     id,
     entry: liveEntries.find((entry) => entry.id === id),
   }));
-  const state = cardState(
-    card,
-    rows.flatMap(({ entry }) => (entry ? [entry] : [])),
-    now,
-  );
-  const finished =
-    state === "granted" || state === "declined" || state === "expired"
-      ? finishedCopy[state]
-      : null;
   const name = subjectNames[subject];
+  const granted = rows.filter(({ entry }) => entry?.state === "granted").length;
+  const showProgress =
+    !finished &&
+    !status.error &&
+    rows.every(({ entry }) => entry !== undefined);
 
   return (
-    <>
-      <div
-        aria-label={t(cardsMessages.labelSystemPermission)}
-        className="mt-1.5 flex flex-wrap gap-2 [--chat-card-width:360px]"
-        role="group"
-      >
+    <CardBox
+      label={t(cardsMessages.labelSystemPermission)}
+      role="group"
+      context={
+        <CardHeader
+          badge={
+            showProgress ? (
+              <span className="card-hero-badge tabular-nums">
+                {granted} / {rows.length}
+              </span>
+            ) : undefined
+          }
+          icon={
+            <img
+              alt=""
+              src="/card-logos/apple.svg"
+              className="card-apple size-[20px]"
+            />
+          }
+          iconVariant="system"
+          title={view?.reason?.trim() || t(cardsMessages.labelSystemPermission)}
+        />
+      }
+    >
+      <CardFlushList className="mt-3">
         {rows.map(({ id, entry }) => {
           const copy = permissionCopy[id];
           const step =
             entry && interactive
               ? nextAction(subject, entry, settingsOpened)
               : undefined;
-          const receipt =
-            finished ??
-            (entry?.state === "granted" ? finishedCopy.granted : null);
+          const receipt = entry?.state === "granted" ? grantedCopy : null;
           return (
             <section
               aria-label={t(copy.label)}
-              className="card-box flex flex-col gap-4"
+              className="flex min-h-[54px] flex-wrap items-center justify-end gap-2 px-1.5 py-2"
               key={id}
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex size-11 shrink-0 items-center justify-center rounded-[10px] bg-secondary text-app-ink">
-                  <Icon icon={copy.icon} size={22} />
+              <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-3">
+                <span className="card-permission" data-permission={id}>
+                  <Icon icon={copy.icon} size={17} />
                 </span>
                 <div className="min-w-0">
-                  <h3 className="truncate text-sm font-semibold text-app-ink">
+                  <h4 className="[overflow-wrap:anywhere] text-sm font-semibold text-app-ink">
                     {t(copy.label)}
-                  </h3>
+                  </h4>
                   <p className="[overflow-wrap:anywhere] text-xs text-app-muted">
                     {t(copy.purpose, { name })}
                   </p>
                 </div>
               </div>
               {receipt ? (
-                <p
-                  className={`flex h-9 items-center justify-center gap-1.5 text-sm font-medium ${receiptToneClass[receipt.tone]}`}
-                >
-                  <Icon className="shrink-0" icon={receipt.icon} size={14} />
-                  {t(receipt.text)}
-                </p>
+                <CardDone
+                  inline
+                  icon={receipt.icon}
+                  tone={receipt.tone}
+                  text={t(receipt.text)}
+                />
               ) : step ? (
-                <Button
-                  className="w-full"
-                  disabled={act.isPending}
-                  onClick={() => act.mutate(step.action)}
-                  size="large"
+                <CardButton
+                  disabled={busy}
+                  onClick={() => {
+                    if (isCurrent()) act.mutate(step.action);
+                  }}
+                  inline
+                  className="min-w-20"
                   tone="subtle"
                 >
                   {t(step.label)}
-                </Button>
+                </CardButton>
               ) : null}
             </section>
           );
         })}
-      </div>
-      {interactive && offline ? (
-        <p className="mt-1.5 text-xs text-app-muted">
-          {t(cardsMessages.openLingerOnThatMac)}
-        </p>
+      </CardFlushList>
+      {finished ? (
+        <CardDone
+          icon={finished.icon}
+          text={t(finished.text)}
+          tone={finished.tone}
+        />
       ) : null}
-      {error || statusError ? (
-        <div className="mt-1.5">
-          <CardError>{error || statusError}</CardError>
+      {interactive ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-app-border pt-3 text-xs">
+          <span className="min-w-0 flex-[1_1_9rem] text-app-muted">
+            {t(
+              offline
+                ? cardsMessages.openLingerOnThatMac
+                : cardsMessages.permissionHint,
+            )}
+          </span>
+          <CardButton
+            data-voice-risk="confirm"
+            disabled={busy}
+            inline
+            onClick={() => {
+              setError("");
+              void submit({ decision: "deny" });
+            }}
+            tone="subtle"
+          >
+            {t(cardsMessages.declineRequest)}
+          </CardButton>
         </div>
       ) : null}
-    </>
+      {interactive && (error || decisionError || statusError) ? (
+        <div className="mt-1.5">
+          <CardError>{error || decisionError || statusError}</CardError>
+        </div>
+      ) : null}
+    </CardBox>
   );
 }

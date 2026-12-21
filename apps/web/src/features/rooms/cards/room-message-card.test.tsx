@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import type { DecisionMessageCard } from "./decision-card";
+import type { DecisionMessageCard } from "./room-message-card-contract";
 import { RoomMessageCard } from "./room-message-card";
 
 describe("Room Message card renderer", () => {
@@ -36,22 +36,15 @@ describe("Room Message card renderer", () => {
     );
 
     const card = await screen.findByRole("region", { name: "Room creation" });
-    // The title heads the box; the row is the Room.
     expect(
       within(card).getByRole("heading", {
         level: 3,
-        name: "Request to create a collaboration Room: Interview coordination",
+        name: "Create Room “Interview coordination”",
       }),
     ).toBeVisible();
     expect(document.querySelector(".card-prompt")).toBeNull();
-    const row = within(card).getByRole("button", { expanded: false });
-    expect(row).toHaveTextContent("New Room Interview coordination");
-    expect(row).toHaveTextContent("1 member · Bob");
-    fireEvent.click(row);
-    // The details ease open, fading in on the next frame.
-    await vi.waitFor(() =>
-      expect(within(card).getByText("Add notes here.")).toBeVisible(),
-    );
+    expect(within(card).getByText("Bob")).toBeVisible();
+    expect(within(card).getByText("Add notes here.")).toBeVisible();
     fireEvent.click(within(card).getByRole("button", { name: "Create Room" }));
     expect(onDecision).toHaveBeenCalledWith({
       decision: "approve",
@@ -107,6 +100,9 @@ describe("Room Message card renderer", () => {
       name: "Deny with this reason",
     });
     expect(submit).toBeDisabled();
+    expect(
+      within(card).queryByRole("button", { name: "Create Room" }),
+    ).toBeNull();
     fireEvent.change(
       within(card).getByRole("textbox", { name: "Reason for denying" }),
       { target: { value: "Use the existing Room." } },
@@ -152,9 +148,7 @@ describe("Room Message card renderer", () => {
 
     const card = await screen.findByRole("region", { name: "Room creation" });
     expect(within(card).getByText("Created")).toBeVisible();
-    expect(
-      within(card).getByRole("button", { expanded: false }),
-    ).toHaveTextContent("New Room incident-room");
+    expect(within(card).getByText("First message")).toBeVisible();
     expect(
       within(card).getByRole("link", { name: "Open Room" }),
     ).toHaveAttribute("href", "/t/tenant-1/rooms/room-created-1/chat");
@@ -300,12 +294,12 @@ describe("Room Message card renderer", () => {
     expect(
       within(card).getByRole("heading", {
         level: 3,
-        name: `Request to create a collaboration Room: ${name}`,
+        name: `Create Room “${name}”`,
       }),
     ).toHaveClass("[overflow-wrap:anywhere]");
     expect(document.querySelector(".card-prompt")).toBeNull();
-    // The row truncates the Room name on one line instead.
-    expect(screen.getByText(`New Room ${name}`)).toHaveClass("truncate");
+    expect(within(card).getAllByText(new RegExp(name))).toHaveLength(1);
+    expect(within(card).getByText("Start the incident Room.")).toBeVisible();
   });
 });
 

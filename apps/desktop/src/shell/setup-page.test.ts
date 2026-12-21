@@ -3723,6 +3723,331 @@ describe("setup page model picker", () => {
         .replace("{reference}", "UD-Q4_K_XL"),
     );
   });
+
+  it("accounts for hardware-reserved host RAM tiers and shows GPU/VRAM reasons accurately", async () => {
+    const WIN_64GB_RESERVED = 68_090_331_136; // 63.41 GiB
+    const WIN_24GB_RESERVED = Math.round(23.41 * GB);
+    const WIN_32GB_RESERVED = Math.round(31.4 * GB);
+    const WIN_48GB_RESERVED = Math.round(47.4 * GB);
+    const WIN_16GB_RESERVED = Math.round(15.4 * GB);
+
+    const rtx4070Host = (
+      totalMemoryBytes: number,
+      extraModels: SetupModelOption[],
+    ): SetupLocalModelsCheck => ({
+      ...listed,
+      memoryBytes: totalMemoryBytes,
+      totalMemoryBytes,
+      availableMemoryBytes: Math.round(totalMemoryBytes * 0.7),
+      gpu: "NVIDIA GeForce RTX 4070 Laptop GPU",
+      gpuTotalMemoryBytes: 8 * GB,
+      gpuFreeMemoryBytes: 7 * GB,
+      model: {
+        name: "Spark X2.6 4B (Q4_K_M)",
+        library: "spark-x2.6-4b-q4km:Q4_K_M",
+        downloadBytes: 3 * GB,
+        diskBytes: 4 * GB,
+        memoryBytes: 4 * GB,
+      },
+      models: [
+        option({
+          library: "spark-x2.6-4b-q4km:Q4_K_M",
+          name: "Spark X2.6 4B (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          downloadBytes: 3 * GB,
+          memoryBytes: 4 * GB,
+          fits: true,
+          recommended: true,
+        }),
+        ...extraModels,
+      ],
+    });
+
+    const unavailableRows: SetupModelOption[] = [
+      option({
+        library: "vram-borderline:Q4_K_M",
+        name: "VRAM Borderline (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+        needsMemoryBytes: Math.round(7.6 * GB),
+        memoryBytes: Math.round(7.6 * GB),
+      }),
+      option({
+        library: "vram-12:Q4_K_M",
+        name: "VRAM 12 (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+        needsMemoryBytes: Math.round(11.4 * GB),
+        memoryBytes: Math.round(11.4 * GB),
+      }),
+      option({
+        library: "vram-24:Q4_K_M",
+        name: "VRAM 24 (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+        needsMemoryBytes: Math.round(21.4 * GB),
+        memoryBytes: Math.round(21.4 * GB),
+      }),
+      option({
+        library: "vram-free-now:Q4_K_M",
+        name: "VRAM Free Now (Q4_K_M)",
+        fits: false,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "vram",
+        needsMemoryBytes: Math.round(6.5 * GB),
+        memoryBytes: Math.round(6.5 * GB),
+      }),
+      option({
+        library: "ram-too-large:Q4_K_M",
+        name: "RAM Too Large (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "MEMORY_INSUFFICIENT",
+        memoryKind: "ram",
+        needsMemoryBytes: 44 * GB,
+        memoryBytes: 44 * GB,
+      }),
+      option({
+        library: "gpu-unsupported:Q4_K_M",
+        name: "GPU Unsupported (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "GPU_UNSUPPORTED",
+        memoryBytes: 18 * GB,
+      }),
+      option({
+        library: "driver-old:Q4_K_M",
+        name: "Driver Old (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "DRIVER_UPDATE_REQUIRED",
+        memoryBytes: 10 * GB,
+      }),
+      option({
+        library: "disk-low:Q4_K_M",
+        name: "Disk Low (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "DISK_INSUFFICIENT",
+        needsMemoryBytes: Math.round(24.2 * GB),
+        memoryBytes: 10 * GB,
+      }),
+      option({
+        library: "disk-low-generic:Q4_K_M",
+        name: "Disk Low Generic (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "DISK_INSUFFICIENT",
+        memoryBytes: 10 * GB,
+      }),
+    ];
+
+    // 63.41 GiB (64 GB PC with ~600 MiB iGPU reservation) matches exact 64.00 GiB
+    // and never misreports "Needs 64 GB of memory".
+    for (const hostTotal of [WIN_64GB_RESERVED, 64 * GB]) {
+      await openPage(
+        {
+          ...welcome(rtx4070Host(hostTotal, unavailableRows)),
+          platform: "win32" as const,
+        },
+        "welcome",
+      );
+      open("local");
+      expect($("model-change").hidden).toBe(false);
+      expect(button("model-change").disabled).toBe(false);
+      $("model-change").click();
+      expect($("model-sheet").hidden).toBe(false);
+      expect(
+        rowFor("vram-borderline:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs 12 GB of GPU memory");
+      expect(
+        rowFor("vram-12:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs 12 GB of GPU memory");
+      expect(
+        rowFor("vram-24:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs 24 GB of GPU memory");
+      expect(
+        rowFor("vram-free-now:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs more free GPU memory now");
+      expect(
+        rowFor("ram-too-large:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs 96 GB of memory");
+      expect(
+        rowFor("gpu-unsupported:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("NVIDIA GPU or Apple Silicon required");
+      expect(
+        rowFor("driver-old:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("NVIDIA driver update required");
+      expect(
+        rowFor("disk-low:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Needs 25 GB of disk space");
+      expect(
+        rowFor("disk-low-generic:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe("Not enough disk space");
+    }
+
+    // Chinese locale verifies translated GPU/VRAM/RAM copy on 63.41 GiB Windows host.
+    await openPage(
+      {
+        ...welcome(rtx4070Host(WIN_64GB_RESERVED, unavailableRows)),
+        platform: "win32" as const,
+      },
+      "welcome",
+      "zh-CN",
+    );
+    open("local");
+    $("model-change").click();
+    expect(rowFor("vram-12:Q4_K_M").querySelector(".needs")!.textContent).toBe(
+      zhCN.setup.needsGpuMemory.replace("{size}", "12"),
+    );
+    expect(rowFor("vram-24:Q4_K_M").querySelector(".needs")!.textContent).toBe(
+      zhCN.setup.needsGpuMemory.replace("{size}", "24"),
+    );
+    expect(
+      rowFor("vram-free-now:Q4_K_M").querySelector(".needs")!.textContent,
+    ).toBe(zhCN.setup.needsFreeGpuMemory);
+    expect(
+      rowFor("ram-too-large:Q4_K_M").querySelector(".needs")!.textContent,
+    ).toBe(zhCN.setup.needsComputer.replace("{size}", "96"));
+    expect(
+      rowFor("gpu-unsupported:Q4_K_M").querySelector(".needs")!.textContent,
+    ).toBe(zhCN.setup.needsGpuUnsupported);
+    expect(
+      rowFor("disk-low-generic:Q4_K_M").querySelector(".needs")!.textContent,
+    ).toBe(zhCN.setup.needsMoreDiskSpace);
+
+    // Reserved-RAM tier tolerance across 16 / 24 / 32 / 48 GB machines (and exact 32 GB
+    // does not over-snap to 36 GB).
+    const tierCases: Array<[number, number, string]> = [
+      [WIN_16GB_RESERVED, 11 * GB, "Needs 24 GB of memory"],
+      [WIN_24GB_RESERVED, 16 * GB, "Needs 32 GB of memory"],
+      [24 * GB, 16 * GB, "Needs 32 GB of memory"],
+      [WIN_32GB_RESERVED, 22 * GB, "Needs 36 GB of memory"],
+      [32 * GB, 22 * GB, "Needs 36 GB of memory"],
+      [WIN_48GB_RESERVED, 34 * GB, "Needs 64 GB of memory"],
+    ];
+    for (const [hostTotal, needBytes, expectedText] of tierCases) {
+      await openPage(
+        {
+          ...welcome(
+            rtx4070Host(hostTotal, [
+              option({
+                library: "ram-check:Q4_K_M",
+                name: "RAM Check (Q4_K_M)",
+                fits: false,
+                tooLarge: true,
+                unavailableCode: "MEMORY_INSUFFICIENT",
+                memoryKind: "ram",
+                needsMemoryBytes: needBytes,
+                memoryBytes: needBytes,
+              }),
+            ]),
+          ),
+          platform: "win32" as const,
+        },
+        "welcome",
+      );
+      open("local");
+      $("model-change").click();
+      expect(
+        rowFor("ram-check:Q4_K_M").querySelector(".needs")!.textContent,
+      ).toBe(expectedText);
+    }
+  });
+
+  it("hides and disables Change and closes an open model sheet when inspection resolves ineligible", async () => {
+    const WIN_64GB_RESERVED = 68_090_331_136;
+    const unfittingCatalog: SetupModelOption[] = [
+      option({
+        library: "inkling-2-mini:UD-Q4_K_M",
+        name: "Inkling 2 Mini (UD-Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "GPU_UNSUPPORTED",
+        memoryBytes: 18 * GB,
+      }),
+      option({
+        library: "spark-x2.6-4b-q4km:Q4_K_M",
+        name: "Spark X2.6 4B (Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "GPU_UNSUPPORTED",
+        memoryBytes: 5 * GB,
+      }),
+      option({
+        library: "qwen3.6-35b-a3b:UD-Q4_K_M",
+        name: "Qwen3.6 35B-A3B (UD-Q4_K_M)",
+        fits: false,
+        tooLarge: true,
+        unavailableCode: "GPU_UNSUPPORTED",
+        memoryBytes: 25 * GB,
+      }),
+    ];
+
+    // 1. Race: user enters Step 2 while inspection is pending, then inspection resolves
+    //    eligible: false with multiple unfitting models.
+    const { push } = await openPage(
+      { ...welcome({ state: "checking" }), platform: "win32" as const },
+      "welcome",
+    );
+    open("local");
+    expect(stage()).toBe("settings");
+    expect(button("model-change").disabled).toBe(true);
+
+    push({
+      ...welcome({
+        state: "checked",
+        eligible: false,
+        memoryBytes: WIN_64GB_RESERVED,
+        totalMemoryBytes: WIN_64GB_RESERVED,
+        diskFreeBytes: 300 * GB,
+        reasons: [reason({ code: "gpu-unsupported", gpuVendor: "intel" })],
+        recommendation: "codex",
+        models: unfittingCatalog,
+      }),
+      platform: "win32" as const,
+    });
+    expect($("model-change").hidden).toBe(true);
+    expect(button("model-change").disabled).toBe(true);
+    expect(button("settings-continue").disabled).toBe(true);
+    expect($("local-model-name").textContent).toBe("Not available here");
+    expect($("local-model-why").textContent).toContain("Intel GPUs");
+    $("model-change").click();
+    expect($("model-sheet").hidden).toBe(true);
+
+    // 2. If the model sheet was already open on an eligible host and a later update
+    //    turns local models ineligible (or zero models fit), the sheet closes and
+    //    Change hides/disables automatically.
+    const { push: pushLive } = await openPage(onMac(), "welcome");
+    open("local");
+    $("model-change").click();
+    expect($("model-sheet").hidden).toBe(false);
+    expect($("model-change").getAttribute("aria-expanded")).toBe("true");
+
+    pushLive(
+      welcome({
+        state: "checked",
+        eligible: false,
+        memoryBytes: WIN_64GB_RESERVED,
+        totalMemoryBytes: WIN_64GB_RESERVED,
+        diskFreeBytes: 300 * GB,
+        reasons: [reason({ code: "plan-unavailable" })],
+        recommendation: "codex",
+        models: unfittingCatalog,
+      }),
+    );
+    expect($("model-sheet").hidden).toBe(true);
+    expect($("model-change").getAttribute("aria-expanded")).toBe("false");
+    expect($("model-change").hidden).toBe(true);
+    expect(button("model-change").disabled).toBe(true);
+  });
 });
 
 describe("setup page local model plan", () => {

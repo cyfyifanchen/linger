@@ -898,6 +898,229 @@ it("omits ramUnlockBytes and preserves fallbackNeeds when a non-GPU row has load
   expect(listing.models[1]).toMatchObject({
     library: "non-shortfall-equal:Q4_K_M",
     needsMemoryBytes: Math.round(8.2 * GIB),
+    unavailableCode: "MEMORY_INSUFFICIENT",
   });
   expect(listing.models[1]?.ramUnlockBytes).toBeUndefined();
+});
+
+it("propagates unavailableCode and memoryKind on unfitting models and omits stale reasons on fitting models", async () => {
+  const GIB = 1024 ** 3;
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "win32",
+        arch: "x64",
+        ram_total_bytes: 68_090_331_136,
+        ram_available_bytes: 48 * GIB,
+      },
+      models: [
+        {
+          id: "vram-too-large:Q4_K_M",
+          name: "VRAM Too Large (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 16 * GIB,
+          memory_bytes: 14 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "MEMORY_INSUFFICIENT",
+              memory_kind: "vram",
+              need_bytes: Math.round(13.7 * GIB),
+              have_bytes: 8 * GIB,
+            },
+          },
+        },
+        {
+          id: "ram-too-large:Q4_K_M",
+          name: "RAM Too Large (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 42 * GIB,
+          memory_bytes: 44 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "MEMORY_INSUFFICIENT",
+              memory_kind: "ram",
+              need_bytes: 44 * GIB,
+              have_bytes: 68_090_331_136,
+            },
+          },
+        },
+        {
+          id: "gpu-unsupported:Q4_K_M",
+          name: "GPU Unsupported (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 3 * GIB,
+          memory_bytes: 5 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "GPU_UNSUPPORTED",
+              gpu_vendor: "intel",
+            },
+          },
+        },
+        {
+          id: "unknown-reason:Q4_K_M",
+          name: "Unknown Reason (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 10 * GIB,
+          memory_bytes: 12 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "FUTURE_CODE",
+              memory_kind: "hbm",
+            },
+          },
+        },
+        {
+          id: "fitting-stale-reason:Q4_K_M",
+          name: "Fitting Stale Reason (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "gpu",
+          fits_now: true,
+          download_bytes: 3 * GIB,
+          memory_bytes: 4 * GIB,
+          availability: {
+            downloadable: true,
+            reason: {
+              code: "MEMORY_INSUFFICIENT",
+              memory_kind: "vram",
+              need_bytes: 12 * GIB,
+            },
+          },
+        },
+      ],
+    }),
+  });
+  expect(listing.models[0]).toMatchObject({
+    library: "vram-too-large:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    needsMemoryBytes: Math.round(13.7 * GIB),
+    unavailableCode: "MEMORY_INSUFFICIENT",
+    memoryKind: "vram",
+  });
+  expect(listing.models[1]).toMatchObject({
+    library: "ram-too-large:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    needsMemoryBytes: 44 * GIB,
+    unavailableCode: "MEMORY_INSUFFICIENT",
+    memoryKind: "ram",
+  });
+  expect(listing.models[2]).toMatchObject({
+    library: "gpu-unsupported:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    unavailableCode: "GPU_UNSUPPORTED",
+  });
+  expect(listing.models[2]?.memoryKind).toBeUndefined();
+  expect(listing.models[3]?.unavailableCode).toBeUndefined();
+  expect(listing.models[3]?.memoryKind).toBeUndefined();
+  expect(listing.models[4]).toMatchObject({
+    library: "fitting-stale-reason:Q4_K_M",
+    fits: true,
+  });
+  expect(listing.models[4]?.unavailableCode).toBeUndefined();
+  expect(listing.models[4]?.memoryKind).toBeUndefined();
+});
+
+it("handles DISK_INSUFFICIENT with and without reason.need_bytes without mixing RAM and disk bytes", async () => {
+  const GIB = 1024 ** 3;
+  const listing = await listSetupModels("/owned", {
+    runDaemon: daemonDocuments({
+      schema: "localmodels.library-status/v1",
+      host: {
+        platform: "win32",
+        arch: "x64",
+        ram_total_bytes: 64 * GIB,
+        ram_available_bytes: 48 * GIB,
+      },
+      models: [
+        {
+          id: "disk-with-need:Q4_K_M",
+          name: "Disk With Need (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 20 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "DISK_INSUFFICIENT",
+              need_bytes: Math.round(24.2 * GIB),
+              have_bytes: 10 * GIB,
+            },
+          },
+        },
+        {
+          id: "disk-with-need-and-min-ram:Q4_K_M",
+          name: "Disk With Need And Min RAM (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 20 * GIB,
+          minimum_memory_bytes: 10 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "DISK_INSUFFICIENT",
+              need_bytes: Math.round(24.2 * GIB),
+            },
+          },
+        },
+        {
+          id: "disk-without-need:Q4_K_M",
+          name: "Disk Without Need (Q4_K_M)",
+          quant: "Q4_K_M",
+          fit: "none",
+          fits_now: false,
+          download_bytes: 20 * GIB,
+          memory_bytes: 12 * GIB,
+          minimum_memory_bytes: 10 * GIB,
+          availability: {
+            downloadable: false,
+            reason: {
+              code: "DISK_INSUFFICIENT",
+            },
+          },
+        },
+      ],
+    }),
+  });
+  expect(listing.models[0]).toMatchObject({
+    library: "disk-with-need:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    unavailableCode: "DISK_INSUFFICIENT",
+    needsMemoryBytes: Math.round(24.2 * GIB),
+    memoryBytes: 0,
+  });
+  expect(listing.models[1]).toMatchObject({
+    library: "disk-with-need-and-min-ram:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    unavailableCode: "DISK_INSUFFICIENT",
+    needsMemoryBytes: Math.round(24.2 * GIB),
+    memoryBytes: 10 * GIB,
+  });
+  expect(listing.models[2]).toMatchObject({
+    library: "disk-without-need:Q4_K_M",
+    fits: false,
+    tooLarge: true,
+    unavailableCode: "DISK_INSUFFICIENT",
+    memoryBytes: 12 * GIB,
+  });
+  expect(listing.models[2]?.needsMemoryBytes).toBeUndefined();
 });

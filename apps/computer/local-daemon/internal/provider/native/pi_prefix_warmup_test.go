@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -154,6 +155,9 @@ func TestWarmupPiPrefix(t *testing.T) {
 			}
 			if _, hasPersist := decodedPin["persist"]; hasPersist {
 				t.Fatalf("strata_pin unexpectedly carried persist field: %s", record.StrataPin)
+			}
+			if _, hasRequireTx := decodedPin["require_transactional"]; hasRequireTx {
+				t.Fatalf("Layer-1 ram strata_pin unexpectedly carried require_transactional field: %s", record.StrataPin)
 			}
 			if decodedPin["name"] != "linger-meta" || decodedPin["prefill_only"] != true ||
 				decodedPin["resident"] != "ram" || decodedPin["anchor"] != "<!-- LINGER_STATIC_PREFIX_END -->" {
@@ -320,6 +324,9 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 	if err := json.Unmarshal([]byte(record.StrataPin), &decodedPin); err != nil {
 		t.Fatal(err)
 	}
+	if _, hasRequireTx := decodedPin["require_transactional"]; hasRequireTx {
+		t.Fatalf("Layer-1 disk strata_pin unexpectedly carried require_transactional field: %s", record.StrataPin)
+	}
 	if decodedPin["name"] != "linger-meta-xhigh" || decodedPin["resident"] != "disk" {
 		t.Fatalf("strata_pin = %#v, want name=linger-meta-xhigh resident=disk", decodedPin)
 	}
@@ -394,6 +401,440 @@ func TestWarmupPiPrefixEffortAndDiskPin(t *testing.T) {
 			}
 			if rec.SetThinkingLevel != tc.wantSetThinkingLvl {
 				t.Fatalf("WarmupPiPrefix(%s) set_thinking_level = %q, want %q", tc.name, rec.SetThinkingLevel, tc.wantSetThinkingLvl)
+			}
+		})
+	}
+}
+
+func TestWarmupPiPrefixWithResult(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp := t.TempDir()
+	extDir := filepath.Join(temp, "tools", "ext")
+	if err := os.MkdirAll(extDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	extPath := filepath.Join(extDir, "pi-mcp.mjs")
+	if err := os.WriteFile(extPath, []byte("// fake extension\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instructionsPath := filepath.Join(temp, "room.md")
+	if err := os.WriteFile(instructionsPath, []byte("Room system instructions"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratchDir := filepath.Join(temp, "scratch")
+	workDir := filepath.Join(temp, "workspace")
+	skillsDir := filepath.Join(workDir, ".agents", "skills")
+	for _, dir := range []string{scratchDir, skillsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argvPath := filepath.Join(temp, "argv.txt")
+	recordPath := filepath.Join(temp, "record.json")
+	profile := Profile{
+		Program:             program,
+		ManagedMCPExtension: extPath,
+		Env: map[string]string{
+			piFakeEnv:       "prefix-warmup",
+			piFakeArgvEnv:   argvPath,
+			piFakeRecordEnv: recordPath,
+		},
+	}
+
+	// resident="cache" requires prefill_only=true.
+	if _, err := WarmupPiPrefixWithResult(
+		t.Context(),
+		profile,
+		PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
+		instructionsPath,
+		"localmodels/test-qwen",
+		"",
+		StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: false, Resident: "cache"},
+		nil,
+	); err == nil {
+		t.Fatal("expected error when resident=cache without prefill_only=true")
+	}
+
+	// require_transactional=true requires resident="cache".
+	for _, invalidResident := range []string{"", "ram", "disk"} {
+		if _, err := WarmupPiPrefixWithResult(
+			t.Context(),
+			profile,
+			PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
+			instructionsPath,
+			"localmodels/test-qwen",
+			"",
+			StrataPinSpec{Name: "linger-meta", PrefillOnly: true, Resident: invalidResident, RequireTransactional: true},
+			nil,
+		); err == nil || !strings.Contains(err.Error(), "require_transactional") {
+			t.Fatalf("RequireTransactional with resident=%q err = %v, want require_transactional validation error", invalidResident, err)
+		}
+	}
+
+	mcpConfig := json.RawMessage(`{"mcpServers":{"computer":{"type":"http","url":"http://127.0.0.1:4321/mcp/warmup","tool_timeout_sec":600}}}`)
+	tokens, err := WarmupPiPrefixWithResult(
+		t.Context(),
+		profile,
+		PiPrefixWarmupOptions{
+			ScratchDir: scratchDir,
+			WorkDir:    workDir,
+			SkillsDir:  skillsDir,
+		},
+		instructionsPath,
+		"localmodels/test-qwen",
+		"",
+		StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache", RequireTransactional: true},
+		mcpConfig,
+	)
+	if err != nil {
+		t.Fatalf("WarmupPiPrefixWithResult: %v", err)
+	}
+	// pi_fake_test emits input=100, cacheRead=0, cacheWrite=100 -> 200 total prompt tokens.
+	if tokens != 200 {
+		t.Fatalf("tokens = %d, want 200", tokens)
+	}
+	rawArgv, err := os.ReadFile(argvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Split(strings.TrimSpace(string(rawArgv)), "\n")
+	skillIdx := slices.Index(argv, "--skill")
+	if skillIdx < 0 || skillIdx+1 >= len(argv) || argv[skillIdx+1] != skillsDir {
+		t.Fatalf("argv missing --skill %q: %v", skillsDir, argv)
+	}
+	rawRec, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec struct {
+		Cwd           string `json:"cwd"`
+		StrataPin     string `json:"strata_pin"`
+		MCPConfigPath string `json:"mcp_config_path"`
+	}
+	if err := json.Unmarshal(rawRec, &rec); err != nil {
+		t.Fatal(err)
+	}
+	resolvedWork, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedCwd, err := filepath.EvalSymlinks(rec.Cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedCwd != resolvedWork {
+		t.Fatalf("child cwd = %q, want %q", resolvedCwd, resolvedWork)
+	}
+	if !strings.HasPrefix(rec.MCPConfigPath, scratchDir+string(os.PathSeparator)) {
+		t.Fatalf("mcp_config_path = %q, want inside scratchDir %q", rec.MCPConfigPath, scratchDir)
+	}
+	var decodedPin map[string]any
+	if err := json.Unmarshal([]byte(rec.StrataPin), &decodedPin); err != nil {
+		t.Fatal(err)
+	}
+	if decodedPin["require_transactional"] != true {
+		t.Fatalf("Layer-2 strata_pin JSON = %s, want require_transactional=true", rec.StrataPin)
+	}
+	var pin StrataPinSpec
+	if err := json.Unmarshal([]byte(rec.StrataPin), &pin); err != nil {
+		t.Fatal(err)
+	}
+	if pin != (StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache", RequireTransactional: true}) {
+		t.Fatalf("strata_pin = %+v", pin)
+	}
+
+	t.Run("resident cache clamps unsupported or non-reasoning effort instead of failing closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name               string
+			mode               string
+			effort             string
+			wantSetThinkingLvl string
+		}{
+			{name: "clamped_reasoning", mode: "prefix-warmup-clamped", effort: "xhigh", wantSetThinkingLvl: "high"},
+			{name: "non_reasoning", mode: "prefix-warmup-non-reasoning", effort: "xhigh", wantSetThinkingLvl: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				recPath := filepath.Join(temp, "cache-"+tc.name+"-record.json")
+				clampProfile := Profile{
+					Program:             program,
+					ManagedMCPExtension: extPath,
+					Env: map[string]string{
+						piFakeEnv:       tc.mode,
+						piFakeRecordEnv: recPath,
+					},
+				}
+				gotTokens, gotErr := WarmupPiPrefixWithResult(
+					t.Context(),
+					clampProfile,
+					PiPrefixWarmupOptions{ScratchDir: scratchDir, WorkDir: workDir},
+					instructionsPath,
+					"localmodels/test-qwen",
+					tc.effort,
+					StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache"},
+					nil,
+				)
+				if gotErr != nil {
+					t.Fatalf("WarmupPiPrefixWithResult(%s) err = %v, want nil", tc.name, gotErr)
+				}
+				if gotTokens != 200 {
+					t.Fatalf("WarmupPiPrefixWithResult(%s) tokens = %d, want 200", tc.name, gotTokens)
+				}
+				rawClampRec, readErr := os.ReadFile(recPath)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var clampRec struct {
+					SetThinkingLevel string `json:"set_thinking_level"`
+				}
+				if err := json.Unmarshal(rawClampRec, &clampRec); err != nil {
+					t.Fatal(err)
+				}
+				if clampRec.SetThinkingLevel != tc.wantSetThinkingLvl {
+					t.Fatalf("set_thinking_level = %q, want %q", clampRec.SetThinkingLevel, tc.wantSetThinkingLvl)
+				}
+			})
+		}
+	})
+
+	t.Run("already canceled context returns context.Canceled without writing MCP config or spawning Pi", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		canceledScratch := filepath.Join(temp, "scratch-canceled")
+		if err := os.MkdirAll(canceledScratch, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		canceledArgv := filepath.Join(temp, "argv-canceled.txt")
+		canceledRecord := filepath.Join(temp, "record-canceled.json")
+		canceledProfile := Profile{
+			Program:             program,
+			ManagedMCPExtension: extPath,
+			Env: map[string]string{
+				piFakeEnv:       "prefix-warmup",
+				piFakeArgvEnv:   canceledArgv,
+				piFakeRecordEnv: canceledRecord,
+			},
+		}
+		gotTokens, gotErr := WarmupPiPrefixWithResult(
+			canceledCtx,
+			canceledProfile,
+			PiPrefixWarmupOptions{ScratchDir: canceledScratch, WorkDir: workDir, SkillsDir: skillsDir},
+			instructionsPath,
+			"localmodels/test-qwen",
+			"",
+			StrataPinSpec{Name: "linger-room-ephemeral", PrefillOnly: true, Resident: "cache"},
+			mcpConfig,
+		)
+		if !errors.Is(gotErr, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", gotErr)
+		}
+		if gotTokens != 0 {
+			t.Fatalf("tokens = %d, want 0", gotTokens)
+		}
+		if entries, readErr := os.ReadDir(canceledScratch); readErr != nil || len(entries) != 0 {
+			t.Fatalf("canceledScratch entries = %v, err = %v; want empty", entries, readErr)
+		}
+		if _, statErr := os.Stat(canceledArgv); !os.IsNotExist(statErr) {
+			t.Fatalf("Pi was spawned despite canceled context (argv file exists)")
+		}
+		if _, statErr := os.Stat(canceledRecord); !os.IsNotExist(statErr) {
+			t.Fatalf("Pi recorded a turn despite canceled context")
+		}
+	})
+}
+
+func TestPiSessionHasHistory(t *testing.T) {
+	root := t.TempDir()
+	workDir := t.TempDir()
+	profile := Profile{Env: map[string]string{piSessionRootKey: root}}
+	baseSpec := RunSpec{Dir: workDir, AssignSessionID: "sess-cold"}
+
+	writeTranscript := func(id string, lines ...string) string {
+		t.Helper()
+		dir := filepath.Join(root, id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		header, err := json.Marshal(map[string]string{
+			"type": "session",
+			"id":   id,
+			"cwd":  workDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := string(header) + "\n" + strings.Join(lines, "\n") + "\n"
+		path := filepath.Join(dir, "2026-01-01T00-00-00Z_"+id+".jsonl")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("missing session dir returns false", func(t *testing.T) {
+		if PiSessionHasHistory(profile, baseSpec) {
+			t.Fatal("missing session dir reported history")
+		}
+	})
+
+	t.Run("empty session dir without transcript returns false", func(t *testing.T) {
+		spec := RunSpec{Dir: workDir, AssignSessionID: "sess-empty-dir"}
+		if err := os.MkdirAll(filepath.Join(root, spec.AssignSessionID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if PiSessionHasHistory(profile, spec) {
+			t.Fatal("empty session dir reported history")
+		}
+	})
+
+	t.Run("metadata-only transcript returns false", func(t *testing.T) {
+		writeTranscript(
+			"sess-meta-only",
+			`{"type":"model_change","id":"e1","modelId":"qwen"}`,
+			`{"type":"thinking_level_change","id":"e2","thinkingLevel":"low"}`,
+		)
+		if PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-meta-only"}) {
+			t.Fatal("metadata-only session reported history")
+		}
+	})
+
+	t.Run("message entry returns true", func(t *testing.T) {
+		writeTranscript(
+			"sess-msg",
+			`{"type":"message","id":"m1","message":{"role":"user","content":"hi"}}`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-msg"}) {
+			t.Fatal("session with message reported no history")
+		}
+	})
+
+	t.Run("compaction entry returns true", func(t *testing.T) {
+		writeTranscript(
+			"sess-compact",
+			`{"type":"compaction","id":"c1","summary":"earlier turns"}`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-compact"}) {
+			t.Fatal("session with compaction reported no history")
+		}
+	})
+
+	t.Run("branch_summary entry returns true", func(t *testing.T) {
+		writeTranscript(
+			"sess-branch",
+			`{"type":"branch_summary","id":"b1","summary":"branch"}`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-branch"}) {
+			t.Fatal("session with branch_summary reported no history")
+		}
+	})
+
+	t.Run("missing root or identity or dir fails closed", func(t *testing.T) {
+		if !PiSessionHasHistory(Profile{}, baseSpec) {
+			t.Fatal("missing session root did not fail closed")
+		}
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir}) {
+			t.Fatal("missing session identity did not fail closed")
+		}
+		if !PiSessionHasHistory(profile, RunSpec{Dir: filepath.Join(workDir, "does-not-exist"), AssignSessionID: "sess-cold"}) {
+			t.Fatal("missing working dir did not fail closed")
+		}
+	})
+
+	t.Run("corrupt or mismatched candidate jsonl fails closed", func(t *testing.T) {
+		writeRawCandidate := func(id, content string) {
+			t.Helper()
+			dir := filepath.Join(root, id)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "2026-01-01T00-00-00Z_"+id+".jsonl")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		writeRawCandidate("sess-corrupt-header", "{not valid json\n")
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-corrupt-header"}) {
+			t.Fatal("corrupt header jsonl did not fail closed")
+		}
+
+		otherDir := t.TempDir()
+		wrongCwdHeader, err := json.Marshal(map[string]string{
+			"type": "session",
+			"id":   "sess-wrong-cwd",
+			"cwd":  otherDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRawCandidate("sess-wrong-cwd", string(wrongCwdHeader)+"\n")
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-wrong-cwd"}) {
+			t.Fatal("mismatched cwd candidate jsonl did not fail closed")
+		}
+
+		writeTranscript(
+			"sess-malformed-body",
+			`{"type":"model_change","id":"e1","modelId":"qwen"}`,
+			`{truncated json line`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-malformed-body"}) {
+			t.Fatal("malformed body line did not fail closed")
+		}
+	})
+
+	t.Run("early-exit streaming stops on first history entry", func(t *testing.T) {
+		writeTranscript(
+			"sess-early-exit",
+			`{"type":"message","id":"m1","message":{"role":"user","content":"first turn"}}`,
+			`{"type":"model_change","id":"e2","modelId":"qwen"}`,
+		)
+		if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-early-exit"}) {
+			t.Fatal("early-exit session with message reported no history")
+		}
+	})
+
+	if runtime.GOOS != "windows" {
+		t.Run("unreadable session dir fails closed", func(t *testing.T) {
+			id := "sess-unreadable"
+			dir := filepath.Join(root, id)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, AssignSessionID: id}) {
+				t.Fatal("unreadable session dir did not fail closed")
+			}
+		})
+
+		t.Run("unreadable or symlink candidate jsonl fails closed", func(t *testing.T) {
+			path := writeTranscript("sess-unreadable-file", `{"type":"model_change","id":"e1"}`)
+			if err := os.Chmod(path, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: "sess-unreadable-file"}) {
+				t.Fatal("unreadable candidate jsonl did not fail closed")
+			}
+
+			symID := "sess-symlink-file"
+			symDir := filepath.Join(root, symID)
+			if err := os.MkdirAll(symDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(root, "outside.jsonl")
+			if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(symDir, "2026-01-01T00-00-00Z_"+symID+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			if !PiSessionHasHistory(profile, RunSpec{Dir: workDir, ResumeID: symID}) {
+				t.Fatal("symlink candidate jsonl did not fail closed")
 			}
 		})
 	}

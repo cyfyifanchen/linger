@@ -1,149 +1,133 @@
-import {
-  AlertCircleIcon,
-  Cancel01Icon,
-  Key01Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
-import { useQuery } from "@tanstack/react-query";
+import { Cancel01Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import { Icon } from "@/components/ui/icon";
 import { ConnectorsNotConfiguredMessage } from "@/features/apps/connect-app-flow";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
-import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
+import { connectorMessages } from "@/features/apps/connectors.messages";
+import { COMPOSIO_KEYS_URL } from "@/features/apps/provider-key-form";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import { translate } from "@/i18n/language";
-import type { Message } from "@/i18n/messages";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 
-import { decisionCardHeading } from "./card-prompts";
-import { CardActions, CardError, CardRow } from "./approval-card-parts";
-import { CardBox, CardDone, type ReceiptTone } from "./card-shell";
+import { CardBox, CardDockedInput, CardError, CardHeader } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
-import type { DecisionMessageCard } from "./decision-card";
-import type { RoomCardDecision } from "./room-message-card-contract";
+import type { RoomMessageCardProps } from "./room-message-card-contract";
+import { useKeyDecision } from "./use-key-decision";
 
 /**
- * Asks the Agent's Human for the deployment's Composio API key, which every
- * Connected App needs. The key goes from the dialog to TeamHub's key setting,
- * never into the chat; TeamHub resolves the card once a key is saved, and
- * that wakes the Agent to ask for the app itself.
+ * Compact 2-row Composio API key card matching Mobile A7: Hero Row with
+ * top-right "Get key ↗" + dismiss "×", and one recessed docked input with
+ * an embedded Save button.
  */
-export function ProviderKeyDecision({
-  card,
-  currentActorId,
-  messageId,
-  onDecision,
-}: {
-  card: DecisionMessageCard;
-  currentActorId?: string;
-  messageId: string;
-  onDecision: (decision: RoomCardDecision) => Promise<void> | void;
-}) {
+export function ProviderKeyDecision(props: RoomMessageCardProps) {
+  const {
+    canDecide,
+    submitting: busy,
+    error,
+    submit,
+    onSaved,
+    notice,
+  } = useKeyDecision(props);
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const queryClient = useQueryClient();
   const catalog = useQuery(externalAppsQueryOptions(client));
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const owner = currentActorId === card.decision_owner.id;
-  const appKey = card.provider_key?.app_key;
-  const appName = appKey
-    ? catalog.data?.apps.find((app) => app.key === appKey)?.display_name
-    : undefined;
+  const [apiKey, setApiKey] = useState("");
 
-  async function decline() {
-    setBusy(true);
-    setError("");
-    try {
-      await onDecision({
-        decision: "deny",
-        expectedVersion: card.version,
-        messageId,
-        requestId: card.decision_id,
+  const mutation = useMutation({
+    mutationFn: async (value: string) => {
+      await client.saveExternalProviderKey(value);
+      await queryClient.invalidateQueries({
+        queryKey: externalAppsQueryOptions(client).queryKey,
       });
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : translate(cardsMessages.cardUpdateFailed),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
+    },
+    onSuccess: () => {
+      setApiKey("");
+      onSaved();
+    },
+  });
 
-  const result = card.status === "pending" ? null : keyResult(card);
-  const canSave = catalog.data?.provider_key.can_save !== false;
+  const canSave = catalog.data
+    ? catalog.data.provider_key.can_save !== false
+    : undefined;
+  const showInteractive = canDecide && !notice;
+  const saveError = mutation.error?.message;
+
   return (
-    <>
-      <CardBox
-        heading={decisionCardHeading(card, t, { app: appName })}
-        label={t(cardsMessages.labelComposioKey)}
-      >
-        <CardRow
-          icon={<Icon icon={Key01Icon} size={16} />}
-          title={t(cardsMessages.composioApiKey)}
+    <CardBox
+      context={
+        <CardHeader
+          badge={
+            showInteractive ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {canSave ? (
+                  <a
+                    className="inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-app-muted transition-colors hover:text-app-ink"
+                    href={COMPOSIO_KEYS_URL}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {t(cardsMessages.getKey)} <span aria-hidden="true">↗</span>
+                  </a>
+                ) : null}
+                <button
+                  aria-label={t(cardsMessages.notNow)}
+                  className="card-hero-close"
+                  disabled={busy || mutation.isPending}
+                  onClick={() => void submit({ decision: "deny" })}
+                  type="button"
+                >
+                  <Icon icon={Cancel01Icon} size={15} />
+                </button>
+              </div>
+            ) : undefined
+          }
+          icon={<Icon icon={Key01Icon} size={19} />}
+          iconVariant="system"
+          title={t(cardsMessages.addComposioKey)}
         />
-        {result ? (
-          <CardDone
-            icon={result.icon}
-            text={t(result.text)}
-            tone={result.tone}
-          />
-        ) : owner ? (
-          <CardActions>
-            <Button
-              disabled={busy}
-              onClick={() => setOpen(true)}
-              size="large"
-              tone="primary"
-            >
-              {t(cardsMessages.addKey)}
-            </Button>
-            <Button
-              disabled={busy}
-              onClick={() => void decline()}
-              size="large"
-              tone="subtle"
-            >
-              {t(cardsMessages.notNow)}
-            </Button>
-          </CardActions>
-        ) : null}
-        {error ? <CardError>{error}</CardError> : null}
-      </CardBox>
-      {open && owner && !result ? (
-        <ComposioKeyDialog
-          canSave={canSave}
-          fallback={<ConnectorsNotConfiguredMessage />}
-          onClose={() => setOpen(false)}
-          onSaved={() => setOpen(false)}
-          title={t(cardsMessages.addComposioKeyTitle)}
-        />
+      }
+      label={t(cardsMessages.labelComposioKey)}
+    >
+      {notice ??
+        (canDecide ? (
+          <div className="pt-3">
+            {canSave ? (
+              <CardDockedInput
+                ariaLabel={t(connectorMessages.composioApiKey)}
+                disabled={busy}
+                invalid={Boolean(saveError)}
+                onChange={(next) => {
+                  setApiKey(next);
+                  if (mutation.error) mutation.reset();
+                }}
+                onSubmit={() => {
+                  const trimmed = apiKey.trim();
+                  if (!trimmed || mutation.isPending) return;
+                  mutation.mutate(trimmed);
+                }}
+                placeholder={t(cardsMessages.pasteApiKey)}
+                submitDisabled={!apiKey.trim()}
+                submitLabel={
+                  mutation.isPending
+                    ? t(connectorMessages.checkingKey)
+                    : t(commonMessages.save)
+                }
+                submitLoading={mutation.isPending}
+                value={apiKey}
+              />
+            ) : canSave === false ? (
+              <ConnectorsNotConfiguredMessage />
+            ) : null}
+            {saveError ? <CardError>{saveError}</CardError> : null}
+          </div>
+        ) : null)}
+      {error ? <CardError>{error}</CardError> : null}
+      {canDecide && catalog.isError ? (
+        <CardError>{catalog.error.message}</CardError>
       ) : null}
-    </>
+    </CardBox>
   );
-}
-
-/** How a settled key request ended, in a few words. */
-function keyResult(card: DecisionMessageCard): {
-  icon: IconSvgElement;
-  text: Message<string>;
-  tone: ReceiptTone;
-} {
-  if (card.answer?.decision === "configured")
-    return { icon: Tick02Icon, text: cardsMessages.keyAdded, tone: "success" };
-  if (card.status === "denied")
-    return {
-      icon: Cancel01Icon,
-      text: cardsMessages.noKeyAdded,
-      tone: "muted",
-    };
-  return {
-    icon: AlertCircleIcon,
-    text: cardsMessages.notCompleted,
-    tone: "danger",
-  };
 }

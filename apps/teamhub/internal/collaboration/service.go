@@ -18,6 +18,7 @@ import (
 // Service runs Room and Message commands and reads for Humans.
 type Service struct {
 	pool       *pgxpool.Pool
+	notifyDB   roomPresenceExec
 	queries    *store.Queries
 	artifacts  artifactstore.ObjectStore
 	documents  *document.Service

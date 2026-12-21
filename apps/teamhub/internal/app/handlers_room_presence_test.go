@@ -1,10 +1,20 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
 func TestRoomPresenceThrottle(t *testing.T) {
@@ -119,5 +129,181 @@ func TestRoomPresencePresentRoomIDsForAccount(t *testing.T) {
 	}
 	if gotCapped[0] != "room-"+strconv.Itoa(maxAccountUpdatedRoomPrepares+4) {
 		t.Fatalf("capped first room = %q, want most recent room", gotCapped[0])
+	}
+}
+
+func TestDecodeRoomPresenceIntent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	validCases := []struct {
+		name string
+		body string
+		want collaboration.RoomPresenceIntent
+	}{
+		{name: "empty body", body: "", want: collaboration.RoomPresenceIntentBrowse},
+		{name: "whitespace body", body: "   \n\t ", want: collaboration.RoomPresenceIntentBrowse},
+		{name: "empty object", body: `{}`, want: collaboration.RoomPresenceIntentBrowse},
+		{name: "browse intent", body: `{"intent":"browse"}`, want: collaboration.RoomPresenceIntentBrowse},
+		{name: "compose intent", body: `{"intent":"compose"}`, want: collaboration.RoomPresenceIntentCompose},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			if tc.body == "" {
+				c.Request = httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/presence", nil)
+			} else {
+				c.Request = httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/presence", strings.NewReader(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+			}
+			got, err := decodeRoomPresenceIntent(c)
+			if err != nil {
+				t.Fatalf("decodeRoomPresenceIntent(%q) err=%v", tc.body, err)
+			}
+			if got != tc.want {
+				t.Fatalf("decodeRoomPresenceIntent(%q)=%q, want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+
+	invalidCases := map[string]string{
+		"empty intent":     `{"intent":""}`,
+		"unknown intent":   `{"intent":"warmup"}`,
+		"null intent":      `{"intent":null}`,
+		"numeric intent":   `{"intent":123}`,
+		"unknown field":    `{"intent":"compose","extra":true}`,
+		"malformed json":   `{"intent":`,
+		"json null":        `null`,
+		"json array":       `[]`,
+		"multiple objects": `{"intent":"compose"}{}`,
+		"oversized body":   `{"intent":"` + strings.Repeat("a", roomPresenceMaxBodyBytes+16) + `"}`,
+	}
+	app := &App{}
+	for name, body := range invalidCases {
+		t.Run(name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("request_id", "req-test-1")
+			c.Request = httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/presence", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			app.notifyRoomPresence(c)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d, want 400 body=%s", recorder.Code, recorder.Body.String())
+			}
+			var errResp httpapi.ErrorResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("decode error envelope: %v", err)
+			}
+			if errResp.Error.Code != "INVALID_REQUEST" || errResp.Error.RequestId != "req-test-1" || errResp.Error.Message == "" {
+				t.Fatalf("error envelope=%+v", errResp)
+			}
+		})
+	}
+}
+
+type fakeRoomPresencePreparer struct {
+	authorizedCalls int
+	preparedIntents []collaboration.RoomPresenceIntent
+}
+
+func (f *fakeRoomPresencePreparer) AuthorizedRoom(_ context.Context, _, roomID string) (store.Room, error) {
+	f.authorizedCalls++
+	return store.Room{ID: roomID}, nil
+}
+
+func (f *fakeRoomPresencePreparer) PrepareRoomPresenceContexts(_ context.Context, _ string, _ []string) (int, error) {
+	f.preparedIntents = append(f.preparedIntents, collaboration.RoomPresenceIntentBrowse)
+	return 1, nil
+}
+
+func (f *fakeRoomPresencePreparer) PrepareRoomPresenceContextsWithIntent(_ context.Context, _ string, _ []string, intent collaboration.RoomPresenceIntent) (int, error) {
+	f.preparedIntents = append(f.preparedIntents, intent)
+	return 1, nil
+}
+
+func TestNotifyRoomPresenceHTTPStatusAndIntentRouting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
+		wantIntent collaboration.RoomPresenceIntent
+	}{
+		{name: "empty body defaults to browse 204", body: "", wantStatus: http.StatusNoContent, wantIntent: collaboration.RoomPresenceIntentBrowse},
+		{name: "empty object defaults to browse 204", body: `{}`, wantStatus: http.StatusNoContent, wantIntent: collaboration.RoomPresenceIntentBrowse},
+		{name: "compose returns 204", body: `{"intent":"compose"}`, wantStatus: http.StatusNoContent, wantIntent: collaboration.RoomPresenceIntentCompose},
+		{name: "explicit empty intent returns 400", body: `{"intent":""}`, wantStatus: http.StatusBadRequest, wantCode: "INVALID_REQUEST"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{}
+			preparer := &fakeRoomPresencePreparer{}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("request_id", "req-presence-1")
+			c.Set(principalKey, principal{Session: store.GetActiveSessionRow{AccountID: "acct-1"}})
+			c.Params = gin.Params{{Key: "roomId", Value: "room-1"}}
+			if tc.body == "" {
+				c.Request = httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/presence", nil)
+			} else {
+				c.Request = httptest.NewRequest(http.MethodPost, "/v0/rooms/room-1/presence", strings.NewReader(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+			}
+
+			app.notifyRoomPresenceWith(c, preparer)
+			c.Writer.WriteHeaderNow()
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("status=%d, want %d body=%s", recorder.Code, tc.wantStatus, recorder.Body.String())
+			}
+			if tc.wantCode != "" {
+				var errResp httpapi.ErrorResponse
+				if err := json.Unmarshal(recorder.Body.Bytes(), &errResp); err != nil {
+					t.Fatalf("decode error envelope: %v", err)
+				}
+				if errResp.Error.Code != tc.wantCode {
+					t.Fatalf("error code=%q, want %q", errResp.Error.Code, tc.wantCode)
+				}
+				if preparer.authorizedCalls != 0 || len(preparer.preparedIntents) != 0 {
+					t.Fatalf("invalid request called preparer: authorized=%d intents=%v", preparer.authorizedCalls, preparer.preparedIntents)
+				}
+				return
+			}
+			if preparer.authorizedCalls != 1 || len(preparer.preparedIntents) != 1 || preparer.preparedIntents[0] != tc.wantIntent {
+				t.Fatalf("authorized=%d intents=%v, want 1 and [%q]", preparer.authorizedCalls, preparer.preparedIntents, tc.wantIntent)
+			}
+		})
+	}
+}
+
+func TestRoomComposePresenceThrottleIsIndependentFromBrowse(t *testing.T) {
+	var app App
+	start := time.Unix(1_700_000_000, 0)
+	key := "account\x00room"
+	// Browse dwell admits on roomPresence and blocks a browse repeat within 15s.
+	if !app.roomPresence.allow(key, start) {
+		t.Fatal("initial browse hint was throttled")
+	}
+	if app.roomPresence.allow(key, start.Add(2*time.Second)) {
+		t.Fatal("repeated browse hint inside interval was allowed")
+	}
+	// Compose intent shortly after browse penetrates the browse throttle.
+	if !app.roomComposePresence.allow(key, start.Add(2*time.Second)) {
+		t.Fatal("compose hint was blocked by browse throttle")
+	}
+	// Repeated compose within 15s is bounded by roomComposePresence.
+	if app.roomComposePresence.allow(key, start.Add(5*time.Second)) {
+		t.Fatal("repeated compose hint inside interval was allowed")
+	}
+	// Compose throttle does not fabricate browse presence on another room.
+	if !app.roomComposePresence.allow("account\x00other-room", start.Add(2*time.Second)) {
+		t.Fatal("compose hint on other-room was throttled")
+	}
+	if app.roomPresence.recentlyPresent("other-room", start.Add(3*time.Second)) {
+		t.Fatal("compose throttle polluted roomPresence.recentlyPresent")
+	}
+	if app.roomPresence.presentFor("account", "other-room", start.Add(3*time.Second)) {
+		t.Fatal("compose throttle polluted roomPresence.presentFor")
 	}
 }

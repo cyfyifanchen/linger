@@ -24,6 +24,7 @@ import {
 } from "./artifact-renderer-policy";
 import {
   artifactFileTypeLabel,
+  fileItemDetail,
   type ArtifactFileKind,
 } from "./artifact-file-kind";
 import { useDesktopArtifactFileActions } from "./desktop-artifact-files";
@@ -32,7 +33,7 @@ import {
   FileDownloadProgressBar,
 } from "./file-download-control";
 import { filePreviewMessages } from "./file-preview.messages";
-import { fileItemDetail, MessageFileItem } from "./message-file-item";
+import { MessageFileItem } from "./message-file-item";
 import { useFileDownload, type FileDownloadState } from "./use-file-download";
 import { chatMessages } from "../chat/chat.messages";
 import { FileVoiceMaterialButton } from "../chat/voice-mode/file-voice-material-button";
@@ -51,6 +52,7 @@ export function MessageFileAttachment({
   downloadFilename,
   filename,
   iconKind,
+  isOnlineDocument = false,
   mediaType,
   onOpen,
   previewEnabled = true,
@@ -68,6 +70,8 @@ export function MessageFileAttachment({
   /** The name people see, such as a Document's current title. */
   filename: string;
   iconKind?: ArtifactFileKind;
+  /** Native collaborative Online Document rendered as a pure-white card. */
+  isOnlineDocument?: boolean;
   mediaType?: string;
   onOpen: () => void;
   previewEnabled?: boolean;
@@ -131,57 +135,72 @@ export function MessageFileAttachment({
       mediaType={mediaType}
     />
   );
+  const voiceAction =
+    documentId && !disabled ? (
+      <FileVoiceMaterialButton
+        documentId={documentId}
+        filename={filename}
+        versionId={versionId}
+      />
+    ) : null;
+  const overlay = (
+    <span className="absolute top-2 right-2 [--chat-card-button:var(--app-surface)] empty:hidden">
+      {voiceAction}
+    </span>
+  );
   const item = (
-    <MessageFileItem
-      actionLabel={
-        actionLabel ?? (renderer === "download" ? "Open" : "Preview")
+    <div
+      className={
+        isOnlineDocument
+          ? "w-(--chat-card-width) max-w-full"
+          : "w-(--chat-card-compact-width) max-w-full"
       }
-      desktopActions={desktopActions}
-      detail={fileItemDetail(
-        typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
-        sizeBytes,
-      )}
-      disabled={disabled}
+    >
+      <MessageFileItem
+        actionLabel={
+          actionLabel ?? (renderer === "download" ? "Open" : "Preview")
+        }
+        extraAction={voiceAction}
+        desktopActions={desktopActions}
+        detail={fileItemDetail(
+          typeLabel ?? artifactFileTypeLabel(sourceFilename, mediaType, t),
+          sizeBytes,
+        )}
+        disabled={disabled}
+        downloadState={download.state}
+        iconKind={iconKind}
+        mediaType={mediaType}
+        name={filename}
+        onCancelDownload={download.cancel}
+        onDownload={download.start}
+        onOpen={canOpen ? onOpen : undefined}
+        sourceFilename={sourceFilename}
+        variant={isOnlineDocument ? "online-document" : "attachment"}
+        visual={icon}
+      />
+    </div>
+  );
+  return image ? (
+    <MessageImage
+      {...image}
       downloadState={download.state}
-      name={filename}
+      fallback={item}
+      action={overlay}
+      filename={filename}
+      key={`${image.documentId}:${image.versionId}`}
       onCancelDownload={download.cancel}
       onDownload={download.start}
-      onOpen={canOpen ? onOpen : undefined}
-      visual={icon}
     />
-  );
-  return (
-    // The hover group is as wide as what it shows, so Add to voice centres
-    // under a file item and under a narrower image alike.
-    <div className="group/file relative w-fit max-w-full">
-      {image ? (
-        <MessageImage
-          {...image}
-          downloadState={download.state}
-          fallback={item}
-          filename={filename}
-          key={`${image.documentId}:${image.versionId}`}
-          onCancelDownload={download.cancel}
-          onDownload={download.start}
-        />
-      ) : video ? (
-        <MessageVideo
-          fallback={item}
-          filename={filename}
-          key={video}
-          versionId={video}
-        />
-      ) : (
-        item
-      )}
-      {documentId && !disabled ? (
-        <FileVoiceMaterialButton
-          documentId={documentId}
-          filename={filename}
-          versionId={versionId}
-        />
-      ) : null}
-    </div>
+  ) : video ? (
+    <MessageVideo
+      fallback={item}
+      action={overlay}
+      filename={filename}
+      key={video}
+      versionId={video}
+    />
+  ) : (
+    item
   );
 }
 
@@ -190,10 +209,12 @@ export function MessageFileAttachment({
  * content URL, so only its metadata loads before someone plays it.
  */
 function MessageVideo({
+  action,
   fallback,
   filename,
   versionId,
 }: {
+  action: ReactNode;
   fallback: ReactNode;
   filename: string;
   versionId: string;
@@ -226,7 +247,7 @@ function MessageVideo({
 
   if (failed) return fallback;
   return (
-    <div className="w-fit max-w-[28rem] overflow-hidden rounded-xl bg-black">
+    <div className="relative w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl bg-black">
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user-provided media has no caption track to reference */}
       <video
         aria-label={filename}
@@ -237,6 +258,7 @@ function MessageVideo({
         preload="metadata"
         src={url}
       />
+      {action}
     </div>
   );
 }
@@ -248,6 +270,7 @@ function MessageVideo({
 function MessageImage({
   documentId,
   downloadState,
+  action,
   fallback,
   filename,
   onCancelDownload,
@@ -256,6 +279,7 @@ function MessageImage({
 }: {
   documentId: string;
   downloadState: FileDownloadState;
+  action: ReactNode;
   fallback: ReactNode;
   filename: string;
   onCancelDownload?: () => void;
@@ -333,15 +357,14 @@ function MessageImage({
     };
   }, [client, documentId, hasLocalFile, versionId]);
 
+  if (failed) return fallback;
   return (
     // Only as wide as the image, so an own Message can align it right.
-    <div className="w-fit max-w-full" ref={container}>
-      {failed ? (
-        fallback
-      ) : local || objectUrl ? (
+    <div className="relative w-fit max-w-full" ref={container}>
+      {local || objectUrl ? (
         <button
           aria-label={t(chatMessages.previewFile, { name: filename })}
-          className="block w-fit max-w-[28rem] overflow-hidden rounded-xl transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="block w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setViewing(true)}
           type="button"
         >
@@ -363,6 +386,7 @@ function MessageImage({
           {t(chatMessages.loadingImage)}
         </div>
       )}
+      {action}
       {viewing && (local || objectUrl) ? (
         <MessageImageViewer
           downloadState={downloadState}

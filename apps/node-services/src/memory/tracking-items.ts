@@ -106,7 +106,10 @@ function evidence(
     if (
       typeof due !== "string" ||
       !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(due) ||
-      !Number.isFinite(Date.parse(due))
+      !Number.isFinite(Date.parse(due)) ||
+      // Date.parse rolls a day the month does not have into the next month.
+      new Date(`${due.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !==
+        due.slice(0, 10)
     )
       throw new Error("Tracking Item due_at is not an ISO time");
     due = new Date(due).toISOString();

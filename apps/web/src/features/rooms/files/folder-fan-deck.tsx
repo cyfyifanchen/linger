@@ -29,6 +29,12 @@ import type {
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format-bytes";
+import {
+  CardBox,
+  CardButton,
+  CardError,
+  CardIconButton,
+} from "../cards/card-shell";
 
 import { triggerArtifactDownload } from "./artifact-preview-loader";
 import {
@@ -44,12 +50,12 @@ import {
 import { folderFanMessages as m } from "./folder-fan.messages";
 
 const CARD_STRIDE_PX = 160;
-const VISIBLE_CARD_COUNT = 3;
+const DEFAULT_VISIBLE_COUNT = 3;
 const STEP_CARD_COUNT = 2;
 const SCROLL_EDGE_EPSILON_PX = 8;
 const TOAST_DURATION_MS = 2200;
 
-export function publicationGroupItemsQueryKey(
+function publicationGroupItemsQueryKey(
   publicationGroupId: string,
   roomId?: string,
 ) {
@@ -166,8 +172,9 @@ export function FolderFanDeck({
     undefined,
   );
   const [scrollState, setScrollState] = useState({
+    visibleCount: DEFAULT_VISIBLE_COUNT,
     canLeft: false,
-    canRight: segment.file_count > VISIBLE_CARD_COUNT,
+    canRight: segment.file_count > DEFAULT_VISIBLE_COUNT,
     startIndex: 0,
   });
   const [downloadingZip, setDownloadingZip] = useState(false);
@@ -207,7 +214,7 @@ export function FolderFanDeck({
     data?.items ?? embeddedPreviews;
   const totalCount = data?.items.length ?? segment.file_count;
   const hasMixedTypes = folderHasMixedTypes(items);
-  const showStepper = items.length > VISIBLE_CARD_COUNT;
+  const showStepper = items.length > scrollState.visibleCount;
   const desktopOpener = desktopArtifactFolders();
   const platform = desktopPlatform();
   const openKind = folderOpenActionKind(platform, Boolean(desktopOpener));
@@ -225,24 +232,28 @@ export function FolderFanDeck({
   const syncScrollMetrics = useCallback(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const maxScroll = Math.max(0, vp.scrollWidth - vp.clientWidth);
-    const maxStart = Math.max(0, items.length - VISIBLE_CARD_COUNT);
-    const startIndex = Math.max(
-      0,
-      Math.min(maxStart, Math.round(vp.scrollLeft / CARD_STRIDE_PX)),
+    // The rail can shrink to one preview in a narrow Room or thread.
+    if (!vp.clientWidth) return;
+    const visibleCount = Math.max(
+      1,
+      Math.floor((vp.clientWidth + SCROLL_EDGE_EPSILON_PX) / CARD_STRIDE_PX),
     );
     const canLeft = vp.scrollLeft > SCROLL_EDGE_EPSILON_PX;
-    // In headless/jsdom environments where clientWidth is 0, fall back to item count.
     const canRight =
-      vp.clientWidth === 0
-        ? items.length > VISIBLE_CARD_COUNT
-        : vp.scrollLeft < maxScroll - SCROLL_EDGE_EPSILON_PX;
+      vp.scrollLeft + vp.clientWidth < vp.scrollWidth - SCROLL_EDGE_EPSILON_PX;
+    const maxStart = Math.max(0, items.length - visibleCount);
+    const startIndex = !canLeft
+      ? 0
+      : !canRight
+        ? maxStart
+        : Math.min(maxStart, Math.round(vp.scrollLeft / CARD_STRIDE_PX));
     setScrollState((current) =>
+      current.visibleCount === visibleCount &&
       current.canLeft === canLeft &&
       current.canRight === canRight &&
       current.startIndex === startIndex
         ? current
-        : { canLeft, canRight, startIndex },
+        : { visibleCount, canLeft, canRight, startIndex },
     );
   }, [items.length]);
 
@@ -276,10 +287,11 @@ export function FolderFanDeck({
   const stepRail = (direction: -1 | 1) => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const maxStart = Math.max(0, items.length - VISIBLE_CARD_COUNT);
+    const maxStart = Math.max(0, items.length - scrollState.visibleCount);
+    const step = Math.min(STEP_CARD_COUNT, scrollState.visibleCount);
     const nextStart = Math.max(
       0,
-      Math.min(maxStart, scrollState.startIndex + direction * STEP_CARD_COUNT),
+      Math.min(maxStart, scrollState.startIndex + direction * step),
     );
     const reduceMotion =
       typeof window !== "undefined" &&
@@ -470,7 +482,7 @@ export function FolderFanDeck({
   const rangeStart = Math.min(items.length, scrollState.startIndex + 1);
   const rangeEnd = Math.min(
     items.length,
-    scrollState.startIndex + VISIBLE_CARD_COUNT,
+    scrollState.startIndex + scrollState.visibleCount,
   );
   const hasEntryPreview = Boolean(
     segment.entry_document_id && segment.entry_document_version_id,
@@ -487,12 +499,39 @@ export function FolderFanDeck({
 
   const showSkeleton = Boolean(client) && isPending && items.length === 0;
   const hasLoadError = Boolean(client) && isError && !data;
-  const showEmptyLoadError = hasLoadError && items.length === 0;
-  const showPartialLoadError = hasLoadError && items.length > 0;
+  const loadError = hasLoadError ? (
+    <div
+      className="card-inset flex items-center justify-between gap-3 text-app-muted"
+      role="alert"
+    >
+      <span>{t(m.loadFailed)}</span>
+      <CardButton inline tone="subtle" onClick={() => void refetch()}>
+        {t(m.retryLoad)}
+      </CardButton>
+    </div>
+  ) : null;
+  const zipAction = (
+    <CardButton
+      inline
+      tone="subtle"
+      disabled={
+        downloadingZip || revealingZip || (!desktopZipSupported && !client)
+      }
+      onClick={() => void handleDownloadZip()}
+    >
+      <Icon
+        icon={
+          desktopZipSupported && zipDownloaded ? Folder01Icon : Download04Icon
+        }
+        size={13}
+      />
+      <span>{zipButtonLabel}</span>
+    </CardButton>
+  );
 
   return (
     <>
-      <section aria-label={segment.root_path} className="folder-deck">
+      <CardBox wide label={segment.root_path} className="folder-deck">
         <div className="folder-deck-hdr">
           <div className="folder-deck-hdr-left">
             <span aria-hidden="true" className="folder-deck-emblem-sm">
@@ -503,13 +542,14 @@ export function FolderFanDeck({
               <div className="folder-deck-sub">{metaText}</div>
             </div>
           </div>
-          <div className="folder-deck-hdr-actions">
+          <div className="folder-deck-actions">
             {hasEntryPreview ? (
-              <button
+              <CardButton
                 aria-label={t(m.previewFolderEntry, {
                   name: segment.root_path,
                 })}
-                className="folder-deck-pill-btn"
+                inline
+                tone="subtle"
                 onClick={() =>
                   onOpenArtifact({
                     current_version: { id: segment.entry_document_version_id! },
@@ -517,40 +557,25 @@ export function FolderFanDeck({
                     title: segment.root_path,
                   })
                 }
-                type="button"
               >
                 <span>{t(m.previewEntry)}</span>
                 <Icon icon={ArrowUpRight01Icon} size={11} />
-              </button>
+              </CardButton>
             ) : null}
-            <button
+            <CardButton
               aria-expanded={true}
               aria-label={t(m.collapseFolder, { name: segment.root_path })}
-              className="folder-deck-pill-btn"
+              inline
+              tone="subtle"
               onClick={onCollapse}
-              type="button"
             >
               <span>{t(m.collapse)}</span>
               <Icon icon={ArrowUp01Icon} size={12} />
-            </button>
+            </CardButton>
           </div>
         </div>
 
-        {showEmptyLoadError ? (
-          <div
-            className="flex items-center justify-between gap-3 rounded-xl border border-foreground/[0.08] bg-background/70 px-3.5 py-3 text-xs text-muted-foreground"
-            role="alert"
-          >
-            <span>{t(m.loadFailed)}</span>
-            <button
-              className="folder-deck-btn-soft"
-              onClick={() => void refetch()}
-              type="button"
-            >
-              {t(m.retryLoad)}
-            </button>
-          </div>
-        ) : (
+        {!hasLoadError || items.length > 0 ? (
           <div
             className={cn(
               "folder-deck-rail-wrap",
@@ -569,7 +594,7 @@ export function FolderFanDeck({
                   ? Array.from(
                       {
                         length: Math.min(
-                          VISIBLE_CARD_COUNT,
+                          DEFAULT_VISIBLE_COUNT,
                           Math.max(1, totalCount),
                         ),
                       },
@@ -651,98 +676,60 @@ export function FolderFanDeck({
               </div>
             </div>
           </div>
-        )}
-
-        {showPartialLoadError ? (
-          <div
-            className="flex items-center justify-between gap-3 rounded-xl border border-foreground/[0.08] bg-background/70 px-3 py-2 text-xs text-muted-foreground"
-            role="alert"
-          >
-            <span>{t(m.loadFailed)}</span>
-            <button
-              className="folder-deck-btn-soft"
-              onClick={() => void refetch()}
-              type="button"
-            >
-              {t(m.retryLoad)}
-            </button>
-          </div>
         ) : null}
-
-        {actionError ? (
-          <p className="text-xs text-destructive" role="alert">
-            {actionError}
-          </p>
-        ) : null}
+        {loadError}
+        {actionError ? <CardError>{actionError}</CardError> : null}
 
         <div className="folder-deck-footer">
           {showStepper ? (
             <div className="folder-deck-nav">
               <div className="folder-deck-steps">
-                <button
+                <CardIconButton
                   aria-label={t(m.previousFiles)}
-                  className="folder-deck-step-btn"
                   disabled={!scrollState.canLeft}
                   onClick={() => stepRail(-1)}
-                  type="button"
                 >
                   <Icon icon={ArrowLeft01Icon} size={13} />
-                </button>
-                <button
+                </CardIconButton>
+                <CardIconButton
                   aria-label={t(m.nextFiles)}
-                  className="folder-deck-step-btn"
                   disabled={!scrollState.canRight}
                   onClick={() => stepRail(1)}
-                  type="button"
                 >
                   <Icon icon={ArrowRight01Icon} size={13} />
-                </button>
+                </CardIconButton>
               </div>
               <span className="folder-deck-range whitespace-nowrap shrink-0">
-                {t(m.rangeLabel, {
-                  end: rangeEnd,
-                  start: rangeStart,
-                  total: items.length,
-                })}
+                {rangeStart === rangeEnd
+                  ? t(m.positionLabel, {
+                      current: rangeStart,
+                      total: items.length,
+                    })
+                  : t(m.rangeLabel, {
+                      end: rangeEnd,
+                      start: rangeStart,
+                      total: items.length,
+                    })}
               </span>
             </div>
           ) : null}
           <div className="folder-deck-actions">
-            <button
-              className="folder-deck-btn-soft"
-              disabled={
-                downloadingZip ||
-                revealingZip ||
-                (!desktopZipSupported && !client)
-              }
-              onClick={() => void handleDownloadZip()}
-              type="button"
-            >
-              <Icon
-                icon={
-                  desktopZipSupported && zipDownloaded
-                    ? Folder01Icon
-                    : Download04Icon
-                }
-                size={13}
-              />
-              <span>{zipButtonLabel}</span>
-            </button>
-            <button
-              className="folder-deck-btn-ink"
+            {zipAction}
+            <CardButton
+              inline
+              tone="primary"
               disabled={openingFolder}
               onClick={() => void handlePrimaryAction()}
-              type="button"
             >
               <Icon
                 icon={openKind === "browse" ? FolderOpenIcon : FolderExportIcon}
                 size={13}
               />
               <span>{primaryLabel}</span>
-            </button>
+            </CardButton>
           </div>
         </div>
-      </section>
+      </CardBox>
 
       {feedback && typeof document !== "undefined"
         ? createPortal(
@@ -759,35 +746,16 @@ export function FolderFanDeck({
           closeOnBackdrop
           description={metaText}
           footer={
-            <div className="flex items-center gap-2">
-              <button
-                className="folder-deck-btn-soft"
-                disabled={
-                  downloadingZip ||
-                  revealingZip ||
-                  (!desktopZipSupported && !client)
-                }
-                onClick={() => void handleDownloadZip()}
-                type="button"
-              >
-                <Icon
-                  icon={
-                    desktopZipSupported && zipDownloaded
-                      ? Folder01Icon
-                      : Download04Icon
-                  }
-                  size={13}
-                />
-                <span>{zipButtonLabel}</span>
-              </button>
-              <button
-                className="folder-deck-btn-ink"
+            <div className="folder-deck-actions">
+              {zipAction}
+              <CardButton
+                inline
+                tone="primary"
                 data-voice-close
                 onClick={() => setBrowsingModal(false)}
-                type="button"
               >
                 {t(m.closeBrowser)}
-              </button>
+              </CardButton>
             </div>
           }
           onClose={() => setBrowsingModal(false)}
@@ -795,21 +763,7 @@ export function FolderFanDeck({
           title={t(m.browseFolderTitle, { name: segment.root_path })}
         >
           <div className="space-y-3">
-            {hasLoadError ? (
-              <div
-                className="flex items-center justify-between gap-3 rounded-xl border border-foreground/[0.08] bg-background/70 px-3 py-2 text-xs text-muted-foreground"
-                role="alert"
-              >
-                <span>{t(m.loadFailed)}</span>
-                <button
-                  className="folder-deck-btn-soft"
-                  onClick={() => void refetch()}
-                  type="button"
-                >
-                  {t(m.retryLoad)}
-                </button>
-              </div>
-            ) : null}
+            {loadError}
             {items.length > 6 ? (
               <input
                 aria-label={t(m.filterPlaceholder)}

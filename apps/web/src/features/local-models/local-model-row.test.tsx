@@ -1,9 +1,16 @@
 import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 
 import { ModelRow } from "./local-model-row";
 import type { LocalModel, LocalModelsView } from "./local-models-queries";
 import { modelStatus } from "./local-models-rules";
+
+afterEach(() => {
+  resetLanguageForTest();
+});
 
 const MB = 1024 * 1024;
 const TOTAL = 1000 * MB;
@@ -42,7 +49,10 @@ function makeView(model: LocalModel): LocalModelsView {
   };
 }
 
-function renderRow(model: LocalModel) {
+function renderRow(
+  model: LocalModel,
+  options: { inSpotlight?: boolean; view?: LocalModelsView } = {},
+) {
   const entry = {
     model,
     status: modelStatus(model),
@@ -53,13 +63,14 @@ function renderRow(model: LocalModel) {
       disabled={false}
       entry={entry}
       expanded={false}
+      inSpotlight={options.inSpotlight}
       onCancel={vi.fn()}
       onDownload={vi.fn()}
       onLoad={vi.fn()}
       onRemove={vi.fn()}
       onToggle={vi.fn()}
       onUnload={vi.fn()}
-      view={makeView(model)}
+      view={options.view ?? makeView(model)}
     />
   );
 }
@@ -190,5 +201,168 @@ describe("ModelRow download progress", () => {
     expect(
       screen.getByRole("progressbar", { name: "Model B download progress" }),
     ).toHaveAttribute("aria-valuenow", "10");
+  });
+});
+
+describe("ModelRow unavailable VRAM and reclaimable RAM copy", () => {
+  const win64Usable = 68_090_331_136; // 63.41 GiB usable on a 64 GB Windows PC
+  const gib = (n: number) => Math.round(n * 1024 ** 3);
+
+  it("shows GPU VRAM status wording instead of computer-memory wording for VRAM-blocked spotlight rows", async () => {
+    const vramBlocked = makeModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gib(4),
+          memory_kind: "vram",
+          need_bytes: gib(7.5),
+        },
+      },
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q4-poly:ud-q4_k_xl",
+      memory_bytes: gib(7.5),
+      name: "Inkling 2 Mini",
+      pool: undefined,
+      state: "absent",
+    });
+    const view: LocalModelsView = {
+      ...makeView(vramBlocked),
+      computer: {
+        computer_id: "comp-win",
+        display_name: "WIN-PC",
+        host: {
+          arch: "x86_64",
+          disk_free_bytes: gib(200),
+          engine_label: "PolyStrata · CUDA",
+          gpus: [
+            {
+              free_bytes: gib(4),
+              index: 0,
+              name: "NVIDIA GeForce RTX 4050",
+              total_bytes: gib(6),
+            },
+          ],
+          os_label: "Windows 11",
+          platform: "windows",
+          ram_total_bytes: win64Usable,
+        },
+        status: "online",
+      },
+      pools: [
+        {
+          external_holders: [],
+          gpu_index: 0,
+          holders: [],
+          id: "gpu:0",
+          kind: "gpu",
+          total_bytes: gib(6),
+          used_bytes: gib(2),
+        },
+        {
+          external_holders: [],
+          holders: [],
+          id: "system",
+          kind: "system",
+          total_bytes: win64Usable,
+          used_bytes: gib(12),
+        },
+      ],
+    };
+
+    const { container, rerender } = render(
+      renderRow(vramBlocked, { inSpotlight: true, view }),
+    );
+    expect(screen.getByText("Too large for this GPU")).toBeVisible();
+    const issueIcon = container.querySelector("[data-issue]");
+    expect(issueIcon).toHaveAttribute("data-issue", "danger");
+    expect(issueIcon).not.toHaveClass("text-app-danger");
+
+    await setLanguage("zh-CN");
+    rerender(renderRow(vramBlocked, { inSpotlight: true, view }));
+    expect(
+      screen.getByText(zhCN.localModels.blockedTooLargeVram),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(zhCN.localModels.blockedTooLarge),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows reclaimable status and tooltip guidance on a 63.41 GiB Windows PC against a 64 GiB RAM floor", async () => {
+    await setLanguage("zh-CN");
+    const ramBlocked = makeModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gib(18),
+          memory_kind: "ram",
+          need_bytes: gib(64),
+        },
+      },
+      fit: "none",
+      group_id: "inkling-2-mini",
+      id: "inkling-2-mini-q4-poly:ud-q4_k_xl",
+      memory_bytes: gib(64),
+      name: "Inkling 2 Mini",
+      pool: undefined,
+      state: "absent",
+    });
+    const view: LocalModelsView = {
+      ...makeView(ramBlocked),
+      computer: {
+        computer_id: "comp-win",
+        display_name: "WIN-PC",
+        host: {
+          arch: "x86_64",
+          disk_free_bytes: gib(200),
+          engine_label: "PolyStrata · CUDA",
+          gpus: [
+            {
+              free_bytes: gib(7),
+              index: 0,
+              name: "NVIDIA GeForce RTX 4070",
+              total_bytes: gib(8),
+            },
+          ],
+          os_label: "Windows 11",
+          platform: "windows",
+          ram_total_bytes: win64Usable,
+        },
+        status: "online",
+      },
+      pools: [
+        {
+          external_holders: [{ bytes: gib(40), name: "Chrome" }],
+          holders: [],
+          id: "system",
+          kind: "system",
+          total_bytes: win64Usable,
+          used_bytes: win64Usable - gib(18),
+        },
+      ],
+    };
+
+    const { container } = render(
+      renderRow(ramBlocked, { inSpotlight: true, view }),
+    );
+    expect(
+      screen.getByText(zhCN.localModels.statusNotEnoughMemory),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(zhCN.localModels.blockedTooLarge),
+    ).not.toBeInTheDocument();
+    const issueIcon = container.querySelector("[data-issue]");
+    expect(issueIcon).toHaveAttribute("data-issue", "warning");
+    // Dimmed unavailable rows keep their info icon neutral, matching DRIVER_UPDATE_REQUIRED.
+    expect(issueIcon).not.toHaveClass("text-app-warning");
+    expect(
+      screen.getByRole("button", { name: "Inkling 2 Mini" }),
+    ).toHaveAccessibleDescription(
+      zhCN.localModels.unavailableSystemMemorySizesReclaimable
+        .replace("{need}", "64 GB")
+        .replace("{have}", "18 GB"),
+    );
   });
 });

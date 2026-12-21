@@ -96,15 +96,15 @@ Run the pinned script without cloning the repository:
 
 ```sh
 # global
-curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.5-rc.1/stack.sh | sh -s -- --region global --help
+curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.5/stack.sh | sh -s -- --region global --help
 # cn
-curl -fsSL https://releases.heylinger.com/cli/localmodels/0.2.5rc1/stack.sh | sh -s -- --region cn --help
+curl -fsSL https://releases.heylinger.com/cli/localmodels/0.2.5/stack.sh | sh -s -- --region cn --help
 ```
 
 ```powershell
-irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.5-rc.1/stack.ps1 -OutFile stack.ps1
+irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.2.5/stack.ps1 -OutFile stack.ps1
 powershell -ExecutionPolicy Bypass -File .\stack.ps1 -Region global --help
-# cn script URL: https://releases.heylinger.com/cli/localmodels/0.2.5rc1/stack.ps1
+# cn script URL: https://releases.heylinger.com/cli/localmodels/0.2.5/stack.ps1
 ```
 
 The cn script comes from the release CDN, where the release job uploads it and reads it back by

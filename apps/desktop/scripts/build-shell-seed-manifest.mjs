@@ -25,6 +25,7 @@ export function buildShellSeedManifest({
   channel = "stable",
   ref = "HEAD",
   useFs = false,
+  distributionsFromFs = false,
   target = null,
   lockfileText = null,
   dbSchemaEpoch = resolveDbSchemaEpoch(repoRoot),
@@ -35,6 +36,7 @@ export function buildShellSeedManifest({
   const plan = planBundleBuilds(repoRoot, {
     ref,
     useFs,
+    distributionsFromFs,
     lockfileText,
   });
 

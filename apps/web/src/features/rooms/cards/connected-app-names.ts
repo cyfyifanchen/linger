@@ -22,6 +22,10 @@ const APP_NAMES: Record<TeamHubExternalAppKey, string> = {
   slack: "Slack",
 };
 
+const EXTRA_APP_NAMES: Readonly<Record<string, string>> = {
+  wechat: "WeChat",
+};
+
 export function isConnectedAppKey(
   value: string,
 ): value is TeamHubExternalAppKey {
@@ -32,5 +36,5 @@ export function connectedAppDisplayName(appKey?: string | null) {
   if (!appKey) {
     return "this app";
   }
-  return APP_NAMES[appKey] ?? appKey;
+  return APP_NAMES[appKey] ?? EXTRA_APP_NAMES[appKey] ?? appKey;
 }

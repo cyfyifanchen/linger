@@ -18,7 +18,9 @@ import {
   storePocketNoteSource,
 } from "../../src/memory/search/source-store.js";
 import { SessionFactIndex } from "../../src/memory/session-fact-index.js";
+import { ModelCallError } from "../../src/runtime-model-call.js";
 import {
+  extractWindowBatch,
   factUserMessage,
   normalizeExtractedFacts,
   type ExtractedFact,
@@ -589,6 +591,62 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
       failed: 0,
     });
     expect(partial.failures().total).toBe(0);
+  });
+
+  it("publishes the good split and retries only the window with invalid output", async () => {
+    await publishRaw(longDay);
+    let rejectSecond = true;
+    const partial = new SessionFactIndex({
+      sql: indexSql,
+      extract: (batch, owner) =>
+        extractWindowBatch(batch, owner, (_spec, body) =>
+          body({
+            signal: new AbortController().signal,
+            call: async ({ input }) => {
+              const windows = batch.filter(({ window }) =>
+                input.includes(window.sha256),
+              );
+              if (rejectSecond && windows.some(({ index }) => index === 1))
+                throw new ModelCallError("invalid_output", "bad second window");
+              return {
+                model: "test",
+                output: {
+                  windows: windows.map(({ window }) => ({
+                    window_sha256: window.sha256,
+                    facts: window.text.includes("white Adidas") ? [shoes] : [],
+                  })),
+                },
+              };
+            },
+            text: async () => {
+              throw new Error("unused");
+            },
+            workspace: async () => {
+              throw new Error("unused");
+            },
+          }),
+        ),
+    });
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      windows: 2,
+      extracted: 1,
+      facts: 1,
+      failed: 1,
+    });
+    expect(partial.failures().items).toMatchObject([
+      { failed_windows: 1, last_error_kind: "invalid_output" },
+    ]);
+    expect(
+      await chunks.searchFacts({ ...identity, query: "Adidas" }),
+    ).toMatchObject([{ text: shoesText }]);
+    rejectSecond = false;
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      extracted: 1,
+      facts: 0,
+      failed: 0,
+    });
+    expect(partial.failures().total).toBe(0);
+    expect((await partial.syncAgent(identity.agent_id)).extracted).toBe(0);
   });
 
   it("extracts only changed windows and re-binds kept facts to a new Raw version", async () => {

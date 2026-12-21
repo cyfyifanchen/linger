@@ -334,16 +334,28 @@ async function extractInChain(
     const prefix = step === "first" ? "split" : step;
     // A chain runs its calls one at a time, so the halves go in order.
     const halves = new Map<string, ExtractedFact[]>();
+    let invalid: ModelCallError | undefined;
     for (const [index, part] of [
       batch.slice(0, half),
       batch.slice(half),
-    ].entries())
-      for (const entry of await extractInChain(
-        part,
-        chain,
-        `${prefix}-${index}`,
-      ))
-        halves.set(...entry);
+    ].entries()) {
+      try {
+        // If the first half failed outright, still try its sibling but don't
+        // expand another subtree. Systemic errors cost two calls per level.
+        const extract = invalid ? requestBatchFacts : extractInChain;
+        const extracted = await extract(part, chain, `${prefix}-${index}`);
+        for (const entry of extracted) halves.set(...entry);
+      } catch (cause) {
+        if (
+          !(cause instanceof ModelCallError && cause.kind === "invalid_output")
+        )
+          throw cause;
+        invalid = cause;
+      }
+    }
+    // An explicit empty fact list completes a window. Omitted windows do
+    // not, so keep the failure visible if neither half completed any work.
+    if (!halves.size && invalid) throw invalid;
     return halves;
   }
 }

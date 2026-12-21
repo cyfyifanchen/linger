@@ -736,3 +736,452 @@ func TestProbePolyStrataReasoningEffortAndTargetBeginIdleStep(t *testing.T) {
 	case <-time.After(80 * time.Millisecond):
 	}
 }
+
+func TestProbePolyStrataWarmupCapabilities(t *testing.T) {
+	t.Run("parses PolyStrata status payload with machine.ram.total_gib and bearer auth", func(t *testing.T) {
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/status" {
+				http.NotFound(w, r)
+				return
+			}
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"service": "strata",
+				"all_cached": false,
+				"ephemeral_non_evicting": true,
+				"ephemeral_transactional": true,
+				"last_timings": {"prompt_per_second": 245.5},
+				"machine": {"ram": {"used_gib": 9.2, "total_gib": 16.0}}
+			}`))
+		}))
+		defer srv.Close()
+
+		caps := ProbePolyStrataWarmupCapabilities(t.Context(), srv.Client(), srv.URL+"/v1", "secret-token")
+		if gotAuth != "Bearer secret-token" {
+			t.Fatalf("Authorization = %q, want Bearer secret-token", gotAuth)
+		}
+		if !caps.Probed || caps.AllCached == nil || *caps.AllCached != false ||
+			!caps.EphemeralTransactional ||
+			caps.PromptPerSecond != 245.5 || caps.RAMTotalGiB != 16.0 {
+			t.Fatalf("caps = %+v", caps)
+		}
+	})
+
+	t.Run("requires ephemeral_transactional and keeps poly.16 on Layer-1", func(t *testing.T) {
+		var poly16Doc map[string]any
+		if err := json.Unmarshal([]byte(`{
+			"loaded": true,
+			"all_cached": false,
+			"ephemeral_non_evicting": true,
+			"machine": {"ram": {"total_gib": 16.0}}
+		}`), &poly16Doc); err != nil {
+			t.Fatal(err)
+		}
+		poly16Caps := parsePolyStrataWarmupCapabilities(poly16Doc)
+		if poly16Caps.EphemeralTransactional {
+			t.Fatalf("poly.16 caps = %+v, want EphemeralTransactional=false", poly16Caps)
+		}
+		if run, reason := ShouldRunRoomPrefixWarmup(poly16Caps, 0); run || reason != "ephemeral_warmup_unsupported" {
+			t.Fatalf("poly.16 ShouldRunRoomPrefixWarmup = (%t, %q), want (false, ephemeral_warmup_unsupported)", run, reason)
+		}
+
+		poly16Doc["ephemeral_transactional"] = true
+		poly17Caps := parsePolyStrataWarmupCapabilities(poly16Doc)
+		if !poly17Caps.EphemeralTransactional {
+			t.Fatalf("poly.17 caps = %+v, want EphemeralTransactional=true", poly17Caps)
+		}
+		if run, reason := ShouldRunRoomPrefixWarmup(poly17Caps, 0); !run || reason != "expert_offload" {
+			t.Fatalf("poly.17 ShouldRunRoomPrefixWarmup = (%t, %q), want (true, expert_offload)", run, reason)
+		}
+	})
+
+	t.Run("prefers machine.ram.total_gib over legacy fallbacks", func(t *testing.T) {
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(`{
+			"ephemeral_non_evicting": true,
+			"machine": {"ram": {"used_gib": 9.2, "total_gib": 16.0}},
+			"hardware": {"ram_total_gib": 64.0},
+			"ram_total_gib": 128.0
+		}`), &doc); err != nil {
+			t.Fatal(err)
+		}
+		caps := parsePolyStrataWarmupCapabilities(doc)
+		if caps.RAMTotalGiB != 16.0 {
+			t.Fatalf("RAMTotalGiB = %v, want 16.0 from machine.ram.total_gib", caps.RAMTotalGiB)
+		}
+	})
+
+	t.Run("falls back to hardware.ram_total_gib and top-level ram_total_gib", func(t *testing.T) {
+		var hwDoc map[string]any
+		if err := json.Unmarshal([]byte(`{"hardware": {"ram_total_gib": 32.0}}`), &hwDoc); err != nil {
+			t.Fatal(err)
+		}
+		if caps := parsePolyStrataWarmupCapabilities(hwDoc); caps.RAMTotalGiB != 32.0 {
+			t.Fatalf("hardware fallback RAMTotalGiB = %v, want 32.0", caps.RAMTotalGiB)
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"all_cached": true, "ram_total_gib": 64.0}`))
+		}))
+		defer srv.Close()
+
+		caps := ProbePolyStrataWarmupCapabilities(t.Context(), srv.Client(), srv.URL, "")
+		if !caps.Probed || caps.AllCached == nil || !*caps.AllCached || caps.RAMTotalGiB != 64.0 {
+			t.Fatalf("caps = %+v", caps)
+		}
+	})
+
+	t.Run("handles dense all_cached true and null or omitted all_cached with machine.ram.total_gib", func(t *testing.T) {
+		cases := []struct {
+			name          string
+			payload       string
+			wantAllCached *bool
+			wantRAMGiB    float64
+			wantRun       bool
+			wantReason    string
+		}{
+			{
+				name: "dense all_cached true skips even on 16 GiB host",
+				payload: `{
+					"service": "strata",
+					"all_cached": true,
+					"ephemeral_non_evicting": true,
+					"ephemeral_transactional": true,
+					"machine": {"ram": {"used_gib": 6.4, "total_gib": 16.0}}
+				}`,
+				wantAllCached: func() *bool { v := true; return &v }(),
+				wantRAMGiB:    16.0,
+				wantRun:       false,
+				wantReason:    "model_all_cached",
+			},
+			{
+				name: "all_cached null on 64 GiB host without prompt_per_second skips",
+				payload: `{
+					"service": "strata",
+					"all_cached": null,
+					"ephemeral_non_evicting": true,
+					"ephemeral_transactional": true,
+					"machine": {"ram": {"used_gib": 24.0, "total_gib": 64.0}}
+				}`,
+				wantAllCached: nil,
+				wantRAMGiB:    64.0,
+				wantRun:       false,
+				wantReason:    "sufficient_ram_or_unknown",
+			},
+			{
+				name: "all_cached null on 16 GiB host without prompt_per_second runs low_ram_fallback",
+				payload: `{
+					"service": "strata",
+					"all_cached": null,
+					"ephemeral_non_evicting": true,
+					"ephemeral_transactional": true,
+					"machine": {"ram": {"used_gib": 9.2, "total_gib": 16.0}}
+				}`,
+				wantAllCached: nil,
+				wantRAMGiB:    16.0,
+				wantRun:       true,
+				wantReason:    "low_ram_fallback",
+			},
+			{
+				name: "all_cached omitted on 16 GiB host without prompt_per_second runs low_ram_fallback",
+				payload: `{
+					"service": "strata",
+					"ephemeral_non_evicting": true,
+					"ephemeral_transactional": true,
+					"machine": {"ram": {"used_gib": 9.2, "total_gib": 16.0}}
+				}`,
+				wantAllCached: nil,
+				wantRAMGiB:    16.0,
+				wantRun:       true,
+				wantReason:    "low_ram_fallback",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var doc map[string]any
+				if err := json.Unmarshal([]byte(tc.payload), &doc); err != nil {
+					t.Fatal(err)
+				}
+				caps := parsePolyStrataWarmupCapabilities(doc)
+				if tc.wantAllCached == nil {
+					if caps.AllCached != nil {
+						t.Fatalf("AllCached = %t, want nil", *caps.AllCached)
+					}
+				} else if caps.AllCached == nil || *caps.AllCached != *tc.wantAllCached {
+					t.Fatalf("AllCached = %v, want %t", caps.AllCached, *tc.wantAllCached)
+				}
+				if caps.RAMTotalGiB != tc.wantRAMGiB {
+					t.Fatalf("RAMTotalGiB = %v, want %v", caps.RAMTotalGiB, tc.wantRAMGiB)
+				}
+				gotRun, gotReason := ShouldRunRoomPrefixWarmup(caps, 0)
+				if gotRun != tc.wantRun || gotReason != tc.wantReason {
+					t.Fatalf("ShouldRunRoomPrefixWarmup = (%t, %q), want (%t, %q)", gotRun, gotReason, tc.wantRun, tc.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects non-loopback and unreachable endpoints", func(t *testing.T) {
+		if caps := ProbePolyStrataWarmupCapabilities(t.Context(), nil, "http://example.com:8080/v1", ""); caps.Probed {
+			t.Fatalf("non-loopback probed = true: %+v", caps)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		if caps := ProbePolyStrataWarmupCapabilities(t.Context(), srv.Client(), srv.URL, ""); caps.Probed {
+			t.Fatalf("500 response probed = true: %+v", caps)
+		}
+	})
+}
+
+func TestShouldRunRoomPrefixWarmup(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	const gib = uint64(1024 * 1024 * 1024)
+
+	cases := []struct {
+		name       string
+		caps       PolyStrataWarmupCapabilities
+		hostRAM    uint64
+		wantRun    bool
+		wantReason string
+	}{
+		{
+			name:       "unprobed server on 16GB host skips without ephemeral_transactional",
+			caps:       PolyStrataWarmupCapabilities{Probed: false},
+			hostRAM:    16 * gib,
+			wantRun:    false,
+			wantReason: "ephemeral_warmup_unsupported",
+		},
+		{
+			name:       "unprobed server with unknown RAM skips without ephemeral_transactional",
+			caps:       PolyStrataWarmupCapabilities{Probed: false},
+			hostRAM:    0,
+			wantRun:    false,
+			wantReason: "ephemeral_warmup_unsupported",
+		},
+		{
+			name: "probed offloaded slow 16GB server without ephemeral_transactional skips",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: false,
+				AllCached:              boolPtr(false),
+				PromptPerSecond:        200,
+				RAMTotalGiB:            16,
+			},
+			hostRAM:    16 * gib,
+			wantRun:    false,
+			wantReason: "ephemeral_warmup_unsupported",
+		},
+		{
+			name: "probed all_cached server without ephemeral_transactional skips with unsupported reason",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: false,
+				AllCached:              boolPtr(true),
+				RAMTotalGiB:            64,
+			},
+			hostRAM:    64 * gib,
+			wantRun:    false,
+			wantReason: "ephemeral_warmup_unsupported",
+		},
+		{
+			name: "capable server with all_cached true skips",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				AllCached:              boolPtr(true),
+				PromptPerSecond:        200,
+				RAMTotalGiB:            16,
+			},
+			hostRAM:    16 * gib,
+			wantRun:    false,
+			wantReason: "model_all_cached",
+		},
+		{
+			name: "capable server with fast prefill >= 600 skips even if offloaded",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				AllCached:              boolPtr(false),
+				PromptPerSecond:        600,
+			},
+			hostRAM:    16 * gib,
+			wantRun:    false,
+			wantReason: "fast_prefill",
+		},
+		{
+			name: "capable 16GB offloaded server runs",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				AllCached:              boolPtr(false),
+				PromptPerSecond:        300,
+				RAMTotalGiB:            16,
+			},
+			hostRAM:    16 * gib,
+			wantRun:    true,
+			wantReason: "expert_offload",
+		},
+		{
+			name: "capable server with slow prefill < 500 runs when all_cached absent",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				PromptPerSecond:        499.9,
+				RAMTotalGiB:            64,
+			},
+			hostRAM:    64 * gib,
+			wantRun:    true,
+			wantReason: "slow_prefill",
+		},
+		{
+			name: "capable server 16GB fallback via caps RAMTotalGiB runs",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				RAMTotalGiB:            16,
+			},
+			hostRAM:    0,
+			wantRun:    true,
+			wantReason: "low_ram_fallback",
+		},
+		{
+			name: "capable server 24GB fallback via hostRAMBytes runs",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+			},
+			hostRAM:    24 * gib,
+			wantRun:    true,
+			wantReason: "low_ram_fallback",
+		},
+		{
+			name: "capable 64GB server without offload or slow prefill skips",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+				RAMTotalGiB:            64,
+			},
+			hostRAM:    64 * gib,
+			wantRun:    false,
+			wantReason: "sufficient_ram_or_unknown",
+		},
+		{
+			name: "capable server with unknown RAM skips",
+			caps: PolyStrataWarmupCapabilities{
+				Probed:                 true,
+				EphemeralTransactional: true,
+			},
+			hostRAM:    0,
+			wantRun:    false,
+			wantReason: "sufficient_ram_or_unknown",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRun, gotReason := ShouldRunRoomPrefixWarmup(tc.caps, tc.hostRAM)
+			if gotRun != tc.wantRun || gotReason != tc.wantReason {
+				t.Fatalf("ShouldRunRoomPrefixWarmup = (%t, %q), want (%t, %q)", gotRun, gotReason, tc.wantRun, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestLibraryPolyStrataWarmupEndpointAndHostRAM(t *testing.T) {
+	fake := newFakeTool(t)
+	mPoly := model("poly-room", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["endpoint"] = map[string]any{"base_url": "http://127.0.0.1:18899/v1", "gateway_model": "localmodels-library/poly-room"}
+	doc := status(mPoly)
+	doc["host"].(map[string]any)["ram_total_bytes"] = uint64(16 * 1024 * 1024 * 1024)
+	fake.write("status.json", doc)
+
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		ProgressInterval: time.Second,
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	baseURL, _, ok := library.PolyStrataWarmupEndpoint(testPiModel)
+	if !ok || baseURL != "http://127.0.0.1:18899/v1" {
+		t.Fatalf("PolyStrataWarmupEndpoint(pi_model) = (%q, %t), want http://127.0.0.1:18899/v1", baseURL, ok)
+	}
+	baseURL, _, ok = library.PolyStrataWarmupEndpoint("poly-room")
+	if !ok || baseURL != "http://127.0.0.1:18899/v1" {
+		t.Fatalf("PolyStrataWarmupEndpoint(id) = (%q, %t), want http://127.0.0.1:18899/v1", baseURL, ok)
+	}
+	if _, _, ok := library.PolyStrataWarmupEndpoint("localmodels/other"); ok {
+		t.Fatal("unexpected endpoint match for unloaded model")
+	}
+	if got := library.HostRAMBytes(); got != 16*1024*1024*1024 {
+		t.Fatalf("HostRAMBytes = %d, want 16 GiB", got)
+	}
+}
+
+func TestLibraryBeforeModelTeardownCalledBeforeUnloadAndClose(t *testing.T) {
+	fake := newFakeTool(t)
+	mPoly := model("poly-teardown", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["endpoint"] = map[string]any{"base_url": "http://127.0.0.1:18901/v1", "gateway_model": "localmodels-library/poly-teardown"}
+	fake.write("status.json", status(mPoly))
+
+	var (
+		library           *Library
+		teardownCalls     atomic.Int32
+		sawLoadedEndpoint atomic.Bool
+	)
+	record := &recorder{}
+	library = New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: time.Second,
+		BeforeModelTeardown: func() {
+			// Verify the callback runs outside Library.mu and before the unload
+			// refreshes the model away from loaded state.
+			if library != nil {
+				if baseURL, _, ok := library.PolyStrataWarmupEndpoint("poly-teardown"); ok && baseURL == "http://127.0.0.1:18901/v1" {
+					sawLoadedEndpoint.Store(true)
+				}
+			}
+			teardownCalls.Add(1)
+		},
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	if teardownCalls.Load() != 0 {
+		t.Fatalf("teardownCalls after healthy refresh = %d, want 0", teardownCalls.Load())
+	}
+
+	idle, _ := json.Marshal(status(model("poly-teardown", "idle")))
+	fake.script("unload", fakeScript{Lines: []fakeLine{{Line: resultLine("poly-teardown")}}, StatusAfter: idle})
+	if refusal, answered := library.Act(context.Background(), Action{Name: ActionUnload, Model: "poly-teardown"}, soon()); refusal != nil || !answered {
+		t.Fatalf("unload refused=%+v answered=%t", refusal, answered)
+	}
+	if teardownCalls.Load() < 1 {
+		t.Fatalf("BeforeModelTeardown calls on unload = %d, want >= 1", teardownCalls.Load())
+	}
+	if !sawLoadedEndpoint.Load() {
+		t.Fatal("BeforeModelTeardown did not observe loaded endpoint before unload completed (or failed lock re-entry)")
+	}
+
+	beforeClose := teardownCalls.Load()
+	library.Close()
+	if teardownCalls.Load() <= beforeClose {
+		t.Fatalf("BeforeModelTeardown was not invoked on Close (before=%d after=%d)", beforeClose, teardownCalls.Load())
+	}
+}

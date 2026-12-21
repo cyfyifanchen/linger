@@ -38,18 +38,21 @@ import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
-import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import {
   knownRoomMessageCard,
-  RoomMessageCard,
-} from "../cards/room-message-card";
+  type RoomCardDecision,
+} from "../cards/room-message-card-contract";
+import { RoomMessageCard } from "../cards/room-message-card";
 import {
   documentCardPresentation,
   type DocumentCardMetadata,
 } from "../files/document-card-metadata";
 import { cn } from "@/lib/cn";
 import { formatDateTime, formatShortTime } from "@/lib/date-format";
-import { artifactFileTypeLabel } from "../files/artifact-file-kind";
+import {
+  artifactFileTypeLabel,
+  fileItemDetail,
+} from "../files/artifact-file-kind";
 import { MessageFileAttachment } from "../files/message-file-attachment";
 import { MessageMailCanvas } from "./message-mail-canvas";
 import { selectArtifactRenderer } from "../files/artifact-renderer-policy";
@@ -57,7 +60,6 @@ import { chatImageSize, useDecodedImage } from "../files/local-message-images";
 import { FolderFanCard } from "../files/folder-fan-card";
 import {
   MessageFileItemSkeleton,
-  fileItemDetail,
   MessageFileItem,
 } from "../files/message-file-item";
 import { ActorAvatar } from "../members/actor-avatar";
@@ -88,7 +90,7 @@ import {
 } from "./message-reactions/reaction-state";
 import { applySearchTermHighlight } from "./search-term-highlight";
 import { settledCardNotice } from "../cards/card-notice";
-import { CardNoticeRows } from "./card-notice-rows";
+import { SettledCardReceipt } from "../cards/card-receipt";
 import type { PendingMessageFailure } from "./pending-message-failure";
 import { ReplyContext } from "./reply-context";
 import { RoomNoticeRow } from "./room-notice-row";
@@ -185,48 +187,8 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
     );
   }
 
-  // A settled card reads as system lines: the card eases shut, then its line
-  // fades in. A card that was settled when it loaded just shows the line.
-  const card = knownRoomMessageCard(message.card);
-  const notice = card ? settledCardNotice(card, props.currentActorId) : null;
-  if (card) {
-    return (
-      <AnimatePresence initial={false} mode="wait">
-        {notice ? (
-          <motion.div
-            animate={{ opacity: 1 }}
-            initial={{ opacity: 0 }}
-            key="notice"
-            transition={{ duration: 0.18, ease: "easeOut" }}
-          >
-            <CardNotice notice={notice} props={props} />
-          </motion.div>
-        ) : (
-          <motion.div
-            exit={{ height: 0, opacity: 0, overflow: "hidden" }}
-            key="card"
-            transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-          >
-            <ConversationMessageRow {...props} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-    );
-  }
-
   return <ConversationMessageRow {...props} />;
 });
-
-/** A settled card's system line. */
-function CardNotice({
-  notice,
-  props,
-}: {
-  notice: NonNullable<ReturnType<typeof settledCardNotice>>;
-  props: MessageRowProps;
-}) {
-  return <CardNoticeRows notice={notice} tenantId={props.tenantId} />;
-}
 
 const EMPTY_MESSAGE_MENTIONS: TeamHubActorRef[] = [];
 const EMPTY_ATTACHMENTS: TeamHubPresentedAttachment[] = [];
@@ -336,11 +298,16 @@ function ConversationMessageRow({
       ),
     ),
   );
-  const hasHtmlFragment = bodyBlocks.some(
-    (block) => block.kind === "html_fragment" || block.kind === "meeting_notes",
+  const hasRichContent = bodyBlocks.some(
+    (block) =>
+      block.kind === "html_fragment" ||
+      block.kind === "meeting_notes" ||
+      block.kind === "artifact_tree" ||
+      (block.kind === "document_card" &&
+        block.segment.presentation === "canvas"),
   );
   // Cards and inline HTML take the full lane on narrow screens.
-  const wideCard = Boolean(card || message.card_title || hasHtmlFragment);
+  const wideCard = Boolean(card || message.card_title || hasRichContent);
   const reactionBar = messageSupportsReactions(message) ? (
     <MessageReactionBar
       actorDisplayNames={actorDisplayNames}
@@ -402,8 +369,8 @@ function ConversationMessageRow({
       ),
     [message.segments],
   );
-  // A typed card shows its own content, and a delivery card only its title,
-  // so neither shows the Message text; their files still show once each.
+  // Cards lay out their own text. Keep it out of the surrounding bubbles
+  // and let the regular file runs deduplicate inline and attached files.
   const bodyRuns = messageBodyRuns(
     card || message.card_title
       ? bodyBlocks.filter((block) => block.kind !== "text")
@@ -520,13 +487,16 @@ function ConversationMessageRow({
             {...documentFile(block.segment.document_id, block.segment.content)}
             // A live Document opens in its editor rather than previewing.
             actionLabel={metadata?.format === "blocknote" ? "Open" : undefined}
+            isOnlineDocument={metadata?.format === "blocknote"}
             key={block.segment.document_id}
             mediaType={metadata?.version?.media_type ?? attachment?.mediaType}
             onOpen={() => onOpenMessageFile(block.segment)}
             sourceFilename={
               metadata?.version?.filename ??
               attachment?.filename ??
-              `document.${metadata?.representation_format}`
+              (metadata?.representation_format
+                ? `document.${metadata.representation_format}`
+                : undefined)
             }
             versionId={
               metadata?.current_version?.id ??
@@ -591,7 +561,19 @@ function ConversationMessageRow({
     (run): run is Exclude<(typeof bodyRuns)[number], { kind: "bubble" }> =>
       run.kind !== "bubble" && (!profileDelivery || isFileRun(run)),
   );
-  // A Profile delivery's text, folders, and fragments read inside its card.
+  // Ordinary deliveries render non-text runs in their file area. A
+  // Profile keeps folders and fragments in its original body order.
+  const deliveryText =
+    message.card_title && !profileDelivery
+      ? bodyBlocks.filter(
+          (block): block is MessageTextBlock =>
+            block.kind === "text" &&
+            Boolean(
+              block.segments ||
+              block.body.trim() !== message.card_title?.trim(),
+            ),
+        )
+      : [];
   const profileBlocks = bodyBlocks.filter(
     (block) => block.kind !== "document_card" && block.kind !== "file",
   );
@@ -694,7 +676,12 @@ function ConversationMessageRow({
           />
         ) : null}
         <div className="room-message-body-line flex min-w-0 items-end">
-          <div className={cn("room-message-body-main min-w-0")}>
+          <div
+            className={cn(
+              "room-message-body-main min-w-0",
+              card && "space-y-1.5 pt-1.5",
+            )}
+          >
             {message.card_title ? (
               <MessageCard
                 files={
@@ -721,12 +708,17 @@ function ConversationMessageRow({
                     : undefined
                 }
                 title={message.card_title}
+                wide={hasRichContent}
               >
-                {profileDelivery ? profileBlocks.map(renderProfileBlock) : null}
+                {profileDelivery
+                  ? profileBlocks.map(renderProfileBlock)
+                  : deliveryText.length
+                    ? deliveryText.map(renderText)
+                    : null}
               </MessageCard>
             ) : (
               bodyRuns.map((run, index) => {
-                const spaced = index > 0 && "mt-1.5";
+                const spaced = !card && index > 0 && "mt-1.5";
                 if (run.kind !== "bubble") {
                   return (
                     <div
@@ -789,21 +781,62 @@ function ConversationMessageRow({
               })
             )}
 
-            {card ? (
-              <RoomMessageCard
-                actorDisplayNames={actorDisplayNames}
-                card={card}
-                currentActorId={currentActorId}
-                messageId={message.id}
-                onDecision={onCardDecision}
-                roomId={message.room_id}
-                roomMemberDecisionAllowed={
-                  message.author.kind === "agent" &&
-                  workspaceAgentIds.has(message.author.id)
-                }
-                tenantId={tenantId}
-              />
-            ) : null}
+            <AnimatePresence initial={false} mode="wait">
+              {card ? (
+                settledCardNotice(card, currentActorId) &&
+                !(
+                  card.kind === "connection_auth" &&
+                  card.connection_auth?.app_key === "wechat"
+                ) ? (
+                  <motion.div
+                    animate={{ opacity: 1 }}
+                    initial={{ opacity: 0 }}
+                    key="receipt"
+                    transition={{
+                      duration: 0.24,
+                      ease: [0.23, 1, 0.32, 1],
+                    }}
+                  >
+                    <SettledCardReceipt
+                      actorDisplayNames={actorDisplayNames}
+                      card={card}
+                      currentActorId={currentActorId}
+                      messageId={message.id}
+                      onDecision={onCardDecision}
+                      roomId={message.room_id}
+                      roomMemberDecisionAllowed={
+                        message.author.kind === "agent" &&
+                        workspaceAgentIds.has(message.author.id)
+                      }
+                      tenantId={tenantId}
+                    />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    exit={{ opacity: 0, scale: 0.98 }}
+                    key="card"
+                    transition={{
+                      duration: 0.24,
+                      ease: [0.23, 1, 0.32, 1],
+                    }}
+                  >
+                    <RoomMessageCard
+                      actorDisplayNames={actorDisplayNames}
+                      card={card}
+                      currentActorId={currentActorId}
+                      messageId={message.id}
+                      onDecision={onCardDecision}
+                      roomId={message.room_id}
+                      roomMemberDecisionAllowed={
+                        message.author.kind === "agent" &&
+                        workspaceAgentIds.has(message.author.id)
+                      }
+                      tenantId={tenantId}
+                    />
+                  </motion.div>
+                )
+              ) : null}
+            </AnimatePresence>
           </div>
           {bubbled ? null : messageSideMeta}
         </div>
@@ -1115,6 +1148,7 @@ export function PendingMessageRow({
                   attachment.sizeBytes,
                 )}
                 name={attachment.filename}
+                sourceFilename={attachment.filename}
                 visual={<FileTypeIcon filename={attachment.filename} />}
               />
             )}

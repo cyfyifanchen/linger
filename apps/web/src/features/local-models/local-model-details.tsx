@@ -321,19 +321,22 @@ export function modelIssue(
     model.availability.reason?.code !== "MEMORY_INSUFFICIENT"
   )
     return { text: t(m.blockedTooLarge), tone: "danger" };
-  if (status === "unavailable")
+  if (status === "unavailable") {
+    const reclaimable = memoryReclaimable(view, model);
     return {
       text: unavailableCopy(
         model.availability.reason,
-        memoryReclaimable(view, model),
+        reclaimable,
         t,
         engineNameCopy(model),
       ),
       tone:
-        model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED"
+        model.availability.reason?.code === "DRIVER_UPDATE_REQUIRED" ||
+        reclaimable
           ? "warning"
           : "danger",
     };
+  }
   if (
     status === "idle" &&
     isStandbyNoRoomModel(model) &&

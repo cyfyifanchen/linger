@@ -7,6 +7,7 @@ import type { Message } from "@/i18n/messages";
 import { engineBadgeCopy } from "./local-model-engine";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
+  blockedReason,
   formatGigabytes,
   joinList,
   loadNoRoomShortfallBytes,
@@ -304,6 +305,23 @@ export function standbyMemoryShortfallCopy(
 }
 
 type AvailabilityReason = Schemas["LocalModelAvailabilityReason"];
+
+/** Short row status label for an unavailable model, distinguishing GPU VRAM from computer memory. */
+export function blockedStatusMessage(
+  model: Schemas["LocalModel"],
+  reclaimable = false,
+): Message<string> {
+  const reason = blockedReason(model);
+  if (reason === "disk") return m.blockedDisk;
+  if (reason === "unsupported") return m.blockedUnsupported;
+  const isVram =
+    model.availability.reason?.code === "MEMORY_INSUFFICIENT" &&
+    model.availability.reason.memory_kind === "vram";
+  if (isVram) {
+    return reclaimable ? m.blockedNotEnoughVram : m.blockedTooLargeVram;
+  }
+  return reclaimable ? m.statusNotEnoughMemory : m.blockedTooLarge;
+}
 
 /** The full reason a model can't be downloaded, shown in its details. */
 export function unavailableCopy(

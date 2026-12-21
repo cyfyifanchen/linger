@@ -1,6 +1,8 @@
 package native
 
 import (
+	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
@@ -156,6 +158,102 @@ func piFindSessionFile(sessionDir, id, contextDir string) (string, error) {
 func piValidateSession(sessionDir, id, contextDir string) error {
 	_, err := piFindSessionFile(sessionDir, id, contextDir)
 	return err
+}
+
+// PiSessionHasHistory reports whether the Pi session identified by profile and
+// spec already contains conversation history (message, compaction, or
+// branch_summary entries) on disk. Any candidate *_<id>.jsonl entry that is a
+// symlink, non-regular, unreadable, corrupt, or fails header validation fails
+// closed (true) so cold-Room speculative warm-ups stay conservative.
+func PiSessionHasHistory(profile Profile, spec RunSpec) bool {
+	root, err := piSessionRoot(profile.Env)
+	if err != nil {
+		return true
+	}
+	if spec.ResumeID == "" && spec.AssignSessionID == "" {
+		return true
+	}
+	id, err := piSessionIdentity(spec)
+	if err != nil {
+		return true
+	}
+	if strings.TrimSpace(spec.Dir) == "" {
+		return true
+	}
+	wantDir, err := filepath.EvalSymlinks(spec.Dir)
+	if err != nil {
+		return true
+	}
+	sessionDir := filepath.Join(root, id)
+	info, err := os.Lstat(sessionDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return true
+	}
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		return true
+	}
+	suffix := "_" + id + ".jsonl"
+	var candidates []string
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), suffix) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return true
+		}
+		path := filepath.Join(sessionDir, entry.Name())
+		fileInfo, statErr := os.Lstat(path)
+		if statErr != nil || !fileInfo.Mode().IsRegular() {
+			return true
+		}
+		if !piSessionHeaderMatches(path, id, wantDir) {
+			return true
+		}
+		candidates = append(candidates, path)
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	for _, path := range candidates {
+		if piSessionFileHasHistory(path) {
+			return true
+		}
+	}
+	return false
+}
+
+func piSessionFileHasHistory(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer file.Close()
+	reader := bufio.NewReaderSize(file, 64<<10)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var entry struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(trimmed, &entry) != nil || entry.Type == "" {
+				return true
+			}
+			switch entry.Type {
+			case "message", "compaction", "branch_summary":
+				return true
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return false
+		}
+		if readErr != nil {
+			return true
+		}
+	}
 }
 
 func piSessionHeaderMatches(path, id, resolvedDir string) bool {

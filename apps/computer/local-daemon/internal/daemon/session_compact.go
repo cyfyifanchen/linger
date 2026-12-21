@@ -89,6 +89,8 @@ func (d *Daemon) handleSessionCompact(ctx context.Context, stream transport.Stre
 	d.sessionCompactMu.Lock()
 	d.sessionCompacts[key] = entry
 	d.sessionCompactMu.Unlock()
+	d.cancelProviderPrepares(providerPrepareParkedOnlyForContext(command.ExecutionContextKey), "session_compact")
+	d.cancelRoomPrefixWarmup()
 	d.admissionMu.Unlock()
 
 	d.preparationWG.Add(1)

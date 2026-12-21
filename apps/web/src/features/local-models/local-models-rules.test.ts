@@ -649,6 +649,289 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(memoryReclaimable(cleanRamBusyGpu, busyRamModel)).toBe(false);
   });
 
+  it("tolerates firmware/iGPU RAM reservations below standard tiers in memoryReclaimable without weakening genuine limits", () => {
+    const win64Usable = 68_090_331_136; // 63.41 GiB usable on a 64 GB Windows PC
+    const ramFloorModel = (needGb: number, haveGb = 12) =>
+      localModel({
+        availability: {
+          downloadable: false,
+          reason: {
+            code: "MEMORY_INSUFFICIENT",
+            have_bytes: gb(haveGb),
+            memory_kind: "ram",
+            need_bytes: gb(needGb),
+          },
+        },
+        fit: "none",
+        id: `ram-floor-${needGb}g:Q4`,
+        name: `RAM Floor ${needGb}G`,
+        pool: undefined,
+      });
+
+    const systemView = (
+      usableBytes: number,
+      model: ReturnType<typeof localModel>,
+      otherAppBytes: number,
+    ) =>
+      labView({
+        computer: {
+          ...labView().computer,
+          host: {
+            ...labView().computer.host!,
+            gpus: [
+              {
+                free_bytes: gb(6),
+                index: 0,
+                name: "NVIDIA GeForce RTX 4070",
+                total_bytes: gb(8),
+              },
+            ],
+            platform: "windows",
+            ram_total_bytes: usableBytes,
+          },
+        },
+        models: [modelView(model)],
+        pools: [
+          gpuPool(0, 8),
+          {
+            external_holders:
+              otherAppBytes > 0
+                ? [{ bytes: otherAppBytes, name: "Chrome" }]
+                : [],
+            holders: [],
+            id: "system",
+            kind: "system",
+            total_bytes: usableBytes,
+            used_bytes: otherAppBytes,
+          },
+        ],
+      });
+
+    // 63.41 GiB and 63.40 GiB Windows 64 GB PCs reclaimable against a 64 GiB floor
+    // when free RAM is strictly below ram_total_bytes and external apps hold RAM.
+    const model64 = ramFloorModel(64, 18);
+    expect(
+      memoryReclaimable(systemView(win64Usable, model64, gb(40)), model64),
+    ).toBe(true);
+    const model64Free42 = ramFloorModel(64, 42);
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, model64Free42, gb(21.4)),
+        model64Free42,
+      ),
+    ).toBe(true);
+    expect(
+      memoryReclaimable(systemView(gb(63.4), model64, gb(40)), model64),
+    ).toBe(true);
+
+    // Static total-RAM floor refusal (have_bytes === ram_total_bytes) is not reclaimable
+    // even when external apps hold RAM, because closing apps cannot raise ram_total_bytes.
+    const staticTotalRamRefusal = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: win64Usable,
+          memory_kind: "ram",
+          need_bytes: gb(64),
+        },
+      },
+      fit: "none",
+      id: "ram-static-64g:Q4",
+      name: "RAM Static 64G",
+      pool: undefined,
+    });
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, staticTotalRamRefusal, gb(21.4)),
+        staticTotalRamRefusal,
+      ),
+    ).toBe(false);
+
+    // Legacy snapshot omitting have_bytes falls back to external holders and tier capacity.
+    const model64NoHave = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          memory_kind: "ram",
+          need_bytes: gb(64),
+        },
+      },
+      fit: "none",
+      id: "ram-floor-no-have:Q4",
+      name: "RAM Floor No Have",
+      pool: undefined,
+    });
+    expect(
+      memoryReclaimable(
+        systemView(win64Usable, model64NoHave, gb(21.4)),
+        model64NoHave,
+      ),
+    ).toBe(true);
+
+    // 23.41 GiB Windows 24 GB PC reclaimable against a 24 GiB floor.
+    const model24 = ramFloorModel(24, 8);
+    expect(
+      memoryReclaimable(systemView(gb(23.41), model24, gb(12)), model24),
+    ).toBe(true);
+
+    // Zero external holders: cannot reclaim even when within reserved-RAM tolerance.
+    expect(
+      memoryReclaimable(systemView(win64Usable, model64, 0), model64),
+    ).toBe(false);
+
+    // Genuine hardware shortages stay non-reclaimable.
+    expect(memoryReclaimable(systemView(gb(16), model24, gb(8)), model24)).toBe(
+      false,
+    );
+    const model48 = ramFloorModel(48, 12);
+    expect(
+      memoryReclaimable(systemView(gb(32), model48, gb(16)), model48),
+    ).toBe(false);
+    expect(
+      memoryReclaimable(systemView(gb(32), model64, gb(16)), model64),
+    ).toBe(false);
+    // Exact 64 GiB PC does not over-claim for a model needing more than 64 GiB.
+    const model65 = ramFloorModel(65, 18);
+    expect(
+      memoryReclaimable(systemView(gb(64), model65, gb(40)), model65),
+    ).toBe(false);
+    // Non-standard 60 GiB VM is more than 2 GiB below 64 GiB and stays non-reclaimable.
+    expect(
+      memoryReclaimable(systemView(gb(60), model64, gb(40)), model64),
+    ).toBe(false);
+
+    // Apple Silicon unified pool caps models at unified.total_bytes (~75-80% of physical RAM);
+    // models between unified.total_bytes and ram_total_bytes cannot become runnable by closing apps.
+    const unifiedOverCap = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(48),
+          need_bytes: gb(52),
+        },
+      },
+      fit: "none",
+      id: "unified-52g:Q4",
+      name: "Unified 52G",
+      pool: undefined,
+    });
+    const unifiedWithinCap = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(32),
+          need_bytes: gb(40),
+        },
+      },
+      fit: "none",
+      id: "unified-40g:Q4",
+      name: "Unified 40G",
+      pool: undefined,
+    });
+    const busyMac64 = macView({
+      models: [modelView(unifiedOverCap), modelView(unifiedWithinCap)],
+      pools: [
+        {
+          ...memoryPool("unified", 48),
+          external_holders: [{ bytes: gb(16), name: "Browser" }],
+          used_bytes: gb(16),
+        },
+      ],
+    });
+    expect(memoryReclaimable(busyMac64, unifiedOverCap)).toBe(false);
+    expect(memoryReclaimable(busyMac64, unifiedWithinCap)).toBe(true);
+
+    // VRAM checks keep strict GPU capacity without RAM-tier snapping.
+    const vramModel = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(4),
+          memory_kind: "vram",
+          need_bytes: gb(7.5),
+        },
+      },
+      fit: "none",
+      id: "vram-7.5g:Q4",
+      name: "VRAM 7.5G",
+      pool: undefined,
+    });
+    const busy6GbGpu = labView({
+      computer: {
+        ...labView().computer,
+        host: {
+          ...labView().computer.host!,
+          gpus: [
+            {
+              free_bytes: gb(4),
+              index: 0,
+              name: "NVIDIA GeForce RTX 4050",
+              total_bytes: gb(6),
+            },
+          ],
+          ram_total_bytes: win64Usable,
+        },
+      },
+      models: [modelView(vramModel)],
+      pools: [
+        {
+          ...gpuPool(0, 6),
+          external_holders: [{ bytes: gb(2), name: "Game" }],
+          used_bytes: gb(2),
+        },
+        memoryPool("system", 63.41),
+      ],
+    });
+    expect(memoryReclaimable(busy6GbGpu, vramModel)).toBe(false);
+
+    const vramTierEdge = localModel({
+      availability: {
+        downloadable: false,
+        reason: {
+          code: "MEMORY_INSUFFICIENT",
+          have_bytes: gb(12),
+          memory_kind: "vram",
+          need_bytes: gb(24),
+        },
+      },
+      fit: "none",
+      id: "vram-24g:Q4",
+      name: "VRAM 24G",
+      pool: undefined,
+    });
+    const busy2341Gpu = labView({
+      computer: {
+        ...labView().computer,
+        host: {
+          ...labView().computer.host!,
+          gpus: [
+            {
+              free_bytes: gb(12),
+              index: 0,
+              name: "Test GPU",
+              total_bytes: gb(23.41),
+            },
+          ],
+          ram_total_bytes: win64Usable,
+        },
+      },
+      models: [modelView(vramTierEdge)],
+      pools: [
+        {
+          ...gpuPool(0, 23.41),
+          external_holders: [{ bytes: gb(10), name: "Game" }],
+          used_bytes: gb(10),
+        },
+      ],
+    });
+    expect(memoryReclaimable(busy2341Gpu, vramTierEdge)).toBe(false);
+  });
+
   it("formats actionable copy for GPU, driver, runtime, RAM, debug, and unknown fallback codes", () => {
     expect(
       unavailableCopy(

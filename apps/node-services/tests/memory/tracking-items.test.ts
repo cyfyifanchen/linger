@@ -243,6 +243,28 @@ describe("nightly tracking reconciliation", () => {
     ).rejects.toThrow("Unknown Tracking Item source");
     expect(apply).not.toHaveBeenCalled();
   });
+  it("rejects a due_at on a day the calendar does not have", async () => {
+    for (const dueAt of ["2026-04-31T09:00:00+08:00", "2026-02-29T09:00:00Z"]) {
+      const { store, apply } = setup();
+      await expect(
+        updateTrackingItems(input, store, async () => ({
+          create: [{ ...fields, due_at: dueAt }],
+        })),
+      ).rejects.toThrow("Tracking Item due_at is not an ISO time");
+      expect(apply).not.toHaveBeenCalled();
+    }
+  });
+  it("stores a due_at on a real day as its UTC instant", async () => {
+    const { store, apply } = setup();
+    await updateTrackingItems(input, store, async ({ user }) =>
+      JSON.parse(user).phase === "extract"
+        ? { create: [{ ...fields, due_at: "2028-02-29T09:00:00+08:00" }] }
+        : { matched: [], update: [] },
+    );
+    expect(apply.mock.calls[0]![1].create).toEqual([
+      expect.objectContaining({ due_at: "2028-02-29T01:00:00.000Z" }),
+    ]);
+  });
   it("uses static schemas and validates per-page IDs and source refs", async () => {
     const { store } = setup([item(1), item(2, "done")]);
     const schemas: Record<string, unknown>[] = [];

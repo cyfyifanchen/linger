@@ -67,6 +67,24 @@ export function webSearchBackendName(id: TeamHubWebSearchKeyBackend): string {
   return names[id] ?? id;
 }
 
+/** Detects a web search provider from a recognizable API key prefix or format. */
+export function detectWebSearchBackendFromKey(
+  rawKey: string,
+): TeamHubWebSearchKeyBackend | undefined {
+  const key = rawKey.trim();
+  if (!key) return undefined;
+  if (/^tvly-/i.test(key)) return "tavily";
+  if (/^fc-/i.test(key)) return "firecrawl";
+  if (/^BSA[A-Za-z0-9_-]{4,}/.test(key)) return "brave";
+  if (
+    /^exa-/i.test(key) ||
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)
+  ) {
+    return "exa";
+  }
+  return undefined;
+}
+
 /** Whether the backend is an active provider that takes a saved API key. */
 export function isWebSearchKeyBackend<T extends { id: string }>(
   backend: T,

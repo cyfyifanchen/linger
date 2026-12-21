@@ -783,12 +783,13 @@ export function computeBundleInputHash(
     toolchain = {},
     lockfileText = null,
     useFs = false,
+    distributionsFromFs = false,
   } = {},
 ) {
   if (LOCALMODELS_BUNDLE_IDS.includes(bundleId)) {
     const resolved = computeLocalmodelsBundleSpecs(repoRoot, {
       ref,
-      useFs,
+      useFs: useFs || distributionsFromFs,
       targets: target ? [target] : targets,
     });
     const entry = resolved?.[bundleId];
@@ -871,6 +872,7 @@ export function planBundleBuilds(
   {
     ref = "HEAD",
     useFs = false,
+    distributionsFromFs = false,
     targets = PLATFORM_TARGETS,
     prevManifest = null,
     toolchain = {},
@@ -926,7 +928,7 @@ export function planBundleBuilds(
 
   const localmodelsSpecs = computeLocalmodelsBundleSpecs(repoRoot, {
     ref,
-    useFs,
+    useFs: useFs || distributionsFromFs,
     targets,
   });
   if (localmodelsSpecs) {
@@ -978,6 +980,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repoRoot = path.resolve(flag("--repo") ?? defaultRepoRoot);
   const ref = flag("--ref") ?? "HEAD";
   const useFs = args.includes("--fs");
+  const distributionsFromFs = args.includes("--distributions-from-fs");
   const prevPath = flag("--prev-manifest");
   const prevManifest = prevPath
     ? JSON.parse(readFileSync(path.resolve(prevPath), "utf8"))
@@ -990,6 +993,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const result = planBundleBuilds(repoRoot, {
     ref,
     useFs,
+    distributionsFromFs,
     targets,
     prevManifest,
   });

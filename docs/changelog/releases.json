@@ -2,6 +2,66 @@
   "schema": 1,
   "releases": [
     {
+      "version": "0.2.7",
+      "publishedAt": "2026-12-19",
+      "zh": {
+        "headline": "桌面端 3+1 本地模型统一热更、冷房间极速预热与电脑操控实时截图流",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "3+1 本地模型双轨无感热更与本地模型 0.2.5 升级",
+            "summary": "将本地模型工具链纳入统一的桌面端 3+1 更新清单并移除独立的运行时更新入口与后台轮询，实现不打断主服务的静默热切；随包本地模型升级至 0.2.5，新增 24 GB+ CUDA 与 32/36 GB+ Mac 的 Qwen4-35B-A3B 候选模型并升级 PolyStrata 引擎。"
+          },
+          {
+            "icon": "sparkles",
+            "title": "电脑操控实时截图流、macOS 卡片悬浮窗与冷房间输入预热",
+            "summary": "电脑操控过程支持在直连对话中实时回传节流截图，macOS 悬浮窗简化为更清爽的卡片堆叠样式；输入意图触发冷房间前缀预热，显著降低本地模型与 Antigravity 首条消息的等待耗时。"
+          },
+          {
+            "icon": "message",
+            "title": "连接应用授权体验增强与会议录音断连保护",
+            "summary": "连接应用支持记住当前授权账号、撤销确认与更清晰的终端卡片状态；会议录音在麦克风重连与归档修复期间保持独立可用，并延长标准实时语音模型的慢响应等待上限与按语种提示超时。"
+          }
+        ],
+        "fixes": [
+          "修复支持自更新的桌面端在检查更新时误跳 GitHub 下载页的问题，并收紧失败状态保护与瞬态更新状态豁免",
+          "修复磁盘空间不足提示误混用内存数值的问题，避免误报 64 GB 内存需求并自动禁用不满足条件的模型选择器",
+          "优化统一内存与显存可回收额度估算、显存说明文案以及 24/48 GB 设备的硬件预留余量",
+          "修复本地语音与模型并发探测时的显存超卖竞争条件，并在创建孤儿进程停止标记前确保进程目录存在",
+          "在 Antigravity 就地升级或凭证轮换时立即刷新驻留会话，避免陈旧进程阻塞首条消息",
+          "加固连接应用工具分类、GitHub 卡片渲染与状态探测，防止跨策略重放与用户中止后误继续"
+        ]
+      },
+      "en": {
+        "headline": "Unified 3+1 local-model hot-swap, faster cold-Room warm-up, and live Computer Use screenshots",
+        "highlights": [
+          {
+            "icon": "cpu",
+            "title": "Unified 3+1 local-model hot-swap and bundled localmodels 0.2.5",
+            "summary": "Brings local-model runtime updates into the single unified desktop update manifest, removing the separate runtime update UI and background daemon polling for seamless silent hot-swaps. Upgrades bundled localmodels to 0.2.5 with Qwen4-35B-A3B candidates for 24 GB+ CUDA and 32/36 GB+ Mac alongside a newer PolyStrata engine."
+          },
+          {
+            "icon": "sparkles",
+            "title": "Live Computer Use screenshots, streamlined macOS Floating PiP, and cold-Room warm-up",
+            "summary": "Streams throttled Computer Use screenshots directly to chat so you can follow progress live, simplifies the macOS Floating PiP overlay into a cleaner card stack, and warms up cold-Room prefixes as you type to cut first-message latency for local models and Antigravity."
+          },
+          {
+            "icon": "message",
+            "title": "Stronger Connected Apps authorization controls and resilient meeting recordings",
+            "summary": "Adds active-account remembering, confirmation withdrawal, and clearer terminal card states for Connected Apps, keeps saved meeting recordings isolated from microphone reconnects and transcript archive recovery, and extends Standard Live voice timeout tolerance with localized notices."
+          }
+        ],
+        "fixes": [
+          "Prevented self-updatable desktop builds from misfiring to the GitHub download page and hardened update failure guards",
+          "Fixed disk-space checks mixing memory and disk sizes, avoided misreporting 64 GB RAM requirements, and disabled ineligible model pickers",
+          "Improved unified memory reclaimability caps, VRAM wording, and 24/48 GB hardware-reservation memory headroom",
+          "Eliminated a GPU memory oversubscription race between local speech probes and sidecar completion, and ensured the process directory exists before writing stop markers",
+          "Immediately refreshed parked Antigravity residents on in-place version upgrades or credential rotations",
+          "Hardened connected app tool classification, GitHub card rendering, status probes, and user-stop guards"
+        ]
+      }
+    },
+    {
       "version": "0.2.6",
       "publishedAt": "2026-12-17",
       "zh": {

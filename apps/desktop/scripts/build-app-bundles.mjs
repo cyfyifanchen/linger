@@ -776,6 +776,7 @@ if (
     const plan = planBundleBuilds(repoRoot, {
       ref: flag("--ref") ?? "HEAD",
       useFs: args.includes("--fs"),
+      distributionsFromFs: args.includes("--distributions-from-fs"),
       targets,
       prevManifest,
     });
