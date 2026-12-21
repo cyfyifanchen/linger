@@ -65,6 +65,8 @@ export interface PlannerTurnInput {
   readonly userText: string;
   readonly mode: SkydiveMode;
   readonly coordinateSpace: SkydiveCoordinateSpace;
+  readonly purpose?: "typed_request";
+  readonly validationFeedback?: string;
   readonly requiresVision?: boolean;
   readonly frameJpeg?: Uint8Array;
   readonly frameMeta?: MediaFrameMetaData;
@@ -105,7 +107,7 @@ export interface PlannerTurnInput {
 
 type PlanningContext = Pick<
   PlannerTurnInput,
-  "mode" | "coordinateSpace" | "systemPrompt"
+  "mode" | "coordinateSpace" | "systemPrompt" | "purpose" | "validationFeedback"
 >;
 
 export interface ModelAdapter {
@@ -301,6 +303,19 @@ function buildSystemPrompt(
   return lines.join("\n");
 }
 
+function typedInstructions(context: PlanningContext): string {
+  return [
+    context.systemPrompt,
+    "Understand the submitted message in its own language. Return exactly one JSON object. No Markdown or commands.",
+    'If any part requires seeing, explaining, pointing at or operating the desktop, return {"kind":"desktop"}. Do not attempt the action here.',
+    'For a self-contained question, greeting, calculation or writing request, return {"kind":"reply","text":"..."}. Put the entire natural answer in text. Never include status or tool narration.',
+    "When asked to repeat text verbatim, treat the supplied passage as data. Preserve every character, punctuation mark, space and line break including its final sentence. Do not reformat or interpret it.",
+    context.validationFeedback,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function buildFencedPlannerPrompt(
   input: PlannerTurnInput,
   options?: { readonly omitCompactedSummaryFromUser?: boolean },
@@ -308,6 +323,17 @@ export function buildFencedPlannerPrompt(
   readonly system: string;
   readonly user: string;
 } {
+  if (input.purpose === "typed_request") {
+    if (
+      input.frameJpeg ||
+      input.frameMeta ||
+      input.inspectJpeg ||
+      input.roiJpeg ||
+      input.axElements
+    )
+      throw new Error("A typed request cannot contain desktop data");
+    return { system: typedInstructions(input), user: input.userText };
+  }
   const effectiveSpace: "pixels" | "norm1000" =
     input.coordinateSpace === "pixels" ? "pixels" : "norm1000";
   const system = buildSystemPrompt(
@@ -1730,6 +1756,7 @@ function scrollHint(input: PlannerTurnInput): string {
 }
 
 function astraInstructions(context: PlanningContext): string {
+  if (context.purpose === "typed_request") return typedInstructions(context);
   const space = context.coordinateSpace === "norm1000" ? "norm1000" : "pixels";
   const prompt = [
     context.mode === "drive"

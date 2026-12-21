@@ -881,6 +881,7 @@ export class SkydiveEngine extends EventEmitter {
       readonly singleActionConfirmed?: boolean;
       readonly scriptedInstantLines?: readonly string[];
       readonly allowSpokenReply?: boolean;
+      readonly fromComposer?: boolean;
     } = {},
   ): Promise<TurnRunResult> {
     this.#activeTurnAllowSpokenReply =
@@ -954,6 +955,7 @@ export class SkydiveEngine extends EventEmitter {
       userText: prompt,
       mode: effectiveMode,
       coordinateSpace: this.#settings.coordinateSpace,
+      fromComposer: options.fromComposer,
       requiresVision: textOnlyFallback ? false : options.requiresVision,
       systemPrompt: effectiveSystemPrompt,
       targetBundleId: textOnlyFallback ? undefined : options.targetBundleId,
@@ -1495,7 +1497,7 @@ export class SkydiveEngine extends EventEmitter {
           });
           if (!this.#planner.isRunning) {
             this.#server.sendJson("computer.label.updated", {
-              state: "idle",
+              state: "error",
               label: "Mode changed. Submit again to continue.",
             });
           }
@@ -1529,6 +1531,7 @@ export class SkydiveEngine extends EventEmitter {
           this.#server.sendJson("audio.clear", { reason: "user_barge_in" });
         }
         void this.runTurn(msg.data.text, {
+          fromComposer: true,
           targetBundleId: msg.data.target_bundle_id,
           targetPid: msg.data.target_pid,
           submittedMonotonicMs: msg.data.submitted_monotonic_ms,

@@ -69,6 +69,11 @@ import {
 import { ContextCompactor } from "./context-compactor.js";
 import { StreamingCommandEmitter } from "./streaming-emitter.js";
 
+import { resolveTypedRequest } from "./typed-request.js";
+
+const SCREEN_CHANGED =
+  "The screen or window changed. Check the target and try again.";
+
 export interface PlannerDispatchSink {
   sendLabelUpdated(
     state: SkydiveBuddyState,
@@ -221,6 +226,7 @@ interface ActiveTurnState {
   readonly timeout: PausableTimeout;
   frameGen: number;
   bundleId: string | undefined;
+  finishingOpen?: boolean;
   cancelledReason: string | undefined;
   held?: {
     readonly mode: SkydiveMode;
@@ -575,6 +581,9 @@ export class PlannerLoop {
     const turn = this.#activeTurn;
     if (!turn) return;
     if (turn.frameGen > 0 && newFrameGen > turn.frameGen) {
+      // Opening an app on another display can change the frame before the
+      // receipt arrives. Keep the original fence for all actual input.
+      if (!this.#pendingConfirm && turn.finishingOpen) return;
       this.cancelActiveTurn("stale_display_frame");
       return;
     }
@@ -593,6 +602,7 @@ export class PlannerLoop {
     readonly mode: SkydiveMode;
     readonly coordinateSpace: SkydiveCoordinateSpace;
     readonly requiresVision?: boolean;
+    readonly fromComposer?: boolean;
     readonly systemPrompt?: string;
     readonly targetBundleId?: string;
     readonly targetPid?: number;
@@ -666,8 +676,10 @@ export class PlannerLoop {
       readonly error: string;
     }> = [];
 
+    const resolveInput =
+      params.fromComposer && !isInstantFastPath && params.mode !== "dry-run";
     const initialFrame = this.#frameRing.latestFrame;
-    if (!isInstantFastPath) {
+    if (!isInstantFastPath && !resolveInput) {
       const probeInput: PlannerTurnInput = {
         turnId,
         userText: params.userText,
@@ -710,7 +722,7 @@ export class PlannerLoop {
       turnId,
       abort: turnAbort,
       timeout: turnTimeout,
-      frameGen: turnFrameGen,
+      frameGen: resolveInput ? 0 : turnFrameGen,
       bundleId: turnBundleId,
       cancelledReason: undefined,
     };
@@ -744,6 +756,9 @@ export class PlannerLoop {
     let totalCachedInputTokens = 0;
     let sawCachedInputTokens = false;
     let doneSummary: string | undefined;
+    let displayedReply: string | undefined;
+    let writtenAnswer = false;
+    let staleAttempts = 0;
     const recentActionSignatures: string[] = [];
     let cycleHits = 0;
     let cycleCooldownTurns = 0;
@@ -754,6 +769,22 @@ export class PlannerLoop {
     let consecutiveFormatErrors = 0;
     let refreshedBeforeOutput = false;
     let pendingCanvas: CanvasReplacement | undefined;
+
+    const onUsage = (usage: ModelTurnUsage) => {
+      if (firstTtftMs === undefined && usage.ttftMs !== undefined) {
+        firstTtftMs = usage.ttftMs;
+      }
+      if (usage.inputTokens !== undefined) {
+        totalInputTokens += usage.inputTokens;
+      }
+      if (usage.outputTokens !== undefined) {
+        totalOutputTokens += usage.outputTokens;
+      }
+      if (usage.cachedInputTokens !== undefined) {
+        totalCachedInputTokens += usage.cachedInputTokens;
+        sawCachedInputTokens = true;
+      }
+    };
 
     const buildTelemetry = (): TurnTelemetry => ({
       steps,
@@ -787,6 +818,70 @@ export class PlannerLoop {
         if (!released && !turnAbort.signal.aborted && this.#activeTurn === turn)
           this.cancelActiveTurn("input_release_failed");
       }
+      if (resolveInput && !turnAbort.signal.aborted) {
+        this.#sink.sendLabelUpdated("thinking", "Thinking");
+        const start = Date.now();
+        const timing: StepTiming = { source: "model", frameSeq: 0 };
+        steps.push(timing);
+        const decision = await resolveTypedRequest(
+          model,
+          {
+            turnId,
+            userText: params.userText,
+            coordinateSpace: effectiveSpace,
+            systemPrompt: params.systemPrompt,
+            onUsage,
+          },
+          turnAbort.signal,
+          () => {
+            firstOutputAtMs ??= Date.now();
+            timing.firstDeltaMs ??= Date.now() - start;
+            timing.deltaCount = (timing.deltaCount ?? 0) + 1;
+          },
+          () =>
+            parseErrors.push({
+              line: "",
+              code: "invalid_typed_decision",
+              error: "Invalid response format",
+            }),
+        );
+        timing.modelMs = Date.now() - start;
+        if (!turnAbort.signal.aborted && this.#activeTurn === turn) {
+          if (decision?.kind === "reply") {
+            turnsUsed = 1;
+            this.#sink.sendLabelUpdated("done", decision.text, decision.text);
+            return {
+              turnId,
+              ok: true,
+              doneSummary: decision.text,
+              records,
+              parseErrors,
+              telemetry: buildTelemetry(),
+            };
+          }
+          if (!decision || params.requiresVision === false) {
+            turnsUsed = 1;
+            const errorCode = decision
+              ? "screen_unavailable"
+              : "invalid_typed_decision";
+            this.#sink.sendLabelUpdated(
+              "error",
+              decision
+                ? "The screen is unavailable. Check screen access and try again."
+                : "The model returned no valid reply. Try again.",
+            );
+            return {
+              turnId,
+              ok: false,
+              error: errorCode,
+              errorCode,
+              records,
+              parseErrors,
+              telemetry: buildTelemetry(),
+            };
+          }
+        }
+      }
       for (let step = 1; step <= maxTurns; step += 1) {
         while (
           this.#speechHeld &&
@@ -799,7 +894,8 @@ export class PlannerLoop {
         }
         if (turnAbort.signal.aborted || turn.cancelledReason) break;
 
-        turnsUsed = step;
+        turnsUsed = step + (resolveInput ? 1 : 0);
+        let staleInput = false;
         const stepStarted = Date.now();
         const firstSubmission = step === 1 && awaitSubmission;
         const matchesFrame = (f: CompleteFrame): boolean =>
@@ -1107,21 +1203,7 @@ export class PlannerLoop {
             !pendingInspectJpeg && companionCaps?.has("roi_frame")
               ? frame?.meta?.roi_rect
               : undefined,
-          onUsage: (usage: ModelTurnUsage) => {
-            if (firstTtftMs === undefined && usage.ttftMs !== undefined) {
-              firstTtftMs = usage.ttftMs;
-            }
-            if (usage.inputTokens !== undefined) {
-              totalInputTokens += usage.inputTokens;
-            }
-            if (usage.outputTokens !== undefined) {
-              totalOutputTokens += usage.outputTokens;
-            }
-            if (usage.cachedInputTokens !== undefined) {
-              totalCachedInputTokens += usage.cachedInputTokens;
-              sawCachedInputTokens = true;
-            }
-          },
+          onUsage,
         };
         pendingInspectJpeg = undefined;
         pendingInspectRect = undefined;
@@ -1414,6 +1496,8 @@ export class PlannerLoop {
               if (firstActionAtMs === undefined) {
                 firstActionAtMs = Date.now();
               }
+              displayedReply = undefined;
+              writtenAnswer = false;
               stepActingExecuted += 1;
               stepActionLines.push(cmd.line);
               confirmed.push(cmd.line);
@@ -1486,6 +1570,14 @@ export class PlannerLoop {
                       params.mode === "dry-run"
                     )
                       return;
+                    if (
+                      execCmd.verb === "open" &&
+                      awaitCommandResults &&
+                      instantLines?.length === 2 &&
+                      /^done(?:\s|$)/.test(instantLines[1] ?? "")
+                    ) {
+                      turn.finishingOpen = true;
+                    }
                     lastDispatchSeq = this.#composition.frameSeq;
                     if (execCmd.verb !== "wait") {
                       timing.firstDispatchMs ??= Date.now() - stepStarted;
@@ -1516,6 +1608,16 @@ export class PlannerLoop {
                       forceKeyframeNext = true;
                     }
                     if (cmdResult && !commandSucceeded(cmdResult)) {
+                      staleInput ||= cmdResult.code === "stale_context";
+                      if (
+                        cmdResult.code === "stale_context" &&
+                        cmdResult.observed?.skipped_before_down ===
+                          "image_superseded"
+                      ) {
+                        feedback.push(
+                          "The target changed before mouse-down. Check the new frame and prefer a matching accessible control. Never repeat old coordinates blindly.",
+                        );
+                      }
                       stepBatchHalted = true;
                       generation.abort();
                       if (cmdResult.code === "effect_unknown")
@@ -1563,6 +1665,9 @@ export class PlannerLoop {
                           }
                         }
                       }
+                      // Keep a prior answer across an observation-only completion.
+                      displayedReply = undefined;
+                      writtenAnswer = false;
                       stepActingExecuted += 1;
                       stepActionLines.push(execCmd.line);
                       stepActingResults.push({
@@ -1573,6 +1678,22 @@ export class PlannerLoop {
                       stepGuideExecuted += 1;
                     }
 
+                    if (
+                      (execCmd.verb === "say" || execCmd.verb === "answer") &&
+                      execCmd.text?.trim()
+                    ) {
+                      // Written text supersedes speech. Consecutive fragments
+                      // of the same kind are all part of the visible answer.
+                      const written = execCmd.verb === "answer";
+                      if (written || !writtenAnswer) {
+                        const part = execCmd.text.trim();
+                        displayedReply =
+                          displayedReply && written === writtenAnswer
+                            ? displayedReply + "\n" + part
+                            : part;
+                        writtenAnswer = written;
+                      }
+                    }
                     if (execCmd.verb === "note" && execCmd.text) {
                       notes.push(execCmd.text);
                     }
@@ -1985,7 +2106,6 @@ export class PlannerLoop {
               },
               executed: true,
             });
-            this.#sink.sendLabelUpdated("done", doneSummary);
           } else {
             feedback.push(
               "Verify the last action on the new screen before finishing.",
@@ -2003,6 +2123,14 @@ export class PlannerLoop {
         // Stop the batch and never replay that input automatically.
         if (unknownEffect) {
           incompleteReason = unknownEffect;
+          break;
+        }
+
+        // Only count rejected attempts. Never replay input with an unknown effect.
+        staleAttempts =
+          staleInput && !stepActingExecuted ? staleAttempts + 1 : 0;
+        if (staleAttempts >= 3 || (staleInput && step === maxTurns)) {
+          incompleteReason = "stale_context";
           break;
         }
 
@@ -2415,10 +2543,16 @@ export class PlannerLoop {
       if (turn.cancelledReason) {
         if (this.#activeTurn === turn) {
           const nextState: SkydiveBuddyState =
-            turn.cancelledReason === "user_takeover" ? "paused" : "idle";
+            turn.cancelledReason === "user_takeover"
+              ? "paused"
+              : turn.cancelledReason === "stale_display_frame"
+                ? "error"
+                : "idle";
           this.#sink.sendLabelUpdated(
             nextState,
-            `Stopped (${turn.cancelledReason})`,
+            nextState === "error"
+              ? SCREEN_CHANGED
+              : `Stopped (${turn.cancelledReason})`,
           );
         }
         return {
@@ -2439,12 +2573,16 @@ export class PlannerLoop {
       if (!hadDone && needsVerification)
         incompleteReason ??= "unverified_result";
       if (incompleteReason && !hadDone) {
-        if (this.#activeTurn === turn)
-          this.#sink.sendLabelUpdated(
-            "error",
-            "Task incomplete",
-            incompleteReason,
-          );
+        if (this.#activeTurn === turn) {
+          if (incompleteReason === "stale_context")
+            this.#sink.sendLabelUpdated("error", SCREEN_CHANGED);
+          else
+            this.#sink.sendLabelUpdated(
+              "error",
+              "Task incomplete",
+              incompleteReason,
+            );
+        }
         return {
           turnId,
           ok: false,
@@ -2456,7 +2594,15 @@ export class PlannerLoop {
         };
       }
       if (this.#activeTurn === turn) {
-        if (hadDone) this.#sink.sendLabelUpdated("done", doneSummary ?? "Done");
+        // A status summary must not replace an answer or narrate a routine action.
+        const showSummary =
+          params.mode === "guide" ||
+          !records.some((r) => r.executed && r.command.category === "acting");
+        if (hadDone || displayedReply)
+          this.#sink.sendLabelUpdated(
+            "done",
+            displayedReply ?? (showSummary ? (doneSummary ?? "Done") : "Done"),
+          );
         else this.#sink.sendLabelUpdated("idle", "Ready");
       }
       return {
@@ -2740,7 +2886,14 @@ export class PlannerLoop {
           return;
         }
         const fenceResult = this.#fence.check(turnFrameGen);
-        if (!fenceResult.ok) {
+        const prior = records.at(-1);
+        const finishOpen =
+          turn.finishingOpen &&
+          command.verb === "done" &&
+          prior?.command.verb === "open" &&
+          prior.executed &&
+          prior.commandResult?.ok;
+        if (!fenceResult.ok && !finishOpen) {
           records.push({
             cmdId,
             command,

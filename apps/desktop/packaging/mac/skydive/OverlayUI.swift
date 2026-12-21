@@ -698,6 +698,8 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     private var replyShadowView: NSView?
     private var replyBubbleView: NSView?
     private var replyLabel: NSTextField?
+    private var replyReader: ReplyReader?
+    private var replyIsError = false
     private var replyHideWorkItem: DispatchWorkItem?
     private var currentReplyText: String?
 
@@ -881,7 +883,19 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             attributes: [.font: font]
         )
         let width = max(minWidth, min(maxWidth, ceil(bounding.width) + horizontalPad * 2.0 + 4.0))
-        let height = max(42.0, min(maxHeight, ceil(bounding.height) + verticalPad * 2.0 + 2.0))
+        // AppKit reserves horizontal insets and rounds each line's height.
+        // Measuring the string at the maximum width can lose the final line
+        // when the label is narrower, especially with CJK punctuation.
+        let cell = NSTextFieldCell(textCell: clean)
+        cell.font = font
+        cell.isBordered = false
+        cell.isBezeled = false
+        cell.isScrollable = false
+        cell.wraps = true
+        cell.lineBreakMode = .byWordWrapping
+        let available = NSRect(x: 0, y: 0, width: width - horizontalPad * 2, height: maxHeight)
+        let required = ceil(cell.cellSize(forBounds: available).height)
+        let height = max(42, min(maxHeight, required + verticalPad * 2 + 2))
         return CGSize(width: width, height: height)
     }
 
@@ -1379,8 +1393,9 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     /// and applies it directly to the non-activating inline overlay composer without stealing OS focus.
     public func receiveVirtualKey(keyCode: CGKeyCode, characters: String?, flags: CGEventFlags) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isComposerOpen else { return }
-            let pasteboardStr = NSPasteboard.general.string(forType: .string)
+            guard let self, self.isComposerOpen, self.isComposerVirtualMode else { return }
+            let pasteboardStr = flags.contains(.maskCommand) && keyCode == 9
+                ? NSPasteboard.general.string(forType: .string) : nil
             let action = self.virtualComposerBuffer.handleKey(
                 keyCode: keyCode,
                 characters: characters,
@@ -1393,6 +1408,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 self.updateSendButtonVisibility()
             case .submit(let text):
                 self.composerField?.stringValue = ""
+                self.hideReplyBubbleImmediate()
                 self.capsuleAvoidanceY = nil
                 self.setComposerOpen(false)
                 self.onSubmitText?(text)
@@ -1445,6 +1461,8 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             defer: false
         )
         p.level = .screenSaver
+        p.becomesKeyOnlyIfNeeded = false
+        p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.sharingType = Self.resolveSharingType(allowDemoCapture: allowDemoCapture)
         p.isOpaque = false
@@ -1564,6 +1582,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
 
         // Borderless inline composer field (shares the exact same center slot when expanded)
         let field = NSTextField(frame: .zero)
+        field.setAccessibilityIdentifier("skydive.composer")
         field.placeholderString = "Talk or type"
         field.isBezeled = false
         field.isBordered = false
@@ -1810,7 +1829,16 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         label.maximumNumberOfLines = 10
         label.frame = NSRect(x: 18, y: 13, width: initialSize.width - 36, height: initialSize.height - 26)
 
+        label.setAccessibilityIdentifier("skydive.reply.label")
         bubble.addSubview(label)
+        let reader = ReplyReader(frame: .zero)
+        reader.changed = { [weak self, weak reader] in
+            guard let self, let reader, let text = self.currentReplyText else { return }
+            guard reader.expanded else { self.hideReplyBubbleImmediate(); return }
+            self.presentReplyBubble(text, isError: self.replyIsError)
+        }
+        bubble.addSubview(reader)
+        self.replyReader = reader
         shadowWrapper.addSubview(bubble)
 
         self.replyBubbleView = bubble
@@ -1825,7 +1853,9 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         guard let shadow = replyShadowView, let bubble = replyBubbleView, let label = replyLabel else { return }
 
         replyHideWorkItem?.cancel()
+        if trimmed != currentReplyText { replyReader?.reset() }
         currentReplyText = trimmed
+        replyIsError = isError
         label.stringValue = trimmed
         label.textColor = isError
             ? NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.52, alpha: 1.0)
@@ -1834,15 +1864,30 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
             ? NSColor.systemOrange.withAlphaComponent(0.55)
             : NSColor.white.withAlphaComponent(0.08)).cgColor
 
-        let size = Self.replyBubbleSize(for: trimmed)
+        var size = Self.replyBubbleSize(for: trimmed)
+        let expanded = replyReader?.expanded == true
+        let overflow = size.height > 191 || expanded
+        label.isHidden = expanded
+        if overflow {
+            size = CGSize(width: 396, height: expanded ? 340 : 228)
+            let content = NSAttributedString(string: trimmed, attributes: [
+                .font: label.font ?? NSFont.systemFont(ofSize: 14.5),
+                .foregroundColor: label.textColor ?? NSColor.white,
+            ])
+            replyReader?.update(content, size: size)
+        }
         shadow.setFrameSize(size)
         bubble.frame = shadow.bounds
-        label.frame = NSRect(x: 18, y: 13, width: max(40, size.width - 36), height: max(18, size.height - 26))
+        let bottom: CGFloat = overflow ? 39 : 13
+        label.frame = NSRect(x: 18, y: bottom, width: max(40, size.width - 36),
+                             height: max(18, size.height - 13 - bottom))
         repositionReplyBubble()
         shadow.isHidden = false
         panel?.orderFrontRegardless()
         refreshCachedOverlayRectsOnMain()
 
+        refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
+        guard !expanded else { return }
         let duration = max(6.5, min(14.0, Double(trimmed.count) * 0.08 + 5.0))
         let item = DispatchWorkItem { [weak self] in
             self?.hideReplyBubbleImmediate()
@@ -1855,8 +1900,11 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         replyHideWorkItem?.cancel()
         replyHideWorkItem = nil
         currentReplyText = nil
+        replyReader?.reset()
+        replyLabel?.stringValue = ""
         replyShadowView?.isHidden = true
         refreshCachedOverlayRectsOnMain()
+        refreshMousePassthrough(screenPoint: NSEvent.mouseLocation)
     }
 
     private func buildBannerView() -> NSVisualEffectView {
@@ -1889,7 +1937,14 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         let confirmVisible = (confirmShadowView?.isHidden == false)
         if open {
             virtualComposerBuffer.setText(composerField?.stringValue ?? "")
-            let useVirtual = canUseVirtualComposerInput?() ?? false
+            // Let AppKit own composition and the insertion point. Keep the
+            // virtual path only for a panel that cannot acquire native focus.
+            onComposerCaptureStateChanged?(false)
+            panel?.allowsKeyWindow = true
+            panel?.makeKeyAndOrderFront(nil)
+            if let field = composerField { panel?.makeFirstResponder(field) }
+            let hasEditor = panel?.isKeyWindow == true && composerField?.currentEditor() != nil
+            let useVirtual = !hasEditor && (canUseVirtualComposerInput?() ?? false)
             isComposerVirtualMode = useVirtual
             // Subtle frosted-glass focus brightening (no harsh bright magenta border).
             capsuleView?.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
@@ -1903,14 +1958,6 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
                 }
                 panel?.orderFrontRegardless()
                 onComposerCaptureStateChanged?(true)
-            } else {
-                // SecureInput or listen-only fallback: borrow key window cleanly until submit/cancel.
-                panel?.allowsKeyWindow = true
-                panel?.makeKeyAndOrderFront(nil)
-                if let field = composerField {
-                    panel?.makeFirstResponder(field)
-                }
-                onComposerCaptureStateChanged?(false)
             }
         } else {
             isComposerVirtualMode = false
@@ -2207,6 +2254,9 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
         if let confirmShadowView, !confirmShadowView.isHidden {
             isConfirmHovered = confirmShadowView.frame.contains(localPt)
         }
+        if let root = panel.contentView, replyReader?.containsControl(localPt, in: root) == true {
+            interactive = true
+        }
         panel.ignoresMouseEvents = !interactive
     }
 
@@ -2277,6 +2327,7 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if textView.hasMarkedText() { return false }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             submitComposerText()
             return true
@@ -2293,9 +2344,12 @@ public final class OverlayWindowController: NSObject, NSTextFieldDelegate, Overl
     }
 
     private func submitComposerText() {
-        guard let field = composerField else { return }
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isComposerOpen, let field = composerField else { return }
+        let editor = field.currentEditor() as? NSTextView
+        guard editor?.hasMarkedText() != true else { return }
+        let text = (editor?.string ?? field.stringValue).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        editor?.string = ""
         field.stringValue = ""
         virtualComposerBuffer.clear()
         capsuleAvoidanceY = nil

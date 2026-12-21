@@ -3,6 +3,8 @@ import {
   CodexCliModelAdapter,
   CodexUpdateUnavailable,
   DisplayFrameFence,
+  FakeModelAdapter,
+  buildFencedPlannerPrompt,
   FrameRing,
   MultiDisplayComposition,
   PlannerLoop,
@@ -120,6 +122,338 @@ function fixture(
 }
 
 describe("Command observations and receipts", () => {
+  it.each(["hi", "\u4f60\u597d\uff01", "89+89"])(
+    "submits a standalone %s without exposing a frame or issuing input",
+    async (query) => {
+      const replies: string[] = [];
+      const engine = new SkydiveEngine({
+        settings: { mode: "drive", provider: "fake" },
+        modelAdapter: new FakeModelAdapter({
+          scriptedLines(input) {
+            expect(input.mode).toBe("guide");
+            expect(input.frameJpeg).toBeUndefined();
+            expect(input.axElements).toBeUndefined();
+            expect(input.maxOutputTokens).toBeUndefined();
+            expect(input.purpose).toBe("typed_request");
+            return [JSON.stringify({ kind: "reply", text: "A real reply" })];
+          },
+        }),
+      });
+      const messages = vi.spyOn(engine.server, "sendJson");
+      try {
+        engine.frameRing.pushMeta(meta(1));
+        engine.frameRing.pushJpeg(1, Date.now(), new Uint8Array([1]));
+        engine.frameRing.setAxElements(table(1));
+        const result = await engine.runTurn(query, { fromComposer: true });
+        expect(result.ok).toBe(true);
+        for (const [type, data] of messages.mock.calls) {
+          expect(type).not.toBe("computer.commands");
+          if (
+            type === "computer.label.updated" &&
+            "label" in data &&
+            "state" in data &&
+            data.state === "done"
+          )
+            replies.push(String(data.label));
+        }
+        expect(replies).toEqual(["A real reply"]);
+      } finally {
+        await engine.stop();
+      }
+    },
+  );
+
+  it("keeps an answer when a later observation returns an empty completion", async () => {
+    const body = "A complete paragraph. ".repeat(16) + "End Q7M4.";
+    const labels: string[] = [];
+    const { planner } = fixture(
+      async function* (input) {
+        yield input.turnNumber === 1
+          ? "say " + JSON.stringify(body) + "\n"
+          : 'done ""\n';
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "done") labels.push(label);
+        },
+      },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      userText: "Please explain this.",
+      maxTurns: 2,
+    });
+    expect(result.ok).toBe(true);
+    expect(labels).toEqual([body]);
+  });
+
+  it("keeps every spoken fragment before a terminal summary", async () => {
+    const labels: string[] = [];
+    const { planner } = fixture(
+      async function* (input) {
+        yield input.turnNumber === 1
+          ? 'say "First part."\nsay "Second part."\n'
+          : 'say "Last part."\ndone "Answered"\n';
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "done") labels.push(label);
+        },
+      },
+    );
+    const result = await planner.runTurn({
+      ...params,
+      userText: "Explain this.",
+      maxTurns: 2,
+    });
+    expect(result.ok).toBe(true);
+    expect(labels).toEqual(["First part.\nSecond part.\nLast part."]);
+  });
+
+  it("gives an explicit verbatim reply a full text budget and no desktop", async () => {
+    const body = "Long reply. ".repeat(36) + "Q7M4";
+    const engine = new SkydiveEngine({
+      settings: { mode: "drive", provider: "fake" },
+      modelAdapter: new FakeModelAdapter({
+        scriptedLines(input) {
+          expect(input.frameJpeg).toBeUndefined();
+          expect(input.maxOutputTokens).toBeUndefined();
+          const { system, user } = buildFencedPlannerPrompt(input);
+          expect(system).not.toMatch(/coordinate|Guide mode|desktop agent/);
+          expect(user).toContain(body);
+          return [JSON.stringify({ kind: "reply", text: body })];
+        },
+      }),
+    });
+    try {
+      engine.frameRing.pushMeta(meta(1));
+      engine.frameRing.pushJpeg(1, Date.now(), new Uint8Array([1]));
+      const result = await engine.runTurn(
+        "Please repeat the following verbatim: " + body,
+        { fromComposer: true },
+      );
+      expect(result).toMatchObject({ ok: true, doneSummary: body });
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("keeps the full explicit answer instead of the terminal summary", async () => {
+    const body = "A complete paragraph. ".repeat(16) + "End Q7M4.";
+    const labels: string[] = [];
+    const { planner } = fixture(
+      async function* () {
+        yield "answer " + JSON.stringify(body) + '\ndone "Answered"\n';
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "done") labels.push(label);
+        },
+      },
+    );
+    expect(
+      (await planner.runTurn({ ...params, userText: "Explain this answer." }))
+        .ok,
+    ).toBe(true);
+    expect(labels).toEqual([body]);
+  });
+
+  it("stops after three rejected observations and shows one actionable error", async () => {
+    const errors: string[] = [];
+    let sent = 0;
+    const { planner, add } = fixture(
+      async function* () {
+        yield "click 450 350\n";
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "error") errors.push(label);
+        },
+        sendCommands(data) {
+          sent++;
+          planner.handleCommandResult({
+            cmd_id: data.cmd_id,
+            ok: false,
+            status: "skipped",
+            code: "stale_context",
+          });
+          add(meta(sent + 1));
+          return true;
+        },
+      },
+    );
+    expect(await planner.runTurn({ ...params, maxTurns: 6 })).toMatchObject({
+      ok: false,
+      errorCode: "stale_context",
+    });
+    expect(sent).toBe(3);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/window|screen/i);
+  });
+
+  it("never executes a type command or streams keystrokes on a greeting", async () => {
+    const engine = new SkydiveEngine({
+      settings: { mode: "drive", provider: "fake" },
+      modelAdapter: new FakeModelAdapter({
+        scriptedLines: ['type "not the answer"', 'done "ok"'],
+      }),
+      awaitCommandResults: false,
+    });
+    const messages = vi.spyOn(engine.server, "sendJson");
+    try {
+      engine.frameRing.pushMeta(meta(1));
+      engine.frameRing.pushJpeg(1, Date.now(), new Uint8Array([1]));
+      expect(
+        (
+          await engine.runTurn("hi", {
+            fromComposer: true,
+            enableLiveTyping: true,
+          })
+        ).ok,
+      ).toBe(false);
+      expect(
+        messages.mock.calls.some(([type]) => type === "computer.commands"),
+      ).toBe(false);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it.each(["ok", "failed", "timeout", "extra"] as const)(
+    "keeps a display transition scoped to the final open receipt (%s)",
+    async (kind) => {
+      const seen: string[] = [];
+      const terminal: string[] = [];
+      const { planner, add } = fixture(
+        () => {
+          throw new Error("unexpected model");
+        },
+        {
+          sendCommands(d) {
+            seen.push(d.cmds[0]!.verb);
+            add(meta(2, { frame_gen: 2, display_id: 3, capture_pid: 23 }));
+            planner.onDisplayOrAppStateChanged(2, "calculator");
+            if (kind !== "timeout")
+              planner.handleCommandResult({
+                cmd_id: d.cmd_id,
+                ok: kind !== "failed",
+              });
+            return true;
+          },
+          sendLabelUpdated(state, label) {
+            if (state === "done" || state === "error") terminal.push(label);
+          },
+        },
+      );
+      const result = await planner.runTurn({
+        ...params,
+        userText: "open Calculator",
+        scriptedInstantLines: [
+          'open "Calculator"',
+          ...(kind === "extra" ? ["click 24 18"] : []),
+          'done "Opened Calculator"',
+        ],
+      });
+      expect(seen).toEqual(["open"]);
+      expect(result.ok).toBe(kind === "ok");
+      if (kind === "ok") {
+        expect(result.records[0]?.commandResult?.ok).toBe(true);
+        expect(terminal).toEqual(["Done"]);
+      } else if (kind === "extra") {
+        expect(result.cancelledReason).toBe("stale_display_frame");
+        expect(terminal[0]).toMatch(/window|screen/i);
+      } else {
+        expect(result.errorCode).toBe(
+          kind === "timeout" ? "command_result_timeout" : "command_failed",
+        );
+        expect(terminal).not.toContain("Done");
+      }
+    },
+  );
+
+  it("can finish a text-only greeting when the active display changes", async () => {
+    const { planner, add } = fixture(async function* () {
+      add(meta(2, { frame_gen: 2, display_id: 3 }));
+      planner.onDisplayOrAppStateChanged(2);
+      yield JSON.stringify({ kind: "reply", text: "Hi there" });
+    });
+    const result = await planner.runTurn({
+      ...params,
+      mode: "guide",
+      userText: "hi",
+      fromComposer: true,
+      requiresVision: false,
+    });
+    expect(result).toMatchObject({ ok: true, doneSummary: "Hi there" });
+  });
+
+  it("retries an empty typed response once and never dispatches invalid text", async () => {
+    const attempts: (string | undefined)[] = [];
+    const { planner, commands } = fixture(async function* (input) {
+      attempts.push(input.validationFeedback);
+      yield JSON.stringify({ kind: "reply", text: " " });
+    });
+    const result = await planner.runTurn({
+      ...params,
+      userText: "hi",
+      fromComposer: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: "invalid_typed_decision",
+    });
+    expect(attempts).toEqual([undefined, expect.any(String)]);
+    expect(commands).toHaveLength(0);
+  });
+
+  it("uses fresh desktop pixels only after a structured desktop decision", async () => {
+    const { planner, add, commands } = fixture(async function* (input) {
+      if (input.purpose === "typed_request") {
+        expect(input.frameJpeg).toBeUndefined();
+        add(meta(2));
+        yield '{"kind":"desktop"}';
+      } else {
+        expect(input.frameMeta?.seq).toBe(2);
+        yield 'done "Ready."';
+      }
+    });
+    const result = await planner.runTurn({ ...params, fromComposer: true });
+    expect(result).toMatchObject({ ok: true, doneSummary: "Ready." });
+    expect(commands).toHaveLength(0);
+  });
+
+  it("never treats a model decision as a command or an authorization", async () => {
+    const { planner, commands } = fixture(async function* (input) {
+      yield input.validationFeedback
+        ? '{"kind":"reply","text":"click 42 53"}'
+        : '{"kind":"desktop","commands":["click 42 53"]}';
+    });
+    const result = await planner.runTurn({ ...params, fromComposer: true });
+    expect(result).toMatchObject({ ok: true, doneSummary: "click 42 53" });
+    expect(result.parseErrors).toHaveLength(1);
+    expect(commands).toHaveLength(0);
+  });
+
+  it("never publishes a stale reply after the user takes over", async () => {
+    const labels: string[] = [];
+    const { planner, commands } = fixture(
+      async function* () {
+        planner.cancelActiveTurn("user_takeover");
+        yield '{"kind":"reply","text":"Ignored"}';
+      },
+      {
+        sendLabelUpdated(state, label) {
+          if (state === "done") labels.push(label);
+        },
+      },
+    );
+    expect(
+      await planner.runTurn({ ...params, fromComposer: true }),
+    ).toMatchObject({ ok: false, cancelledReason: "user_takeover" });
+    expect(commands).toHaveLength(0);
+    expect(labels).toHaveLength(0);
+  });
+
   it("dispatches a complete line immediately and keeps its original coordinates and AX table", async () => {
     const { planner, commands, add, ring } = fixture(async function* (input) {
       expect(input.frameMeta?.seq).toBe(1);

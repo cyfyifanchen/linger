@@ -1367,6 +1367,16 @@ Gateway and runs Agents. The daemon exits with the app.
   Native receipts use monotonic timestamps. Single-line accessibility
   value edits require readback. A missing receipt or an unknown effect
   stops the batch without replay. A mode change interrupts old commands.
+  Stop after three consecutive stale rejections without an executed
+  action. A terminal instant app launch may change displays before the
+  native receipt arrives. Only completion can cross that display change.
+  After local shortcuts, a typed request first sends text alone. A
+  structured reply completes the request. A desktop decision adds one
+  model call before the normal visual planner. Retry an invalid decision
+  once, then stop. Only the visual planner can dispatch model input.
+  Keep answer fragments across steps until another action runs. Measure
+  wrapped replies at the rendered width and offer a scrollable view for
+  overflow. The composer commits native input before submitting.
   A missing frame or lost background target stops execution. Restore the
   target and resubmit. Screen or access changes may require reopening the
   launcher. The native session applies the saved launcher shortcut on
