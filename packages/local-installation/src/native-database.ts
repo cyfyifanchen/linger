@@ -1,4 +1,5 @@
 import { lstat, readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -24,6 +25,44 @@ import {
 import { runProcess } from "./process.js";
 import { excerptLine, redact } from "./redaction.js";
 import { parseEnv } from "node:util";
+
+const TIGHT_OS_RAM_THRESHOLD_BYTES = 20 * 1024 * 1024 * 1024;
+
+/**
+ * PostgreSQL memory and connection tuning for single-user desktop runs.
+ * Tight OS-RAM hosts (<= 20 GiB OS-visible RAM, including 64 GiB Windows UMA
+ * APUs with a 48 GiB BIOS VRAM carveout) trim shared_buffers and max_connections
+ * to save ~100-150 MiB of resident working set.
+ */
+export function postgresTuningArgs(
+  totalMemoryBytes: number = os.totalmem(),
+): string[] {
+  if (
+    totalMemoryBytes > 0 &&
+    totalMemoryBytes <= TIGHT_OS_RAM_THRESHOLD_BYTES
+  ) {
+    return [
+      "-c",
+      "max_connections=40",
+      "-c",
+      "shared_buffers=64MB",
+      "-c",
+      "work_mem=2MB",
+      "-c",
+      "idle_in_transaction_session_timeout=60000",
+      "-c",
+      "jit=off",
+    ];
+  }
+  return [
+    "-c",
+    "max_connections=100",
+    "-c",
+    "shared_buffers=128MB",
+    "-c",
+    "jit=off",
+  ];
+}
 
 /** The PostgreSQL program `name` in `bin`, with `.exe` on Windows. */
 export function postgresProgram(
@@ -200,12 +239,7 @@ export async function prepareNativeDatabase(options: {
         String(port),
         "-k",
         "",
-        "-c",
-        "max_connections=100",
-        "-c",
-        "shared_buffers=128MB",
-        "-c",
-        "jit=off",
+        ...postgresTuningArgs(),
       ],
       cwd: instance.root,
       env,

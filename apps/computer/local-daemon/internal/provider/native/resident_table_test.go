@@ -311,6 +311,7 @@ func TestResidentIdleReclaimsOnlyPrestarts(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(previous)
 	table := newFakeTable(8)
+	table.setRunIdle(0)
 	adopted := newFakeResident("adopted", nil)
 	table.park(adopted, fakeFence(), true, quietLogger(), nil)
 	if got, wasPrestart, err := table.take("adopted", compatible, quietLogger(), nil); got != adopted || !wasPrestart || err != nil {
@@ -564,6 +565,7 @@ func TestResidentTouchRenewsPrestartIdleAndReclaimsAfterQuiet(t *testing.T) {
 	t.Run("touch_on_run_parked_resident_does_not_arm_idle_timer", func(t *testing.T) {
 		table := newFakeTable(8)
 		table.setIdle(time.Hour)
+		table.setRunIdle(0)
 		ran := newFakeResident("ran", nil)
 		if !table.park(ran, fakeFence(), false, quietLogger(), nil) {
 			t.Fatal("park refused")
@@ -602,16 +604,20 @@ func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
 		ramBytes        uint64
 		wantResidentCap int
 		wantSessionCap  int
+		wantRunIdle     time.Duration
 	}{
-		{ramBytes: 0, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 16 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 32 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 36 * giB, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 44*giB - 1, wantResidentCap: 8, wantSessionCap: 4},
-		{ramBytes: 44 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 46.5 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 48 * giB, wantResidentCap: 24, wantSessionCap: 12},
-		{ramBytes: 256 * giB, wantResidentCap: 24, wantSessionCap: 12},
+		{ramBytes: 0, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 15 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 16 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 20 * giB, wantResidentCap: 3, wantSessionCap: 2, wantRunIdle: tightRAMRunParkedIdle},
+		{ramBytes: 20*giB + 1, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 32 * giB, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 36 * giB, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 44*giB - 1, wantResidentCap: 8, wantSessionCap: 4, wantRunIdle: 0},
+		{ramBytes: 44 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 46.5 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 48 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
+		{ramBytes: 256 * giB, wantResidentCap: 24, wantSessionCap: 12, wantRunIdle: 0},
 	} {
 		if got := defaultResidentCapForRAM(tc.ramBytes); got != tc.wantResidentCap {
 			t.Fatalf("defaultResidentCapForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantResidentCap)
@@ -619,5 +625,24 @@ func TestHostRAMScaledResidentAndModelSessionCaps(t *testing.T) {
 		if got := defaultModelSessionMaxProcsForRAM(tc.ramBytes); got != tc.wantSessionCap {
 			t.Fatalf("defaultModelSessionMaxProcsForRAM(%g GiB) = %d, want %d", float64(tc.ramBytes)/giB, got, tc.wantSessionCap)
 		}
+		if got := defaultRunParkedIdleForRAM(tc.ramBytes); got != tc.wantRunIdle {
+			t.Fatalf("defaultRunParkedIdleForRAM(%g GiB) = %v, want %v", float64(tc.ramBytes)/giB, got, tc.wantRunIdle)
+		}
 	}
+}
+
+func TestResidentRunIdleReclaimsAndTouchRenewsOnTightRAM(t *testing.T) {
+	table := newFakeTable(3)
+	table.setRunIdle(80 * time.Millisecond)
+	ran := newFakeResident("ran-tight", nil)
+	table.park(ran, fakeFence(), false, quietLogger(), nil)
+	time.Sleep(45 * time.Millisecond)
+	if !table.touch("ran-tight") {
+		t.Fatalf("touch returned false for live run-parked process")
+	}
+	time.Sleep(45 * time.Millisecond)
+	if ran.dead.Load() {
+		t.Fatalf("run-parked process was reclaimed before renewed idle deadline")
+	}
+	awaitTrue(t, "run-parked idle reclaim on tight RAM", 5*time.Second, func() bool { return ran.dead.Load() })
 }

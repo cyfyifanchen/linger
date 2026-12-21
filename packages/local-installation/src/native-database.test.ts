@@ -33,6 +33,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   postgresProgram,
+  postgresTuningArgs,
   prepareNativeDatabase,
   windowsElevated,
 } from "./native-database.js";
@@ -819,5 +820,20 @@ describe("prepareNativeDatabase readiness wait", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("scales PostgreSQL buffers and connections down on tight OS-RAM hosts (<= 20 GiB)", () => {
+    const giB = 1024 ** 3;
+    const tight = postgresTuningArgs(15.79 * giB);
+    expect(tight).toContain("shared_buffers=64MB");
+    expect(tight).toContain("max_connections=40");
+    expect(tight).toContain("work_mem=2MB");
+    expect(tight).toContain("idle_in_transaction_session_timeout=60000");
+    expect(tight).toContain("jit=off");
+
+    const standard = postgresTuningArgs(32 * giB);
+    expect(standard).toContain("shared_buffers=128MB");
+    expect(standard).toContain("max_connections=100");
+    expect(standard).not.toContain("work_mem=2MB");
   });
 });

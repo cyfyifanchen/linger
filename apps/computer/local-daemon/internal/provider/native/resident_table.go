@@ -10,8 +10,15 @@ import (
 )
 
 const (
+	// Tight OS-RAM tier covers 16 GiB hosts and 64 GiB Windows UMA APUs with a
+	// 48 GiB BIOS VRAM carveout (~15.8 GiB OS-visible RAM), preventing parked
+	// Node/provider subtrees from crowding out OS memory and Memory Compression.
+	tightRAMHostThresholdBytes = uint64(20) << 30
+	tightRAMResidentCap        = 3
+	tightRAMRunParkedIdle      = 15 * time.Minute
+
 	// Allow for firmware, kernel, and integrated GPU reservations on 48 GiB
-	// Linux and Windows hosts while keeping 32 and 36 GiB hosts in the low tier.
+	// Linux and Windows hosts while keeping 24, 32, and 36 GiB hosts in the low tier.
 	highRAMHostThresholdBytes = uint64(44) << 30
 	lowRAMResidentCap         = 8
 	highRAMResidentCap        = 24
@@ -21,13 +28,28 @@ func defaultResidentCapForRAM(totalRAMBytes uint64) int {
 	if totalRAMBytes >= highRAMHostThresholdBytes {
 		return highRAMResidentCap
 	}
+	if totalRAMBytes > 0 && totalRAMBytes <= tightRAMHostThresholdBytes {
+		return tightRAMResidentCap
+	}
 	return lowRAMResidentCap
 }
 
+func defaultRunParkedIdleForRAM(totalRAMBytes uint64) time.Duration {
+	if totalRAMBytes > 0 && totalRAMBytes <= tightRAMHostThresholdBytes {
+		return tightRAMRunParkedIdle
+	}
+	return 0
+}
+
 // DefaultResidentCap is how many parked processes each provider keeps in
-// one Computer process. It scales by reported RAM (8 below 44 GiB, 24 at 44 GiB
-// and above). A cap of 0 turns residency off for a provider.
+// one Computer process. It scales by OS-visible RAM (3 at <= 20 GiB, 8 below
+// 44 GiB, 24 at 44 GiB and above). A cap of 0 turns residency off for a provider.
 var DefaultResidentCap = defaultResidentCapForRAM(hostTotalMemoryBytes())
+
+// DefaultRunParkedIdle is how long a process parked after a Run stays idle
+// before reclamation on tight OS-RAM hosts (15m at <= 20 GiB; 0 / unlimited
+// above 20 GiB so a later Run or session compaction still finds it).
+var DefaultRunParkedIdle = defaultRunParkedIdleForRAM(hostTotalMemoryBytes())
 
 // DefaultPrestartIdle is how long a process a prepare parked waits for a Run
 // before it is reclaimed. A process a Run parked has no idle limit: it stays
@@ -171,13 +193,20 @@ type residentTable[P residentProcess] struct {
 	mu      sync.Mutex
 	limit   int
 	idle    time.Duration
+	runIdle time.Duration
 	seq     uint64
 	epoch   uint64
 	entries map[string]*residentEntry[P]
 }
 
 func newResidentTable[P residentProcess](provider string) *residentTable[P] {
-	return &residentTable[P]{provider: provider, limit: DefaultResidentCap, idle: DefaultPrestartIdle, entries: map[string]*residentEntry[P]{}}
+	return &residentTable[P]{
+		provider: provider,
+		limit:    DefaultResidentCap,
+		idle:     DefaultPrestartIdle,
+		runIdle:  DefaultRunParkedIdle,
+		entries:  map[string]*residentEntry[P]{},
+	}
 }
 
 // setIdle replaces the prestart idle reclaim delay and returns the previous one. It is
@@ -187,6 +216,15 @@ func (t *residentTable[P]) setIdle(idle time.Duration) time.Duration {
 	defer t.mu.Unlock()
 	previous := t.idle
 	t.idle = idle
+	return previous
+}
+
+// setRunIdle replaces the run-parked idle reclaim delay and returns the previous one.
+func (t *residentTable[P]) setRunIdle(idle time.Duration) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	previous := t.runIdle
+	t.runIdle = idle
 	return previous
 }
 
@@ -241,18 +279,18 @@ func (t *residentTable[P]) noteUnowned(p P, reason string) {
 
 // armIdleTimerLocked schedules (or reschedules) idle reclamation for entry.
 // The caller must hold t.mu.
-func (t *residentTable[P]) armIdleTimerLocked(entry *residentEntry[P]) {
+func (t *residentTable[P]) armIdleTimerLocked(entry *residentEntry[P], delay time.Duration) {
 	entry.stopIdleTimerLocked()
-	if t.idle <= 0 || entry.retiring {
+	if delay <= 0 || entry.retiring {
 		return
 	}
 	entry.idleSeq++
 	p, parkSeq, idleSeq := entry.proc, entry.parkSeq, entry.idleSeq
-	entry.idleTimer = time.AfterFunc(t.idle, func() { t.reclaimIdle(p, parkSeq, idleSeq) })
+	entry.idleTimer = time.AfterFunc(delay, func() { t.reclaimIdle(p, parkSeq, idleSeq) })
 }
 
-// touch reports whether key has a live, non-retiring parked process and, when
-// that process is an unadopted prestart, renews its idle reclaim deadline.
+// touch reports whether key has a live, non-retiring parked process and renews
+// its idle reclaim deadline when one applies.
 func (t *residentTable[P]) touch(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -264,7 +302,9 @@ func (t *residentTable[P]) touch(key string) bool {
 		return false
 	}
 	if entry.proc.residency().isPrestart() {
-		t.armIdleTimerLocked(entry)
+		t.armIdleTimerLocked(entry, t.idle)
+	} else if t.runIdle > 0 {
+		t.armIdleTimerLocked(entry, t.runIdle)
 	}
 	return true
 }
@@ -432,7 +472,9 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 	t.entries[res.key] = entry
 	victims := t.capVictimsLocked(p)
 	if prestart && t.idle > 0 {
-		t.armIdleTimerLocked(entry)
+		t.armIdleTimerLocked(entry, t.idle)
+	} else if !prestart && t.runIdle > 0 {
+		t.armIdleTimerLocked(entry, t.runIdle)
 	}
 	t.mu.Unlock()
 
@@ -664,7 +706,9 @@ func (t *residentTable[P]) touchParkedFor(contextKey string) bool {
 		}
 		found = true
 		if entry.proc.residency().isPrestart() {
-			t.armIdleTimerLocked(entry)
+			t.armIdleTimerLocked(entry, t.idle)
+		} else if t.runIdle > 0 {
+			t.armIdleTimerLocked(entry, t.runIdle)
 		}
 	}
 	return found

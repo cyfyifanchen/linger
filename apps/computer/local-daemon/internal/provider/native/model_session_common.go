@@ -20,9 +20,10 @@ import (
 
 const (
 	defaultModelSessionIdle     = 10 * time.Minute
-	defaultModelSessionMaxInput = int64(150_000)
-	lowRAMModelSessionMaxProcs  = 4
-	highRAMModelSessionMaxProcs = 12
+	defaultModelSessionMaxInput  = int64(150_000)
+	tightRAMModelSessionMaxProcs = 2
+	lowRAMModelSessionMaxProcs   = 4
+	highRAMModelSessionMaxProcs  = 12
 
 	// ModelSessionMaxBuffer matches provider.ModelInvokeMaxTextBytes (1 MiB) so
 	// replies exceeding the wire text bound trigger output-limit retirement
@@ -38,6 +39,9 @@ const (
 func defaultModelSessionMaxProcsForRAM(totalRAMBytes uint64) int {
 	if totalRAMBytes >= highRAMHostThresholdBytes {
 		return highRAMModelSessionMaxProcs
+	}
+	if totalRAMBytes > 0 && totalRAMBytes <= tightRAMHostThresholdBytes {
+		return tightRAMModelSessionMaxProcs
 	}
 	return lowRAMModelSessionMaxProcs
 }
