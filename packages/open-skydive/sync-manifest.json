@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "ea2e661b7b888df37d32f4e634dcb7f2bd591b48",
+  "upstreamCommit": "d7014304ea7ae9e8dbf8a27d32ea7a3c00abe6f7",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 119,
   "files": {
@@ -316,13 +316,13 @@
       "source": "packages/core/src/engine/instant-commands.ts"
     },
     "packages/open-skydive/src/engine/observation.test.ts": {
-      "bytes": 155402,
-      "sha256": "f9929e206420629fbd2cf58dd53e58b6a95909f730a427e8a763fa47e6a1d7c6",
+      "bytes": 156476,
+      "sha256": "084637f4f3be8bdb510359371f8ce16ac2ce43f9fbb20f1d12351d2da70031dc",
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 205386,
-      "sha256": "a2a6887b01b22995cd085514510973146d2bdc7940428b537ff443dc4134fe7b",
+      "bytes": 206086,
+      "sha256": "001142925fdeaf8d49150dc9786be3ccb45b346579f4f6dcb6a354fd4d191a6f",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.ts": {
@@ -381,8 +381,8 @@
       "source": "packages/core/src/index.ts"
     },
     "packages/open-skydive/src/models/adapters.ts": {
-      "bytes": 137042,
-      "sha256": "27fbe69fbc7eb1fd5cd2aad7b907bc8e7a2c259248d9be8ecb85b950c9379a03",
+      "bytes": 137297,
+      "sha256": "ed54084bc1ffa4b70253cddeed1eac4cbd436bd6a5bd966bbd5f86cd54bac1e5",
       "source": "packages/core/src/models/adapters.ts"
     },
     "packages/open-skydive/src/models/astra-stream.test.ts": {
