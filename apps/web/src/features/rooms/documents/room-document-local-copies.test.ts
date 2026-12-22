@@ -114,20 +114,57 @@ describe("Room Document local copies", () => {
         documentId: dirtyId,
       }),
     ).toBe(false);
-    expect(getMailCanvasPersistenceStatus(dirtyId)).toBe("saved");
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-b"])).toBe("saved");
 
-    // Current actor-a detects the persisted unsaved marker and locks Send.
-    expect(
-      await probePersistedDocumentUnsavedChanges({
-        actorIds: ["actor-a"],
-        documentId: dirtyId,
-      }),
-    ).toBe(true);
+    // Switching to actor-a must NOT reuse actor-b's "saved" result while
+    // actor-a's probe is still pending.
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-a"])).toBe(
+      "checking",
+    );
+    const idb = indexedDB;
+    const realDatabases = idb.databases.bind(idb);
+    let releaseActorAProbe!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseActorAProbe = resolve;
+    });
+    const spy = vi.spyOn(idb, "databases").mockImplementationOnce(async () => {
+      await gate;
+      return realDatabases();
+    });
+    const actorAProbe = probePersistedDocumentUnsavedChanges({
+      actorIds: ["actor-a"],
+      documentId: dirtyId,
+    });
+    expect(getDocumentPersistenceSnapshot(dirtyId).persistedCopyChecked).toBe(
+      false,
+    );
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-a"])).toBe(
+      "checking",
+    );
+    releaseActorAProbe();
+    expect(await actorAProbe).toBe(true);
+    spy.mockRestore();
+
     expect(getDocumentPersistenceSnapshot(dirtyId)).toMatchObject({
       closedWithUnsavedChanges: true,
       persistedCopyChecked: true,
     });
-    expect(getMailCanvasPersistenceStatus(dirtyId)).toBe("unsaved_closed");
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-a"])).toBe(
+      "unsaved_closed",
+    );
+
+    // Switching back from dirty actor-a to clean actor-b must drop actor-a's
+    // closedWithUnsavedChanges instead of leaking it across accounts.
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-b"])).toBe(
+      "checking",
+    );
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        actorIds: ["actor-b"],
+        documentId: dirtyId,
+      }),
+    ).toBe(false);
+    expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-b"])).toBe("saved");
 
     // Clean draft with saved IndexedDB history (no unsaved marker).
     const cleanId = "document-probe-clean-history";
@@ -141,7 +178,9 @@ describe("Room Document local copies", () => {
     await cleanPersistence.destroy();
     cleanDoc.destroy();
 
-    expect(getMailCanvasPersistenceStatus(cleanId)).toBe("checking");
+    expect(getMailCanvasPersistenceStatus(cleanId, ["actor-a"])).toBe(
+      "checking",
+    );
     expect(
       await probePersistedDocumentUnsavedChanges({
         actorIds: ["actor-a"],
@@ -152,7 +191,31 @@ describe("Room Document local copies", () => {
       closedWithUnsavedChanges: false,
       persistedCopyChecked: true,
     });
-    expect(getMailCanvasPersistenceStatus(cleanId)).toBe("saved");
+    expect(getMailCanvasPersistenceStatus(cleanId, ["actor-a"])).toBe("saved");
+  });
+
+  it("recovers Send when reopening a draft after an IndexedDB probe failure", async () => {
+    const docId = "document-probe-fail-recover";
+    const spy = vi
+      .spyOn(indexedDB, "databases")
+      .mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    await expect(
+      probePersistedDocumentUnsavedChanges({
+        actorIds: ["actor-a"],
+        documentId: docId,
+      }),
+    ).rejects.toThrow("IndexedDB unavailable");
+    spy.mockRestore();
+
+    expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe("checking");
+
+    const reopened = await openSession({
+      actorId: "actor-a",
+      documentId: docId,
+    });
+    expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe("saved");
+    await reopened.destroy();
+    expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe("saved");
   });
 
   it("deletes one Document's copies and keeps other Documents and actors", async () => {

@@ -33,6 +33,7 @@ import {
   ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
   roomDocumentLocalCopyName,
 } from "../documents/room-document-local-copies";
+import { teamHubIdentityQueryKey } from "../room-queries";
 import { writeRoomComposerDraft } from "../room-drafts";
 import * as documentRoutePreload from "../documents/document-route-preload";
 import { roomMessageSender } from "./room-message-sender";
@@ -1513,7 +1514,8 @@ describe("Room Chat", () => {
       expect(within(cleanCard).queryByRole("status")).toBeNull();
       expect(postCount).toBe(0);
 
-      // Failing IndexedDB probe must fail closed (Send stays disabled).
+      // Failing IndexedDB probe must fail closed (Send stays disabled) and
+      // recover once the user reopens the draft cleanly.
       databasesSpy.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
       appendCommittedMessage(queryClient, {
         ...message("message-cold-error", "Error cold draft"),
@@ -1534,11 +1536,81 @@ describe("Room Chat", () => {
         return found!;
       });
       await waitFor(() =>
-        expect(getMailCanvasPersistenceStatus(failDoc.id)).toBe("checking"),
+        expect(getMailCanvasPersistenceStatus(failDoc.id, [actorId])).toBe(
+          "checking",
+        ),
       );
       expect(
         within(errorCard).getByRole("button", { name: "Send" }),
       ).toBeDisabled();
+
+      const unregisterRecovered = registerOpenDocumentSession({
+        actorId,
+        close: async () => undefined,
+        documentId: failDoc.id,
+        hasUnsavedChanges: () => false,
+        readOnly: false,
+      });
+      await waitFor(() =>
+        expect(
+          within(errorCard).getByRole("button", { name: "Send" }),
+        ).toBeEnabled(),
+      );
+      unregisterRecovered();
+
+      // In-tab account switch after session expiry must immediately disable
+      // Send while re-probing the new account (never reusing the prior account).
+      const switchedActorId = "actor-switched-account";
+      const switchedYDoc = new Y.Doc();
+      const switchedDb = new IndexeddbPersistence(
+        roomDocumentLocalCopyName({
+          actorId: switchedActorId,
+          documentId: cleanDoc.id,
+          schemaVersion: 1,
+          stateHashVersion: 1,
+        }),
+        switchedYDoc,
+      );
+      await switchedDb.whenSynced;
+      switchedYDoc.getText("draft").insert(0, "unsaved for switched actor");
+      await switchedDb.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+      await switchedDb.destroy();
+      switchedYDoc.destroy();
+
+      let releaseSwitchedProbe!: () => void;
+      const switchedGate = new Promise<void>((resolve) => {
+        releaseSwitchedProbe = resolve;
+      });
+      databasesSpy.mockImplementation(async () => {
+        await switchedGate;
+        return realDatabases();
+      });
+      act(() => {
+        queryClient.setQueryData(teamHubIdentityQueryKey, {
+          ...runtime.seed.identity,
+          actors: [
+            {
+              ...runtime.seed.identity.actors[0]!,
+              id: switchedActorId,
+            },
+          ],
+        });
+      });
+
+      await waitFor(() =>
+        expect(
+          within(cleanCard).getByRole("button", { name: "Send" }),
+        ).toBeDisabled(),
+      );
+      releaseSwitchedProbe();
+      await waitFor(() => {
+        expect(within(cleanCard).getByRole("status")).toHaveTextContent(
+          "Unsaved changes — reopen draft to finish saving",
+        );
+        expect(
+          within(cleanCard).getByRole("button", { name: "Send" }),
+        ).toBeDisabled();
+      });
     } finally {
       vi.unstubAllGlobals();
     }
