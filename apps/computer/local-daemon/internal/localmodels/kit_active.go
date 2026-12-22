@@ -366,7 +366,7 @@ func validateActiveKitSnapshot(cleanRoot string, snap ActiveKitSnapshot) error {
 	if !samePathOrResolvedParent(cleanKitDir, expectedDir) {
 		return errors.New("active kitDir escapes tools root")
 	}
-	if snap.RequestedChannel != "" && snap.RequestedChannel != KitChannelStable && snap.RequestedChannel != KitChannelNext {
+	if snap.RequestedChannel != "" && snap.RequestedChannel != KitChannelStable && snap.RequestedChannel != KitChannelNext && snap.RequestedChannel != KitChannelTest {
 		return fmt.Errorf("active kit requestedChannel %q is invalid", snap.RequestedChannel)
 	}
 	return nil
@@ -425,7 +425,7 @@ func ReadVerifiedActiveKit(toolsRoot string, opts VerifyKitManifestOptions) (*Ve
 	if record.Schema != ActiveKitRecordSchema {
 		return nil, fmt.Errorf("unsupported active.json schema %q", record.Schema)
 	}
-	if record.RequestedChannel != "" && record.RequestedChannel != KitChannelStable && record.RequestedChannel != KitChannelNext {
+	if record.RequestedChannel != "" && record.RequestedChannel != KitChannelStable && record.RequestedChannel != KitChannelNext && record.RequestedChannel != KitChannelTest {
 		return nil, fmt.Errorf("active.json requestedChannel %q is invalid", record.RequestedChannel)
 	}
 	if _, err := time.Parse(time.RFC3339, record.UpdatedAt); err != nil {
@@ -885,6 +885,8 @@ func ResolveEffectiveKit(toolsRoot string, bundled *Tool, opts ResolveEffectiveK
 		effectivePolicy := ResolveConfiguredKitChannel(opts.UpdateChannel, nil)
 		if effectivePolicy != KitChannelNext && active.Record.RequestedChannel == KitChannelNext && active.Manifest.Channel == KitChannelNext {
 			effectivePolicy = KitChannelNext
+		} else if effectivePolicy != KitChannelTest && active.Record.RequestedChannel == KitChannelTest && active.Manifest.Channel == KitChannelTest {
+			effectivePolicy = KitChannelTest
 		}
 		if !IsChannelAllowedForPolicy(active.Manifest.Channel, active.Manifest.Version, bundledVersion, effectivePolicy) {
 			retired := false

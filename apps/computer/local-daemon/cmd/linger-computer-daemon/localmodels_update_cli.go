@@ -63,7 +63,7 @@ func runLocalModelsUpdateCLIWithHooks(
 	flags.BoolVar(&wantApply, "apply", false, "download, verify, smoke-test, and activate the latest compatible kit")
 	flags.BoolVar(&wantRollback, "rollback", false, "roll back to the previous verified kit")
 	flags.BoolVar(&wantDismiss, "dismiss", false, "clear settled failure, rollback, or notice status")
-	flags.StringVar(&channel, "channel", "", "explicit channel override (stable or next)")
+	flags.StringVar(&channel, "channel", "", "explicit channel override (stable, next, or test)")
 	flags.StringVar(&feedURL, "feed-url", "", "optional HTTPS manifest feed base URL or direct manifest.json URL")
 	flags.BoolVar(&forceRetry, "force-retry", false, "allow retrying a version recorded in rejected.json")
 	flags.BoolVar(&offline, "offline", false, "bypass live Daemon control delegation and run directly")
@@ -93,8 +93,8 @@ func runLocalModelsUpdateCLIWithHooks(
 	}
 
 	channel = strings.TrimSpace(channel)
-	if channel != "" && channel != localmodels.KitChannelStable && channel != localmodels.KitChannelNext {
-		writeLocalModelsUpdateCLIError(stdout, asJSON, "--channel must be stable or next.")
+	if channel != "" && channel != localmodels.KitChannelStable && channel != localmodels.KitChannelNext && channel != localmodels.KitChannelTest {
+		writeLocalModelsUpdateCLIError(stdout, asJSON, "--channel must be stable, next, or test.")
 		return 2
 	}
 
@@ -134,6 +134,7 @@ func runLocalModelsUpdateCLIWithHooks(
 	moduleDir = strings.TrimSpace(moduleDir)
 
 	var computerID string
+	var gatewayToken string
 	var absoluteConfig string
 	configuredChannel := localmodels.ResolveConfiguredKitChannel("", environment)
 	if configPath != "" {
@@ -149,6 +150,7 @@ func runLocalModelsUpdateCLIWithHooks(
 			return 2
 		}
 		computerID = cfg.ComputerID
+		gatewayToken = cfg.GatewayToken
 		configuredChannel = cfg.LocalModelsUpdateChannel
 		if daemonStateDir == "" {
 			daemonStateDir = cfg.StateDirectory
@@ -256,6 +258,10 @@ func runLocalModelsUpdateCLIWithHooks(
 			return computerconfig.UpdateLocalModelsTool(absoluteConfig, py, mod)
 		}
 	}
+	// Strip the Gateway credential (and channel env vars already resolved and
+	// logged by computerconfig.Load) while preserving offline updater controls
+	// for NewKitUpdater, which strips LINGER_* before spawning child processes.
+	environment = filterOfflineKitUpdaterEnvironment(environment, gatewayToken, configPath != "")
 
 	updater := localmodels.NewKitUpdater(localmodels.KitUpdaterOptions{
 		ToolHandle:           handle,
@@ -307,6 +313,20 @@ func runLocalModelsUpdateCLIWithHooks(
 		errText = opErr.Error()
 	}
 	return emitLocalModelsUpdateResult(stdout, asJSON, false, mode, status, errText)
+}
+
+func filterOfflineKitUpdaterEnvironment(source map[string]string, gatewayToken string, channelAlreadyResolved bool) map[string]string {
+	result := make(map[string]string, len(source))
+	for key, value := range source {
+		if gatewayToken != "" && value == gatewayToken {
+			continue
+		}
+		if channelAlreadyResolved && (strings.EqualFold(key, localmodels.EnvLocalModelsUpdateChannel) || strings.EqualFold(key, localmodels.EnvDesktopUpdateChannel)) {
+			continue
+		}
+		result[key] = value
+	}
+	return result
 }
 
 func selectUpdateMode(wantStatus, wantCheck, wantApply, wantRollback, wantDismiss bool) (string, error) {

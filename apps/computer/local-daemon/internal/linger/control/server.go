@@ -457,7 +457,7 @@ func readLocalModelsKitUpdateRequest(writer http.ResponseWriter, request *http.R
 		writeError(writer, http.StatusBadRequest, "bad_request", "Unsupported localmodels kit update action")
 		return LocalModelsKitUpdateRequest{}, false
 	}
-	if req.Channel != "" && req.Channel != "stable" && req.Channel != "next" {
+	if req.Channel != "" && req.Channel != "stable" && req.Channel != "next" && req.Channel != "test" {
 		writeError(writer, http.StatusBadRequest, "bad_request", "Invalid localmodels kit update channel")
 		return LocalModelsKitUpdateRequest{}, false
 	}

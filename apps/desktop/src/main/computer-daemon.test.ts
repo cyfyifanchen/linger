@@ -1513,6 +1513,39 @@ describe("ComputerDaemonModule system proxy", () => {
       "next",
     );
     await envFallback.daemon.stop();
+
+    const testOverride = setup({
+      env: {
+        HOME: "/Users/me",
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "test",
+        LINGER_UPDATE_CHANNEL: "canary",
+      },
+    });
+    testOverride.config.update({ updateChannel: "stable" });
+    await testOverride.daemon.start(testOverride.ctx);
+    expect(testOverride.children).toHaveLength(1);
+    expect(
+      testOverride.children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL,
+    ).toBe("test");
+    // Desktop channel changes do not restart daemon while test env override is pinned.
+    testOverride.config.update({ updateChannel: "canary" });
+    testOverride.bus.emit("update.channel_changed", "canary");
+    await Promise.resolve();
+    expect(testOverride.children).toHaveLength(1);
+    await testOverride.daemon.stop();
+
+    const invalidOverride = setup({
+      env: {
+        HOME: "/Users/me",
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "bogus",
+      },
+    });
+    await invalidOverride.daemon.start(invalidOverride.ctx);
+    expect(invalidOverride.children).toHaveLength(1);
+    expect(
+      invalidOverride.children[0]!.env.LINGER_LOCALMODELS_UPDATE_CHANNEL,
+    ).toBe("stable");
+    await invalidOverride.daemon.stop();
   });
 
   const sha256Hex = (body: string) =>

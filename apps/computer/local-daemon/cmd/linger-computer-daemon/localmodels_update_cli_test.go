@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -880,6 +881,10 @@ func cliRunnablePythonBytes(t *testing.T, version string) (rel string, body []by
 	t.Helper()
 	if runtime.GOOS != "windows" {
 		script := fmt.Sprintf(`#!/bin/sh
+if [ -n "$TEST_ENV_AUDIT_FILE" ]; then
+  env | grep -E '^(LINGER_|RUNNER_GATEWAY_|MIRROR_|TEAMHUB_|SERVICE_TOKEN=)' >> "$TEST_ENV_AUDIT_FILE" || true
+  printf 'RAN:%%s\n' "$*" >> "$TEST_ENV_AUDIT_FILE"
+fi
 ARGS="$*"
 case "$ARGS" in
   *" capabilities "*)
@@ -918,6 +923,21 @@ import (
 )
 
 func main() {
+	if auditPath := os.Getenv("TEST_ENV_AUDIT_FILE"); auditPath != "" {
+		var b strings.Builder
+		for _, kv := range os.Environ() {
+			upper := strings.ToUpper(kv)
+			if strings.HasPrefix(upper, "LINGER_") || strings.HasPrefix(upper, "RUNNER_GATEWAY_") || strings.HasPrefix(upper, "MIRROR_") || strings.HasPrefix(upper, "TEAMHUB_") || strings.HasPrefix(upper, "SERVICE_TOKEN=") {
+				b.WriteString(kv)
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteString("RAN:" + strings.Join(os.Args[1:], " ") + "\n")
+		if f, err := os.OpenFile(auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString(b.String())
+			_ = f.Close()
+		}
+	}
 	joined := strings.Join(os.Args[1:], " ")
 	switch {
 	case strings.Contains(joined, "capabilities"):
@@ -1111,4 +1131,415 @@ func TestBuildDaemonKitUpdaterDisablesIndependentPeriodicPolling(t *testing.T) {
 	if !headlessStatus.AutoCheckEnabled || !headlessStatus.AutoUpdateEnabled {
 		t.Fatalf("expected AutoCheckEnabled=true and AutoUpdateEnabled=true in standalone headless mode, got %+v", headlessStatus)
 	}
+}
+
+func TestRunLocalModelsUpdateCLITestChannelFlagAndControlDelegation(t *testing.T) {
+	daemonState := t.TempDir()
+	if runtime.GOOS == "windows" {
+		lease, err := lingercontrol.AcquireLease(context.Background(), daemonState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lease.Release(context.Background()) })
+	}
+	var gotReq lingercontrol.LocalModelsKitUpdateRequest
+	ctrl := &stubLocalModelsKitUpdateController{
+		actionFn: func(req lingercontrol.LocalModelsKitUpdateRequest) (any, error) {
+			gotReq = req
+			return localmodels.KitUpdateStatus{
+				State:            localmodels.KitUpdateStateAvailable,
+				Channel:          localmodels.KitChannelTest,
+				CurrentVersion:   "0.2.6",
+				AvailableVersion: "0.2.7-test.1",
+			}, nil
+		},
+	}
+	srv, err := lingercontrol.New(daemonState, ctrl)
+	if err != nil {
+		t.Fatalf("control.New: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("control.Start: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	var out bytes.Buffer
+	code := runLocalModelsCLI(context.Background(), []string{
+		"update", "--check", "--channel", "test", "--daemon-state-dir", daemonState, "--json",
+	}, map[string]string{}, &out)
+	if code != 0 {
+		t.Fatalf("--check --channel test failed: exit=%d out=%s", code, out.String())
+	}
+	if gotReq.Action != "check" || gotReq.Channel != localmodels.KitChannelTest {
+		t.Fatalf("unexpected delegated request: %+v", gotReq)
+	}
+	var resp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !resp.OK || !resp.Delegated || resp.Status.Channel != localmodels.KitChannelTest || resp.Status.AvailableVersion != "0.2.7-test.1" {
+		t.Fatalf("unexpected CLI response: %+v", resp)
+	}
+}
+
+func TestRunLocalModelsUpdateCLIExplicitTestDelegationAndCacheIsolation(t *testing.T) {
+	daemonState := t.TempDir()
+	if runtime.GOOS == "windows" {
+		lease, err := lingercontrol.AcquireLease(context.Background(), daemonState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lease.Release(context.Background()) })
+	}
+
+	// Set up a real KitUpdater configured for stable (no env override on resident daemon).
+	root := t.TempDir()
+	toolsRoot := filepath.Join(root, "tools", "localmodels")
+	lmState := filepath.Join(root, "lm-state")
+	lmBase := filepath.Join(root, "lm-base")
+	for _, dir := range []string{toolsRoot, lmState, lmBase} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, bundledPy, bundledMod := createRunnableCLIKitDir(t, toolsRoot, strings.Repeat("1", 64), "0.2.6", strings.Repeat("1", 40))
+	bundledTool := &localmodels.Tool{
+		Python:          bundledPy,
+		ModuleDirectory: bundledMod,
+		StateDirectory:  lmState,
+		BaseDirectory:   lmBase,
+	}
+
+	seed := bytes.Repeat([]byte{0x63}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	keyID := "cli-explicit-delegation-test-key"
+	keys := map[string]ed25519.PublicKey{keyID: pub}
+	target := localmodels.CurrentKitTarget()
+	testArchive, testSHA, testManifestSHA := buildRunnableCLIKitTarball(t, "0.2.7-test.1", "0.2.7-test.1", strings.Repeat("2", 40))
+
+	manifestDoc := map[string]any{
+		"schema":       2,
+		"keyId":        keyID,
+		"channel":      localmodels.KitChannelTest,
+		"sequence":     800,
+		"publishedAt":  "2026-12-22T00:00:00Z",
+		"version":      "0.2.7-test.1",
+		"npmVersion":   "0.2.7-test.1",
+		"sourceCommit": strings.Repeat("2", 40),
+		"compatibility": map[string]any{
+			"cliContract":      "4.0",
+			"archiveLayout":    localmodels.SupportedKitArchiveLayout,
+			"minLingerVersion": "0.2.2",
+			"maxLingerVersion": nil,
+			"minDaemonVersion": "0.2.2",
+			"kitPythonMinor":   "3.12",
+			"maxCatalogModels": 256,
+			"diskSchemas": map[string]string{
+				"runtimeIndex":  "localmodels.runtime-index/v1",
+				"libraryStatus": "localmodels.library-status/v1",
+				"libraryJob":    "localmodels.library-job/v1",
+				"speechStatus":  "localmodels.speech-status/v1",
+				"ttsStatus":     "localmodels.tts-status/v1",
+			},
+			"httpContracts": map[string]int{"speechSidecar": 1, "ttsSidecar": 1},
+		},
+		"rollout": map[string]any{"percent": 100, "salt": "0.2.7-test.1"},
+		"runtimeVersions": map[string]string{
+			"claude": "2.1.290", "codex": "0.170.0", "pi": "1.3.0",
+		},
+		"runtimeBaselines": map[string]string{
+			"claude": "2.1.282", "codex": "0.166.0", "pi": "1.2.0",
+		},
+		"kits": map[string]any{
+			target: map[string]any{
+				"url":            "https://releases.heylinger.com/cli/localmodels/0.2.7-test.1/" + target + ".tgz",
+				"sha256":         testSHA,
+				"bytes":          len(testArchive),
+				"sourceCommit":   strings.Repeat("2", 40),
+				"manifestSha256": testManifestSHA,
+			},
+		},
+	}
+	rawManifest, err := json.Marshal(manifestDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cli/localmodels/channels/v4/test/manifest.json":
+			_, _ = w.Write(rawManifest)
+		case "/cli/localmodels/channels/v4/test/manifest.json.sig":
+			_, _ = w.Write([]byte(sig))
+		case "/cli/localmodels/0.2.7-test.1/" + target + ".tgz":
+			_, _ = w.Write(testArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	routedClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, ts.Listener.Addr().String())
+			},
+		},
+	}
+
+	handle := localmodels.NewToolHandle(bundledTool)
+	updater := localmodels.NewKitUpdater(localmodels.KitUpdaterOptions{
+		ToolHandle:         handle,
+		BundledTool:        bundledTool,
+		ToolsRoot:          toolsRoot,
+		StateDirectory:     lmState,
+		BaseDirectory:      lmBase,
+		LingerVersion:      "0.2.8",
+		DaemonVersion:      "0.90.0",
+		UpdateChannel:      localmodels.KitChannelStable,
+		PublicKeys:         keys,
+		HTTPClient:         routedClient,
+		DisableNpmFallback: true,
+		DisableAutoCheck:   true,
+	})
+	defer updater.Close()
+
+	srv, err := lingercontrol.New(daemonState, &controlController{kitUpdater: updater})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+
+	// 1. Explicit --check --channel test delegates to the stable daemon and caches the test candidate.
+	var checkOut bytes.Buffer
+	code := runLocalModelsCLI(context.Background(), []string{
+		"update", "--check", "--channel", "test", "--daemon-state-dir", daemonState, "--json",
+	}, map[string]string{}, &checkOut)
+	if code != 0 {
+		t.Fatalf("--check --channel test failed: exit=%d out=%s", code, checkOut.String())
+	}
+	var checkResp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(checkOut.Bytes(), &checkResp); err != nil {
+		t.Fatal(err)
+	}
+	if !checkResp.OK || !checkResp.Delegated || checkResp.Status.State != localmodels.KitUpdateStateAvailable || checkResp.Status.Channel != localmodels.KitChannelTest || checkResp.Status.AvailableVersion != "0.2.7-test.1" {
+		t.Fatalf("unexpected delegated check response: %+v", checkResp)
+	}
+
+	// 2. Ordinary (flag-less) --apply immediately after --check --channel test
+	// must NOT reuse the cached test candidate on the stable daemon.
+	var defaultApplyOut bytes.Buffer
+	defaultApplyCode := runLocalModelsCLI(context.Background(), []string{
+		"update", "--apply", "--daemon-state-dir", daemonState, "--json",
+	}, map[string]string{}, &defaultApplyOut)
+	if defaultApplyCode == 0 {
+		t.Fatalf("expected default --apply on stable daemon with no stable feed to fail re-check instead of applying cached test kit; out=%s", defaultApplyOut.String())
+	}
+	if handle.ActiveOrigin() != localmodels.KitOriginBundled {
+		t.Fatalf("ordinary --apply must not activate cached test kit; origin=%s", handle.ActiveOrigin())
+	}
+
+	// 3. Explicit --apply --channel test activates the test kit and persists requestedChannel="test".
+	var applyOut bytes.Buffer
+	code = runLocalModelsCLI(context.Background(), []string{
+		"update", "--apply", "--channel", "test", "--daemon-state-dir", daemonState, "--json",
+	}, map[string]string{}, &applyOut)
+	if code != 0 {
+		t.Fatalf("--apply --channel test failed: exit=%d out=%s", code, applyOut.String())
+	}
+	var applyResp localModelsUpdateCLIResponse
+	if err := json.Unmarshal(applyOut.Bytes(), &applyResp); err != nil {
+		t.Fatal(err)
+	}
+	if !applyResp.OK || !applyResp.Delegated || applyResp.Status.CurrentVersion != "0.2.7-test.1" || applyResp.Status.Channel != localmodels.KitChannelTest {
+		t.Fatalf("unexpected delegated apply response: %+v", applyResp)
+	}
+	active, err := localmodels.ReadVerifiedActiveKit(toolsRoot, localmodels.VerifyKitManifestOptions{
+		PublicKeys:    keys,
+		LingerVersion: "0.2.8",
+		DaemonVersion: "0.90.0",
+	})
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit: %v", err)
+	}
+	if active.Record.RequestedChannel != localmodels.KitChannelTest {
+		t.Fatalf("explicit --apply --channel test must persist requestedChannel=test, got %q", active.Record.RequestedChannel)
+	}
+
+	// 4. Offline CLI honors LINGER_LOCALMODELS_UPDATE_CHANNEL=test without persisting requestedChannel.
+	offlineRoot := t.TempDir()
+	offlineTools := filepath.Join(offlineRoot, "tools", "localmodels")
+	offlineState := filepath.Join(offlineRoot, "lm-state")
+	offlineBase := filepath.Join(offlineRoot, "lm-base")
+	for _, dir := range []string{offlineTools, offlineState, offlineBase} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, offlinePy, offlineMod := createRunnableCLIKitDir(t, offlineTools, strings.Repeat("5", 64), "0.2.6", strings.Repeat("5", 40))
+	offlineConfig := writeTestComputerConfig(t, filepath.Join(offlineRoot, "daemon-state"), offlinePy, offlineMod, offlineState, offlineBase)
+	hooks := localModelsUpdateCLIHooks{
+		publicKeys:         keys,
+		httpClient:         routedClient,
+		disableNpmFallback: true,
+	}
+	auditPath := filepath.Join(offlineRoot, "subprocess-env-audit.log")
+	offlineEnv := map[string]string{
+		"TEST_GATEWAY_TOKEN":                    makeTestGatewayToken("runner-cli-1"),
+		"TEST_ENV_AUDIT_FILE":                   auditPath,
+		"LINGER_APP_VERSION":                    "0.2.8",
+		"LINGER_SECRET_SENTINEL":                "must-not-leak",
+		localmodels.KitAutoUpdateEnvVar:         "0",
+		localmodels.EnvLocalModelsUpdateChannel: localmodels.KitChannelTest,
+	}
+	var offlineApplyOut bytes.Buffer
+	code = runLocalModelsUpdateCLIWithHooks(context.Background(), []string{
+		"--apply", "--offline", "--config", offlineConfig, "--json",
+	}, offlineEnv, &offlineApplyOut, hooks)
+	if code != 0 {
+		t.Fatalf("offline env test --apply failed: exit=%d out=%s", code, offlineApplyOut.String())
+	}
+	auditRaw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read subprocess env audit log: %v", err)
+	}
+	auditText := string(auditRaw)
+	if !strings.Contains(auditText, "RAN:") || !strings.Contains(auditText, "kit migrate") {
+		t.Fatalf("expected smoke and kit migrate subprocesses to run, got:\n%s", auditText)
+	}
+	for _, forbidden := range []string{"LINGER_LOCALMODELS_UPDATE_CHANNEL", "LINGER_LOCALMODELS_KIT_AUTO_UPDATE", "LINGER_APP_VERSION", "LINGER_SECRET_SENTINEL", "must-not-leak"} {
+		if strings.Contains(auditText, forbidden) {
+			t.Fatalf("offline child subprocess inherited forbidden env %q:\n%s", forbidden, auditText)
+		}
+	}
+	offlineActive, err := localmodels.ReadVerifiedActiveKit(offlineTools, localmodels.VerifyKitManifestOptions{
+		PublicKeys:    keys,
+		LingerVersion: "0.2.8",
+		DaemonVersion: "0.90.0",
+	})
+	if err != nil {
+		t.Fatalf("ReadVerifiedActiveKit offline: %v", err)
+	}
+	if offlineActive.Record.RequestedChannel != "" {
+		t.Fatalf("offline env-only apply must not persist requestedChannel, got %q", offlineActive.Record.RequestedChannel)
+	}
+	offlineBundled := &localmodels.Tool{
+		Python:          offlinePy,
+		ModuleDirectory: offlineMod,
+		StateDirectory:  offlineState,
+		BaseDirectory:   offlineBase,
+	}
+	restartRes := localmodels.ResolveEffectiveKit(offlineTools, offlineBundled, localmodels.ResolveEffectiveKitOptions{
+		VerifyKitManifestOptions: localmodels.VerifyKitManifestOptions{
+			PublicKeys:    keys,
+			LingerVersion: "0.2.8",
+			DaemonVersion: "0.90.0",
+		},
+		UpdateChannel: localmodels.KitChannelStable,
+		RetireStale:   true,
+	})
+	if restartRes.Origin != localmodels.KitOriginBundled || !restartRes.RetiredStale || restartRes.Reason != "active_channel_disallowed" {
+		t.Fatalf("expected offline env test kit to retire on stable restart, got %+v", restartRes)
+	}
+}
+
+func TestRunLocalModelsUpdateCLIOfflinePreservesControls(t *testing.T) {
+	root := t.TempDir()
+	toolsRoot := filepath.Join(root, "tools", "localmodels")
+	lmState := filepath.Join(root, "lm-state")
+	lmBase := filepath.Join(root, "lm-base")
+	for _, dir := range []string{toolsRoot, lmState, lmBase} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, pyPath, modDir := createRunnableCLIKitDir(t, toolsRoot, strings.Repeat("6", 64), "0.2.6", strings.Repeat("6", 40))
+
+	t.Run("auto_update_env_override_preserved_on_offline_status", func(t *testing.T) {
+		var out bytes.Buffer
+		code := runLocalModelsCLI(context.Background(), []string{
+			"update", "--status", "--offline", "--json",
+			"--python", pyPath, "--module-dir", modDir,
+			"--state-dir", lmState, "--base-dir", lmBase,
+		}, map[string]string{
+			localmodels.KitAutoUpdateEnvVar: "0",
+		}, &out)
+		if code != 0 {
+			t.Fatalf("offline --status --json failed: exit=%d out=%s", code, out.String())
+		}
+		var resp localModelsUpdateCLIResponse
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if !resp.OK || resp.Status.AutoUpdateEnabled || !resp.Status.AutoUpdateEnvForced {
+			t.Fatalf("expected auto_update_enabled=false & auto_update_env_forced=true, got %+v", resp.Status)
+		}
+	})
+
+	t.Run("dev_override_with_tools_root_guards_updates", func(t *testing.T) {
+		var statusOut bytes.Buffer
+		code := runLocalModelsCLI(context.Background(), []string{
+			"update", "--status", "--offline", "--json",
+			"--tools-root", toolsRoot,
+		}, map[string]string{
+			"LINGER_LOCALMODELS_DEV_PYTHON": pyPath,
+		}, &statusOut)
+		if code != 0 {
+			t.Fatalf("offline --status with dev override failed: exit=%d out=%s", code, statusOut.String())
+		}
+		var statusResp localModelsUpdateCLIResponse
+		if err := json.Unmarshal(statusOut.Bytes(), &statusResp); err != nil {
+			t.Fatalf("unmarshal status response: %v", err)
+		}
+		if statusResp.Status.State != localmodels.KitUpdateStateDisabled || statusResp.Status.CurrentOrigin != localmodels.KitOriginDev {
+			t.Fatalf("expected disabled dev status when LINGER_LOCALMODELS_DEV_PYTHON is set with --tools-root, got %+v", statusResp.Status)
+		}
+
+		var checkOut bytes.Buffer
+		checkCode := runLocalModelsCLI(context.Background(), []string{
+			"update", "--check", "--offline", "--json",
+			"--tools-root", toolsRoot,
+		}, map[string]string{
+			"LINGER_LOCALMODELS_DEV_PYTHON": pyPath,
+		}, &checkOut)
+		if checkCode == 0 {
+			t.Fatalf("expected --check with --tools-root + LINGER_LOCALMODELS_DEV_PYTHON to fail as disabled; out=%s", checkOut.String())
+		}
+		var checkResp localModelsUpdateCLIResponse
+		if err := json.Unmarshal(checkOut.Bytes(), &checkResp); err != nil {
+			t.Fatalf("unmarshal check response: %v", err)
+		}
+		if checkResp.OK || checkResp.Status.State != localmodels.KitUpdateStateDisabled {
+			t.Fatalf("expected disabled check response under dev override, got %+v", checkResp)
+		}
+	})
+
+	t.Run("configless_invalid_channel_logs_warning", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+		var out bytes.Buffer
+		code := runLocalModelsCLI(context.Background(), []string{
+			"update", "--status", "--offline", "--json",
+			"--tools-root", toolsRoot,
+		}, map[string]string{
+			localmodels.EnvLocalModelsUpdateChannel: "bogus-offline-channel",
+		}, &out)
+		if code != 0 {
+			t.Fatalf("offline --status with invalid channel failed: exit=%d out=%s", code, out.String())
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "localmodels.kit_update.invalid_channel_env") || !strings.Contains(logs, "bogus-offline-channel") {
+			t.Fatalf("expected invalid_channel_env warning on config-less offline invocation, got:\n%s", logs)
+		}
+	})
 }

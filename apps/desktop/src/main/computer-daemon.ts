@@ -13,6 +13,7 @@ import { finished } from "node:stream";
 import {
   ENV_LOCALMODELS_UPDATE_CHANNEL,
   resolveConfiguredKitChannel,
+  unrecognizedKitUpdateChannelEnv,
   type KitChannel,
 } from "@linger/local-installation/localmodels-active";
 import {
@@ -761,11 +762,26 @@ export class ComputerDaemonModule implements Module {
           return;
         }
       }
+      const rawLaunchEnv = { ...this.#env, ...(this.#extraEnv ?? {}) };
+      const invalidKitChannel = unrecognizedKitUpdateChannelEnv(rawLaunchEnv);
+      if (invalidKitChannel) {
+        ctx.log.warn("computer_daemon.invalid_localmodels_update_channel", {
+          env: ENV_LOCALMODELS_UPDATE_CHANNEL,
+          value: invalidKitChannel,
+          fallback: "stable",
+        });
+      }
       let env = this.#launchEnvironment(this.#env, config);
       this.#launchedKitChannel = resolveConfiguredKitChannel(
         config.updateChannel,
         env,
       );
+      if (this.#launchedKitChannel === "test") {
+        ctx.log.info("computer_daemon.localmodels_test_channel_active", {
+          env: ENV_LOCALMODELS_UPDATE_CHANNEL,
+          channel: "test",
+        });
+      }
       if (this.#options.resolveProxy) {
         const startedAt = Date.now();
         const directUrls = [

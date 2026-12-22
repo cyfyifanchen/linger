@@ -50,6 +50,7 @@ import {
   resolveConfiguredKitChannel,
   resolveEffectiveToolSource,
   rolloutBucketFor,
+  unrecognizedKitUpdateChannelEnv,
   verifyAndValidateLocalmodelsManifest,
   verifyDesktopAppManifestLocalmodels,
   verifyLocalmodelsManifestV2,
@@ -275,7 +276,7 @@ async function packKitArchive(
 function buildSignedManifestRaw(
   signer: ReturnType<typeof deriveTestSigner>,
   opts: {
-    channel: "next" | "stable";
+    channel: "next" | "stable" | "test";
     version: string;
     npmVersion: string;
     sha256: string;
@@ -494,16 +495,43 @@ describe("localmodels Schema v2 shared manifest vectors", () => {
     expect(allowedChannelsForPolicy("next")).toEqual(["next", "stable"]);
     expect(allowedChannelsForPolicy("beta")).toEqual(["next", "stable"]);
     expect(allowedChannelsForPolicy("canary")).toEqual(["next", "stable"]);
+    expect(allowedChannelsForPolicy("test")).toEqual(["test"]);
+    expect(allowedChannelsForPolicy("TEST")).toEqual(["test"]);
 
     expect(normalizeKitChannel("beta")).toBe("next");
     expect(normalizeKitChannel("CANARY")).toBe("next");
     expect(normalizeKitChannel("next")).toBe("next");
     expect(normalizeKitChannel("stable")).toBe("stable");
+    expect(normalizeKitChannel("test")).toBe("test");
+    expect(normalizeKitChannel("TEST")).toBe("test");
     expect(normalizeKitChannel("bogus")).toBeUndefined();
+
+    expect(unrecognizedKitUpdateChannelEnv({})).toBeUndefined();
+    expect(
+      unrecognizedKitUpdateChannelEnv({
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "test",
+      }),
+    ).toBeUndefined();
+    expect(
+      unrecognizedKitUpdateChannelEnv({
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: " bogus ",
+      }),
+    ).toBe("bogus");
 
     expect(resolveConfiguredKitChannel(undefined, {})).toBe("stable");
     expect(resolveConfiguredKitChannel("beta", {})).toBe("next");
     expect(resolveConfiguredKitChannel("canary", {})).toBe("next");
+    expect(
+      resolveConfiguredKitChannel("stable", {
+        LINGER_LOCALMODELS_UPDATE_CHANNEL: "test",
+        LINGER_UPDATE_CHANNEL: "canary",
+      }),
+    ).toBe("test");
+    expect(
+      resolveConfiguredKitChannel("next", {
+        LINGER_UPDATE_CHANNEL: "test",
+      }),
+    ).toBe("stable");
     expect(
       resolveConfiguredKitChannel("stable", {
         LINGER_UPDATE_CHANNEL: "beta",
@@ -1627,5 +1655,130 @@ describe("active.json verification, precedence, and lifecycle reconciliation", (
     expect(overtaken.origin).toBe("bundled");
     expect(overtaken.retiredStale).toBe(true);
     expect(overtaken.reason).toBe("bundled_overtook_active");
+  });
+
+  it("enforces exclusive test channel policy and active.json lifecycle", async () => {
+    for (const version of ["0.2.7.dev1", "0.2.7rc1", "0.2.7-test.1", "0.2.7"]) {
+      for (const baseline of [undefined, "0.2.6", "0.2.6.dev1"]) {
+        expect(
+          isChannelAllowedForPolicy("test", version, baseline, "test"),
+        ).toBe(true);
+        expect(
+          isChannelAllowedForPolicy("test", version, baseline, "stable"),
+        ).toBe(false);
+        expect(
+          isChannelAllowedForPolicy("test", version, baseline, "next"),
+        ).toBe(false);
+      }
+    }
+    expect(isChannelAllowedForPolicy("stable", "0.2.7", "0.2.6", "test")).toBe(
+      false,
+    );
+    expect(isChannelAllowedForPolicy("next", "0.2.7rc1", "0.2.6", "test")).toBe(
+      false,
+    );
+
+    const home = await makeTempHome("linger-test-channel-");
+    const toolsRoot = localmodelsToolsRoot(home);
+    const signer = deriveTestSigner("test-ts-channel", "88".repeat(32));
+    const commitOld = "a".repeat(40);
+    const commitNew = "b".repeat(40);
+    const bundled = await createInstalledKitDir(
+      toolsRoot,
+      "1".repeat(64),
+      "0.2.6",
+      commitOld,
+    );
+    const testSha = "9".repeat(64);
+    const testKit = await createInstalledKitDir(
+      toolsRoot,
+      testSha,
+      "0.2.7-test.1",
+      commitNew,
+    );
+    const { manifestRaw, signature } = buildSignedManifestRaw(signer, {
+      channel: "test",
+      version: "0.2.7-test.1",
+      npmVersion: "0.2.7-test.1",
+      sha256: testSha,
+      sourceCommit: commitNew,
+      manifestSha256: testKit.manifestSha256,
+      minLingerVersion: "0.2.2",
+    });
+
+    // Signed test manifest verifies cleanly, and tampered signature fails closed.
+    const verified = verifyLocalmodelsManifestV2(manifestRaw, signature, {
+      publicKeys: signer.publicKeys,
+    });
+    expect(verified.channel).toBe("test");
+    expect(() =>
+      verifyLocalmodelsManifestV2(
+        manifestRaw,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        { publicKeys: signer.publicKeys },
+      ),
+    ).toThrow(KitManifestError);
+
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: testKit.kitDir,
+      updatedAt: "2026-12-22T01:02:03Z",
+    });
+
+    // Active test kit is selected under updateChannel="test".
+    const underTest = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.8",
+        updateChannel: "test",
+        retireStale: true,
+      },
+    );
+    expect(underTest.origin).toBe("active");
+    expect(underTest.source?.version).toBe("0.2.7-test.1");
+
+    // Default stable policy rejects and retires unsolicited test active.json.
+    const underStable = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.8",
+        updateChannel: "stable",
+        retireStale: true,
+      },
+    );
+    expect(underStable.origin).toBe("bundled");
+    expect(underStable.retiredStale).toBe(true);
+    expect(underStable.reason).toBe("active_channel_disallowed");
+    expect(existsSync(activeKitFilePath(toolsRoot))).toBe(false);
+
+    // Explicit requestedChannel="test" survives restart even under default stable policy.
+    await writeActiveKitRecord(toolsRoot, {
+      schema: ACTIVE_KIT_RECORD_SCHEMA,
+      manifestRaw,
+      signature,
+      target: currentKitTarget(),
+      kitDir: testKit.kitDir,
+      updatedAt: "2026-12-22T01:02:03Z",
+      requestedChannel: "test",
+    });
+    const persistedTest = await resolveEffectiveToolSource(
+      home,
+      bundled.toolSource,
+      {
+        publicKeys: signer.publicKeys,
+        lingerVersion: "0.2.8",
+        updateChannel: "stable",
+        retireStale: true,
+      },
+    );
+    expect(persistedTest.origin).toBe("active");
+    expect(persistedTest.source?.version).toBe("0.2.7-test.1");
   });
 });

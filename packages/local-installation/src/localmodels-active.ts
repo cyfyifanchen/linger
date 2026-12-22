@@ -55,7 +55,7 @@ export const DEFAULT_MAX_CATALOG_MODELS = 1024;
 export const MAX_KIT_ARCHIVE_BYTES = 5 * 1024 ** 3;
 export const MAX_KIT_MIRRORS = 4;
 
-export type KitChannel = "next" | "stable";
+export type KitChannel = "next" | "stable" | "test";
 export type KitOrigin = "active" | "bundled" | "dev";
 export type ManagedHarnessRuntime = "claude" | "codex" | "pi";
 
@@ -515,7 +515,7 @@ export function verifyLocalmodelsManifestV2(
 
 function parseManifestStructure(raw: Record<string, unknown>): KitManifestV2 {
   const channel = raw.channel;
-  if (channel !== "next" && channel !== "stable") {
+  if (channel !== "next" && channel !== "stable" && channel !== "test") {
     throw new KitManifestError(
       "invalid_manifest",
       `unsupported manifest channel "${String(channel)}"`,
@@ -1619,9 +1619,20 @@ export function normalizeKitChannel(
     case "beta":
     case "canary":
       return "next";
+    case "test":
+      return "test";
     default:
       return undefined;
   }
+}
+
+export function unrecognizedKitUpdateChannelEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string | undefined {
+  const rawKitEnv =
+    lookupChannelEnv(env, ENV_LOCALMODELS_UPDATE_CHANNEL)?.trim() ?? "";
+  if (rawKitEnv === "") return undefined;
+  return normalizeKitChannel(rawKitEnv) === undefined ? rawKitEnv : undefined;
 }
 
 function lookupChannelEnv(
@@ -1652,7 +1663,8 @@ export function resolveConfiguredKitChannel(
   const rawDesktopEnv =
     lookupChannelEnv(env, ENV_DESKTOP_UPDATE_CHANNEL)?.trim() ?? "";
   if (rawDesktopEnv !== "") {
-    return normalizeKitChannel(rawDesktopEnv) ?? "stable";
+    const normalized = normalizeKitChannel(rawDesktopEnv);
+    return normalized && normalized !== "test" ? normalized : "stable";
   }
   return normalizeKitChannel(configuredChannel) ?? "stable";
 }
@@ -1660,7 +1672,11 @@ export function resolveConfiguredKitChannel(
 export function allowedChannelsForPolicy(
   configuredChannel?: string,
 ): KitChannel[] {
-  if (normalizeKitChannel(configuredChannel) === "next") {
+  const policy = normalizeKitChannel(configuredChannel);
+  if (policy === "test") {
+    return ["test"];
+  }
+  if (policy === "next") {
     return ["next", "stable"];
   }
   return ["stable"];
@@ -1678,13 +1694,18 @@ export function isChannelAllowedForPolicy(
   baselineVersion: string | undefined,
   configuredChannel?: string,
 ): boolean {
-  if (channel !== "next" && channel !== "stable") return false;
+  if (channel !== "next" && channel !== "stable" && channel !== "test") {
+    return false;
+  }
   if (!toNpmSemver(candidateVersion)) return false;
   const trimmedBase = baselineVersion?.trim() ?? "";
   if (trimmedBase && !toNpmSemver(trimmedBase)) return false;
   const policy = normalizeKitChannel(configuredChannel) ?? "stable";
+  if (policy === "test") {
+    return channel === "test";
+  }
   if (policy === "next") {
-    return true;
+    return channel === "next" || channel === "stable";
   }
   if (channel !== "stable") {
     return false;
@@ -1861,7 +1882,8 @@ async function validateActiveKitSnapshot(
   if (
     snapshot.requestedChannel !== undefined &&
     snapshot.requestedChannel !== "stable" &&
-    snapshot.requestedChannel !== "next"
+    snapshot.requestedChannel !== "next" &&
+    snapshot.requestedChannel !== "test"
   ) {
     throw new Error(
       `active kit requestedChannel "${String(snapshot.requestedChannel)}" is invalid`,
@@ -1993,7 +2015,8 @@ export async function readVerifiedActiveKit(
   if (parsed.requestedChannel !== undefined && parsed.requestedChannel !== "") {
     if (
       parsed.requestedChannel !== "stable" &&
-      parsed.requestedChannel !== "next"
+      parsed.requestedChannel !== "next" &&
+      parsed.requestedChannel !== "test"
     ) {
       const invalidLabel =
         typeof parsed.requestedChannel === "string"
@@ -2235,7 +2258,9 @@ export async function readVerifiedActiveKit(
       isValidRfc3339(prev.updatedAt)
     ) {
       const prevRequestedChannel =
-        prev.requestedChannel === "stable" || prev.requestedChannel === "next"
+        prev.requestedChannel === "stable" ||
+        prev.requestedChannel === "next" ||
+        prev.requestedChannel === "test"
           ? prev.requestedChannel
           : undefined;
       const prevKind =
@@ -2353,6 +2378,12 @@ export async function resolveEffectiveToolSource(
       active.manifest.channel === "next"
     ) {
       effectivePolicy = "next";
+    } else if (
+      effectivePolicy !== "test" &&
+      active.record.requestedChannel === "test" &&
+      active.manifest.channel === "test"
+    ) {
+      effectivePolicy = "test";
     }
     if (
       !isChannelAllowedForPolicy(

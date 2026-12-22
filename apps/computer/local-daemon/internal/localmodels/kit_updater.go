@@ -203,10 +203,10 @@ type KitUpdaterOptions struct {
 	MinimumRuntimeBaselines   map[string]string
 	MaxCatalogModelsCap       int
 	FeedBaseURL               string
-	// UpdateChannel configures the release channel policy ("stable" or "next";
-	// Desktop "beta"/"canary" values map to "next"). Empty or unknown values
-	// fail closed to "stable" unless overridden by LINGER_LOCALMODELS_UPDATE_CHANNEL
-	// or LINGER_UPDATE_CHANNEL in Environment.
+	// UpdateChannel configures the release channel policy ("stable", "next",
+	// or "test"; Desktop "beta"/"canary" values map to "next"). Empty or unknown
+	// values fail closed to "stable" unless overridden by
+	// LINGER_LOCALMODELS_UPDATE_CHANNEL or LINGER_UPDATE_CHANNEL in Environment.
 	UpdateChannel         string
 	NpmRegistries         []string
 	DisableNpmFallback    bool
@@ -481,6 +481,9 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 
 	origin := handle.ActiveOrigin()
 	devMode := origin == KitOriginDev || IsDevLocalModelsEnvironment(envCopy)
+	if devMode && origin != KitOriginDev {
+		handle = NewToolHandleWithOrigin(handle.Current(), KitOriginDev)
+	}
 	disabled := devMode || toolsRoot == ""
 
 	bundledVersion := strings.TrimSpace(opts.BundledVersion)
@@ -505,6 +508,25 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	if autoMaxAttempts <= 0 {
 		autoMaxAttempts = defaultAutoUpdateMaxTransientAttempts
 	}
+
+	if invalidVal := UnrecognizedKitUpdateChannelEnv(envCopy); invalidVal != "" {
+		logger.Warn("localmodels.kit_update.invalid_channel_env",
+			"env", EnvLocalModelsUpdateChannel,
+			"value", invalidVal,
+			"fallback", KitChannelStable,
+		)
+	}
+	updateChannel := ResolveConfiguredKitChannel(opts.UpdateChannel, envCopy)
+	if updateChannel == KitChannelTest {
+		logger.Info("localmodels.kit_update.test_channel_override_active",
+			"env", EnvLocalModelsUpdateChannel,
+			"channel", KitChannelTest,
+		)
+	}
+	// Strip Linger control-plane variables after reading updater controls above
+	// so kit smoke, migration, and live-verify child subprocesses never inherit
+	// them even when a caller supplies raw process environment.
+	envCopy = sanitizeKitChildEnvironment(envCopy)
 
 	ctx, stop := context.WithCancel(context.Background())
 	u := &KitUpdater{
@@ -531,7 +553,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		minimumRuntimeBaselines:   opts.MinimumRuntimeBaselines,
 		maxCatalogModelsCap:       opts.MaxCatalogModelsCap,
 		feedBaseURL:               feedBase,
-		updateChannel:             ResolveConfiguredKitChannel(opts.UpdateChannel, envCopy),
+		updateChannel:             updateChannel,
 		npmRegistries:             slices.Clone(opts.NpmRegistries),
 		disableNpmFallback:        opts.DisableNpmFallback,
 		httpClient:                client,
@@ -621,6 +643,22 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	snap.AutoUpdateEnabled, snap.AutoUpdateEnvForced = u.effectiveAutoUpdateEnabledLocked()
 	u.mu.Unlock()
 	return snap
+}
+
+func sanitizeKitChildEnvironment(source map[string]string) map[string]string {
+	result := make(map[string]string, len(source))
+	for key, value := range source {
+		upperKey := strings.ToUpper(key)
+		if strings.HasPrefix(upperKey, "LINGER_") ||
+			strings.HasPrefix(upperKey, "RUNNER_GATEWAY_") ||
+			strings.HasPrefix(upperKey, "MIRROR_") ||
+			strings.HasPrefix(upperKey, "TEAMHUB_") ||
+			upperKey == "SERVICE_TOKEN" {
+			continue
+		}
+		result[key] = value
+	}
+	return result
 }
 
 // Start begins background channel polling and, when enabled, silent
@@ -897,7 +935,7 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			return kitEvalFailed
 		}
 		policyForManifest := effectivePolicy
-		if isDirectManifest && requestedChannel == "" && manifest.Channel == KitChannelNext {
+		if isDirectManifest && requestedChannel == "" && effectivePolicy != KitChannelTest && manifest.Channel == KitChannelNext {
 			policyForManifest = KitChannelNext
 		}
 		if !IsChannelAllowedForPolicy(manifest.Channel, manifest.Version, baselineVer, policyForManifest) {
@@ -980,17 +1018,33 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			return kitEvalFailed
 		}
 
-		// Rollout gate: percent == 0 is an instant kill-switch even on manual checks.
+		// Rollout gate: percent == 0 is an instant kill-switch even on manual checks
+		// and explicit test-channel overrides. Partial rollout bucketing (1..99%)
+		// is bypassed on the explicit test channel so opted-in testers receive
+		// published test builds deterministically.
 		if !IsInRollout(u.computerID, manifest.Rollout) {
-			u.logger.Info("localmodels.kit_update.rollout_excluded",
-				"version", manifest.Version,
-				"channel", manifest.Channel,
-				"percent", manifest.Rollout.Percent,
-			)
 			if manifest.Rollout.Percent <= 0 {
+				u.logger.Info("localmodels.kit_update.rollout_excluded",
+					"version", manifest.Version,
+					"channel", manifest.Channel,
+					"percent", manifest.Rollout.Percent,
+				)
 				return kitEvalRolloutKillSwitch
 			}
-			return kitEvalRolloutPartialExcluded
+			if manifest.Channel == KitChannelTest && policyForManifest == KitChannelTest {
+				u.logger.Info("localmodels.kit_update.test_channel_rollout_bypassed",
+					"version", manifest.Version,
+					"channel", manifest.Channel,
+					"percent", manifest.Rollout.Percent,
+				)
+			} else {
+				u.logger.Info("localmodels.kit_update.rollout_excluded",
+					"version", manifest.Version,
+					"channel", manifest.Channel,
+					"percent", manifest.Rollout.Percent,
+				)
+				return kitEvalRolloutPartialExcluded
+			}
 		}
 
 		// Skip versions previously rolled back in rejected.json unless explicitly forced.
@@ -1003,7 +1057,7 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		}
 
 		candChannelReq := requestedChannel
-		if candChannelReq == "" && isDirectManifest && manifest.Channel == KitChannelNext {
+		if candChannelReq == "" && isDirectManifest && effectivePolicy != KitChannelTest && manifest.Channel == KitChannelNext {
 			candChannelReq = KitChannelNext
 		}
 		cand := &verifiedKitCandidate{
@@ -1025,8 +1079,21 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 	trimmedFeed := strings.TrimRight(feedURL, "/")
 	for _, ch := range channels {
 		if isDirectManifest {
+			if ch == KitChannelTest {
+				u.logger.Info("localmodels.kit_update.test_channel_check",
+					"channel", KitChannelTest,
+					"manifest_url", feedURL,
+				)
+			}
 			rawManifest, sig, fetchErr := u.fetchManifestPair(ctx, feedURL, feedURL+".sig")
 			if fetchErr != nil {
+				if ch == KitChannelTest {
+					u.logger.Warn("localmodels.kit_update.test_channel_fetch_failed",
+						"channel", KitChannelTest,
+						"manifest_url", feedURL,
+						"error", fetchErr,
+					)
+				}
 				if firstErr == nil {
 					firstErr = fetchErr
 					firstErrCode = errorCodeFor(fetchErr, "fetch_failed")
@@ -1050,6 +1117,27 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		// npm fallback is reserved strictly for transport/DNS/timeout/5xx CDN
 		// outages.
 		v4URL := fmt.Sprintf("%s/channels/v%d/%s/manifest.json", trimmedFeed, SupportedKitCLIContractMajorV4, ch)
+		if ch == KitChannelTest {
+			u.logger.Info("localmodels.kit_update.test_channel_check",
+				"channel", KitChannelTest,
+				"manifest_url", v4URL,
+			)
+			v4Raw, v4Sig, v4Err := u.fetchManifestPair(ctx, v4URL, v4URL+".sig")
+			if v4Err != nil {
+				u.logger.Warn("localmodels.kit_update.test_channel_fetch_failed",
+					"channel", KitChannelTest,
+					"manifest_url", v4URL,
+					"error", v4Err,
+				)
+				if firstErr == nil {
+					firstErr = v4Err
+					firstErrCode = errorCodeFor(v4Err, "fetch_failed")
+				}
+				continue
+			}
+			evalFetched(ch, v4Raw, v4Sig, true)
+			continue
+		}
 		rootURL := fmt.Sprintf("%s/channels/%s/manifest.json", trimmedFeed, ch)
 
 		var (
@@ -1207,8 +1295,12 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 		s.State = KitUpdateStateUpToDate
 		if requestedChannel != "" {
 			s.Channel = requestedChannel
+		} else if effectivePolicy == KitChannelTest {
+			s.Channel = KitChannelTest
 		} else if activeChan != "" {
 			s.Channel = activeChan
+		} else {
+			s.Channel = effectivePolicy
 		}
 		s.CurrentVersion = curVer
 		s.CurrentOrigin = curOrig
@@ -1264,8 +1356,8 @@ func resolveCheckChannels(requested, configuredChannel string) ([]string, error)
 	if requested == "" {
 		return AllowedChannelsForPolicy(configuredChannel), nil
 	}
-	if requested != KitChannelStable && requested != KitChannelNext {
-		return nil, fmt.Errorf("unsupported channel %q (expected stable or next)", requested)
+	if requested != KitChannelStable && requested != KitChannelNext && requested != KitChannelTest {
+		return nil, fmt.Errorf("unsupported channel %q (expected stable, next, or test)", requested)
 	}
 	return []string{requested}, nil
 }
@@ -1295,10 +1387,19 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 	cand := u.candidate
 	u.mu.Unlock()
 
+	effectivePolicy := u.updateChannel
+	if requestedChannel != "" {
+		effectivePolicy = requestedChannel
+	}
+	testCacheMismatch := cand != nil &&
+		((cand.manifest.Channel == KitChannelTest && effectivePolicy != KitChannelTest) ||
+			(effectivePolicy == KitChannelTest && cand.manifest.Channel != KitChannelTest))
+
 	needsCheck := cand == nil ||
 		opts.ForceRetry ||
 		(explicitFeedURL != "" && cand.feedURL != explicitFeedURL) ||
 		(requestedChannel != "" && cand.manifest.Channel != requestedChannel) ||
+		testCacheMismatch ||
 		u.now().Sub(cand.checkedAt) > kitCandidateMaxAge
 
 	if needsCheck {
@@ -1324,7 +1425,17 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 		}
 	}
 
-	if requestedChannel == KitChannelNext && cand.channelReq != KitChannelNext {
+	if cand.manifest.Channel == KitChannelTest {
+		wantReq := ""
+		if requestedChannel == KitChannelTest {
+			wantReq = KitChannelTest
+		}
+		if cand.channelReq != wantReq {
+			copied := *cand
+			copied.channelReq = wantReq
+			cand = &copied
+		}
+	} else if requestedChannel == KitChannelNext && cand.channelReq != KitChannelNext {
 		copied := *cand
 		copied.channelReq = KitChannelNext
 		cand = &copied
@@ -1619,8 +1730,8 @@ func (u *KitUpdater) commitActivationLocked(
 
 	nowStr := u.now().UTC().Format(time.RFC3339)
 	persistedRequestedChannel := ""
-	if cand.manifest.Channel == KitChannelNext && cand.channelReq == KitChannelNext {
-		persistedRequestedChannel = KitChannelNext
+	if (cand.manifest.Channel == KitChannelNext || cand.manifest.Channel == KitChannelTest) && cand.channelReq == cand.manifest.Channel {
+		persistedRequestedChannel = cand.manifest.Channel
 	}
 	newRecord := ActiveKitRecord{
 		Schema:           ActiveKitRecordSchema,
@@ -2041,14 +2152,33 @@ func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus,
 		writePrevious *ActiveKitRecord
 	)
 
+	var (
+		prevManifest KitManifestV2
+		prevKit      KitManifestTarget
+		usePrevious  bool
+	)
 	if active.Record.Previous != nil {
 		prevSnap := *active.Record.Previous
 		prevOpts := verifyOpts
 		prevOpts.Target = prevSnap.Target
-		prevManifest, prevKit, err := verifyActiveSnapshotManifest(prevSnap.ManifestKind, []byte(prevSnap.ManifestRaw), prevSnap.Signature, prevOpts)
+		var err error
+		prevManifest, prevKit, err = verifyActiveSnapshotManifest(prevSnap.ManifestKind, []byte(prevSnap.ManifestRaw), prevSnap.Signature, prevOpts)
 		if err != nil {
 			return u.failStatus("invalid_previous_kit", err.Error(), curVer, curOrig), err
 		}
+		if u.isPreviousSnapshotChannelAllowed(prevSnap, prevManifest) {
+			usePrevious = true
+		} else {
+			u.logger.Info("localmodels.kit_rollback.previous_channel_disallowed",
+				"previous_version", prevManifest.Version,
+				"previous_channel", prevManifest.Channel,
+				"policy_channel", u.updateChannel,
+			)
+		}
+	}
+
+	if usePrevious {
+		prevSnap := *active.Record.Previous
 		prevPython, prevModule, prevDir, err := verifyKitDirectory(u.toolsRoot, prevSnap.KitDir, prevSnap.Target, &prevKit)
 		if err != nil {
 			return u.failStatus("missing_previous_kit", err.Error(), curVer, curOrig), err
@@ -2279,6 +2409,9 @@ func (u *KitUpdater) fetchManifestPair(ctx context.Context, manifestURL, sigURL 
 }
 
 func (u *KitUpdater) fetchManifestViaNpmFallback(ctx context.Context, feedBaseURL, channel, curVer string) ([]byte, string, error) {
+	if channel == KitChannelTest {
+		return nil, "", errors.New("npm fallback is disabled for the test channel")
+	}
 	distTag := "latest"
 	if channel == KitChannelNext {
 		distTag = "next"

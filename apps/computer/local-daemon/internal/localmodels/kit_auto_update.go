@@ -317,7 +317,7 @@ func (u *KitUpdater) hydrateAutoUpdateState(curVer string, curOrig KitOrigin, st
 		prefs.LastAutoUpdate.Version == curVer {
 		st.AutoUpdated = true
 		st.AutoUpdatedAt = prefs.LastAutoUpdate.AppliedAt
-		if prefs.LastAutoUpdate.PreviousVersion != "" {
+		if !rollbackAvail && prefs.LastAutoUpdate.PreviousVersion != "" {
 			st.PreviousVersion = prefs.LastAutoUpdate.PreviousVersion
 		}
 		if len(prefs.LastAutoUpdate.ReleaseNotes) > 0 {
@@ -330,6 +330,16 @@ func (u *KitUpdater) hydrateAutoUpdateState(curVer string, curOrig KitOrigin, st
 			st.LastAppliedAt = prefs.LastAutoUpdate.AppliedAt
 		}
 	}
+}
+
+func (u *KitUpdater) isPreviousSnapshotChannelAllowed(prevSnap ActiveKitSnapshot, prevManifest KitManifestV2) bool {
+	if prevSnap.ManifestKind == ActiveKitManifestKindAppV3 || prevManifest.Channel != KitChannelTest {
+		return true
+	}
+	if ResolveConfiguredKitChannel(u.updateChannel, nil) == KitChannelTest {
+		return true
+	}
+	return prevSnap.RequestedChannel == KitChannelTest
 }
 
 func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion string) {
@@ -352,10 +362,12 @@ func (u *KitUpdater) inspectRollbackTarget() (available bool, previousVersion st
 		if err != nil {
 			return false, ""
 		}
-		if _, _, _, err := verifyKitDirectory(u.toolsRoot, prevSnap.KitDir, prevSnap.Target, &prevKit); err != nil {
-			return false, ""
+		if u.isPreviousSnapshotChannelAllowed(prevSnap, prevManifest) {
+			if _, _, _, err := verifyKitDirectory(u.toolsRoot, prevSnap.KitDir, prevSnap.Target, &prevKit); err != nil {
+				return false, ""
+			}
+			return true, prevManifest.Version
 		}
-		return true, prevManifest.Version
 	}
 
 	bundledTarget := u.bundledTool
@@ -394,9 +406,13 @@ func (u *KitUpdater) autoApplySkipReason(cand *verifiedKitCandidate, now time.Ti
 		}
 		return KitAutoUpdateSkipDisabled, ""
 	}
-	// Silent auto-update strictly applies stable non-prerelease signed thin kits
-	// (npm-package-v2) and never next/RC channels or monolithic v1 archives.
-	if cand.manifest.Channel != KitChannelStable || IsPrereleaseVersion(cand.manifest.Version) {
+	// Silent auto-update applies signed, non-prerelease stable thin kits
+	// (npm-package-v2), plus explicit test-channel thin kits when the host
+	// opted into LINGER_LOCALMODELS_UPDATE_CHANNEL=test for end-to-end
+	// verification. Next/RC channels and monolithic v1 archives are never
+	// silently auto-applied.
+	isExplicitTestChannel := u.updateChannel == KitChannelTest && cand.manifest.Channel == KitChannelTest
+	if !isExplicitTestChannel && (cand.manifest.Channel != KitChannelStable || IsPrereleaseVersion(cand.manifest.Version)) {
 		return KitAutoUpdateSkipNonStable, ""
 	}
 	if cand.manifest.Compatibility.ArchiveLayout != SupportedKitArchiveLayoutV2 {

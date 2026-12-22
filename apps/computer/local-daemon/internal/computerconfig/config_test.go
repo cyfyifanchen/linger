@@ -1,13 +1,17 @@
 package computerconfig
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
@@ -74,4 +78,95 @@ func TestLoadRejectsCredentialForAnotherComputer(t *testing.T) {
 func testToken(computerID, tenantID, ownerID string) string {
 	payload := fmt.Sprintf(`{"v":1,"runner_id":%q,"tenant_owners":[{"tenant_id":%q,"owner_actor_id":%q}]}`, computerID, tenantID, ownerID)
 	return "sr1." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".signature"
+}
+
+func TestLoadRejectsPersistedTestChannelAndLogsInvalidChannelEnv(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(root, "token")
+	if err := os.WriteFile(tokenPath, []byte(testToken("computer-1", "tenant-1", "owner-1")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(root, "computer.json")
+	writeConfig := func(updateChannel string) {
+		t.Helper()
+		lm := map[string]any{
+			"python":           filepath.Join(root, "python"),
+			"module_directory": filepath.Join(root, "modules"),
+			"state_directory":  filepath.Join(root, "lm-state"),
+			"base_directory":   filepath.Join(root, "lm-base"),
+		}
+		if updateChannel != "" {
+			lm["update_channel"] = updateChannel
+		}
+		doc := map[string]any{
+			"runner_id":        "computer-1",
+			"display_name":     "Computer",
+			"gateway":          map[string]any{"url": "wss://agent.example.test/v1/runner-gateway", "token_file": tokenPath},
+			"state_directory":  filepath.Join(root, "state"),
+			"workspace_grants": []any{},
+			"local_models":     lm,
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	// 1. Persisted local_models.update_channel="test" must NOT enable test channel without env opt-in.
+	writeConfig(localmodels.KitChannelTest)
+	cfg, err := Load(configPath, map[string]string{})
+	if err != nil {
+		t.Fatalf("Load persisted test channel: %v", err)
+	}
+	if cfg.LocalModelsUpdateChannel != localmodels.KitChannelStable {
+		t.Fatalf("persisted local_models.update_channel=test resolved to %q, want stable", cfg.LocalModelsUpdateChannel)
+	}
+	if !strings.Contains(logBuf.String(), "localmodels.kit_update.invalid_config_channel") {
+		t.Fatalf("expected invalid_config_channel warning, got:\n%s", logBuf.String())
+	}
+
+	// 2. Explicit LINGER_LOCALMODELS_UPDATE_CHANNEL=test enables test channel even when computer.json is stable/test.
+	cfgEnvTest, err := Load(configPath, map[string]string{
+		localmodels.EnvLocalModelsUpdateChannel: localmodels.KitChannelTest,
+	})
+	if err != nil {
+		t.Fatalf("Load with env test: %v", err)
+	}
+	if cfgEnvTest.LocalModelsUpdateChannel != localmodels.KitChannelTest {
+		t.Fatalf("env LINGER_LOCALMODELS_UPDATE_CHANNEL=test resolved to %q, want test", cfgEnvTest.LocalModelsUpdateChannel)
+	}
+
+	// 3. Invalid LINGER_LOCALMODELS_UPDATE_CHANNEL logs warning during raw config Load while
+	// RuntimeEnvironment still strips every LINGER_* variable for child runtimes.
+	logBuf.Reset()
+	writeConfig(localmodels.KitChannelNext)
+	rawEnv := map[string]string{
+		"PATH":                                  "/usr/bin",
+		localmodels.EnvLocalModelsUpdateChannel: "bogus-channel",
+	}
+	cfgInvalid, err := Load(configPath, rawEnv)
+	if err != nil {
+		t.Fatalf("Load with invalid env channel: %v", err)
+	}
+	if cfgInvalid.LocalModelsUpdateChannel != localmodels.KitChannelStable {
+		t.Fatalf("invalid env channel resolved to %q, want stable", cfgInvalid.LocalModelsUpdateChannel)
+	}
+	if !strings.Contains(logBuf.String(), "localmodels.kit_update.invalid_channel_env") {
+		t.Fatalf("expected invalid_channel_env warning during Load, got:\n%s", logBuf.String())
+	}
+	childEnv := RuntimeEnvironment(rawEnv, "")
+	if childEnv[localmodels.EnvLocalModelsUpdateChannel] != "" {
+		t.Fatalf("RuntimeEnvironment leaked %s=%q", localmodels.EnvLocalModelsUpdateChannel, childEnv[localmodels.EnvLocalModelsUpdateChannel])
+	}
 }

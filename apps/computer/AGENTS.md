@@ -188,6 +188,23 @@
     survives restarts even on a formal baseline until overtaken or rolled back,
     while unsolicited `next` records under default `stable` are retired with
     `active_channel_disallowed`), or a direct `/manifest.json` feed URL.
+    Setting `LINGER_LOCALMODELS_UPDATE_CHANNEL=test` at Desktop/Daemon startup
+    or in standalone/offline CLI mode — or passing explicit `--channel test` on
+    the local CLI/control socket against a running Daemon (persisted
+    `computer.json` `local_models.update_channel` rejects `test`, and env-only
+    CLI invocations do not override an already-running Daemon's channel) —
+    switches feed-base resolution exclusively to
+    `channels/v4/test/manifest.json` (+ `.sig`) with full Ed25519 signature,
+    `channel == "test"`, and compatibility verification, no fallback to root
+    `channels/test/`, npm dist-tags, `next`, or `stable`, partial rollout
+    bucketing bypassed while preserving `rollout.percent == 0` kill-switch, and
+    silent thin-kit auto-apply permitted for opted-in `test` builds. Direct
+    signed `/manifest.json` URLs remain supported under `test` override only when
+    the verified manifest declares `channel == "test"` (non-`test` direct
+    manifests fail with `channel_disallowed` under configured/env `test` policy
+    or `channel_mismatch` under explicit `--channel test`). Unrecognized
+    `LINGER_LOCALMODELS_UPDATE_CHANNEL` values log a warning and fail closed to
+    `"stable"`.
     Channel checks probe `channels/v4/<ch>/` first, falling back to root
     `channels/<ch>/` only when v4 is absent (HTTP 403/404) or ineligible for
     non-kill-switch reasons such as partial rollout exclusion or a higher
@@ -207,9 +224,12 @@
     In standalone headless daemons when automatic runtime updates are enabled
     (persisted default `true` in `0600` `<toolsRoot>/auto-update.json`;
     overridable via `LINGER_LOCALMODELS_KIT_AUTO_UPDATE=0|1`), background polls
-    silently apply ONLY signed, non-prerelease `stable` `npm-package-v2` thin
-    kits (never auto-applying `next` or prerelease candidates even when opted
-    into `next`) through the same verification, smoke-test, job-quiesced
+    silently apply signed, non-prerelease `stable` `npm-package-v2` thin kits,
+    plus opted-in `test` `npm-package-v2` thin kits when
+    `LINGER_LOCALMODELS_UPDATE_CHANNEL=test` is explicitly set (never
+    auto-applying `next` or prerelease candidates on `stable`/`next` even when
+    opted into `next`, and never auto-applying monolithic v1 archives) through
+    the same verification, smoke-test, job-quiesced
     hot-swap, and automatic-rollback pipeline, with deterministic
     per-`<version>:<sha256>` retry backoff and failure suppression to prevent
     retry loops; turning the toggle off falls back strictly to metadata-only

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -180,11 +181,25 @@ func Load(path string, environment map[string]string) (Config, error) {
 				return Config{}, errors.New("local_models paths must be absolute")
 			}
 		}
-		configuredChannel = encoded.UpdateChannel
+		if ch, ok := localmodels.NormalizePersistedKitChannel(encoded.UpdateChannel); ok {
+			configuredChannel = ch
+		} else if trimmed := strings.TrimSpace(encoded.UpdateChannel); trimmed != "" {
+			slog.Warn("localmodels.kit_update.invalid_config_channel",
+				"value", trimmed,
+				"fallback", localmodels.KitChannelStable,
+			)
+		}
 		localModels = &LocalModels{
 			Python: encoded.Python, ModuleDirectory: encoded.ModuleDirectory,
 			StateDirectory: encoded.StateDirectory, BaseDirectory: encoded.BaseDirectory,
 		}
+	}
+	if invalidVal := localmodels.UnrecognizedKitUpdateChannelEnv(environment); invalidVal != "" {
+		slog.Warn("localmodels.kit_update.invalid_channel_env",
+			"env", localmodels.EnvLocalModelsUpdateChannel,
+			"value", invalidVal,
+			"fallback", localmodels.KitChannelStable,
+		)
 	}
 	localModelsUpdateChannel := localmodels.ResolveConfiguredKitChannel(configuredChannel, environment)
 	var token string

@@ -59,9 +59,12 @@ const (
 	KitChannelNext = "next"
 	// KitChannelStable is the stable release channel.
 	KitChannelStable = "stable"
+	// KitChannelTest is the opt-in verification channel (channels/v4/test).
+	KitChannelTest = "test"
 
 	// EnvLocalModelsUpdateChannel overrides the localmodels kit update channel
-	// directly ("stable" or "next"; Desktop beta/canary values also map to "next").
+	// directly ("stable", "next", or "test"; Desktop beta/canary values also
+	// map to "next").
 	EnvLocalModelsUpdateChannel = "LINGER_LOCALMODELS_UPDATE_CHANNEL"
 	// EnvDesktopUpdateChannel names the Desktop update channel ("stable", "beta",
 	// or "canary") used as a fallback when EnvLocalModelsUpdateChannel is unset.
@@ -477,7 +480,7 @@ func validateManifestStructure(rawObj map[string]json.RawMessage, m *KitManifest
 	if _, exists := rawObj["schema"]; !exists || m.Schema != KitManifestSchemaVersion {
 		return &KitManifestError{Code: ErrCodeUnsupportedSchema, Message: fmt.Sprintf("unsupported manifest schema %d", m.Schema)}
 	}
-	if m.Channel != KitChannelNext && m.Channel != KitChannelStable {
+	if m.Channel != KitChannelNext && m.Channel != KitChannelStable && m.Channel != KitChannelTest {
 		return &KitManifestError{Code: ErrCodeInvalidManifest, Message: fmt.Sprintf("unsupported manifest channel %q", m.Channel)}
 	}
 	if m.Sequence < 1 {
@@ -1149,24 +1152,58 @@ func pep440PrereleaseTagRank(tag string) (int, bool) {
 }
 
 // NormalizeKitChannel maps a kit or Desktop update channel string ("stable",
-// "next", "beta", "canary") to its canonical localmodels kit channel. Unknown
-// or empty inputs return ("", false) so callers fail closed to "stable".
+// "next", "beta", "canary", or "test") to its canonical localmodels kit
+// channel. Unknown or empty inputs return ("", false) so callers fail closed
+// to "stable".
 func NormalizeKitChannel(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case KitChannelStable:
 		return KitChannelStable, true
 	case KitChannelNext, "beta", "canary":
 		return KitChannelNext, true
+	case KitChannelTest:
+		return KitChannelTest, true
 	default:
 		return "", false
 	}
 }
 
+// NormalizePersistedKitChannel maps a persisted configuration channel
+// ("stable", "next", "beta", or "canary") to its canonical localmodels kit
+// channel. It intentionally rejects "test" so persisted computer.json values
+// cannot enable test-channel updates without explicit env or CLI opt-in.
+func NormalizePersistedKitChannel(raw string) (string, bool) {
+	ch, ok := NormalizeKitChannel(raw)
+	if !ok || ch == KitChannelTest {
+		return "", false
+	}
+	return ch, true
+}
+
+// UnrecognizedKitUpdateChannelEnv returns the trimmed non-empty value of
+// LINGER_LOCALMODELS_UPDATE_CHANNEL when it is set to an unrecognized token.
+func UnrecognizedKitUpdateChannelEnv(environment map[string]string) string {
+	raw, ok := lookupEnvCaseInsensitive(environment, EnvLocalModelsUpdateChannel)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if _, valid := NormalizeKitChannel(trimmed); valid {
+		return ""
+	}
+	return trimmed
+}
+
 // ResolveConfiguredKitChannel resolves the effective localmodels kit update
-// channel policy ("stable" or "next") in precedence order:
+// channel policy ("stable", "next", or "test") in precedence order:
 // LINGER_LOCALMODELS_UPDATE_CHANNEL > LINGER_UPDATE_CHANNEL > configuredChannel
 // > "stable". Any non-empty unrecognized value fails closed to "stable" rather
-// than falling through to a lower-precedence source.
+// than falling through to a lower-precedence source. LINGER_UPDATE_CHANNEL only
+// maps Desktop channels ("stable", "beta", "canary", "next") and never activates
+// "test".
 func ResolveConfiguredKitChannel(configuredChannel string, environment map[string]string) string {
 	if raw, ok := lookupEnvCaseInsensitive(environment, EnvLocalModelsUpdateChannel); ok {
 		if trimmed := strings.TrimSpace(raw); trimmed != "" {
@@ -1178,7 +1215,7 @@ func ResolveConfiguredKitChannel(configuredChannel string, environment map[strin
 	}
 	if raw, ok := lookupEnvCaseInsensitive(environment, EnvDesktopUpdateChannel); ok {
 		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			if ch, valid := NormalizeKitChannel(trimmed); valid {
+			if ch, valid := NormalizeKitChannel(trimmed); valid && ch != KitChannelTest {
 				return ch
 			}
 			return KitChannelStable
@@ -1191,14 +1228,22 @@ func ResolveConfiguredKitChannel(configuredChannel string, environment map[strin
 }
 
 // AllowedChannelsForPolicy returns the manifest channels checked for a
-// configured channel policy. Explicit "next" opt-in checks "next" and also
-// allows promoted "stable" releases to win; default and unrecognized policies
-// fail closed to ["stable"].
+// configured channel policy. Explicit "test" opt-in checks strictly ["test"];
+// explicit "next" opt-in checks "next" and also allows promoted "stable"
+// releases to win; default and unrecognized policies fail closed to ["stable"].
 func AllowedChannelsForPolicy(configuredChannel string) []string {
-	if ch, ok := NormalizeKitChannel(configuredChannel); ok && ch == KitChannelNext {
-		return []string{KitChannelNext, KitChannelStable}
+	ch, ok := NormalizeKitChannel(configuredChannel)
+	if !ok {
+		return []string{KitChannelStable}
 	}
-	return []string{KitChannelStable}
+	switch ch {
+	case KitChannelTest:
+		return []string{KitChannelTest}
+	case KitChannelNext:
+		return []string{KitChannelNext, KitChannelStable}
+	default:
+		return []string{KitChannelStable}
+	}
 }
 
 // AllowedChannelsForBaseline returns the default manifest channels allowed when
@@ -1210,12 +1255,13 @@ func AllowedChannelsForBaseline(_ string) []string {
 
 // IsChannelAllowedForPolicy reports whether a candidate manifest on channel
 // with candidateVersion is eligible under configuredChannel for baselineVersion.
-// Default ("stable") policy strictly rejects "next" manifests (and rejects
-// prerelease versions unless baselineVersion is itself a prerelease); explicit
-// "next" policy allows both "next" and promoted "stable" manifests regardless
-// of baselineVersion.
+// Default ("stable") policy strictly rejects "next" and "test" manifests (and
+// rejects prerelease versions unless baselineVersion is itself a prerelease);
+// explicit "next" policy allows "next" and promoted "stable" manifests (never
+// "test"); explicit "test" policy allows strictly "test" manifests regardless
+// of prerelease qualifier or baselineVersion.
 func IsChannelAllowedForPolicy(channel, candidateVersion, baselineVersion, configuredChannel string) bool {
-	if channel != KitChannelNext && channel != KitChannelStable {
+	if channel != KitChannelNext && channel != KitChannelStable && channel != KitChannelTest {
 		return false
 	}
 	if _, ok := ToNpmSemver(candidateVersion); !ok {
@@ -1231,8 +1277,11 @@ func IsChannelAllowedForPolicy(channel, candidateVersion, baselineVersion, confi
 	if ch, ok := NormalizeKitChannel(configuredChannel); ok {
 		policy = ch
 	}
+	if policy == KitChannelTest {
+		return channel == KitChannelTest
+	}
 	if policy == KitChannelNext {
-		return true
+		return channel == KitChannelNext || channel == KitChannelStable
 	}
 	if channel != KitChannelStable {
 		return false

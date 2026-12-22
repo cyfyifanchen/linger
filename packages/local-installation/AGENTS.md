@@ -790,7 +790,10 @@ fail-closed `["stable"]` regardless of bundled version (including `.devN` or
 empty baselines); `next` manifests are accepted only under an explicit `next`
 policy (`LINGER_LOCALMODELS_UPDATE_CHANNEL` > `LINGER_UPDATE_CHANNEL` /
 Desktop `beta`/`canary` > configured `updateChannel`) or an explicit
-`requestedChannel: "next"` persisted in `active.json`. `ensureLocalmodelsTool`,
+`requestedChannel: "next"` persisted in `active.json`, and `test` manifests
+(`channels/v4/test`) are accepted exclusively under
+`LINGER_LOCALMODELS_UPDATE_CHANNEL=test` (never via `LINGER_UPDATE_CHANNEL`) or
+an explicit `requestedChannel: "test"` persisted in `active.json`. `ensureLocalmodelsTool`,
 `installedPinnedTool`, `localmodelsComputerTool`, and `managed-runtimes.ts`
 reconcile through `resolveEffectiveToolSource`. Passing
 `installIfMissing: false` to `localmodelsComputerTool` returns an
