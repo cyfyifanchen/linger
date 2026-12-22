@@ -1024,7 +1024,9 @@ export async function stageCanaryR2Release({
         item.fileName.includes("\\") ||
         item.fileName.includes("..")
       ) {
-        throw new Error(`Unsafe unified bundle fileName: ${String(item.fileName)}`);
+        throw new Error(
+          `Unsafe unified bundle fileName: ${String(item.fileName)}`,
+        );
       }
       const actualSha = await sha256File(item.filePath);
       if (actualSha !== item.sha256) {
@@ -1039,8 +1041,14 @@ export async function stageCanaryR2Release({
 
     const canaryChannelDir = path.join(outDir, "channels", "canary");
     await mkdir(canaryChannelDir, { recursive: true });
-    await copyFile(manifestPath, path.join(canaryChannelDir, "app-manifest.json"));
-    await copyFile(sigPath, path.join(canaryChannelDir, "app-manifest.json.sig"));
+    await copyFile(
+      manifestPath,
+      path.join(canaryChannelDir, "app-manifest.json"),
+    );
+    await copyFile(
+      sigPath,
+      path.join(canaryChannelDir, "app-manifest.json.sig"),
+    );
     await copyFile(
       summaryPath,
       path.join(canaryChannelDir, "manifest-summary.json"),
@@ -1189,6 +1197,9 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
   });
 
   // 2. Commit versioned metadata explicitly in order, with manifest.json last.
+  // Use `s3api put-object` (standard botocore HTTP PUT) instead of `s3 cp`
+  // (CRT transfer client) so Cloudflare R2 never trips `AWS_ERROR_S3_INTERNAL_ERROR`
+  // on small metadata overwrites and surfaces exact S3 error responses.
   for (const [file, contentType] of [
     ["manifest.json.sig", "text/plain; charset=utf-8"],
     ["SHA256SUMS.txt", "text/plain; charset=utf-8"],
@@ -1200,18 +1211,14 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
     }
     commands.push({
       phase: "versioned-commit",
-      args: [
-        "s3",
-        "cp",
+      args: buildPutObjectArgs({
+        bucket,
+        key: `${versionDir}/${file}`,
         localPath,
-        `s3://${bucket}/${versionDir}/${file}`,
-        "--endpoint-url",
         endpoint,
-        "--cache-control",
-        IMMUTABLE_CACHE_CONTROL,
-        "--content-type",
+        cacheControl: IMMUTABLE_CACHE_CONTROL,
         contentType,
-      ],
+      }),
     });
   }
 
@@ -1232,26 +1239,22 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
       }
       commands.push({
         phase: "channel-pointers",
-        args: [
-          "s3",
-          "cp",
+        args: buildPutObjectArgs({
+          bucket,
+          key: `channels/canary/${file}`,
           localPath,
-          `s3://${bucket}/channels/canary/${file}`,
-          "--endpoint-url",
           endpoint,
-          "--cache-control",
-          POINTER_CACHE_CONTROL,
-          "--content-type",
+          cacheControl: POINTER_CACHE_CONTROL,
           contentType,
-        ],
+        }),
       });
     }
   }
 
-  // 4. Update latest/download/* pointers via explicit ordered `s3 cp` (never
-  // `s3 sync`, whose size+mtime heuristic can skip fixed-length 89-byte .sig
-  // files), publishing manifest.json (and app-manifest.json when staged) last
-  // after each matching .sig lands.
+  // 4. Update latest/download/* pointers via explicit ordered `s3api put-object`
+  // (never `s3 sync`, whose size+mtime heuristic can skip fixed-length 89-byte
+  // .sig files), publishing manifest.json (and app-manifest.json when staged)
+  // last after each matching .sig lands.
   const latestPointerSpecs = [
     ["SHA256SUMS.txt", "text/plain; charset=utf-8"],
     ["changelog.json", "application/json; charset=utf-8"],
@@ -1271,22 +1274,18 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
     }
     commands.push({
       phase: "latest-pointers",
-      args: [
-        "s3",
-        "cp",
+      args: buildPutObjectArgs({
+        bucket,
+        key: `latest/download/${file}`,
         localPath,
-        `s3://${bucket}/latest/download/${file}`,
-        "--endpoint-url",
         endpoint,
-        "--cache-control",
-        POINTER_CACHE_CONTROL,
-        "--content-type",
+        cacheControl: POINTER_CACHE_CONTROL,
         contentType,
-      ],
+      }),
     });
   }
 
-  // 4. Update root portal & metadata pointers last.
+  // 5. Update root portal & metadata pointers last.
   for (const [file, contentType] of [
     ["changelog.json", "application/json; charset=utf-8"],
     ["releases.json", "application/json; charset=utf-8"],
@@ -1298,21 +1297,43 @@ export function buildR2UploadPlan({ stageDir, version, bucket, endpoint }) {
     }
     commands.push({
       phase: "root-pointers",
-      args: [
-        "s3",
-        "cp",
+      args: buildPutObjectArgs({
+        bucket,
+        key: file,
         localPath,
-        `s3://${bucket}/${file}`,
-        "--endpoint-url",
         endpoint,
-        "--cache-control",
-        POINTER_CACHE_CONTROL,
-        "--content-type",
+        cacheControl: POINTER_CACHE_CONTROL,
         contentType,
-      ],
+      }),
     });
   }
   return commands;
+}
+
+function buildPutObjectArgs({
+  bucket,
+  key,
+  localPath,
+  endpoint,
+  cacheControl,
+  contentType,
+}) {
+  return [
+    "s3api",
+    "put-object",
+    "--bucket",
+    bucket,
+    "--key",
+    key,
+    "--body",
+    localPath,
+    "--endpoint-url",
+    endpoint,
+    "--cache-control",
+    cacheControl,
+    "--content-type",
+    contentType,
+  ];
 }
 
 function normalizeFeedBaseUrl(feedUrl) {
@@ -1442,11 +1463,50 @@ export async function checkPublishedVersionImmutability({
   );
 }
 
+const DEFAULT_R2_UPLOAD_MAX_ATTEMPTS = 5;
+const DEFAULT_R2_UPLOAD_RETRY_DELAY_MS = 1_000;
+
+function defaultSleepSync(ms) {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function runAwsUploadStep({
+  args,
+  label,
+  exec,
+  env,
+  maxAttempts = DEFAULT_R2_UPLOAD_MAX_ATTEMPTS,
+  retryDelayMs = DEFAULT_R2_UPLOAD_RETRY_DELAY_MS,
+  sleep = defaultSleepSync,
+}) {
+  const attempts = Math.max(1, maxAttempts);
+  let lastStatus = 1;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const result = exec("aws", args, { stdio: "inherit", env });
+    if (result.error) throw result.error;
+    if (result.status === 0) return;
+    lastStatus = result.status ?? 1;
+    if (attempt < attempts) {
+      const delayMs = retryDelayMs * 2 ** (attempt - 1);
+      console.error(
+        `canary-r2-publish: aws ${args.slice(0, 2).join(" ")} failed during ${label} (attempt ${attempt}/${attempts}, exit ${lastStatus}); retrying in ${delayMs}ms...`,
+      );
+      sleep(delayMs);
+    }
+  }
+  throw new Error(
+    `aws ${args.slice(0, 2).join(" ")} failed during ${label} with exit code ${lastStatus}`,
+  );
+}
+
 function r2AwsEnv(env = process.env) {
   return {
     ...env,
     AWS_PAGER: "",
     AWS_DEFAULT_REGION: env.AWS_DEFAULT_REGION || "auto",
+    AWS_RETRY_MODE: env.AWS_RETRY_MODE || "standard",
+    AWS_MAX_ATTEMPTS: env.AWS_MAX_ATTEMPTS || "6",
     // AWS CLI v2.23+ defaults checksum calculation to when_supported, which
     // Cloudflare R2 rejects on S3-compatible PutObject requests.
     AWS_REQUEST_CHECKSUM_CALCULATION:
@@ -1816,29 +1876,24 @@ export async function refreshCanaryR2Portal({
       [releasesPath, "releases.json", "application/json; charset=utf-8"],
       [indexPath, "index.html", "text/html; charset=utf-8"],
     ]) {
-      const args = [
-        "s3",
-        "cp",
+      const args = buildPutObjectArgs({
+        bucket,
+        key: remoteName,
         localPath,
-        `s3://${bucket}/${remoteName}`,
-        "--endpoint-url",
         endpoint,
-        "--cache-control",
-        POINTER_CACHE_CONTROL,
-        "--content-type",
+        cacheControl: POINTER_CACHE_CONTROL,
         contentType,
-      ];
+      });
       if (dryRun) {
         console.log(`[dry-run:refresh-portal] aws ${args.join(" ")}`);
         continue;
       }
-      const res = exec("aws", args, { stdio: "inherit", env: uploadEnv });
-      if (res.error) throw res.error;
-      if (res.status !== 0) {
-        throw new Error(
-          `aws s3 cp failed while refreshing ${remoteName} (exit ${res.status})`,
-        );
-      }
+      runAwsUploadStep({
+        args,
+        label: `refresh-portal (${remoteName})`,
+        exec,
+        env: uploadEnv,
+      });
     }
   }
   return metadata;
@@ -1852,6 +1907,9 @@ export function uploadCanaryR2Stage({
   dryRun = false,
   exec = spawnSync,
   env = process.env,
+  maxAttempts = DEFAULT_R2_UPLOAD_MAX_ATTEMPTS,
+  retryDelayMs = DEFAULT_R2_UPLOAD_RETRY_DELAY_MS,
+  sleep = defaultSleepSync,
 }) {
   const plan = buildR2UploadPlan({ stageDir, version, bucket, endpoint });
   const uploadEnv = r2AwsEnv(env);
@@ -1890,13 +1948,15 @@ export function uploadCanaryR2Stage({
       console.log(`[dry-run:${step.phase}] aws ${step.args.join(" ")}`);
       continue;
     }
-    const result = exec("aws", step.args, { stdio: "inherit", env: uploadEnv });
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      throw new Error(
-        `aws ${step.args.slice(0, 2).join(" ")} failed during ${step.phase} with exit code ${result.status}`,
-      );
-    }
+    runAwsUploadStep({
+      args: step.args,
+      label: step.phase,
+      exec,
+      env: uploadEnv,
+      maxAttempts,
+      retryDelayMs,
+      sleep,
+    });
   }
   return plan;
 }

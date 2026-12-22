@@ -49,6 +49,8 @@ function createAssetsFixture(version = "0.2.4-canary.1") {
   const files = {
     [`Linger-Canary-${version}-macos-arm64.dmg`]: "dmg-bytes",
     [`Linger-Canary-${version}-macos-arm64.app.tar.gz`]: "app-tar-bytes",
+    [`Linger-Canary-${version}-macos-x64.dmg`]: "dmg-x64-bytes",
+    [`Linger-Canary-${version}-macos-x64.app.tar.gz`]: "app-tar-x64-bytes",
     [`Linger-Canary-${version}-windows-x64-setup.exe`]: "setup-exe-bytes",
     [`Linger-Canary-${version}-windows-x64-portable.zip`]: "portable-zip-bytes",
     [`Linger-Canary-${version}-linux-x64.tar.gz`]: "linux-tar-bytes",
@@ -65,6 +67,11 @@ function createAssetsFixture(version = "0.2.4-canary.1") {
         file: `Linger-Canary-${version}-macos-arm64.app.tar.gz`,
         sha256: createHash("sha256").update("app-tar-bytes").digest("hex"),
         size: "app-tar-bytes".length,
+      },
+      "darwin-x64": {
+        file: `Linger-Canary-${version}-macos-x64.app.tar.gz`,
+        sha256: createHash("sha256").update("app-tar-x64-bytes").digest("hex"),
+        size: "app-tar-x64-bytes".length,
       },
       "win32-x64": {
         file: `Linger-Canary-${version}-windows-x64-setup.exe`,
@@ -148,7 +155,7 @@ describe("canary-r2-publish", () => {
     ) as { version: string; downloads: unknown[] };
 
     expect(metadata.version).toBe(version);
-    expect(metadata.downloads).toHaveLength(4);
+    expect(metadata.downloads).toHaveLength(5);
     expect(existsSync(path.join(outDir, "index.html"))).toBe(true);
     expect(existsSync(path.join(outDir, "releases.json"))).toBe(true);
     expect(existsSync(path.join(outDir, "changelog.json"))).toBe(true);
@@ -269,21 +276,21 @@ describe("canary-r2-publish", () => {
       `s3://linger-canary/download/desktop-v${version}`,
     );
     // Versioned manifest.json is committed after manifest.json.sig and SHA256SUMS.txt.
+    expect(plan[3]?.args[0]).toBe("s3api");
+    expect(plan[3]?.args[1]).toBe("put-object");
     expect(plan[3]?.args).toContain(
-      `s3://linger-canary/download/desktop-v${version}/manifest.json`,
+      `download/desktop-v${version}/manifest.json`,
     );
-    // latest/download/* uses explicit ordered `s3 cp` with manifest.json after .sig.
+    // latest/download/* uses explicit ordered `s3api put-object` with manifest.json after .sig.
     const latestSteps = plan.filter((step) => step.phase === "latest-pointers");
-    expect(latestSteps.every((step) => step.args[1] === "cp")).toBe(true);
-    expect(latestSteps[2]?.args).toContain(
-      "s3://linger-canary/latest/download/manifest.json.sig",
-    );
-    expect(latestSteps[3]?.args).toContain(
-      "s3://linger-canary/latest/download/manifest.json",
-    );
-    expect(plan[plan.length - 1]?.args).toContain(
-      "s3://linger-canary/index.html",
-    );
+    expect(
+      latestSteps.every(
+        (step) => step.args[0] === "s3api" && step.args[1] === "put-object",
+      ),
+    ).toBe(true);
+    expect(latestSteps[2]?.args).toContain("latest/download/manifest.json.sig");
+    expect(latestSteps[3]?.args).toContain("latest/download/manifest.json");
+    expect(plan[plan.length - 1]?.args).toContain("index.html");
 
     const invoked: Array<{
       args: string[];
@@ -397,6 +404,8 @@ describe("canary-r2-publish", () => {
       for (const name of [
         `Linger-Canary-${retryVersion}-macos-arm64.dmg`,
         `Linger-Canary-${retryVersion}-macos-arm64.app.tar.gz`,
+        `Linger-Canary-${retryVersion}-macos-x64.dmg`,
+        `Linger-Canary-${retryVersion}-macos-x64.app.tar.gz`,
         `Linger-Canary-${retryVersion}-windows-x64-setup.exe`,
         `Linger-Canary-${retryVersion}-windows-x64-portable.zip`,
         `Linger-Canary-${retryVersion}-linux-x64.tar.gz`,
@@ -1205,8 +1214,10 @@ describe("canary-r2-publish", () => {
       },
     });
     expect(awsUploads).toHaveLength(2);
-    expect(awsUploads[0]).toContain("s3://linger-canary/releases.json");
-    expect(awsUploads[1]).toContain("s3://linger-canary/index.html");
+    expect(awsUploads[0]).toContain("put-object");
+    expect(awsUploads[0]).toContain("releases.json");
+    expect(awsUploads[1]).toContain("put-object");
+    expect(awsUploads[1]).toContain("index.html");
 
     const refreshedHtml = readFileSync(path.join(outDir, "index.html"), "utf8");
     expect(refreshedHtml).toContain(
@@ -1223,15 +1234,27 @@ describe("canary-r2-publish", () => {
       `https://github.com/simplexai-labs/linger/commit/${canarySha}`,
     );
     expect(refreshedHtml).toContain('id="mobile-canary-downloads"');
-    expect(refreshedHtml).toContain("https://testflight.apple.com/join/3xDCePBx");
-    expect(refreshedHtml).toContain("./mobile/canary/Linger-Canary-android-latest.apk");
+    expect(refreshedHtml).toContain(
+      "https://testflight.apple.com/join/3xDCePBx",
+    );
+    expect(refreshedHtml).toContain(
+      "./mobile/canary/Linger-Canary-android-latest.apk",
+    );
     expect(refreshedHtml).toContain("./mobile/canary/SHA256SUMS.txt");
-    expect(refreshedHtml).toContain('fetch("./mobile/canary.json", { cache: "no-store" })');
+    expect(refreshedHtml).toContain(
+      'fetch("./mobile/canary.json", { cache: "no-store" })',
+    );
     expect(refreshedHtml).toContain('id="mobile-downloads"');
-    expect(refreshedHtml).toContain("https://testflight.apple.com/join/vgz851MA");
-    expect(refreshedHtml).toContain("./mobile/latest/Linger-android-latest.apk");
+    expect(refreshedHtml).toContain(
+      "https://testflight.apple.com/join/vgz851MA",
+    );
+    expect(refreshedHtml).toContain(
+      "./mobile/latest/Linger-android-latest.apk",
+    );
     expect(refreshedHtml).toContain("./mobile/latest/SHA256SUMS.txt");
-    expect(refreshedHtml).toContain('fetch("./mobile/latest.json", { cache: "no-store" })');
+    expect(refreshedHtml).toContain(
+      'fetch("./mobile/latest.json", { cache: "no-store" })',
+    );
   });
 
   it("stages Schema 3 unified 3+1 app-manifest and bundles, verifies Canary signature, and uploads bundles before channel pointers", async () => {
@@ -1257,7 +1280,9 @@ describe("canary-r2-publish", () => {
       allFiles
         .map(
           (name) =>
-            `${createHash("sha256").update(readFileSync(path.join(assetsDir, name))).digest("hex")}  ${name}\n`,
+            `${createHash("sha256")
+              .update(readFileSync(path.join(assetsDir, name)))
+              .digest("hex")}  ${name}\n`,
         )
         .join(""),
     );
@@ -1378,7 +1403,9 @@ describe("canary-r2-publish", () => {
       inheritedBundles: [],
     });
     expect(
-      existsSync(path.join(outDir, "bundles", "web", "web-abcdef123456.tar.zst")),
+      existsSync(
+        path.join(outDir, "bundles", "web", "web-abcdef123456.tar.zst"),
+      ),
     ).toBe(true);
     expect(
       existsSync(path.join(outDir, "channels", "canary", "app-manifest.json")),
@@ -1421,12 +1448,55 @@ describe("canary-r2-publish", () => {
 
     const channelSteps = plan.filter((s) => s.phase === "channel-pointers");
     const sigStepIdx = channelSteps.findIndex((s) =>
-      s.args.includes("s3://linger-canary/channels/canary/app-manifest.json.sig"),
+      s.args.includes("channels/canary/app-manifest.json.sig"),
     );
     const manifestStepIdx = channelSteps.findIndex((s) =>
-      s.args.includes("s3://linger-canary/channels/canary/app-manifest.json"),
+      s.args.includes("channels/canary/app-manifest.json"),
     );
     expect(sigStepIdx).toBeGreaterThanOrEqual(0);
     expect(manifestStepIdx).toBe(sigStepIdx + 1);
+  });
+
+  it("retries transient R2 upload failures with exponential backoff", async () => {
+    const version = "0.2.4-canary.9";
+    const assetsDir = createAssetsFixture(version);
+    const stageDir = path.join(folder(), "r2-retry-backoff");
+    await stageCanaryR2Release({ assetsDir, version, outDir: stageDir });
+
+    const sleeps: number[] = [];
+    let manifestSigFailures = 2;
+    uploadCanaryR2Stage({
+      stageDir,
+      version,
+      bucket: "linger-canary",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      retryDelayMs: 100,
+      sleep: (ms) => sleeps.push(ms),
+      exec: (_cmd, args) => {
+        if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+          return { status: 0, stdout: JSON.stringify({ Contents: [] }) };
+        }
+        if (
+          args[0] === "s3" &&
+          args[1] === "cp" &&
+          args[3] === "-" &&
+          args[2]?.endsWith("/latest/download/manifest.json")
+        ) {
+          return { status: 1, stderr: "Not Found (404)" };
+        }
+        if (
+          args[0] === "s3api" &&
+          args[1] === "put-object" &&
+          args.includes(`download/desktop-v${version}/manifest.json.sig`) &&
+          manifestSigFailures > 0
+        ) {
+          manifestSigFailures -= 1;
+          return { status: 1 };
+        }
+        return { status: 0 };
+      },
+    });
+    expect(manifestSigFailures).toBe(0);
+    expect(sleeps).toEqual([100, 200]);
   });
 });
