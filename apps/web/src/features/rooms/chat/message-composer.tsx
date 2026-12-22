@@ -67,6 +67,8 @@ import type {
   RoomDraftScope,
   VoiceDocumentSelection,
 } from "../room-drafts";
+import { inferDocumentMediaType } from "@linger/document-files/media-type";
+import type { ImageGuidanceContext } from "./composer-image-guidance";
 import type { ComposerAttachment } from "./composer-attachment-drafts";
 import { composerMessages } from "./composer.messages";
 import { VoiceMaterialsPreview } from "./voice-mode/voice-materials-preview";
@@ -80,6 +82,8 @@ import {
   useOptionalVoiceModeSession,
   VoiceModeSessionProvider,
 } from "./voice-mode/voice-mode-session";
+
+const ComposerImageGuidance = lazy(() => import("./composer-image-guidance"));
 
 const VoiceModeControls = lazy(async () => ({
   default: (await import("./voice-mode/voice-mode-controls")).VoiceModeControls,
@@ -257,6 +261,7 @@ export interface MessageComposerProps {
     busyAgentIds: readonly string[];
     directAgent?: ComposerPeekAgent;
   };
+  imageGuidance?: ImageGuidanceContext;
   /** Direct Agent chats render model and thinking-effort controls here. */
   modelSwitch?: ReactNode;
   /** Extra icon entries rendered before the send controls, outside Voice Mode. */
@@ -286,6 +291,7 @@ const MessageComposerContent = forwardRef<
       agentPeek={props.agentPeek}
       controller={useMessageComposer(props, ref)}
       hasAgentMembers={props.hasAgentMembers}
+      imageGuidance={props.imageGuidance}
       modelSwitch={props.modelSwitch}
     />
   );
@@ -428,7 +434,15 @@ function useMessageComposer(
     voiceModeTarget,
   });
 
-  const { body, currentReferences, updateBody } = draft;
+  const {
+    body,
+    currentReferences,
+    updateBody,
+    documentContexts,
+    resolvingDocumentLinks,
+    submitting,
+  } = draft;
+  const { selectedFiles } = attachments;
   return {
     ...voiceTurn,
     activeMentionIndex: picker.activeMentionIndex,
@@ -440,7 +454,7 @@ function useMessageComposer(
     chatComposer: ariaLabel === undefined,
     attachmentEnabled,
     attachmentError: attachments.attachmentError,
-    documentContexts: draft.documentContexts,
+    documentContexts,
     atPickerItems: picker.atPickerItems,
     autoFocus,
     body,
@@ -471,12 +485,21 @@ function useMessageComposer(
     onOpenProfile,
     onRemoveContextMessage,
     placeholder: placeholder ?? t(composerMessages.messageThisRoom),
-    resolvingDocumentLinks: draft.resolvingDocumentLinks,
+    resolvingDocumentLinks,
     removeAttachment: attachments.removeAttachment,
     retryAttachment: attachments.retryAttachment,
     selectedContextMessages,
-    selectedFiles: attachments.selectedFiles,
+    selectedFiles,
     send: sending.send,
+    sendDisabled:
+      disabled ||
+      submitting ||
+      resolvingDocumentLinks > 0 ||
+      body.trim().length > TEAMHUB_MESSAGE_MAX_LENGTH ||
+      selectedFiles.some((attachment) => attachment.status !== "ready") ||
+      (!body.trim() &&
+        selectedFiles.length === 0 &&
+        documentContexts.length === 0),
     setMentionSelection: picker.setMentionSelection,
     setMentionTab: picker.setMentionTab,
     submitLabel,
@@ -488,7 +511,7 @@ function useMessageComposer(
     skillOptions,
     skillReferences: currentReferences.skillReferences,
     skillTokenMap: picker.skillTokenMap,
-    submitting: draft.submitting,
+    submitting,
     textareaRef: draft.textareaRef,
     updateBody,
     updateMentionQuery: picker.updateMentionQuery,
@@ -500,15 +523,34 @@ function useMessageComposer(
 
 type MessageComposerController = ReturnType<typeof useMessageComposer>;
 
+function hasImageContext(message: TeamHubMessage) {
+  return (
+    message.attachments.some(
+      (file) =>
+        file.available && file.media_type.toLowerCase().startsWith("image/"),
+    ) ||
+    message.segments.some((segment) =>
+      segment.type === "artifact_tree"
+        ? segment.preview_items?.some((item) =>
+            item.media_type.toLowerCase().startsWith("image/"),
+          )
+        : segment.type === "file" &&
+          segment.media_type?.toLowerCase().startsWith("image/"),
+    )
+  );
+}
+
 function MessageComposerView({
   agentPeek,
   hasAgentMembers,
+  imageGuidance,
   modelSwitch,
   controller,
 }: {
   agentPeek?: MessageComposerProps["agentPeek"];
   controller: MessageComposerController;
   hasAgentMembers?: boolean;
+  imageGuidance?: ImageGuidanceContext;
   modelSwitch?: ReactNode;
 }) {
   const {
@@ -550,6 +592,13 @@ function MessageComposerView({
           )
       ).filter((agent) => !agentPeek.busyAgentIds.includes(agent.id))
     : [];
+  const hasImageFile =
+    imageGuidance &&
+    selectedFiles.some(({ file }) =>
+      inferDocumentMediaType(file.name, file.type)
+        .toLowerCase()
+        .startsWith("image/"),
+    );
   const compact =
     documentContexts.length === 0 &&
     selectedContextMessages.length === 0 &&
@@ -602,6 +651,18 @@ function MessageComposerView({
           onRemove={removeAttachment}
           onRetry={retryAttachment}
         />
+        {imageGuidance &&
+        !voiceMode.entered &&
+        (hasImageFile || selectedContextMessages.some(hasImageContext)) ? (
+          <Suspense fallback={null}>
+            <ComposerImageGuidance
+              {...imageGuidance}
+              mentions={mentions}
+              onSend={hasImageFile ? () => void controller.send() : undefined}
+              sendDisabled={controller.sendDisabled}
+            />
+          </Suspense>
+        ) : null}
         {historyPosition ? (
           <p className="message-composer-history px-2 text-[12px] leading-4 text-app-placeholder">
             {t(composerMessages.historyPosition, historyPosition)}
@@ -835,16 +896,13 @@ function ComposerEditor({
 function ComposerSendControls({
   controller: {
     attachmentEnabled,
-    body,
     disabled,
-    documentContexts,
     draftHasMentions,
     fileInputRef,
     handleFiles,
     onCancel,
-    resolvingDocumentLinks,
-    selectedFiles,
     send,
+    sendDisabled,
     submitLabel,
     submitting,
     voiceHasMaterials,
@@ -905,16 +963,7 @@ function ComposerSendControls({
       modelSwitch={modelSwitch}
       voiceModeEntered={voiceMode.entered}
       keepSendWithVoice={voiceHasMaterials && !voiceMode.entered}
-      sendDisabled={
-        disabled ||
-        submitting ||
-        resolvingDocumentLinks > 0 ||
-        body.trim().length > TEAMHUB_MESSAGE_MAX_LENGTH ||
-        selectedFiles.some((attachment) => attachment.status !== "ready") ||
-        (!body.trim() &&
-          selectedFiles.length === 0 &&
-          documentContexts.length === 0)
-      }
+      sendDisabled={sendDisabled}
     />
   );
 }

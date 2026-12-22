@@ -139,9 +139,21 @@ export function RoomChatComposerSection({
   const agentRegistrations = new Map(
     (agentDirectory.data?.items ?? []).map((agent) => [agent.actor.id, agent]),
   );
-  const memberAgentTypes = data.members.items
-    .filter((member) => member.actor.kind === "agent")
-    .map((member) => agentRegistrations.get(member.actor.id)?.agent_type);
+  const agentMembers = data.members.items.filter(
+    (member) => member.actor.kind === "agent",
+  );
+  const memberAgentTypes = agentMembers.map(
+    (member) => agentRegistrations.get(member.actor.id)?.agent_type,
+  );
+  const busyAgentIds = agentStreaming.runStatuses.flatMap((runStatus) =>
+    isRunWorking(runStatus) ? [runStatus.agent.id] : [],
+  );
+  const switchingBusyIds = [
+    ...busyAgentIds,
+    ...(agentAvailability.data?.items ?? []).flatMap((item) =>
+      item.availability.active_task_count > 0 ? [item.actor_id] : [],
+    ),
+  ];
   const hasAgentMembers = shouldWarnNoAgentMention({
     agentDirectoryReady: agentDirectory.isSuccess,
     direct: room.kind === "direct",
@@ -270,13 +282,25 @@ export function RoomChatComposerSection({
       )}
       <MessageComposer
         agentPeek={{
-          busyAgentIds: agentStreaming.runStatuses.flatMap((runStatus) =>
-            isRunWorking(runStatus) ? [runStatus.agent.id] : [],
-          ),
+          busyAgentIds,
           directAgent:
             room.kind === "direct" && room.direct_peer?.kind === "agent"
               ? room.direct_peer
               : undefined,
+        }}
+        imageGuidance={{
+          client,
+          currentActorId,
+          roomId,
+          tenantId,
+          registrations: agentRegistrations,
+          implicitAgentId:
+            room.kind === "direct"
+              ? directAgentRegistration?.actor.id
+              : hasSingleWakeableAgent
+                ? agentMembers[0]?.actor.id
+                : undefined,
+          busyAgentIds: switchingBusyIds,
         }}
         agentOptionsReady={agentDirectory.isSuccess}
         attachmentDraftKey={`${draftScope.accountId}:${tenantId}:${roomId}`}
@@ -318,12 +342,9 @@ export function RoomChatComposerSection({
                 currentActorId={currentActorId}
                 registration={directAgentRegistration}
                 roomId={roomId}
-                busy={
-                  (agentAvailability.data?.items.find(
-                    (item) =>
-                      item.actor_id === directAgentRegistration.actor.id,
-                  )?.availability.active_task_count ?? 0) > 0
-                }
+                busy={switchingBusyIds.includes(
+                  directAgentRegistration.actor.id,
+                )}
                 tenantId={tenantId}
               />
             </Suspense>

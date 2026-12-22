@@ -200,6 +200,10 @@ export const runtimeStatusMessages = defineMessages("runtimeStatus", {
   summaryToolDone: "Completed step",
   readingMessages: "Reading messages",
   readingMessagesDone: "Read messages",
+  imageOmitted:
+    "Image omitted. This model only accepts text. Describe the image or switch to an image-capable model.",
+  imageRequestFailed:
+    "The image request failed. Continue with text or switch to an image-capable model.",
   workingWithImages: "Generating images",
   workingWithImagesDone: "Generated images",
   recoveringTask: "Recovering the task",

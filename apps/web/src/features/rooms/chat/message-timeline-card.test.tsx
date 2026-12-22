@@ -161,6 +161,57 @@ describe("Room Message timeline cards", () => {
     },
   );
 
+  it.each([
+    ["text_only", "Image omitted. This model only accepts text."],
+    ["image_request_failed", "The image request failed."],
+  ])(
+    "preserves a %s image notice after a reply in the Room and Activity",
+    (reason, copy) => {
+      const reply = ordinaryAgentMessage();
+      const records = [
+        runtimeActivityStartedRecord(
+          "1",
+          "omitted",
+          "image",
+          "private title",
+          "segment-1",
+          [
+            {
+              label: "Image input",
+              format: "json",
+              content: JSON.stringify({
+                code: "image_input_omitted",
+                reason,
+                private: "private payload",
+              }),
+            },
+          ],
+        ),
+        runtimeActivityFinishedRecord("2", "omitted", "succeeded"),
+        { ...runtimeMessageOutputRecord("3", reply.id), message_id: reply.id },
+        runtimeTerminalStatusRecord("4", "completed"),
+      ];
+      renderTimeline([reply, ordinaryHumanMessage()], {
+        runStatuses: [runStatus({ status: "completed", replied: true })],
+        runtimePresentationEventsByRunStatusId: { "run-status-1": records },
+      });
+      const notice = screen.getByText((text) =>
+        text.startsWith("Codex: " + copy),
+      );
+      expect(notice).toBeVisible();
+      expect(
+        notice.closest(".room-notice-row")?.previousElementSibling,
+      ).toHaveTextContent(reply.raw_message);
+      render(
+        <RuntimeActivityPath records={records} lifecycle="ended" embedded />,
+      );
+      expect(screen.getByText((text) => text.startsWith(copy))).toBeVisible();
+      expect(document.body).not.toHaveTextContent(
+        /private title|private payload|image_input_omitted|image_request_failed|Generated images/,
+      );
+    },
+  );
+
   it("keeps a bubble for a Human's text and for an Agent's reply", () => {
     const agent = ordinaryAgentMessage();
     const human = ordinaryHumanMessage();

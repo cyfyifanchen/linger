@@ -1,0 +1,513 @@
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { createRef } from "react";
+import { MemoryRouter } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  labView,
+  localModel,
+  modelView,
+} from "@/features/local-models/local-models-test-support";
+import type { LocalModel } from "@/features/local-models/local-models-queries";
+import type { TeamHubTenantAgentUpdateInput } from "@/features/teamhub/teamhub-types";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { tenantAgentsQueryOptions } from "../room-queries";
+import { DirectAgentModelSwitch } from "./direct-agent-model-switch";
+import {
+  MessageComposer,
+  type MessageComposerHandle,
+} from "./message-composer";
+import { imageCapability, installedVisionModels } from "./vision-models";
+
+const byok = "localmodels-byok/atlas";
+const iris = "localmodels-lib-iris/iris";
+const second = "localmodels-lib-lens/lens";
+const png = new File(["image"], "icon.png", { type: "image/png" });
+const draft = "Describe this icon";
+const switchName = "Switch to Iris Vision";
+
+function vision(fields: Partial<LocalModel> = {}) {
+  return modelView(
+    localModel({
+      id: "iris",
+      name: "Iris Vision",
+      pi_model: iris,
+      state: "loaded",
+      vision: true,
+      ...fields,
+    }),
+  );
+}
+
+function fixture() {
+  const { seed, client, server } = createTestTeamHubRuntime();
+  const tenantId = seed.tenant.id;
+  const computer = seed.localComputers[0]!;
+  computer.computer_id = "computer-lab";
+  computer.runtimes = [
+    {
+      type: "pi",
+      status: "ready",
+      models: [
+        { id: byok, label: "Atlas", supports_vision: false },
+        { id: second, label: "Lens", supports_vision: true },
+        {
+          id: iris,
+          label: "Iris Vision",
+          supports_vision: true,
+          allowed_reasoning_effort: ["low", "high"],
+          default_reasoning_effort: "low",
+        },
+      ],
+    },
+  ];
+  const placement = {
+    type: "local" as const,
+    computer_id: computer.computer_id,
+    workspace_grant_id: computer.workspace_grants[0]!.grant_id,
+    runtime_type: "pi" as const,
+  };
+  const agent = seed.tenantAgents[0]!;
+  agent.runtime = { model: byok, placement };
+  const other = seed.tenantAgents[1]!;
+  other.actor.display_name = "Nova";
+  other.runtime = { model: iris, placement };
+  const library = labView({ models: [vision()] });
+  const inventory = vi.fn(async () => library);
+  const patch = vi.fn(({ body }: { body: unknown }) => {
+    const update = body as TeamHubTenantAgentUpdateInput;
+    const saved = {
+      ...agent,
+      runtime: update.runtime!,
+      configuration_revision: agent.configuration_revision + 1,
+    };
+    seed.tenantAgents[0] = saved;
+    return saved;
+  });
+  server.on(
+    "GET",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+    inventory,
+  );
+  server.on("PATCH", "/v0/tenants/{tenantId}/agents/{agentId}", patch);
+  server.on("POST", "/v0/rooms/{roomId}/presence", () => ({}));
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stage = vi.fn(
+    async (_input: {
+      attachment: { clientId: string };
+      idempotencyKey: string;
+    }) => {},
+  );
+  const send = vi.fn();
+  const composer = createRef<MessageComposerHandle>();
+
+  function mount({
+    shared = false,
+    busy = false,
+    creator = true,
+    context = false,
+    text = draft,
+    restoreKey = undefined as string | undefined,
+  } = {}) {
+    const common = {
+      client,
+      currentActorId: creator ? agent.created_by.id : "viewer",
+      tenantId,
+      roomId: "room-all",
+    };
+    const message = seed.messagesByRoom.get(common.roomId)![0]!;
+    function Composer() {
+      const agents = useQuery(tenantAgentsQueryOptions(client, tenantId));
+      if (!agents.data) return null;
+      const registrations = new Map(
+        agents.data.items.map((item) => [item.actor.id, item]),
+      );
+      const mentions = shared ? [agent.actor, other.actor] : [];
+      return (
+        <MessageComposer
+          ref={composer}
+          attachmentEnabled
+          attachmentDraftKey={restoreKey}
+          imageGuidance={{
+            ...common,
+            registrations,
+            implicitAgentId: shared ? undefined : agent.actor.id,
+            busyAgentIds: busy ? [agent.actor.id] : [],
+          }}
+          initialValue={text}
+          initialMentions={mentions}
+          mentionOptions={mentions}
+          agentOptionsReady
+          modelSwitch={
+            shared ? undefined : (
+              <DirectAgentModelSwitch
+                {...common}
+                registration={registrations.get(agent.actor.id)!}
+              />
+            )
+          }
+          selectedContextMessages={
+            context
+              ? [
+                  {
+                    ...message,
+                    segments: [
+                      {
+                        type: "file",
+                        document_id: "doc",
+                        document_version_id: "version",
+                        content: "preview",
+                        media_type: "image/png",
+                      },
+                    ],
+                  },
+                ]
+              : []
+          }
+          onSend={send}
+          onStageAttachment={stage}
+        />
+      );
+    }
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <Composer />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    return view;
+  }
+  return {
+    computer,
+    agent,
+    other,
+    library,
+    inventory,
+    mount,
+    patch,
+    stage,
+    send,
+    composer,
+    catalog: computer.runtimes[0]!.models,
+  };
+}
+
+async function attach(file = png) {
+  fireEvent.change(await screen.findByLabelText("Choose message attachments"), {
+    target: { files: [file] },
+  });
+}
+
+describe("Room image guidance", () => {
+  it("keeps the same upload and draft through cancel and an explicitly confirmed BYOK switch", async () => {
+    const { agent, mount, send, stage, patch } = fixture();
+    mount();
+    await attach();
+    expect(await screen.findByText(/· Text only/)).toBeVisible();
+    const open = await screen.findByRole("button", { name: switchName });
+    expect(
+      screen.getByText(/Codex is using Atlas, a text-only model/),
+    ).toBeVisible();
+    fireEvent.click(open);
+    expect(
+      await screen.findByText(/across all Rooms and may reset/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("combobox", { name: "Agent model" }),
+    ).toHaveTextContent("Iris Vision");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(patch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Message Room")).toHaveValue(draft);
+    fireEvent.click(open);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save Runtime" }),
+    );
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: {
+            expected_configuration_revision: 1,
+            runtime: {
+              model: iris,
+              placement: agent.runtime.placement,
+              reasoning_effort: "low",
+            },
+          },
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/text-only model/)).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Message Room")).toHaveValue(draft);
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByLabelText("Message Room"), { key: "Enter" });
+    expect(stage).toHaveBeenCalledOnce();
+    const { attachment, idempotencyKey } = stage.mock.calls[0]![0];
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: draft,
+        attachmentInputs: [attachment],
+        attachmentIdempotencyKey: idempotencyKey,
+        files: [png],
+      }),
+    );
+  });
+
+  it("sends a pasted file alone and keeps Send and Enter available during lookup", async () => {
+    const { inventory, mount, send } = fixture();
+    inventory.mockImplementation(() => new Promise<never>(() => {}));
+    mount({ text: "" });
+    const editor = await screen.findByLabelText("Message Room");
+    fireEvent.paste(editor, { clipboardData: { files: [png] } });
+    const action = await screen.findByRole("button", { name: "Send as file" });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
+    expect(action).toHaveAttribute("data-voice-risk", "never");
+    fireEvent.click(action);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ body: "", files: [png] }),
+    );
+  });
+
+  it("warns only mentioned text-only Agents and recomputes when mentions are removed", async () => {
+    const { mount, inventory } = fixture();
+    mount({ shared: true, creator: false, text: "@Nova @Codex review" });
+    await attach();
+    expect(await screen.findByText(/Ask Codex’s creator/)).toBeVisible();
+    expect(screen.queryByText(/Nova is using/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Send as file" })).toBeEnabled();
+    expect(inventory).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Message Room"), {
+      target: { value: "Sharing with the team" },
+    });
+    expect(screen.queryByText(/text-only model/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send as file" })).toBeNull();
+  });
+
+  it("groups affected recipients with independent creator permissions", async () => {
+    const { mount, other } = fixture();
+    other.runtime.model = byok;
+    mount({ shared: true, text: "@Codex @Nova review" });
+    await attach();
+    expect(
+      await screen.findByRole("button", { name: switchName }),
+    ).toBeVisible();
+    expect(screen.getByText(/Ask Nova’s creator/)).toBeVisible();
+    expect(screen.getAllByText(/text-only model/)).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", { name: "Send as file" }),
+    ).toHaveLength(1);
+  });
+
+  it("recognizes structured image context and leaves unknown BYOK support unverified", async () => {
+    const { catalog, mount } = fixture();
+    delete catalog[0]!.supports_vision;
+    mount({ context: true });
+    expect(await screen.findByText(/Atlas, is unverified/)).toBeVisible();
+    expect(screen.queryByText(/Text only/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send as file" })).toBeNull();
+  });
+
+  it("keeps guidance through a dropped image upload retry and submits normally with Enter", async () => {
+    const { composer, stage, mount, send } = fixture();
+    stage.mockRejectedValueOnce(new Error("upload paused"));
+    mount();
+    const editor = await screen.findByLabelText("Message Room");
+    act(() => {
+      composer.current!.addFiles([png]);
+    });
+    const action = await screen.findByRole("button", { name: "Send as file" });
+    expect(action).toBeDisabled();
+    fireEvent.click(await screen.findByLabelText("Retry upload icon.png"));
+    await waitFor(() => expect(action).toBeEnabled());
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ body: draft, files: [png] }),
+    );
+  });
+
+  it("restores image guidance with a draft and clears it on removal", async () => {
+    const { mount, stage } = fixture();
+    const initial = mount({ restoreKey: "restored" });
+    await attach(new File(["text"], "file.txt", { type: "text/plain" }));
+    await screen.findByText("Atlas");
+    expect(screen.queryByText(/text-only model/)).toBeNull();
+    await attach();
+    await screen.findByText(/text-only model/);
+    initial.unmount();
+    mount({ restoreKey: "restored" });
+    expect(await screen.findByText(/text-only model/)).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Remove icon.png"));
+    expect(screen.queryByText(/text-only model/)).toBeNull();
+    expect(stage).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers only eligible models and prefers the loaded one", async () => {
+    const { mount, library, patch } = fixture();
+    library.models.unshift(
+      vision({
+        id: "lens",
+        name: "Lens",
+        state: "idle",
+        pool: "gpu:1",
+        pi_model: second,
+      }),
+    );
+    mount();
+    await attach();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Choose image-capable model" }),
+    );
+    const picker = await screen.findByRole("combobox", { name: "Agent model" });
+    expect(picker).toHaveTextContent("Iris Vision");
+    fireEvent.click(picker);
+    expect(await screen.findAllByRole("option")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("option", { name: /Lens/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Runtime" }));
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          body: expect.objectContaining({
+            runtime: expect.objectContaining({ model: second }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it.each(["busy", "offline", "memory"] as const)(
+    "gives guidance without switching when %s",
+    async (condition) => {
+      const { mount, computer, library } = fixture();
+      if (condition === "offline") computer.status = "offline";
+      if (condition === "memory")
+        library.models = [vision({ state: "idle", pool: "gpu:0" })];
+      mount({ busy: condition === "busy" });
+      await attach();
+      expect(
+        await screen.findByText(
+          {
+            busy: /Wait for Codex/,
+            offline: /Computer is offline/,
+            memory: /enough free memory/,
+          }[condition],
+        ),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: switchName })).toBeNull();
+    },
+  );
+
+  it.each(["model", "revision", "grant", "busy", "effort"] as const)(
+    "checks fresh %s before PATCH",
+    async (change) => {
+      const { mount, library, patch, agent, computer, catalog } = fixture();
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      const save = await screen.findByRole("button", { name: "Save Runtime" });
+      if (change === "model") library.models = [];
+      if (change === "revision") agent.configuration_revision++;
+      if (change === "grant") computer.workspace_grants = [];
+      if (change === "busy") agent.availability.active_task_count = 1;
+      if (change === "effort") catalog[2]!.allowed_reasoning_effort = ["high"];
+      fireEvent.click(save);
+      expect(
+        await screen.findByText(/no longer available for this change/),
+      ).toBeVisible();
+      expect(patch).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("installed vision models", () => {
+  it("normalizes legacy selectors and excludes ambiguous, contradictory, missing, and selected rows", () => {
+    const { agent, computer, catalog, library } = fixture();
+    const choices = () =>
+      installedVisionModels(agent, computer, library).choices;
+    library.models = [vision({ pi_model: "localmodels-library/" + iris })];
+    expect(choices().map((choice) => choice.id)).toEqual([iris]);
+    agent.runtime.model = iris;
+    expect(imageCapability(agent.runtime, computer)).toBeUndefined();
+    expect(choices()).toEqual([]);
+    agent.runtime.model = "pi-default";
+    expect(imageCapability(agent.runtime, computer)?.textOnly).toBe(false);
+    expect(choices()).toEqual([]);
+    catalog[0]!.is_default = true;
+    expect(imageCapability(agent.runtime, computer)?.textOnly).toBe(true);
+    catalog[2]!.supports_vision = false;
+    expect(choices()).toEqual([]);
+    catalog.pop();
+    expect(choices()).toEqual([]);
+  });
+  it.each(["absent", "downloading", "failed", "loading"] as const)(
+    "excludes %s even with stale catalog evidence",
+    (state) => {
+      const { agent, computer, library } = fixture();
+      library.models = [vision({ state })];
+      expect(installedVisionModels(agent, computer, library).choices).toEqual(
+        [],
+      );
+    },
+  );
+  it("rejects a model with missing files, a pending probe, or insufficient hybrid memory", () => {
+    const { agent, computer, library } = fixture();
+    for (const fields of [
+      { state: "idle" as const, pool: "gpu:1", fits_now: false },
+      { concurrency_probing: true },
+      {
+        storage: {
+          dir: "weights",
+          primary_path: "model",
+          disk_bytes: 0,
+          dedicated_dir: true,
+          files_present: false,
+          files: [],
+        },
+      },
+    ]) {
+      library.models = [vision(fields)];
+      expect(installedVisionModels(agent, computer, library).choices).toEqual(
+        [],
+      );
+    }
+    library.models = [
+      {
+        ...vision(),
+        used_by: [{ agent_id: agent.agent_management_id, name: "Codex" }],
+      },
+    ];
+    expect(installedVisionModels(agent, computer, library).choices).toEqual([]);
+  });
+
+  it("rejects incompatible, missing, and unavailable inventory", () => {
+    const { agent, computer, library } = fixture();
+    const choices = () =>
+      installedVisionModels(agent, computer, library).choices;
+    library.available = false;
+    expect(choices()).toEqual([]);
+    library.available = true;
+    computer.upgrade_required = true;
+    expect(choices()).toEqual([]);
+    computer.upgrade_required = false;
+    library.models = [vision({ pi_model: undefined }), vision({ fit: "none" })];
+    expect(choices()).toEqual([]);
+    delete library.observed_at;
+    library.models = [vision()];
+    expect(choices()).toEqual([]);
+  });
+});

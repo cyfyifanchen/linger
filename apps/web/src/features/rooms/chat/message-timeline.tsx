@@ -63,6 +63,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import {
   isRuntimePhaseNotice,
+  type ImageNotice,
   livePhasePriority,
   projectRuntimeChatPresentation,
   type RuntimeActivityPresentation,
@@ -275,6 +276,38 @@ export function MessageTimeline({
       }),
     [runStatuses, runtimePresentationEventsByRunStatusId, t],
   );
+  const imageNotices = new Map<string | undefined, ReactNode[]>();
+  for (const { runStatus, imageNotice } of runtimeStatusViews) {
+    if (!imageNotice) continue;
+    const { message, messageId } = imageNotice;
+    const anchor =
+      messageId && candidateMessages.some((item) => item.id === messageId)
+        ? messageId
+        : undefined;
+    const notices = imageNotices.get(anchor) ?? [];
+    notices.push(
+      <ChatTimelineNotice
+        key={runStatus.id}
+        tone="warning"
+        onClick={
+          onOpenAgentActivity
+            ? () =>
+                onOpenAgentActivity(
+                  runStatus.agent.id,
+                  runStatus.id,
+                  runStatus.run_id,
+                )
+            : undefined
+        }
+      >
+        {t(m.labeled, {
+          label: runStatus.agent.display_name,
+          value: t(m[message]),
+        })}
+      </ChatTimelineNotice>,
+    );
+    imageNotices.set(anchor, notices);
+  }
   const bottomPaddingClass =
     bottomClearance === "dock_with_pill"
       ? "pb-20"
@@ -304,6 +337,7 @@ export function MessageTimeline({
     pendingMessages.length ||
     voiceLiveDraft ||
     voiceLiveReplies.length ||
+    imageNotices.size ||
     terminalRunNotices.length ||
     terminalNotice,
   );
@@ -449,6 +483,7 @@ export function MessageTimeline({
           }
           workspaceAgentIds={workspaceAgentIds}
         />
+        {imageNotices.get(message.id)}
       </Fragment>
     );
   };
@@ -614,6 +649,7 @@ export function MessageTimeline({
                 );
               });
             })()}
+            {imageNotices.get(undefined)}
             <TerminalRunNoticeRows
               onOpenAgentActivity={onOpenAgentActivity}
               redeliverRoomRun={redeliverRoomRun}
@@ -701,7 +737,23 @@ function runtimeTimelineView(
     : undefined;
   const history = resolveAgentRunStatusHistory({ runStatus, presentation, t });
   if (history.length === 0) return undefined;
-  return createAgentRunStatusView(runStatus, history, history.at(-1)!.key);
+  const view = createAgentRunStatusView(
+    runStatus,
+    history,
+    history.at(-1)!.key,
+  );
+  for (const item of presentation?.items ?? []) {
+    if (item.type === "status") {
+      const message = item.activities?.find(
+        (activity) => activity.imageNotice,
+      )?.imageNotice;
+      if (message) view.imageNotice = { message };
+    } else if (view.imageNotice) {
+      view.imageNotice.messageId = item.messageId;
+      break;
+    }
+  }
+  return view;
 }
 
 function TypingDots({ className = "" }: { className?: string }) {
@@ -758,6 +810,7 @@ interface AgentRuntimeStatusSegment {
 }
 
 type AgentRunStatusView = AgentRuntimeStatusSegment & {
+  imageNotice?: { message: ImageNotice; messageId?: string };
   runStatus: TeamHubRunStatus;
   highlightedSegmentKey: string;
   history: readonly AgentRuntimeStatusSegment[];
@@ -1190,7 +1243,7 @@ function statusLineQueue(
       continue;
     }
     const activity = byId.get(mark.activityId);
-    if (!activity) continue;
+    if (!activity || activity.imageNotice) continue;
     if (
       activity.kind === "message" ||
       activity.kind === "response" ||
@@ -1295,7 +1348,7 @@ function avatarStatus(
   return {
     status: t(stateLabels[row.state]),
     activities: row.activities.flatMap((activity) =>
-      activity.outcome
+      activity.outcome || activity.imageNotice
         ? []
         : [{ id: activity.activityId, label: activitySummary(activity, t) }],
     ),

@@ -7,6 +7,7 @@ import {
   livePhasePriority,
   projectRuntimeChatPresentation,
   runtimeStoppedEvent,
+  type ImageNotice,
   type RuntimeActivityEntry,
   type RuntimeActivityPresentation,
   type RuntimeExecutionFailure,
@@ -43,6 +44,7 @@ interface RuntimeActivityNotice {
 
 export type RuntimeActivityPathItem =
   | RuntimeActivityNotice
+  | { kind: "image_notice"; key: string; message: ImageNotice }
   | { kind: "phase"; key: string; activity: RuntimeActivityPresentation }
   | {
       active: boolean;
@@ -415,6 +417,14 @@ function pushActivity(
   items: RuntimeActivityPathItem[],
   activity: RuntimeActivityPresentation,
 ) {
+  if (activity.imageNotice) {
+    items.push({
+      key: activity.activityId,
+      kind: "image_notice",
+      message: activity.imageNotice,
+    });
+    return;
+  }
   const entries = activity.entries ?? [];
   const active = activity.outcome === undefined;
   if (
@@ -574,7 +584,14 @@ export type RuntimeActivityDisplayBlock =
   | Extract<
       RuntimeActivityPathItem,
       {
-        kind: "task" | "plan" | "reply" | "outcome" | "status_notice" | "phase";
+        kind:
+          | "task"
+          | "plan"
+          | "reply"
+          | "outcome"
+          | "status_notice"
+          | "phase"
+          | "image_notice";
       }
     >;
 

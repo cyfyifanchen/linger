@@ -22,7 +22,34 @@ export type RuntimeActivityProgress = NonNullable<
   Extract<RuntimeEvent, { type: "activity.started" }>["progress"]
 >;
 
+export type ImageNotice = "imageOmitted" | "imageRequestFailed";
+
+function imageNoticeFor(
+  event: Extract<RuntimeEvent, { type: "activity.started" }>,
+): ImageNotice | undefined {
+  if (event.kind !== "image") return;
+  for (const block of event.content ?? []) {
+    if (block.format !== "json") continue;
+    try {
+      const fields: unknown = JSON.parse(block.content);
+      if (
+        typeof fields !== "object" ||
+        !fields ||
+        !("code" in fields) ||
+        fields.code !== "image_input_omitted" ||
+        !("reason" in fields)
+      )
+        continue;
+      if (fields.reason === "text_only") return "imageOmitted";
+      if (fields.reason === "image_request_failed") return "imageRequestFailed";
+    } catch {
+      // Other image activities may include incomplete tool output.
+    }
+  }
+}
+
 export interface RuntimeActivityPresentation {
+  imageNotice?: ImageNotice;
   activityId: string;
   detail?: string;
   entries?: readonly RuntimeActivityEntry[];
@@ -181,7 +208,8 @@ export function projectRuntimeChatPresentation(
       )
       .map((activity) => ({
         activityId: activity.activityId,
-        ...(activity.activityEntries.length === 0
+        ...(activity.imageNotice ? { imageNotice: activity.imageNotice } : {}),
+        ...(activity.imageNotice || activity.activityEntries.length === 0
           ? {}
           : {
               entries: activity.activityEntries.map((entry) =>
@@ -331,7 +359,9 @@ export function projectRuntimeChatPresentation(
       continue;
     }
     if (event.type === "activity.started") {
+      const imageNotice = imageNoticeFor(event);
       activities.set(event.activity_id, {
+        imageNotice,
         activityEntries:
           event.content?.map((block) => ({
             block: { ...block },
@@ -343,7 +373,7 @@ export function projectRuntimeChatPresentation(
           ? {}
           : { progress: { ...event.progress } }),
         startOrdinal: BigInt(record.event_ordinal),
-        title: event.title,
+        title: imageNotice ? "" : event.title,
       });
       selected.activityIds.add(event.activity_id);
       selected.marks.push({ activityId: event.activity_id, type: "activity" });

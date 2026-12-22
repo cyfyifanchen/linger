@@ -15,6 +15,11 @@ import {
   resolveModelOnRuntime,
 } from "./agent-move-target";
 
+export interface VisionSelection {
+  initialModel: string;
+  modelIds: ReadonlySet<string>;
+}
+
 /** The Computer, Runtime, model, and reasoning an Agent's Runtime settings
  * change to. Choosing another Computer applies the move defaults: the current
  * Runtime stays when it is ready there (model kept or first, reasoning kept
@@ -22,14 +27,17 @@ import {
 export function useAgentMoveTarget(
   registration: TeamHubTenantAgent,
   computers: readonly LocalComputer[] | undefined,
+  vision?: VisionSelection,
 ) {
   const current = registration.runtime.placement;
   const currentComputerId = current?.computer_id ?? "";
   const [computerId, setComputerId] = useState(currentComputerId);
   const [runtimeType, setRuntimeType] = useState<TeamHubLocalRuntimeType | "">(
-    current?.runtime_type ?? "codex",
+    vision ? "pi" : (current?.runtime_type ?? "codex"),
   );
-  const [requestedModel, setModel] = useState(registration.runtime.model);
+  const [requestedModel, setModel] = useState(
+    vision?.initialModel ?? registration.runtime.model,
+  );
   const [requestedReasoningEffort, setRequestedReasoningEffort] =
     useState<TeamHubAgentReasoningEffort>(
       registration.runtime.reasoning_effort ?? "",
@@ -48,9 +56,12 @@ export function useAgentMoveTarget(
           (item) =>
             item.grant_id === current?.workspace_grant_id &&
             item.mode === "workspace-write",
-        ) ?? findWritableGrant(computer));
+        ) ?? (vision ? undefined : findWritableGrant(computer)));
   const runtime = computer?.runtimes.find((item) => item.type === runtimeType);
-  const modelOptions = runtime?.status === "ready" ? runtime.models : [];
+  const catalog = runtime?.status === "ready" ? runtime.models : [];
+  const modelOptions = vision
+    ? catalog.filter((item) => vision.modelIds.has(item.id))
+    : catalog;
   // A Runtime chosen before it was ready has no model yet; once the Computer
   // reports it ready, it gets the model it would have had if chosen then.
   const rawModel =
