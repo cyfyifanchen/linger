@@ -1,13 +1,13 @@
 {
   "channel": "canary",
-  "branch": "canary",
+  "branch": "preview/main-40-67-clean",
   "version": "0.1.0",
-  "iosBuild": "37",
-  "androidBuild": "21",
-  "commit": "7377d36d16a5b04ee80a944808c21337973dbfda",
-  "apkUrl": "https://expo.dev/artifacts/eas/PR6gEJiLxMfdoTZEPbBxhKQ7gcjGGJYnw5DT3mH96bo.apk",
-  "easIosBuildId": "be7821d0-f601-4514-a4c5-89299d260823",
-  "easAndroidBuildId": "855850fc-c505-4e58-8b8c-8802ebaacafa",
+  "iosBuild": "38",
+  "androidBuild": "22",
+  "commit": "5319abf30b40b49a631fa19a79b8b4db329654ef",
+  "apkUrl": "https://expo.dev/artifacts/eas/m9lrIKYUrq3JeTxiaLJQfsIattlIx-x3kZFUmaX9p5Q.apk",
+  "easIosBuildId": "483428dc-0217-426c-b76d-8e94be770517",
+  "easAndroidBuildId": "25045942-6e7b-423d-866d-6d29ba6d84c3",
   "includedPrs": [
     "#40",
     "#42",
@@ -21,15 +21,15 @@
     "#53",
     "#54",
     "#55",
-    "#56",
     "#57",
     "#58",
     "#59",
     "#60",
     "#61",
-    "#62",
     "#63",
-    "#64"
+    "#65",
+    "#66",
+    "#67"
   ],
-  "notes": "Canary internal preview (7377d36d, PR #56-#64): fixes live voice captions when switching back to chat (WHI-1779), adds Emoji 15 reactions, PPT fullscreen & resumable large file downloads (WHI-1780..1782), Chat UX v2 & 12-type GFM rendering with Grok Bot inline links (PR #57, #59, #60, #61), collapsible Channels drawer section & mobile pairing flow (PR #63), and P0/P1 live computer viewport supervision (PR #56, #62, #64), plus prior Canary PR #40/#42/#43/#47-#55."
+  "notes": "Canary release preview (5319abf3, PR #40-#67 excl. #56/#62/#64): fixes @ mention composer jitter & image lightbox contrast/gestures (#66, WHI-1839/1840), fixes Live voice loudspeaker disconnect & audio recovery (#67, WHI-1841), plus Chat UX v2, GFM, Channels native Android QR share, and 12-17 visual polish."
 }
