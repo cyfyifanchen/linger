@@ -1537,8 +1537,12 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			}
 			l.mu.Lock()
 			load := l.piInstances[localModelID]
-			diskOnly = l.current == nil && load != nil && len(l.specs) == 1 && load.matches(l.specs[0]) && !l.admissionBlockedLocked(localModelID)
+			var provider string
+			if l.current == nil && load != nil && len(l.specs) == 1 && load.matches(l.specs[0]) && !l.admissionBlockedLocked(localModelID) {
+				provider = l.specs[0].Provider
+			}
 			l.mu.Unlock()
+			diskOnly = provider != "" && m.singleDiskLoad(localModelID, provider)
 		}
 		if !diskOnly {
 			snapshot = l.refresh(ctx, cold)
@@ -1598,6 +1602,30 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		}
 		return m.materializeLocalLocked(specs, preferredPiModel, previousPaths)
 	})
+}
+
+// A cold admission verifies one target. Replacing the whole profile also
+// requires ruling out siblings that need their own live capability check.
+func (m *ModelSource) singleDiskLoad(id, provider string) bool {
+	scan := readDiskModelRecords(m.stateDir)
+	if scan.hadParseErrors {
+		return false
+	}
+	for name := range readManagedPiModels(ManagedPiDir(m.stateDir)) {
+		if name != provider && isManagedLocalPiProvider(name) {
+			return false
+		}
+	}
+	found := false
+	for _, rec := range scan.records {
+		if rec.State == "loaded" {
+			if rec.ID != id || found {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 func (m *ModelSource) materializeLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {

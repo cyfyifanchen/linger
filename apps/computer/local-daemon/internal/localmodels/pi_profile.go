@@ -107,11 +107,27 @@ type piModelsFile struct {
 }
 
 type piProviderEntry struct {
-	BaseURL string            `json:"baseUrl"`
-	API     string            `json:"api"`
-	APIKey  string            `json:"apiKey"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Models  []piModelEntry    `json:"models"`
+	BaseURL        string                     `json:"baseUrl"`
+	API            string                     `json:"api"`
+	APIKey         string                     `json:"apiKey"`
+	Headers        map[string]string          `json:"headers,omitempty"`
+	Models         []piModelEntry             `json:"models"`
+	ModelOverrides map[string]json.RawMessage `json:"modelOverrides,omitempty"`
+}
+
+// Pi applies modelOverrides after composing the provider's model list.
+func (entry piProviderEntry) localOverridesMatch(model piModelEntry) bool {
+	raw, ok := entry.ModelOverrides[model.ID]
+	if !ok {
+		return true
+	}
+	var override struct {
+		Input         []string `json:"input"`
+		ContextWindow *uint64  `json:"contextWindow"`
+	}
+	return len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &override) == nil &&
+		(override.Input == nil || samePiInput(override.Input, model.Input)) &&
+		(override.ContextWindow == nil || *override.ContextWindow == model.ContextWindow)
 }
 
 type piModelEntry struct {
@@ -632,9 +648,9 @@ func normalizeProviderBaseURLForMatch(raw string) string {
 
 // mergeProviderEntryIntoRaw updates managed provider/model fields inside an
 // existing raw JSON provider object using UseNumber() so exact integers and
-// unknown keys such as Pi's modelOverrides survive untouched, while clearing
-// endpoint-scoped headers whenever baseUrl changes.
-func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry) (json.RawMessage, error) {
+// unknown keys survive, while clearing endpoint-scoped headers whenever
+// baseUrl changes. Local models own their input and context window.
+func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry, localModelID string) (json.RawMessage, error) {
 	encodedEntry, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
@@ -672,6 +688,15 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 				}
 			}
 			out["modelOverrides"] = clonedOverrides
+		}
+	}
+	if localModelID != "" {
+		overrides, _ := out["modelOverrides"].(map[string]any)
+		if override, ok := overrides[localModelID].(map[string]any); ok {
+			delete(override, "input")
+			delete(override, "contextWindow")
+		} else {
+			delete(overrides, localModelID)
 		}
 	}
 	if entryHeaders, ok := entryMap["headers"].(map[string]any); ok {
@@ -759,7 +784,7 @@ func upgradeManagedLocalProviderRaw(existingRaw json.RawMessage, typed piProvide
 		return existingRaw, typed, nil
 	}
 	typed.Models = models
-	merged, err := mergeProviderEntryIntoRaw(existingRaw, typed)
+	merged, err := mergeProviderEntryIntoRaw(existingRaw, typed, "")
 	return merged, typed, err
 }
 
@@ -1028,7 +1053,7 @@ func writeByokPiProfileLocked(stateDir string, creds ByokCredentials, piBaseURL,
 		existingModel := findExistingPiModel(existingByok, creds.ModelID)
 		byokEntry.Models[0].MaxTokens = resolveByokPiMaxTokens(byokEntry.Models[0].ContextWindow, existingModel)
 	}
-	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
+	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
 	}
@@ -1129,7 +1154,7 @@ func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, prefer
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
 			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI)
-			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
+			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
 			if encErr != nil {
 				return "", "", encErr
 			}
@@ -1203,7 +1228,7 @@ func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, prefer
 				},
 			},
 		}
-		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry)
+		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry, spec.Model)
 		if encErr != nil {
 			return "", "", encErr
 		}

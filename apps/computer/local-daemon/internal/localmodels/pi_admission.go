@@ -193,7 +193,9 @@ func (l *Library) admitCachedPiModel(ctx context.Context, row wire.LocalModel) p
 			_, result := l.ensureDiskPiProfileSynced(ctx, scan.records, row.ID, selected, version)
 			return result
 		}
-		if health == liveHealth {
+		// A readiness path can change without a change of engine. A failed
+		// probe for this base URL requires status, even if /health still works.
+		if health == liveHealth || (row.Endpoint != nil && rec.effectiveBaseURL() == normalizeEndpointURL(row.Endpoint.BaseURL)) {
 			return piAdmission{failedHealthURL: health}
 		}
 	}
