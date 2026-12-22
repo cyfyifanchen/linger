@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -854,7 +856,7 @@ func TestPiVisionWaitsForReplacementProfile(t *testing.T) {
 			delete(lib.jobs, testModel)
 			delete(lib.engineUpgrades, testModel)
 			delete(lib.piInstances, testModel)
-			lib.jobEnded[testModel] = lib.commits
+			lib.markJobEndedLocked(testModel)
 			lib.mu.Unlock()
 			lib.Refresh(t.Context())
 			if err := <-done; err != nil {
@@ -986,6 +988,397 @@ func TestPiVisionRunReusesStartupStatus(t *testing.T) {
 				t.Fatalf("status reads = %d, want one shared read", n)
 			}
 			assertVisionProfileSettings(t, fake, lib, spec)
+		})
+	}
+}
+
+// Pause a force reload between its result and process exit.
+func holdVisionReload(t *testing.T, lib *Library) (chan<- jobTailResult, <-chan struct{}) {
+	t.Helper()
+	events, ended := make(chan libraryEvent, 1), make(chan jobTailResult, 1)
+	events <- libraryEvent{Event: "result"}
+	close(events)
+	t.Cleanup(func() { close(ended) })
+	answer := newPendingAnswer()
+	supervised := make(chan struct{})
+	go func() {
+		defer close(supervised)
+		lib.superviseJob(Action{Name: ActionLoad, Model: testModel, Force: true}, events, ended, answer, false)
+	}()
+	if refusal, ok := answer.await(t.Context(), soon()); refusal != nil || !ok {
+		t.Fatalf("load refused: %v", refusal)
+	}
+	return ended, supervised
+}
+
+func TestPiVisionOverlappingRefreshCannotReleaseReload(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	probing, resume := make(chan struct{}, 1), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			probing <- struct{}{}
+			<-resume
+		}
+	}))
+	defer server.Close()
+	defer close(resume)
+	spec := visionAdmissionSpec(t, "demo", true)
+	spec.BaseURL = server.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	lib.Refresh(t.Context())
+
+	// A concurrent status can still be probing /props when the job ends.
+	ended, supervised := holdVisionReload(t, lib)
+	spec.Efforts = []string{"low"}
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	writeVisionIndex(t, fake.state, spec, spec)
+	go lib.Refresh(t.Context())
+	select {
+	case <-probing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("status never reached the old endpoint")
+	}
+	waiting, done := make(chan struct{}), make(chan error, 1)
+	lib.testWaiting = func(string) { close(waiting) }
+	go func() { done <- lib.EnsureLoaded(t.Context(), spec.PiModel) }()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatalf("Run returned before load completion: %v", err)
+	}
+	spec.Vision, spec.Efforts = false, []string{}
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	writeVisionIndex(t, fake.state, spec, spec)
+	fake.write("status-wait", 1)
+	gate := filepath.Join(fake.state, "status-wait")
+	defer os.Remove(gate)
+	ended <- jobTailResult{}
+	waitFor(t, "reload completion", func() bool {
+		lib.mu.Lock()
+		defer lib.mu.Unlock()
+		return lib.jobs[testModel] == nil
+	})
+	resume <- struct{}{}
+	waitFor(t, "post-load status", func() bool {
+		_, err := os.Stat(filepath.Join(fake.state, "status-entered"))
+		return err == nil
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("overlapping status released the Run: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	<-supervised
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+}
+
+func TestPiVisionChangedHealthPathVetoesAndRefreshes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ready" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	for _, sparse := range []bool{false, true} {
+		for _, byID := range []bool{false, true} {
+			t.Run(fmt.Sprintf("sparse=%t/byID=%t", sparse, byID), func(t *testing.T) {
+				fake := newFakeTool(t)
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.healthCheck = gatewayAnswers
+				spec := visionAdmissionSpec(t, "demo", true)
+				spec.BaseURL = server.URL + "/v1"
+				fake.write("status.json", status(visionStatusRow(testModel, spec)))
+				lib.Refresh(t.Context())
+				assertPiInput(t, fake.state, spec.Provider, piInput(true))
+				spec.Vision = false
+				row := visionIndexRow(testModel, spec)
+				row["health_url"] = server.URL + "/ready"
+				if sparse {
+					row["pi_spec"] = map[string]any{"vision": false}
+				}
+				writeRuntimeIndex(t, fake.state, map[string]any{"schema": runtimeIndexSchemaV1, "models": []any{row}})
+				// Even a lagging positive status must honor the same-base veto.
+				if !byID {
+					fake.write("status.json", status(visionStatusRow(testModel, spec)))
+				}
+				if lib.IsLoadedHealthy(t.Context(), spec.PiModel) {
+					t.Error("failed readiness check was bypassed through /health")
+				}
+				before := len(callsWithPrefix(fake, "status "))
+				var err error
+				if byID {
+					err = lib.EnsureLoadedByID(t.Context(), testModel)
+				} else {
+					err = lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(callsWithPrefix(fake, "status ")) <= before {
+					t.Error("failed readiness check did not force fresh status")
+				}
+				assertPiInput(t, fake.state, spec.Provider, piInput(false))
+			})
+		}
+	}
+}
+
+func readVisionModels(t *testing.T, path string) map[string]map[string]map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]map[string]map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestPiVisionManagedModelOverrides(t *testing.T) {
+	for _, path := range []string{"cold", "warm", "byID", "refresh", "apply", "standalone"} {
+		for _, field := range []string{"input", "contextWindow"} {
+			t.Run(path+"/"+field, func(t *testing.T) {
+				fake := newFakeTool(t)
+				if path == "standalone" {
+					fake.tool.Python = ""
+				}
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.backgroundRefresh = func() {}
+				spec := visionAdmissionSpec(t, "demo", false)
+				spec.ContextTokens = 16384
+				fake.write("status.json", status(visionStatusRow(testModel, spec)))
+				writeVisionIndex(t, fake.state, spec, spec)
+				if path == "warm" || path == "byID" {
+					lib.Refresh(t.Context())
+				}
+				piDir, _, err := SyncLocalPiProfile(fake.state, []DirectPiModelSpec{spec}, spec.PiModel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if path == "standalone" && !lib.IsLoadedHealthy(t.Context(), spec.PiModel) {
+					t.Fatal("standalone text-only profile was refused before override")
+				}
+				models := filepath.Join(piDir, "models.json")
+				doc := readVisionModels(t, models)
+				override := map[string]any{"samplingParams": map[string]any{"temperature": 0.25}}
+				override[field] = map[string]any{"input": piInput(true), "contextWindow": 32768}[field]
+				doc["providers"][spec.Provider]["modelOverrides"] = map[string]any{spec.Model: override}
+				if err := writePrivateJSON(models, doc); err != nil {
+					t.Fatal(err)
+				}
+				if managedPiMatchesLocalSpec(fake.state, spec) {
+					t.Error("stale override accepted as a matching profile")
+				}
+				switch path {
+				case "standalone":
+					if lib.IsLoadedHealthy(t.Context(), spec.PiModel) || lib.EnsureLoaded(t.Context(), spec.PiModel) == nil {
+						t.Error("standalone admission accepted a conflicting override")
+					}
+					return
+				case "apply":
+					applyVisionSource(t, fake, lib, testModel)
+				case "refresh":
+					lib.Refresh(t.Context())
+				case "byID":
+					err = lib.EnsureLoadedByID(t.Context(), testModel)
+				default:
+					err = lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				overrides := readVisionModels(t, models)["providers"][spec.Provider]["modelOverrides"].(map[string]any)
+				got := overrides[spec.Model].(map[string]any)
+				if got[field] != nil || got["samplingParams"].(map[string]any)["temperature"] != 0.25 {
+					t.Fatalf("unexpected override after repair: %v", got)
+				}
+				if !managedPiMatchesLocalSpec(fake.state, spec) {
+					t.Fatal("repaired profile does not match the local spec")
+				}
+			})
+		}
+	}
+}
+
+func TestPiVisionColdApplyReconcilesSiblingProfiles(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+	a, b := visionAdmissionSpec(t, "a", false), visionAdmissionSpec(t, "b", true)
+	if _, _, err := SyncLocalPiProfile(fake.state, []DirectPiModelSpec{a, b}, b.PiModel); err != nil {
+		t.Fatal(err)
+	}
+	b.Vision = false
+	writeRuntimeIndex(t, fake.state, map[string]any{"schema": runtimeIndexSchemaV1, "models": []any{
+		visionIndexRow(testModel, a), visionIndexRow("other", b),
+	}})
+	fake.write("status.json", status(visionStatusRow(testModel, a), visionStatusRow("other", b)))
+	applyVisionSource(t, fake, lib, testModel)
+	assertPiInput(t, fake.state, a.Provider, piInput(false))
+	assertPiInput(t, fake.state, b.Provider, piInput(false))
+}
+
+func TestPiVisionMalformedOverrideRepair(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+	spec := visionAdmissionSpec(t, "demo", false)
+	writeVisionIndex(t, fake.state, spec, spec)
+	dir, _, err := SyncLocalPiProfile(fake.state, []DirectPiModelSpec{spec}, spec.PiModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "models.json")
+	doc := readVisionModels(t, path)
+	for _, invalid := range []string{`"bad"`, `[]`, `null`, `{"demo":"bad"}`, `{"demo":[]}`, `{"demo":null}`} {
+		doc["providers"][spec.Provider]["modelOverrides"] = json.RawMessage(invalid)
+		if err := writePrivateJSON(path, doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+			t.Errorf("override %s: %v", invalid, err)
+			continue
+		}
+		if !managedPiMatchesLocalSpec(fake.state, spec) {
+			t.Errorf("malformed override %s survived repair", invalid)
+		}
+	}
+}
+
+func TestPiVisionLateAdmissionJoinsReload(t *testing.T) {
+	for _, ended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ended=%t", ended), func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			spec := visionAdmissionSpec(t, "demo", true)
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			lib.Refresh(t.Context())
+			waiting, done := make(chan struct{}), make(chan error, 1)
+			lib.testWaiting = func(string) { close(waiting) }
+			lib.mu.Lock()
+			if ended {
+				lib.markJobEndedLocked(testModel)
+			} else {
+				lib.jobs[testModel] = &job{action: Action{Name: ActionLoad, Model: testModel}}
+			}
+			lib.mu.Unlock()
+			go func() {
+				target := piLoadTarget{id: testModel, piModel: spec.PiModel}
+				done <- lib.ensureAndPublish(t.Context(), target, "loaded", time.Now(), false, 0)
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("late admission missed the pending reload: %v", err)
+			case <-waiting:
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("late admission returned before fresh status: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			if !ended {
+				lib.mu.Lock()
+				delete(lib.jobs, testModel)
+				lib.markJobEndedLocked(testModel)
+				lib.mu.Unlock()
+			}
+			spec.Vision = false
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			lib.Refresh(t.Context())
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(false))
+		})
+	}
+}
+
+func TestPiVisionLateAdmissionSeesTerminalReload(t *testing.T) {
+	for state, want := range map[string]string{"failed": "ENGINE_START_FAILED", "idle": CodeLoadFailed} {
+		t.Run(state, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 200*time.Millisecond)
+			row := model(testModel, state)
+			if state == "failed" {
+				row["error"] = map[string]any{"code": want, "detail": "engine exited"}
+			}
+			// The supervisor's final status arrived after observing "loading"
+			// but before this caller acquired its turn. No further read is due.
+			fake.write("status.json", status(row))
+			lib.Refresh(t.Context())
+			err := lib.ensureByIDWithMode(t.Context(), testModel, "loading", time.Now(), false)
+			if got := loadCode(err); got != want {
+				t.Fatalf("terminal %s returned %q, want %q", state, got, want)
+			}
+		})
+	}
+}
+
+func TestPiVisionStopReleasesReload(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			spec := visionAdmissionSpec(t, "demo", true)
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			lib.Refresh(t.Context())
+			ended, supervised := holdVisionReload(t, lib)
+			waiting, run := make(chan struct{}), make(chan error, 1)
+			lib.testWaiting = func(string) { close(waiting) }
+			go func() { run <- lib.EnsureLoaded(t.Context(), spec.PiModel) }()
+			<-waiting
+
+			// Finish the job after StopAll fenced refreshes and before it can
+			// reset the snapshot. A canceled stop must retry the missed status.
+			fake.write("status.json", status(model(testModel, "idle")))
+			fake.write("stack-down-all.json", map[string]any{
+				"schema": stackDownSchema, "scope": "all", "ok": true,
+				"subsystems": map[string]any{"library": map[string]any{"stopped": []string{testModel}}},
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := make(chan error, 1)
+			lib.lifecycleMu.Lock()
+			go func() {
+				_, err := lib.StopAll(ctx, StopOptions{Timeout: 5 * time.Second})
+				stopped <- err
+			}()
+			waitFor(t, "stop fence", func() bool {
+				lib.mu.Lock()
+				defer lib.mu.Unlock()
+				return lib.stoppingCount > 0
+			})
+			ended <- jobTailResult{}
+			<-supervised
+			if interrupted {
+				cancel()
+			}
+			lib.lifecycleMu.Unlock()
+			if err := <-stopped; (err != nil) != interrupted {
+				t.Fatalf("unexpected stop outcome: %v", err)
+			}
+			select {
+			case err := <-run:
+				if loadCode(err) != CodeLoadFailed {
+					t.Fatalf("stopped Run returned %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Run still waiting after stop")
+			}
+			waitFor(t, "post-stop idle snapshot", func() bool {
+				lib.mu.Lock()
+				defer lib.mu.Unlock()
+				return !lib.awaitingLoadLocked(testModel) && lib.current.Models[0].State == "idle"
+			})
 		})
 	}
 }

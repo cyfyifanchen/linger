@@ -208,8 +208,8 @@ type Library struct {
 	// idlePreempt holds cancellation handles for low-priority idle warm-up steps
 	// (such as background SSD disk pins) so AcquireUse interrupts them immediately.
 	idlePreempt map[string][]*idleWarmupHandle
-	// jobEnded holds, by model, commits at the moment its last supervised
-	// job ended; only a later change reflects that job's outcome.
+	// jobEnded fences each completed job until a status read that began
+	// after its completion commits a usable snapshot.
 	jobEnded map[string]uint64
 	// ensures serializes EnsureLoaded by model ID.
 	ensures map[string]*ensureLoad
@@ -645,7 +645,14 @@ func (l *Library) beginStopAll() func() {
 			if l.stoppingCount > 0 {
 				l.stoppingCount--
 			}
+			// A supervisor can finish while status is fenced. A completed
+			// reset consumes its marker. Retry any missed read after the last
+			// stop, including a stop that failed to acquire the lifecycle lock.
+			refresh := l.stoppingCount == 0 && len(l.jobEnded) > 0
 			l.mu.Unlock()
+			if refresh {
+				l.RefreshAsync()
+			}
 		})
 	}
 }
@@ -1509,7 +1516,7 @@ func (l *Library) finishRefreshLocked(
 	}
 	l.unreadable = !snapshot.Available
 	l.mu.Unlock()
-	committed := l.commit(snapshot, readAfterSettle)
+	committed := l.commit(snapshot, readAfterSettle, revision)
 	if committed.Available {
 		l.syncPiCompactionSettings(committed)
 	}
@@ -1915,7 +1922,7 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 	}
 }
 
-func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
+func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool, readStartGen uint64) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
@@ -1930,6 +1937,11 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	l.downloadTracker.prune(activeDownloads)
 	l.current = &snapshot
 	if snapshot.Available {
+		for id, ended := range l.jobEnded {
+			if readStartGen > ended {
+				delete(l.jobEnded, id)
+			}
+		}
 		l.lastRefreshAt = l.now()
 		if postSettle {
 			l.postSettleSnapshot = true
@@ -2489,6 +2501,13 @@ func (l *Library) tail(action Action, path string, exited <-chan int, events cha
 	}
 }
 
+// Invalidate status and disk reads already in flight, even if the new
+// engine reuses the previous endpoint and selector.
+func (l *Library) markJobEndedLocked(id string) {
+	l.jobEnded[id] = l.specGen
+	l.specGen++
+}
+
 // superviseJob answers the action from its first event, then follows the
 // job to its end.
 func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended <-chan jobTailResult, answer *pendingAnswer, refreshOnRefusal bool) {
@@ -2595,7 +2614,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	l.mu.Lock()
 	delete(l.jobs, action.Model)
 	l.downloadTracker.clear(action.Model)
-	l.jobEnded[action.Model] = l.commits
+	l.markJobEndedLocked(action.Model)
 	if action.Name == ActionLoad {
 		l.evictThinkingControlsForModelLocked(action.Model)
 		if final != nil && final.Event == "result" {
@@ -3139,7 +3158,7 @@ func (l *Library) standalonePiAllowed(tool *Tool, piModel string) bool {
 	entry := readManagedPiModels(ManagedPiDir(stateDir))[provider]
 	for _, model := range entry.Models {
 		if model.ID == id {
-			return len(model.Input) == 0 || samePiInput(model.Input, piInput(false))
+			return (len(model.Input) == 0 || samePiInput(model.Input, piInput(false))) && entry.localOverridesMatch(model)
 		}
 	}
 	return false
@@ -3374,12 +3393,13 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 		copied := *row
 		cachedRow = &copied
 	}
-	_, running := l.jobs[id]
-	restarting := l.isEngineRestartingLocked(id)
+	awaiting := l.awaitingLoadLocked(id)
 	l.mu.Unlock()
-	if cachedRow != nil {
+	if awaiting {
+		state = "loading"
+	} else if cachedRow != nil {
 		rowState := loadState(*cachedRow)
-		if rowState == "loaded" && !restarting {
+		if rowState == "loaded" {
 			// Only trust a cached loaded row when post-settle state is trusted
 			// and either a newer commit arrived while queued or live loopback
 			// /health confirms the server is still answering.
@@ -3390,13 +3410,11 @@ func (l *Library) ensureByIDWithMode(ctx context.Context, id, state string, wait
 			state = rowState
 		}
 	}
-	if restarting || (running && state != "loaded") {
-		// A load or in-place engine swap is active: wait for it, not a second load.
-		state = "loading"
-	}
 	if state == "loaded" {
-		l.touchActivity(id)
-		return nil
+		if l.touchActivityIfNotUnloading(id) {
+			return nil
+		}
+		state = "loading"
 	}
 	slog.Info(event, "phase", "started", "model", id, "state", state)
 	err := l.loadWithMode(ctx, id, state, skipPreloadRefresh)
@@ -3464,13 +3482,19 @@ func (l *Library) loadWithMode(ctx context.Context, id, state string, skipPreloa
 	return l.waitLoaded(ctx, budget, id, since, startedJob)
 }
 
-// waitLoaded waits until id is loaded or its load has ended otherwise. A
-// row that is not loading counts as the outcome only once no supervised job
-// for id runs and the snapshot changed after since and after that job ended:
-// until then it may predate the job's first status. When requireSettled is
-// true (load started a job), a loaded row also waits for settled so a forced
-// reload on a dead gateway cannot accept the stale pre-unload loaded row.
+// waitLoaded requires fresh status for a job started by this caller. An
+// adopted load can already have its terminal status when the caller joins.
+// In either case an active job or pending post-job read blocks admission.
 func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint64, requireSettled bool) error {
+	// StopAll cancels this generation even when the supervisor's status
+	// read cannot commit. Release the Run and its load turn immediately.
+	l.mu.Lock()
+	launch := l.launchCtx
+	stopping := l.stoppingCount > 0
+	l.mu.Unlock()
+	if stopping {
+		return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: id}
+	}
 	if l.testWaiting != nil {
 		l.testWaiting(id)
 	}
@@ -3479,19 +3503,14 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 		changed := l.changed
 		available := l.current != nil && l.current.Available
 		row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == id })
-		_, running := l.jobs[id]
-		restarting := l.isEngineRestartingLocked(id)
-		pendingJobRefresh := false
-		if ended, ok := l.jobEnded[id]; ok && l.commits <= ended {
-			pendingJobRefresh = true
-		}
-		settled := !running && !restarting && !pendingJobRefresh && l.commits > since
+		awaiting := l.awaitingLoadLocked(id)
+		settled := !awaiting && (!requireSettled || l.commits > since)
 		l.mu.Unlock()
 		if available {
 			switch {
-			case row != nil && row.State == "loaded" && !restarting && !pendingJobRefresh && (!requireSettled || settled):
+			case settled && row != nil && row.State == "loaded":
 				return nil
-			case restarting || pendingJobRefresh || !settled || (row != nil && row.State == "loading"):
+			case !settled || (row != nil && row.State == "loading"):
 			case row != nil && row.State == "failed" && row.Error != nil && row.Error.Code != "":
 				return &LocalModelLoadError{Code: row.Error.Code, ModelID: id}
 			default:
@@ -3506,8 +3525,11 @@ func (l *Library) waitLoaded(ctx, budget context.Context, id string, since uint6
 				return err
 			}
 			return &LocalModelLoadError{Code: CodeLoadTimeout, ModelID: id}
-		case <-l.ctx.Done():
-			return errLibraryClosed
+		case <-launch.Done():
+			if l.ctx.Err() != nil {
+				return errLibraryClosed
+			}
+			return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: id}
 		}
 	}
 }
@@ -3946,14 +3968,19 @@ func (l *Library) touchActivity(id string) {
 	l.mu.Unlock()
 }
 
+func (l *Library) awaitingLoadLocked(id string) bool {
+	_, pending := l.jobEnded[id]
+	return pending || l.isEngineRestartingLocked(id) || l.jobs[id] != nil
+}
+
 func (l *Library) admissionBlockedLocked(id string) bool {
-	return l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) || l.jobs[id] != nil
+	return l.isUnloadingLocked(id) || l.awaitingLoadLocked(id)
 }
 
 func (l *Library) touchActivityIfNotUnloading(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) {
+	if l.admissionBlockedLocked(id) {
 		return false
 	}
 	l.touchActivityLocked(id)

@@ -934,7 +934,7 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 		expectedContextWindow = defaultLocalContext
 	}
 	matchedModel := slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
-		return model.ID == spec.Model &&
+		return model.ID == spec.Model && entry.localOverridesMatch(model) &&
 			samePiInput(model.Input, piInput(spec.Vision)) &&
 			model.ContextWindow == expectedContextWindow &&
 			model.MaxTokens == resolveManagedPiMaxTokens(expectedContextWindow, &model) &&
