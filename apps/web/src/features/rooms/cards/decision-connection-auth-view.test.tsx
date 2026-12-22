@@ -1321,6 +1321,236 @@ describe("Chat connection authorization", () => {
     expect(decision.mock.calls[0]?.[0]).not.toHaveProperty("remember");
   });
 
+  it("does not restore an old remember check when selection automatically returns A -> B -> A", async () => {
+    const activeCard: typeof card = {
+      ...card,
+      connection_auth: {
+        ...card.connection_auth!,
+        can_remember_active: true,
+      },
+    };
+    const accountA = {
+      auto_reminders: false,
+      created_at: "2026-10-01T00:00:00Z",
+      id: "notion-1",
+      identity_label: "Account A",
+      provider: "notion",
+      revision: 1,
+      status: "active" as const,
+      updated_at: "2026-10-01T00:00:00Z",
+    };
+    const accountB = {
+      auto_reminders: false,
+      created_at: "2026-10-02T00:00:00Z",
+      id: "notion-2",
+      identity_label: "Account B",
+      provider: "notion",
+      revision: 1,
+      status: "active" as const,
+      updated_at: "2026-10-02T00:00:00Z",
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [accountA, accountB];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const decision = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RoomMessageCard
+            card={activeCard}
+            currentActorId="alice"
+            messageId="message-1"
+            onDecision={decision}
+            roomId="room-1"
+            tenantId="tenant_one"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const checkboxA = await screen.findByRole("checkbox", {
+      name: /Account A.*always allow writes/i,
+    });
+    fireEvent.click(checkboxA);
+    expect(checkboxA).toBeChecked();
+
+    // Refresh 1: Account A disappears -> falls back to Account B.
+    runtime.seed.externalSources.connections = [accountB];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["teamhub", "external-connections"],
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Notion account" }),
+      ).toHaveTextContent("Account B"),
+    );
+
+    // Refresh 2: Account A returns -> selection returns to requested Account A,
+    // but remember MUST remain unchecked until the user explicitly re-confirms.
+    runtime.seed.externalSources.connections = [accountA, accountB];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["teamhub", "external-connections"],
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Notion account" }),
+      ).toHaveTextContent("Account A"),
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Account A.*always allow writes/i,
+      }),
+    ).not.toBeChecked();
+
+    const allowBtn = await enabledButton("Allow Project Writer");
+    expect(allowBtn).toHaveTextContent("Allow");
+    fireEvent.click(allowBtn);
+    await waitFor(() =>
+      expect(decision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "notion-1",
+          decision: "approve",
+        }),
+      ),
+    );
+    expect(decision.mock.calls[0]?.[0]).not.toHaveProperty("remember");
+  });
+
+  it("clears remember on manual A -> B -> A switch and on account deactivation/recovery", async () => {
+    const activeCard: typeof card = {
+      ...card,
+      connection_auth: {
+        ...card.connection_auth!,
+        account: "Account A",
+        can_remember_active: true,
+      },
+    };
+    const accountA = {
+      auto_reminders: false,
+      created_at: "2026-10-01T00:00:00Z",
+      id: "notion-1",
+      identity_label: "Account A",
+      provider: "notion",
+      revision: 1,
+      status: "active" as const,
+      updated_at: "2026-10-01T00:00:00Z",
+    };
+    const accountB = {
+      auto_reminders: false,
+      created_at: "2026-10-02T00:00:00Z",
+      id: "notion-2",
+      identity_label: "Account B",
+      provider: "notion",
+      revision: 1,
+      status: "active" as const,
+      updated_at: "2026-10-02T00:00:00Z",
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [accountA, accountB];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const decision = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RoomMessageCard
+            card={activeCard}
+            currentActorId="alice"
+            messageId="message-1"
+            onDecision={decision}
+            roomId="room-1"
+            tenantId="tenant_one"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1) Manual A -> B -> A clears remember.
+    const checkbox1 = await screen.findByRole("checkbox", {
+      name: /Account A.*always allow writes/i,
+    });
+    fireEvent.click(checkbox1);
+    expect(checkbox1).toBeChecked();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Notion account" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Account B" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", {
+          name: /Account B.*always allow writes/i,
+        }),
+      ).not.toBeChecked(),
+    );
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Notion account" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Account A" }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", {
+          name: /Account A.*always allow writes/i,
+        }),
+      ).not.toBeChecked(),
+    );
+
+    // 2) Account A deactivates (expired) then recovers to active -> remember stays cleared.
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Account A.*always allow writes/i,
+      }),
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Account A.*always allow writes/i,
+      }),
+    ).toBeChecked();
+
+    runtime.seed.externalSources.connections = [
+      { ...accountA, status: "expired" },
+      accountB,
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["teamhub", "external-connections"],
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("checkbox", { name: /always allow writes/i }),
+      ).toBeNull(),
+    );
+
+    runtime.seed.externalSources.connections = [accountA, accountB];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["teamhub", "external-connections"],
+      });
+    });
+    const recoveredCheckbox = await screen.findByRole("checkbox", {
+      name: /Account A.*always allow writes/i,
+    });
+    expect(recoveredCheckbox).not.toBeChecked();
+
+    const allowBtn = await enabledButton("Allow Project Writer");
+    expect(allowBtn).toHaveTextContent("Allow");
+    fireEvent.click(allowBtn);
+    await waitFor(() =>
+      expect(decision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "notion-1",
+          decision: "approve",
+        }),
+      ),
+    );
+    expect(decision.mock.calls[0]?.[0]).not.toHaveProperty("remember");
+  });
+
   it("hides one-step always-allow when server capability is absent (old TeamHub)", async () => {
     await setup(card, "alice", true, "active");
 

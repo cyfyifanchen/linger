@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { MailCardHeader } from "../cards/approval-card-parts";
 import { cardsMessages } from "../cards/cards.messages";
@@ -197,9 +198,21 @@ function MailCardFooter({
         })}
       </Select>
     ) : undefined;
-  const leadingControl =
-    senderCapsule ??
-    (mail.note ? (
+  const statusNote = mail.note ? (
+    mail.digestRefreshFailed ? (
+      <div className="flex min-w-0 items-center gap-1.5 text-xs text-app-muted">
+        <p className="min-w-0 truncate" role="status" title={mail.note}>
+          {mail.note}
+        </p>
+        <button
+          className="shrink-0 cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
+          onClick={mail.retryDigestRefresh}
+          type="button"
+        >
+          {t(commonMessages.retry)}
+        </button>
+      </div>
+    ) : (
       <p
         className="min-w-0 truncate text-xs text-app-muted"
         role="status"
@@ -207,7 +220,9 @@ function MailCardFooter({
       >
         {mail.note}
       </p>
-    ) : undefined);
+    )
+  ) : undefined;
+  const leadingControl = senderCapsule ?? statusNote;
   return (
     <>
       {receipt}
@@ -236,10 +251,8 @@ function MailCardFooter({
           </CardButton>
         </CardActions>
       </div>
-      {senderCapsule && mail.note ? (
-        <p className="mt-2 text-xs text-app-muted" role="status">
-          {mail.note}
-        </p>
+      {senderCapsule && statusNote ? (
+        <div className="mt-2">{statusNote}</div>
       ) : null}
       {mail.problem && status !== "failed" ? (
         <CardError>{mail.problem}</CardError>

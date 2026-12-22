@@ -143,6 +143,14 @@ export async function openRoomDocumentSession(input: {
   provider.attach();
   // A preconnected socket does not replay its status event on attachment.
   if (websocketProvider.status === "connected") tracker.setConnected(true);
+  const reportSaveState = () => {
+    const snap = tracker.getSnapshot();
+    reportOpenDocumentSaveState(input.documentId, {
+      durableSequence: snap.durableSequence,
+      hasUnsavedChanges: tracker.hasUnsavedLocalChanges(),
+      saved: snap.status === "Saved" && snap.protocolError === undefined,
+    });
+  };
   let destroyed = false;
   let unsubscribePersistence: (() => void) | undefined;
   const destroyWithReason = async (deletedLocalCopies: boolean) => {
@@ -155,6 +163,9 @@ export async function openRoomDocumentSession(input: {
       !deletedLocalCopies &&
       tracker.hasUnsavedLocalChanges();
     unsubscribePersistence?.();
+    if (!input.readOnly && !deletedLocalCopies) {
+      reportSaveState();
+    }
     unregister({ closedWithUnsavedChanges, deletedLocalCopies });
     window.removeEventListener("offline", markBrowserOffline);
     window.removeEventListener("online", markBrowserOnline);
@@ -172,25 +183,15 @@ export async function openRoomDocumentSession(input: {
     await destroyWithReason(true);
     input.onLocalCopiesDeleted?.();
   };
-  const isSaved = () => {
-    const snap = tracker.getSnapshot();
-    return snap.status === "Saved" && snap.protocolError === undefined;
-  };
   const unregister = registerOpenDocumentSession({
     actorId: input.actorId,
     close: closeForDeletion,
     documentId: input.documentId,
     hasUnsavedChanges: () => tracker.hasUnsavedLocalChanges(),
-    isSaved,
     readOnly: input.readOnly,
   });
   if (!input.readOnly) {
-    unsubscribePersistence = tracker.subscribe(() => {
-      reportOpenDocumentSaveState(input.documentId, {
-        hasUnsavedChanges: tracker.hasUnsavedLocalChanges(),
-        saved: isSaved(),
-      });
-    });
+    unsubscribePersistence = tracker.subscribe(reportSaveState);
   }
   persistence?.db?.addEventListener(
     "versionchange",

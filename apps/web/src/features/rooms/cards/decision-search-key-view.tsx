@@ -109,18 +109,21 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
     name: webSearchBackendName(activeId),
   };
 
-  const detectedRawId = detectWebSearchBackendFromKey(apiKey);
-  const detectedId =
-    detectedRawId &&
-    detectedRawId !== target.id &&
+  const detectedRaw = detectWebSearchBackendFromKey(apiKey);
+  const detected =
+    detectedRaw &&
+    detectedRaw.backend !== target.id &&
     (keyBackends.length === 0 ||
-      keyBackends.some((item) => item.id === detectedRawId))
-      ? detectedRawId
+      keyBackends.some((item) => item.id === detectedRaw.backend))
+      ? detectedRaw
       : undefined;
+  const detectedId = detected?.backend;
   const detectedName = detectedId
     ? (keyBackends.find((item) => item.id === detectedId)?.name ??
       webSearchBackendName(detectedId))
     : undefined;
+  const definiteMismatch = Boolean(detected?.definite);
+  const canSubmitKey = Boolean(apiKey.trim()) && !definiteMismatch;
 
   if (!view) return null;
 
@@ -199,7 +202,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                 }}
                 onSubmit={() => {
                   const trimmed = apiKey.trim();
-                  if (!trimmed) return;
+                  if (!trimmed || definiteMismatch) return;
                   void saveKey(async () => {
                     await teamHubData(
                       client.api.PUT("/v0/web-search/backends/{backend}/key", {
@@ -217,7 +220,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                   });
                 }}
                 placeholder={t(m.pasteApiKey)}
-                submitDisabled={!apiKey.trim()}
+                submitDisabled={!canSubmitKey}
                 submitLabel={
                   saving
                     ? t(webSearchMessages.checkingKey)

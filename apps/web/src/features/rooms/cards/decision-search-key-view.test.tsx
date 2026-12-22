@@ -209,7 +209,7 @@ describe("Web search key card", () => {
     );
   });
 
-  it("lets the user explicitly switch provider when pasting another backend's key without clearing input", async () => {
+  it("blocks Save and Enter on explicit other-provider prefix mismatch until user switches, then submits once", async () => {
     const { saved } = setup();
     const box = await findBox();
     await within(box).findByRole("link", { name: /Get key/ });
@@ -217,9 +217,18 @@ describe("Web search key card", () => {
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: "fc-detected-secret" } });
     expect(within(box).getByText("Looks like a Firecrawl key.")).toBeVisible();
+
+    const saveButton = within(box).getByRole("button", { name: "Save" });
+    expect(saveButton).toBeDisabled();
+    fireEvent.click(saveButton);
+    fireEvent.submit(field.closest("form")!);
+    expect(saved).toHaveLength(0);
+
+    // Clicking Switch only changes the target provider; it never submits.
     fireEvent.click(
       within(box).getByRole("button", { name: "Switch to Firecrawl" }),
     );
+    expect(saved).toHaveLength(0);
     expect(
       within(box).getByRole("heading", {
         level: 3,
@@ -229,6 +238,8 @@ describe("Web search key card", () => {
     expect(within(box).getByLabelText("Firecrawl API key")).toHaveValue(
       "fc-detected-secret",
     );
+    expect(within(box).getByRole("button", { name: "Save" })).toBeEnabled();
+
     fireEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(saved).toEqual([
@@ -238,6 +249,7 @@ describe("Web search key card", () => {
         },
       ]),
     );
+    expect(saved).toHaveLength(1);
   });
 
   it("deduplicates synchronous double-clicks on Save so only one PUT is sent", async () => {

@@ -439,8 +439,20 @@ function ConnectionAuthorizationActions({
   const canRememberActive =
     Boolean(activeSelected) &&
     Boolean(card.connection_auth?.can_remember_active);
+  const effectiveRememberTargetId =
+    canRememberActive && activeSelected ? activeSelected.id : null;
+  const [prevRememberTargetId, setPrevRememberTargetId] = useState<
+    string | null
+  >(effectiveRememberTargetId);
+  if (prevRememberTargetId !== effectiveRememberTargetId) {
+    setPrevRememberTargetId(effectiveRememberTargetId);
+    if (rememberedConnectionId !== null) {
+      setRememberedConnectionId(null);
+    }
+  }
   const rememberActive = Boolean(
-    activeSelected && rememberedConnectionId === activeSelected.id,
+    effectiveRememberTargetId &&
+    rememberedConnectionId === effectiveRememberTargetId,
   );
 
   const accountCapsule = showPicker ? (

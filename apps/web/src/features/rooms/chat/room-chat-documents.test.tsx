@@ -20,8 +20,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
 import { MailCanvasSaveSync } from "../documents/canvas/canvas-mail-send";
-import type { RoomDocumentCollaborationSession } from "../documents/room-document-collaboration";
-import type { RoomDocumentSaveSnapshot } from "../documents/room-document-save-tracker";
+import {
+  deleteRoomDocumentLocalCopies,
+  registerOpenDocumentSession,
+  reportOpenDocumentSaveState,
+} from "../documents/room-document-local-copies";
 import { writeRoomComposerDraft } from "../room-drafts";
 import * as documentRoutePreload from "../documents/document-route-preload";
 import { roomMessageSender } from "./room-message-sender";
@@ -464,36 +467,26 @@ describe("Room Chat", () => {
     const send = await within(email).findByRole("button", { name: "Send" });
     await waitFor(() => expect(send).toBeEnabled());
 
-    let snapshot: RoomDocumentSaveSnapshot = {
-      canEdit: true,
-      durableSequence: 1,
-      status: "Saved",
-    };
-    const listeners = new Set<() => void>();
-    const session = {
-      getSaveSnapshot: () => snapshot,
+    let hasUnsaved = false;
+    const unregister = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
       readOnly: false,
-      subscribeSaveState: (listener: () => void) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    } as unknown as RoomDocumentCollaborationSession;
-    const emit = (next: RoomDocumentSaveSnapshot) => {
-      snapshot = next;
-      for (const listener of listeners) listener();
-    };
-
+    });
     const sidebar = render(
       <QueryClientProvider client={queryClient}>
-        <MailCanvasSaveSync documentId={document.id} session={session} />
+        <MailCanvasSaveSync client={runtime.client} documentId={document.id} />
       </QueryClientProvider>,
     );
 
     act(() => {
-      emit({
-        canEdit: true,
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
         durableSequence: 1,
-        status: "Local pending",
+        hasUnsavedChanges: true,
+        saved: false,
       });
     });
     await waitFor(() => expect(send).toBeDisabled());
@@ -507,10 +500,11 @@ describe("Room Chat", () => {
       to: "bob@acme.com",
     };
     act(() => {
-      emit({
-        canEdit: true,
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
         durableSequence: 2,
-        status: "Saved",
+        hasUnsavedChanges: false,
+        saved: true,
       });
     });
 
@@ -523,6 +517,7 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(secondDigest);
+    unregister();
     sidebar.unmount();
   });
 
@@ -568,43 +563,35 @@ describe("Room Chat", () => {
     const send = await within(email).findByRole("button", { name: "Send" });
     await waitFor(() => expect(send).toBeEnabled());
 
-    let snapshot: RoomDocumentSaveSnapshot = {
-      canEdit: true,
-      durableSequence: 1,
-      status: "Saved",
-    };
-    const listeners = new Set<() => void>();
-    const makeSession = () =>
-      ({
-        getSaveSnapshot: () => snapshot,
-        readOnly: false,
-        subscribeSaveState: (listener: () => void) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-      }) as unknown as RoomDocumentCollaborationSession;
-    const emit = (next: RoomDocumentSaveSnapshot) => {
-      snapshot = next;
-      for (const listener of listeners) listener();
-    };
-
+    let hasUnsaved = false;
+    const unregister1 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
     const sidebar1 = render(
       <QueryClientProvider client={queryClient}>
-        <MailCanvasSaveSync documentId={document.id} session={makeSession()} />
+        <MailCanvasSaveSync client={runtime.client} documentId={document.id} />
       </QueryClientProvider>,
     );
 
     // Edit enters Local pending -> Send disables.
     act(() => {
-      emit({
-        canEdit: true,
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
         durableSequence: 1,
-        status: "Local pending",
+        hasUnsavedChanges: true,
+        saved: false,
       });
     });
     await waitFor(() => expect(send).toBeDisabled());
 
     // Closing the sidebar BEFORE durable save MUST NOT re-enable Send with stale v1.
+    act(() => {
+      unregister1({ closedWithUnsavedChanges: true });
+    });
     sidebar1.unmount();
     expect(send).toBeDisabled();
     expect(within(email).getByRole("status")).toHaveTextContent(
@@ -620,16 +607,26 @@ describe("Room Chat", () => {
       subject: "Draft v2",
       to: "alice@acme.com",
     };
-    snapshot = {
-      canEdit: true,
-      durableSequence: 2,
-      status: "Saved",
-    };
+    hasUnsaved = false;
+    const unregister2 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
     const sidebar2 = render(
       <QueryClientProvider client={queryClient}>
-        <MailCanvasSaveSync documentId={document.id} session={makeSession()} />
+        <MailCanvasSaveSync client={runtime.client} documentId={document.id} />
       </QueryClientProvider>,
     );
+    act(() => {
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
     await waitFor(() => {
       expect(email).toHaveTextContent("Draft v2");
       expect(send).toBeEnabled();
@@ -638,7 +635,371 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(secondDigest);
+    unregister2();
     sidebar2.unmount();
+  });
+
+  it("ignores a late v2 mail digest when v3 was edited and closed unsaved before unlocking only on v3", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(runtime, "room-chat-mail-stale-v2-race");
+    const v1Digest = `sha256:${"1".repeat(64)}`;
+    const v2Digest = `sha256:${"2".repeat(64)}`;
+    const v3Digest = `sha256:${"3".repeat(64)}`;
+    let getCount = 0;
+    let resolveV2Digest!: () => void;
+    let mailState = {
+      can_edit: true,
+      source_digest: v1Digest,
+      status: "draft" as const,
+      subject: "Draft v1",
+      to: "alice@acme.com",
+    };
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => {
+      getCount += 1;
+      if (getCount === 2) {
+        return new Promise((resolve) => {
+          resolveV2Digest = () =>
+            resolve({
+              can_edit: true,
+              source_digest: v2Digest,
+              status: "draft" as const,
+              subject: "Draft v2",
+              to: "alice@acme.com",
+            });
+        });
+      }
+      return mailState;
+    });
+    let posted: { source_digest?: string } | undefined;
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", ({ body }) => {
+      posted = body as { source_digest?: string };
+      return { ...mailState, status: "sent" as const };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-stale-v2", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    // 1) Save v2 -> v2 digest request starts and stays pending.
+    let hasUnsaved = false;
+    const unregister1 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+    expect(send).toBeDisabled();
+
+    // 2) Continue editing v3 and close sidebar before v3 saves.
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+      unregister1({ closedWithUnsavedChanges: true });
+    });
+    expect(send).toBeDisabled();
+    expect(within(email).getByRole("status")).toHaveTextContent(
+      "Unsaved changes — reopen draft to finish saving",
+    );
+
+    // 3) Late v2 digest response arrives -> MUST stay disabled with zero POSTs.
+    await act(async () => {
+      resolveV2Digest();
+      await Promise.resolve();
+    });
+    expect(send).toBeDisabled();
+    expect(within(email).getByRole("status")).toHaveTextContent(
+      "Unsaved changes — reopen draft to finish saving",
+    );
+    expect(email).not.toHaveTextContent("Draft v2");
+    expect(posted).toBeUndefined();
+
+    // 4) Reopen, durably save v3, and fetch v3 digest -> unlocks with v3 digest.
+    mailState = {
+      can_edit: true,
+      source_digest: v3Digest,
+      status: "draft" as const,
+      subject: "Draft v3",
+      to: "alice@acme.com",
+    };
+    hasUnsaved = false;
+    const unregister2 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 3,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+    await waitFor(() => {
+      expect(email).toHaveTextContent("Draft v3");
+      expect(send).toBeEnabled();
+    });
+
+    fireEvent.click(send);
+    expect(await within(email).findByText("Sent")).toBeVisible();
+    expect(posted?.source_digest).toBe(v3Digest);
+    unregister2();
+  });
+
+  it("retries failed mail digest refresh in place without triggering Send", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(runtime, "room-chat-mail-digest-retry");
+    const v1Digest = `sha256:${"5".repeat(64)}`;
+    const v2Digest = `sha256:${"6".repeat(64)}`;
+    let getCount = 0;
+    const v2State = {
+      can_edit: true,
+      source_digest: v2Digest,
+      status: "draft" as const,
+      subject: "Draft v2 recovered",
+      to: "alice@acme.com",
+    };
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => {
+      getCount += 1;
+      if (getCount === 1) {
+        return {
+          can_edit: true,
+          source_digest: v1Digest,
+          status: "draft" as const,
+          subject: "Draft v1",
+          to: "alice@acme.com",
+        };
+      }
+      if (getCount === 2) {
+        return teamHubErrorResponse(500, "INTERNAL", "temporary read error");
+      }
+      return v2State;
+    });
+    let postCount = 0;
+    let posted: { source_digest?: string } | undefined;
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", ({ body }) => {
+      postCount += 1;
+      posted = body as { source_digest?: string };
+      return { ...v2State, status: "sent" as const };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-digest-retry", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    let hasUnsaved = false;
+    const unregister = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+
+    const retry = await within(email).findByRole("button", { name: "Retry" });
+    expect(within(email).getByRole("status")).toHaveTextContent(
+      "Couldn't refresh the saved draft.",
+    );
+    expect(send).toBeDisabled();
+    expect(postCount).toBe(0);
+
+    // Clicking Retry retries only GET /mail, never POST /mail.
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(email).toHaveTextContent("Draft v2 recovered");
+      expect(send).toBeEnabled();
+    });
+    expect(getCount).toBe(3);
+    expect(postCount).toBe(0);
+
+    fireEvent.click(send);
+    expect(await within(email).findByText("Sent")).toBeVisible();
+    expect(postCount).toBe(1);
+    expect(posted?.source_digest).toBe(v2Digest);
+    unregister();
+  });
+
+  it("keeps Send enabled after opening offline without edits and ignores late digest after local-copy deletion", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(
+      runtime,
+      "room-chat-mail-offline-and-delete",
+    );
+    const v1Digest = `sha256:${"7".repeat(64)}`;
+    const v2Digest = `sha256:${"8".repeat(64)}`;
+    let getCount = 0;
+    let resolveLateV2!: () => void;
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => {
+      getCount += 1;
+      if (getCount === 2) {
+        return new Promise((resolve) => {
+          resolveLateV2 = () =>
+            resolve({
+              can_edit: true,
+              source_digest: v2Digest,
+              status: "draft" as const,
+              subject: "Stale v2 after delete",
+              to: "alice@acme.com",
+            });
+        });
+      }
+      return {
+        can_edit: true,
+        source_digest: v1Digest,
+        status: "draft" as const,
+        subject: "Draft v1",
+        to: "alice@acme.com",
+      };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-offline-delete", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    // 1) Open session offline without local edits and close -> Send stays enabled.
+    const unregisterOffline = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => false,
+      readOnly: false,
+    });
+    act(() => {
+      reportOpenDocumentSaveState(document.id, {
+        hasUnsavedChanges: false,
+        saved: false,
+      });
+      unregisterOffline({ closedWithUnsavedChanges: false });
+    });
+    expect(send).toBeEnabled();
+    expect(within(email).queryByRole("status")).toBeNull();
+
+    // 2) Save v2 so v2 digest is in flight, then delete local copies -> late v2 is ignored.
+    let hasUnsaved = false;
+    const unregisterEdited = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => {
+        unregisterEdited({ deletedLocalCopies: true });
+      },
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+    expect(send).toBeDisabled();
+
+    await act(async () => {
+      await deleteRoomDocumentLocalCopies({
+        actorIds: ["actor-1"],
+        documentId: document.id,
+      });
+    });
+    await act(async () => {
+      resolveLateV2();
+      await Promise.resolve();
+    });
+    expect(email).toHaveTextContent("Draft v1");
+    expect(email).not.toHaveTextContent("Stale v2 after delete");
   });
 
   it("places the disconnected account note in the footer leading slot beside the action buttons", async () => {

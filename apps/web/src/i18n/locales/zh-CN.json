@@ -3638,7 +3638,8 @@
     "attachFailed": "无法添加这个附件，请重试。",
     "attachmentUnavailable": "这个附件无法下载。",
     "attachmentDownloadFailed": "无法下载附件。",
-    "unsavedEditsReopen": "有未保存修改，请重新打开草稿完成保存"
+    "unsavedEditsReopen": "有未保存修改，请重新打开草稿完成保存",
+    "digestRefreshFailed": "刷新已保存草稿失败。"
   },
   "documentComments": {
     "allComments": "全部文档评论",

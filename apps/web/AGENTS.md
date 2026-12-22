@@ -667,11 +667,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   renders in a pure-white `CardFlushList` as a draft until Next or Send.
   Search key and Composio key cards use the minimal 2-row `CardDockedInput`
   layout with a top-right `Get key ↗` link (only when key saving is enabled)
-  and dismiss `×`. Search key cards silently auto-detect provider prefixes
-  (`tvly-`, `exa-`, `fc-`, `BSA`) while preserving the pasted key, with no
-  manual provider switcher. WeChat authorizations render as a 64px single-row
-  3-state bar (`WeChatConnectionBar`: pending amber pill, connected mint
-  surface, timed-out Retry button). All other settled decision cards collapse
+  and dismiss `×`. Search key cards visibly name the target provider in the
+  title, never silently redirect a key to another backend, block direct submit
+  on explicit other-provider key prefixes (`tvly-`, `exa-`, `fc-`, `BSA`) until
+  the user explicitly switches, and treat bare UUIDs only as a non-blocking
+  suggestion. All settled decision cards collapse
   in place inside the author's message lane into a 40px translucent porcelain
   `CardReceipt` (`SettledCardReceipt`) with a 24px icon, 12px status badge,
   and `View ›` toggle that expands in place to restore the original card with
