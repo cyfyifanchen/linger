@@ -221,6 +221,9 @@ export const localModelsMessages = defineMessages("localModels", {
   terminateConfirm: "Terminate tasks & Switch",
   modelSource: "Model source",
   inUse: "In use",
+  byokVision: "This model supports images",
+  byokVisionHint:
+    "BYOK uses text only by default. Turn this on only if the model accepts images, or the session may stall.",
   byokUrl: "API URL",
   byokUrlInvalid: "Enter a full http(s) URL without query parameters.",
   byokShowSuggestions: "Show {label} suggestions",

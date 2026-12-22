@@ -153,20 +153,27 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 	models := slices.Clone(pi.Models)
 	updatedModels := false
 	if snapshot != nil && snapshot.Available {
-		effectiveByID := make(map[string]int)
-		for _, row := range snapshot.Models {
-			if !InPiCatalog(row) || row.State != "loaded" || row.EffectivePosture == nil || row.EffectivePosture.ContextTokens == 0 {
-				continue
-			}
-			if cw := effectiveContextWindow(row); cw > 0 {
-				effectiveByID[row.PiModel] = cw
-				if norm := NormalizeLocalPiModel(row.PiModel); norm != row.PiModel {
-					effectiveByID[norm] = cw
-				}
+		loaded := make(map[string]*wire.LocalModel)
+		for i := range snapshot.Models {
+			row := &snapshot.Models[i]
+			if InPiCatalog(*row) && row.State == "loaded" {
+				loaded[NormalizeLocalPiModel(row.PiModel)] = row
 			}
 		}
 		for i, model := range models {
-			if cw, ok := effectiveByID[model.ID]; ok && model.ContextWindow != cw {
+			row := loaded[NormalizeLocalPiModel(model.ID)]
+			if row == nil {
+				if IsLocalRuntimeModel(model.ID) && model.SupportsVision != nil {
+					models[i].SupportsVision = nil
+					updatedModels = true
+				}
+				continue
+			}
+			if model.SupportsVision != nil && *model.SupportsVision && !row.Vision {
+				models[i].SupportsVision = new(false)
+				updatedModels = true
+			}
+			if cw := loadedEffectiveContextWindow(*row); cw > 0 && model.ContextWindow != cw {
 				models[i].ContextWindow = cw
 				updatedModels = true
 			}
@@ -186,6 +193,8 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 			entry.Label = entry.ID
 		}
 		entry.Label = provider.ClipRuntimeModelLabel(entry.Label)
+		// A remembered row can outlive the loaded model and its input profile.
+		entry.SupportsVision = nil
 		entry.IsDefault = false
 		if entry.AllowedReasoningEffort == nil {
 			entry.AllowedReasoningEffort = []string{}
@@ -268,6 +277,7 @@ func (c *PiCatalog) remember(listed []provider.RuntimeModel, rows []wire.LocalMo
 		if !library[model.ID] {
 			continue
 		}
+		model.SupportsVision = nil
 		model.IsDefault = false
 		if previous, ok := remembered[model.ID]; ok && sameRuntimeModel(previous, model) {
 			continue

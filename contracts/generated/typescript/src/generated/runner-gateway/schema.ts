@@ -333,6 +333,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "model_vision",
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
@@ -476,6 +477,11 @@ export const runnerGatewayEnvelopeSchema = {
         is_default: {
           description:
             "True for the model the Runtime runs when none is selected.",
+          type: "boolean",
+        },
+        supports_vision: {
+          description:
+            "Whether the Runtime accepts images. Omitted when unknown and until runner.welcome declares model_vision.",
           type: "boolean",
         },
         concurrency: {
@@ -1975,6 +1981,11 @@ export const runnerGatewayEnvelopeSchema = {
           minimum: 1,
           maximum: 2147483647,
         },
+        supports_vision: {
+          description:
+            "Owner declaration for this endpoint, protocol and model. Only sent to Computers that support model_vision.",
+          type: "boolean",
+        },
         concurrency: {
           description:
             "Explicit maximum concurrent model requests; omitted uses automatic concurrency.",
@@ -2018,6 +2029,11 @@ export const runnerGatewayEnvelopeSchema = {
           type: "integer",
           minimum: 1,
           maximum: 2147483647,
+        },
+        supports_vision: {
+          description:
+            "Effective image support, false for unconfigured or unverified models. Omitted unless runner.welcome declares model_vision.",
+          type: "boolean",
         },
         concurrency: {
           description:

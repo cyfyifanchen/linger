@@ -150,7 +150,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   Local model; the page never holds a saved API key (reusing a saved key only
   for the saved endpoint's origin, clearing entered keys after saving, offering
   manual model ID entry even when endpoints list models, and disabling BYOK
-  edits while offline). BYOK addresses requests as base URL + path + endpoint
+  edits while offline). When the owner's live BYOK summary includes
+  `supports_vision`, Settings offers an image input switch. It defaults to
+  text only and clears the opt-in on a URL, model ID, or key change.
+  BYOK addresses requests as base URL + path + endpoint
   and sends the format the address's ending names (else the Runtime's own);
   it edits the saved endpoint in place, lists models only on request, and
   shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch

@@ -66,6 +66,7 @@ export interface ByokDraftState {
   apiKey: string;
   editing: boolean;
   modelId: string;
+  supportsVision: boolean;
   urlValue: string;
 }
 
@@ -80,6 +81,7 @@ export function initialByokDraft(status: ModelSourceStatus): ByokDraftState {
     apiKey: "",
     editing: !hasSavedConfig,
     modelId: initialModelId,
+    supportsVision: saved.supports_vision === true,
     urlValue: initialUrl,
   };
 }
@@ -93,6 +95,8 @@ export function isByokDraftDirty(
   return (
     draft.urlValue !== baseline.urlValue ||
     draft.modelId !== baseline.modelId ||
+    (status.byok.supports_vision !== undefined &&
+      draft.supportsVision !== baseline.supportsVision) ||
     draft.apiKey !== baseline.apiKey
   );
 }
@@ -102,6 +106,7 @@ type ByokDraftAction =
   | { type: "setApiKey"; value: string }
   | { type: "setModelId"; value: string }
   | { type: "setUrl"; value: string }
+  | { type: "setVision"; value: boolean }
   | { type: "trimModelId" };
 
 function byokDraftReducer(
@@ -110,13 +115,27 @@ function byokDraftReducer(
 ): ByokDraftState {
   switch (action.type) {
     case "setUrl":
-      return { ...state, urlValue: action.value };
+      return {
+        ...state,
+        urlValue: action.value,
+        supportsVision:
+          state.supportsVision &&
+          normalizeByokFullUrl(action.value) ===
+            normalizeByokFullUrl(state.urlValue),
+      };
     case "normalizeUrl":
       return { ...state, urlValue: normalizeByokFullUrl(state.urlValue) };
     case "setApiKey":
-      return { ...state, apiKey: action.value };
+      return { ...state, apiKey: action.value, supportsVision: false };
     case "setModelId":
-      return { ...state, modelId: action.value };
+      return {
+        ...state,
+        modelId: action.value,
+        supportsVision:
+          state.supportsVision && action.value.trim() === state.modelId.trim(),
+      };
+    case "setVision":
+      return { ...state, supportsVision: action.value };
     case "trimModelId":
       return { ...state, modelId: state.modelId.trim() };
   }
@@ -151,10 +170,10 @@ export function ByokPanel({
   const saved = status.byok;
   const initialDraft = initialByokDraft(status);
   const initialUrl = initialDraft.urlValue;
-  const initialModelId = initialDraft.modelId;
   const hasSavedConfig = !initialDraft.editing;
   const currentDraft = draft ?? initialDraft;
-  const { apiKey, modelId, urlValue } = currentDraft;
+  const { apiKey, modelId, supportsVision, urlValue } = currentDraft;
+  const canSetVision = saved.supports_vision !== undefined;
 
   function dispatchDraft(action: ByokDraftAction) {
     onDraftChange({ ...byokDraftReducer(currentDraft, action), editing: true });
@@ -190,14 +209,17 @@ export function ByokPanel({
     : null;
   const trimmedModelId = modelId.trim();
   const input: ByokInput | null = address
-    ? { ...address, model_id: trimmedModelId }
+    ? {
+        ...address,
+        model_id: trimmedModelId,
+        ...(canSetVision ? { supports_vision: supportsVision } : {}),
+      }
     : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
   const complete = Boolean(input && trimmedModelId !== "");
   const active = status.mode === "byok";
-  const dirty =
-    urlValue !== initialUrl || modelId !== initialModelId || apiKey !== "";
+  const dirty = isByokDraftDirty(currentDraft, status);
 
   const modelsAbortRef = useRef<AbortController | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
@@ -466,6 +488,38 @@ export function ByokPanel({
             </p>
           ) : null}
         </ByokRow>
+
+        {canSetVision ? (
+          <label className="flex min-h-14 items-center gap-4 px-4 py-3">
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-foreground">
+                {t(m.byokVision)}
+              </span>
+              <span
+                className="mt-0.5 block text-xs leading-relaxed text-muted-foreground"
+                id={`${ids}-vision-hint`}
+              >
+                {t(m.byokVisionHint)}
+              </span>
+            </span>
+            <input
+              aria-describedby={`${ids}-vision-hint`}
+              aria-label={t(m.byokVision)}
+              checked={supportsVision}
+              className="agent-connector-switch"
+              disabled={disabled || !complete}
+              onChange={(event) => {
+                dispatchDraft({
+                  type: "setVision",
+                  value: event.target.checked,
+                });
+                resetTest();
+              }}
+              role="switch"
+              type="checkbox"
+            />
+          </label>
+        ) : null}
       </div>
 
       <div className="mt-3 flex min-h-7 items-center gap-2 px-1">

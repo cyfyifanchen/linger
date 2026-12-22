@@ -1450,6 +1450,8 @@
     "terminateConfirm": "结束任务并切换",
     "modelSource": "模型来源",
     "inUse": "使用中",
+    "byokVision": "\u6b64\u6a21\u578b\u652f\u6301\u56fe\u7247\u8f93\u5165",
+    "byokVisionHint": "BYOK \u9ed8\u8ba4\u4ec5\u53d1\u9001\u6587\u672c\u3002\u8bf7\u4ec5\u5728\u6a21\u578b\u652f\u6301\u56fe\u7247\u8f93\u5165\u65f6\u5f00\u542f\uff0c\u5426\u5219\u4f1a\u8bdd\u53ef\u80fd\u4f1a\u5361\u4f4f\u3002",
     "byokUrl": "API 地址",
     "byokUrlInvalid": "请输入完整的 http(s) 地址，不要包含查询参数。",
     "byokShowSuggestions": "显示{label}建议",

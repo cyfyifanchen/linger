@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -183,4 +184,63 @@ func TestByokConcurrencyWelcomeGatingAndDisconnectReset(t *testing.T) {
 			t.Fatalf("runConnection() = %v, want EOF", err)
 		}
 	})
+}
+
+func TestModelVisionNegotiatesAgainOnReconnect(t *testing.T) {
+	device, err := transport.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostics := json.RawMessage(`[{"type":"pi","status":"ready","protocol":"rpc","checked_at":"2026-11-25T00:00:00Z","models":[{"id":"localmodels-byok/demo","label":"demo","allowed_reasoning_effort":[],"supports_vision":false}]}]`)
+	cp := &recordingControlPlane{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID: "computer-1", OperationResolver: fakeOperationResolver{},
+		ControlPlane: cp, IdentityStore: fakeStore{value: device},
+		Runtimes: []string{"pi"}, RuntimeDiagnostics: diagnostics,
+		RuntimeObservations: []transport.RegistrationObservation{{
+			ProviderType: "pi", TenantID: "tenant", OwnerActorID: "owner", Revision: 11,
+			RuntimeDiagnostics: diagnostics[1 : len(diagnostics)-1],
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.daemonID = device.DaemonID
+	previous := uint64(11)
+	for i, features := range [][]string{{serviceFeatureModelVision}, {serviceFeatureByokConcurrency}, nil, {serviceFeatureModelVision}} {
+		epoch := uint64(i + 1)
+		stream := &fakeStream{commands: []protocol.Command{
+			{Type: protocol.CommandRunnerWelcome, ConnectionEpoch: epoch, ServiceFeatures: features},
+			{Type: protocol.CommandRunnerReconciled, RunnerID: "computer-1", ConnectionEpoch: epoch},
+		}}
+		stream.beforeCommand = func(command protocol.Command) error {
+			if command.Type == protocol.CommandRunnerReconciled {
+				return d.UpdateRuntimeInventory(t.Context(), []string{"pi"}, diagnostics, nil)
+			}
+			return nil
+		}
+		cp.stream = stream
+		if err := d.runConnection(t.Context(), device); !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		if d.modelVision.Load() || bytes.Contains(cp.hellos[i].RuntimeDiagnostics, []byte("supports_vision")) ||
+			bytes.Contains(cp.hellos[i].Registrations[0].RuntimeDiagnostics, []byte("supports_vision")) {
+			t.Fatalf("vision escaped the negotiated connection %d", i)
+		}
+		allowed := i == 0 || i == 3
+		count := 0
+		for _, event := range stream.snapshotEvents() {
+			if event.Type != protocol.EventRuntimeDiagnostics {
+				continue
+			}
+			count++
+			if event.Revision <= previous || bytes.Contains(event.Payload, []byte(`"supports_vision":false`)) != allowed {
+				t.Fatalf("connection %d revision %d after %d: %s", i, event.Revision, previous, event.Payload)
+			}
+			previous = event.Revision
+		}
+		if allowed && count != 2 || !allowed && count != 1 {
+			t.Fatalf("connection %d sent %d diagnostics", i, count)
+		}
+	}
 }

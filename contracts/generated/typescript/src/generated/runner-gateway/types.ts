@@ -80,6 +80,7 @@ export type ServiceFeature =
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "byok_concurrency"
+  | "model_vision"
   | "model_invoke_delta"
   | "antigravity_model_source"
   | "activity_progress";
@@ -1584,6 +1585,10 @@ export interface ByokConfigInput {
   model_id?: string;
   context_window?: number;
   /**
+   * Owner declaration for this endpoint, protocol and model. Only sent to Computers that support model_vision.
+   */
+  supports_vision?: boolean;
+  /**
    * Explicit maximum concurrent model requests; omitted uses automatic concurrency.
    */
   concurrency?: number;
@@ -1901,6 +1906,10 @@ export interface RuntimeModel {
    * True for the model the Runtime runs when none is selected.
    */
   is_default?: boolean;
+  /**
+   * Whether the Runtime accepts images. Omitted when unknown and until runner.welcome declares model_vision.
+   */
+  supports_vision?: boolean;
   /**
    * Explicitly configured or statically probed maximum concurrent model requests (for example from BYOK settings or private llama.cpp /props); sent only after the Agent Service declares byok_concurrency.
    */
@@ -3521,6 +3530,10 @@ export interface ByokSummary {
   endpoint?: ByokUrlPath;
   model_id?: string;
   context_window?: number;
+  /**
+   * Effective image support, false for unconfigured or unverified models. Omitted unless runner.welcome declares model_vision.
+   */
+  supports_vision?: boolean;
   /**
    * Explicit maximum concurrent model requests; sent only to an Agent Service that declares byok_concurrency.
    */

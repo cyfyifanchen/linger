@@ -162,6 +162,11 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 			a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
 			return
 		}
+		// A Computer may have reconnected to an older service since Settings opened.
+		if request.Byok != nil && request.Byok.SupportsVision != nil && currentStatus.Byok.SupportsVision == nil {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceUnavailable)
+			return
+		}
 		directPi = currentStatus.DirectPi != nil && *currentStatus.DirectPi
 	}
 	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)

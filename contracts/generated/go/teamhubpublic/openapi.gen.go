@@ -6742,6 +6742,9 @@ type AgentModel struct {
 	// IsDefault The model the Runtime runs when none is selected.
 	IsDefault *bool  `json:"is_default,omitempty"`
 	Label     string `json:"label"`
+
+	// SupportsVision Whether the Runtime accepts image input for this model. Absent when unknown.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // AgentNoticeFieldChange defines model for AgentNoticeFieldChange.
@@ -7303,6 +7306,9 @@ type ByokInput struct {
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol      ByokProtocol `json:"protocol"`
 	ReuseSavedKey *bool        `json:"reuse_saved_key,omitempty"`
+
+	// SupportsVision The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokModel A model a BYOK endpoint lists.
@@ -7341,6 +7347,9 @@ type ByokSummary struct {
 
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol *ByokProtocol `json:"protocol,omitempty"`
+
+	// SupportsVision Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokTestRequest A BYOK endpoint to verify with one request from the Computer.

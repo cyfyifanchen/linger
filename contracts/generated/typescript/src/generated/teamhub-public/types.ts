@@ -5490,6 +5490,8 @@ export interface components {
       label: string;
       allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
       default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description Whether the Runtime accepts image input for this model. Absent when unknown. */
+      supports_vision?: boolean;
       /** @description The model the Runtime runs when none is selected. */
       is_default?: boolean;
     };
@@ -6808,6 +6810,8 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration. */
+      supports_vision?: boolean;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -6872,6 +6876,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only. */
+      supports_vision?: boolean;
       reuse_saved_key?: boolean;
     };
     /** @description Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch. */

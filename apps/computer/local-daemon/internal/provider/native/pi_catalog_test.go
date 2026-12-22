@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"strings"
@@ -47,4 +48,27 @@ func TestProbePiProtocolAndModelsPreservesExitErrorAndStderr(t *testing.T) {
 			t.Fatalf("Stderr did not retain tail marker %q: len=%d", marker, len(result.Stderr))
 		}
 	})
+}
+
+func TestPiCatalogInputCapabilities(t *testing.T) {
+	list, err := piCatalogList(piCatalogState{}, []json.RawMessage{
+		json.RawMessage(`{"provider":"localmodels-byok","id":"photo","input":["text","image"]}`),
+		json.RawMessage(`{"provider":"localmodels","id":"chat","input":["text"]}`),
+		json.RawMessage(`{"provider":"localmodels","id":"empty","input":[]}`),
+		json.RawMessage(`{"provider":"localmodels","id":"missing"}`),
+		json.RawMessage(`{"provider":"localmodels","id":"invalid","input":"image"}`),
+		json.RawMessage(`{"provider":"localmodels","id":"other","input":["audio"]}`),
+	})
+	if err != nil || len(list.Models) != 6 {
+		t.Fatalf("catalog = %+v, %v", list, err)
+	}
+	for i, model := range list.Models {
+		if i < 2 {
+			if model.SupportsVision == nil || *model.SupportsVision != (i == 0) {
+				t.Errorf("incorrect input capability for %q", model.ID)
+			}
+		} else if model.SupportsVision != nil {
+			t.Errorf("unknown capability inferred for %q", model.ID)
+		}
+	}
 }

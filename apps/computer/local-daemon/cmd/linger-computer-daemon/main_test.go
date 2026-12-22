@@ -595,6 +595,25 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 	}
 }
 
+func TestByokRuntimeCatalogsIgnoreLegacyVision(t *testing.T) {
+	const id = "localmodels-byok/demo"
+	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{{ID: id, SupportsVision: new(true)}}}}
+	for _, source := range []*localmodels.OverlayState{nil, {Mode: "byok", RuntimeModel: id, ModelLabel: "demo"}} {
+		creds := &localmodels.ByokCredentials{ModelID: "demo"}
+		if *byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("an unverified legacy profile advertised image input")
+		}
+		creds.Vision.Owner = new(true)
+		if !*byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("owner opt-in was lost")
+		}
+		creds.ModelID = "another"
+		if *byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("a different model inherited image input")
+		}
+	}
+}
+
 func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *testing.T) {
 	diagnostics := []provider.RuntimeDiagnostic{{
 		Type: "pi",

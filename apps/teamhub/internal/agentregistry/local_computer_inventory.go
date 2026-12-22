@@ -35,6 +35,7 @@ type storedRuntimeDiagnostic struct {
 		Label                  string   `json:"label"`
 		AllowedReasoningEffort []string `json:"allowed_reasoning_effort"`
 		DefaultReasoningEffort string   `json:"default_reasoning_effort"`
+		SupportsVision         *bool    `json:"supports_vision,omitempty"`
 		IsDefault              bool     `json:"is_default"`
 	} `json:"models"`
 	ModelCatalogError json.RawMessage `json:"model_catalog_error"`
@@ -235,7 +236,7 @@ func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentMode
 	}
 	models := make([]httpapi.AgentModel, 0, len(*diagnostic.Models))
 	for _, stored := range *diagnostic.Models {
-		model := httpapi.AgentModel{Id: stored.ID, Label: stored.Label}
+		model := httpapi.AgentModel{Id: stored.ID, Label: stored.Label, SupportsVision: stored.SupportsVision}
 		allowed := make([]httpapi.AgentReasoningEffort, 0, min(len(stored.AllowedReasoningEffort), maxRuntimeModelReasoningEfforts))
 		for _, value := range stored.AllowedReasoningEffort {
 			if len(allowed) >= maxRuntimeModelReasoningEfforts {

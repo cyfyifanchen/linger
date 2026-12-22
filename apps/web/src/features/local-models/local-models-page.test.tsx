@@ -2095,6 +2095,69 @@ describe("Model source", () => {
     return { listings, switches, tests };
   }
 
+  it.each([false, true])(
+    "saves a vision-only edit from supports_vision=%s and resets it on identity changes",
+    async (saved) => {
+      const fixture = setup([labView()]);
+      const status = {
+        ...byokStatus,
+        direct_pi: true,
+        runtime: "pi",
+        byok: { ...byokStatus.byok, supports_vision: saved },
+      };
+      const { switches } = withSource(fixture, status);
+      fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: "computer-lab",
+          online: true,
+          status: {
+            ...status,
+            byok: { ...status.byok, supports_vision: !saved },
+          },
+          viewer_is_owner: true,
+        });
+      });
+      await renderPage(fixture);
+      const toggle = await screen.findByRole("switch", {
+        name: "This model supports images",
+      });
+      expect(toggle).toHaveAccessibleDescription(/text only by default/);
+      expect(toggle).toHaveProperty("checked", saved);
+      if (!saved) fireEvent.click(toggle);
+      fireEvent.change(screen.getByLabelText("Model"), {
+        target: { value: "another" },
+      });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      fireEvent.change(screen.getByLabelText("API URL"), {
+        target: { value: "https://api.example.com/v2/responses" },
+      });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(toggle).toHaveProperty("checked", saved);
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(switches).toEqual([
+          {
+            mode: "byok",
+            runtime: "pi",
+            byok: {
+              base_url: "https://api.example.com",
+              endpoint: "/chat/completions",
+              model_id: "vendor/model",
+              path: "/v1",
+              protocol: "openai-chat",
+              reuse_saved_key: true,
+              supports_vision: !saved,
+            },
+          },
+        ]),
+      );
+    },
+  );
+
   it("opens on the source in use, shows a clean saved BYOK card, and explains BYOK on hover", async () => {
     const fixture = setup([labView()]);
     withSource(fixture, byokStatus);
@@ -2107,6 +2170,9 @@ describe("Model source", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
     );
+    expect(
+      screen.queryByRole("switch", { name: "This model supports images" }),
+    ).toBeNull();
     // Configured BYOK opens on its saved settings, editable in place.
     const byokForm = screen.getByRole("form", { name: "BYOK" });
     expect(within(byokForm).getByLabelText("Model")).toHaveValue(
