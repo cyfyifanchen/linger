@@ -298,11 +298,26 @@ describe("Room Chat", () => {
 
     const email = await screen.findByRole("region", { name: "Email" });
     expect(email).toHaveTextContent("Updated invitation");
+    const subjectButton = within(email).getByRole("button", {
+      name: "Updated invitation",
+    });
+    expect(subjectButton).toHaveClass("truncate");
+    expect(subjectButton).toHaveAttribute("title", "Updated invitation");
     const recipients = within(email).getByText("To lisa@acme.com");
     expect(email.closest(".room-message-card")).toHaveClass("has-wide-card");
-    expect(recipients).toHaveClass("line-clamp-2", "min-w-0", "flex-1");
-    expect(recipients).not.toHaveClass("block");
-    expect(recipients).toHaveAttribute("title", "lisa@acme.com");
+    expect(recipients).toHaveClass("truncate");
+    expect(recipients).toHaveAttribute("title", "To lisa@acme.com");
+    // Trailing badge shares the top title row while the subtitle spans full width beneath.
+    const titleRow = email.querySelector(".card-hero-title-row");
+    expect(titleRow).not.toBeNull();
+    expect(
+      within(titleRow as HTMLElement).getByRole("button", {
+        name: "Edit draft",
+      }),
+    ).toBeVisible();
+    expect(
+      within(titleRow as HTMLElement).queryByText("To lisa@acme.com"),
+    ).toBeNull();
     const actions = within(email).getByRole("group", {
       name: "Approval actions",
     });
@@ -509,6 +524,52 @@ describe("Room Chat", () => {
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(secondDigest);
     sidebar.unmount();
+  });
+
+  it("places the disconnected account note in the footer leading slot beside the action buttons", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [];
+    const document = seedRoomDocument(runtime, "room-chat-mail-disconnected");
+    const longSubject =
+      "Release verification checklist for the compact single-line email draft card header";
+    const longRecipients =
+      "canary-sync@heylinger.com, release-review@heylinger.com, design@heylinger.com";
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => ({
+      can_edit: true,
+      source_digest: `sha256:${"c".repeat(64)}`,
+      status: "draft" as const,
+      subject: longSubject,
+      to: longRecipients,
+    }));
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-disconnected", longSubject),
+      segments: [
+        {
+          content: longSubject,
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const statusNote = await within(email).findByRole("status");
+    expect(statusNote).toHaveTextContent("Connect Gmail to send");
+    expect(statusNote).toHaveClass("truncate");
+    expect(statusNote.closest(".card-actions-leading")).not.toBeNull();
+    expect(statusNote.closest(".card-actions-row")).not.toBeNull();
+    expect(within(email).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(
+      within(email).getByRole("button", { name: longSubject }),
+    ).toHaveAttribute("title", longSubject);
+    expect(within(email).getByText(`To ${longRecipients}`)).toHaveAttribute(
+      "title",
+      `To ${longRecipients}`,
+    );
   });
 
   it("warms only the Document surface chunk once a Document card is shown", async () => {

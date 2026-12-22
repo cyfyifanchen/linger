@@ -184,39 +184,47 @@ function EmailDecisionView({
 }) {
   const t = useT();
   const previewId = useId();
+  const subjectText = message.subject?.trim() || t(cardsMessages.noSubject);
+  const recipientLine = message.to?.length
+    ? t(cardsMessages.emailToLine, {
+        recipients: message.to.map(displayEmailAddress).join(", "),
+      })
+    : undefined;
   return (
     <>
       <MailCardHeader
         appKey={appKey}
         readOnly
         subtitle={
-          message.to?.length ? (
+          recipientLine ? (
             <AutoHeight open={!open}>
               <button
                 type="button"
-                className="flex max-w-full items-center gap-1.5 text-left text-[12.5px] text-app-muted hover:text-app-ink [overflow-wrap:anywhere]"
+                className="block w-full min-w-0 truncate text-left text-[12.5px] text-app-muted hover:text-app-ink"
                 aria-controls={previewId}
                 aria-expanded={open}
                 onClick={() => onOpenChange(true)}
+                title={recipientLine}
               >
-                {t(cardsMessages.emailToLine, {
-                  recipients: message.to.map(displayEmailAddress).join(", "),
-                })}
+                {recipientLine}
               </button>
             </AutoHeight>
           ) : undefined
         }
         title={
-          <h3>
+          <h3 className="min-w-0">
             <button
               aria-controls={previewId}
               aria-expanded={open}
-              className="flex w-full items-center gap-1.5 rounded-lg text-left"
+              className="flex w-full min-w-0 items-center gap-1.5 rounded-lg text-left"
               onClick={() => onOpenChange(!open)}
+              title={!open ? subjectText : undefined}
               type="button"
             >
-              <span className="card-title min-w-0 flex-1">
-                {message.subject?.trim() || t(cardsMessages.noSubject)}
+              <span
+                className={cn("card-title min-w-0 flex-1", !open && "truncate")}
+              >
+                {subjectText}
               </span>
               <Icon
                 className={cn(

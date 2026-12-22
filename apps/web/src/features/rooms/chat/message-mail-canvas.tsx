@@ -49,6 +49,10 @@ export function MessageMailCanvas({
   const t = useT();
   if (!mail.mail) return fallback;
   const { subject, to } = mail.mail;
+  const subjectText = subject.trim() || t(chatMessages.emailNoSubject);
+  const recipientText = to
+    ? t(chatMessages.emailTo, { recipients: to })
+    : t(chatMessages.emailNoRecipients);
   const draft =
     !mail.busy &&
     mail.status !== "sent" &&
@@ -75,24 +79,19 @@ export function MessageMailCanvas({
           }
           readOnly={!mail.canEdit}
           subtitle={
-            <p
-              className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]"
-              title={to}
-            >
-              {to
-                ? t(chatMessages.emailTo, { recipients: to })
-                : t(chatMessages.emailNoRecipients)}
+            <p className="truncate" title={recipientText}>
+              {recipientText}
             </p>
           }
           title={
-            <h3>
+            <h3 className="min-w-0">
               <button
-                className="card-title block w-full cursor-pointer rounded-lg text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
+                className="card-title block w-full cursor-pointer truncate rounded-lg text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus"
                 onClick={onOpen}
-                title={t(chatMessages.openInSidePanel)}
+                title={subjectText}
                 type="button"
               >
-                {subject.trim() || t(chatMessages.emailNoSubject)}
+                {subjectText}
               </button>
             </h3>
           }
@@ -198,12 +197,23 @@ function MailCardFooter({
         })}
       </Select>
     ) : undefined;
+  const leadingControl =
+    senderCapsule ??
+    (mail.note ? (
+      <p
+        className="min-w-0 truncate text-xs text-app-muted"
+        role="status"
+        title={mail.note}
+      >
+        {mail.note}
+      </p>
+    ) : undefined);
   return (
     <>
       {receipt}
       <div className="card-actions-row flex flex-wrap items-center justify-end gap-2 pt-3.5">
-        {senderCapsule ? (
-          <div className="card-actions-leading">{senderCapsule}</div>
+        {leadingControl ? (
+          <div className="card-actions-leading">{leadingControl}</div>
         ) : null}
         <CardActions label={t(chatMessages.approvalActions)}>
           <CardButton
@@ -226,7 +236,7 @@ function MailCardFooter({
           </CardButton>
         </CardActions>
       </div>
-      {mail.note ? (
+      {senderCapsule && mail.note ? (
         <p className="mt-2 text-xs text-app-muted" role="status">
           {mail.note}
         </p>
