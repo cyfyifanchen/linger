@@ -120,6 +120,7 @@ export function QuestionDecision(props: DecisionProps) {
 
   if (!pending && props.showSettled) {
     const given = card.answer?.answers ?? {};
+    const comment = card.answer?.comment?.trim();
     const first =
       questions.length > 0
         ? displayAgentOpeningQuestion(card, questions[0]!, t)
@@ -207,6 +208,11 @@ export function QuestionDecision(props: DecisionProps) {
               );
             })}
           </div>
+        ) : null}
+        {comment ? (
+          <p className="card-inset mt-2.5 text-[13px] leading-[19px] text-app-ink [overflow-wrap:anywhere]">
+            {comment}
+          </p>
         ) : null}
         <CardDone
           icon={settledDone.icon}

@@ -23,7 +23,7 @@ import {
 } from "../cards/card-shell";
 import {
   progressText,
-  useMailCanvasEditorsSaved,
+  useMailCanvasPersistenceStatus,
   useMailCanvasSend,
 } from "../documents/canvas/canvas-mail-send";
 import { chatMessages } from "./chat.messages";
@@ -44,8 +44,8 @@ export function MessageMailCanvas({
   onOpen: () => void;
 }) {
   const { client } = useTeamHubRuntime();
-  const editorSaved = useMailCanvasEditorsSaved(documentId);
-  const mail = useMailCanvasSend(client, documentId, editorSaved);
+  const persistence = useMailCanvasPersistenceStatus(documentId);
+  const mail = useMailCanvasSend(client, documentId, persistence);
   const t = useT();
   if (!mail.mail) return fallback;
   const { subject, to } = mail.mail;

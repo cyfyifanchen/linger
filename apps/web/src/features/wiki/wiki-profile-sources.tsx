@@ -176,6 +176,7 @@ export function WikiProfileSourcesRow({
                   data-testid="source-logo"
                 >
                   <AppLogo
+                    appKey={source.provider}
                     name={source.app}
                     size="profile"
                     url={source.logoUrl}

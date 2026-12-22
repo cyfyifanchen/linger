@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { COMPOSIO_LOGO_URL } from "@/features/apps/app-icon-registry";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
@@ -151,6 +152,35 @@ describe("Composio key card", () => {
       await screen.findByRole("region", { name: "Composio API key requested" }),
     ).toBeVisible();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("uses the shared Composio logo and deduplicates synchronous double-clicks on Save", async () => {
+    const { client } = setup();
+    let resolveSave!: () => void;
+    client.saveExternalProviderKey = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = () => resolve({ source: "saved", can_save: true });
+        }),
+    );
+
+    const box = await screen.findByRole("region", {
+      name: "Composio API key requested",
+    });
+    expect(box.querySelector(`img[src="${COMPOSIO_LOGO_URL}"]`)).not.toBeNull();
+    const field = await within(box).findByLabelText("Composio API key");
+    fireEvent.change(field, { target: { value: "cmp-once-only" } });
+    const saveButton = within(box).getByRole("button", { name: "Save" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+
+    await waitFor(() =>
+      expect(client.saveExternalProviderKey).toHaveBeenCalledTimes(1),
+    );
+    resolveSave();
+    await waitFor(() =>
+      expect(client.saveExternalProviderKey).toHaveBeenCalledTimes(1),
+    );
   });
 
   it.each([

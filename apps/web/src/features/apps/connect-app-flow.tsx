@@ -160,6 +160,7 @@ function ConnectAppSetupDialog({
         <div className="flex items-center justify-between gap-4 px-5 py-4">
           <span className="flex min-w-0 items-center gap-2.5">
             <AppLogoTile
+              appKey={setupApp.key}
               name={setupApp.display_name}
               small
               url={setupApp.logo_url}
@@ -201,6 +202,7 @@ function ConnectAppSetupDialog({
       title={
         <span className="flex items-center gap-2.5">
           <AppLogoTile
+            appKey={setupApp.key}
             name={setupApp.display_name}
             small
             url={setupApp.logo_url}

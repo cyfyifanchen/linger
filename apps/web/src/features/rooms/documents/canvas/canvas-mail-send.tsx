@@ -8,7 +8,7 @@ import {
 import {
   useCallback,
   useEffect,
-  useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -22,6 +22,15 @@ import { translate, type Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import type { RoomDocumentCollaborationSession } from "../room-document-collaboration";
 import type { RoomDocumentEditor } from "../room-document-comment-schema";
+import {
+  beginDocumentDigestRefresh,
+  documentNeedsDigestRefresh,
+  getDocumentPersistenceStatus,
+  registerOpenDocumentSession,
+  reportOpenDocumentSaveState,
+  subscribeDocumentPersistence,
+  type DocumentPersistenceStatus,
+} from "../room-document-local-copies";
 import { type CanvasDocument, canvasText } from "./canvas-document";
 import { canvasMessages } from "./canvas.messages";
 import { mailCanvasAppName } from "./canvas-targets";
@@ -77,17 +86,25 @@ export function progressText(
 /**
  * Sending a gmail canvas: what is saved in Linger is uploaded to Gmail and
  * sent only when `send` runs, so the Human sends exactly what they see.
- * `saved` says the editor showing the email, if any, has nothing unsaved.
+ * `persistence` comes from the document collaboration layer so closing an
+ * editor before durable save never re-enables Send with a stale digest.
  */
 export function useMailCanvasSend(
   client: TeamHubClient,
   documentId: string,
-  saved: boolean,
+  persistence: DocumentPersistenceStatus | boolean,
 ) {
   const t = useT();
   const queryClient = useQueryClient();
   const connections = useQuery(externalConnectionsQueryOptions(client));
   const mail = useQuery(mailCanvasQueryOptions(client, documentId));
+  const persistenceStatus: DocumentPersistenceStatus =
+    typeof persistence === "boolean"
+      ? persistence
+        ? "saved"
+        : "saving"
+      : persistence;
+  const saved = persistenceStatus === "saved";
   // A canvas sends from an account of its own mail app; an older TeamHub
   // names no target and only has Gmail canvases.
   const target = mail.data?.target ?? "gmail";
@@ -167,9 +184,11 @@ export function useMailCanvasSend(
     ? (progressText(status ?? "queued", app, t) ?? t(canvasMessages.preparing))
     : !account && connections.isSuccess
       ? t(canvasMessages.connectMailToSend, { app })
-      : !saved
-        ? t(canvasMessages.saving)
-        : undefined;
+      : persistenceStatus === "unsaved_closed"
+        ? t(canvasMessages.unsavedEditsReopen)
+        : !saved
+          ? t(canvasMessages.saving)
+          : undefined;
   return {
     account,
     accounts,
@@ -222,80 +241,31 @@ export function CanvasMailSentSync({
   return null;
 }
 
-const editorSavedStates = new Map<string, Map<string, boolean>>();
-const editorSavedListeners = new Map<string, Set<() => void>>();
-
-function notifyMailCanvasEditorSaved(documentId: string) {
-  const listeners = editorSavedListeners.get(documentId);
-  if (!listeners) return;
-  for (const listener of listeners) listener();
-}
-
-function setMailCanvasEditorSaved(
-  documentId: string,
-  editorId: string,
-  saved: boolean,
-) {
-  let editors = editorSavedStates.get(documentId);
-  if (!editors) {
-    editors = new Map();
-    editorSavedStates.set(documentId, editors);
-  }
-  if (editors.get(editorId) === saved) return;
-  editors.set(editorId, saved);
-  notifyMailCanvasEditorSaved(documentId);
-}
-
-function clearMailCanvasEditorSaved(documentId: string, editorId: string) {
-  const editors = editorSavedStates.get(documentId);
-  if (!editors || !editors.delete(editorId)) return;
-  if (editors.size === 0) editorSavedStates.delete(documentId);
-  notifyMailCanvasEditorSaved(documentId);
-}
-
-function isMailCanvasEditorsSaved(documentId: string): boolean {
-  const editors = editorSavedStates.get(documentId);
-  if (!editors || editors.size === 0) return true;
-  for (const saved of editors.values()) {
-    if (!saved) return false;
-  }
-  return true;
-}
-
 /**
- * Returns whether every mounted editor for this mail canvas currently has its
- * edits persisted, so the chat card disables Send while a side-panel edit is
- * still in flight.
+ * Reads durability state for a mail canvas from the document collaboration
+ * layer, including pending digest refreshes and edits left unpersisted when
+ * a sidebar editor closed early.
  */
-export function useMailCanvasEditorsSaved(documentId: string): boolean {
+export function useMailCanvasPersistenceStatus(
+  documentId: string,
+): DocumentPersistenceStatus {
   return useSyncExternalStore(
     useCallback(
-      (onStoreChange) => {
-        let listeners = editorSavedListeners.get(documentId);
-        if (!listeners) {
-          listeners = new Set();
-          editorSavedListeners.set(documentId, listeners);
-        }
-        listeners.add(onStoreChange);
-        return () => {
-          const current = editorSavedListeners.get(documentId);
-          if (!current) return;
-          current.delete(onStoreChange);
-          if (current.size === 0) editorSavedListeners.delete(documentId);
-        };
-      },
+      (onStoreChange) =>
+        subscribeDocumentPersistence(documentId, onStoreChange),
       [documentId],
     ),
-    () => isMailCanvasEditorsSaved(documentId),
-    () => true,
+    () => getDocumentPersistenceStatus(documentId),
+    () => "saved",
   );
 }
 
 /**
- * Keeps the chat card synchronized with an open mail-canvas editor in the
- * sidebar or Document page: holds Send while edits are unsaved, and refreshes
- * the mail summary once a change becomes durable so subject, recipients, and
- * source_digest stay current.
+ * Bridges a mounted mail-canvas collaboration session to the `mail-canvas`
+ * React Query cache: reports live save state to the collaboration persistence
+ * registry (preserving unpersisted state across unmounts) and refreshes the
+ * mail summary once edits become durable so subject, recipients, and
+ * `source_digest` stay current before Send re-enables.
  */
 export function MailCanvasSaveSync({
   documentId,
@@ -305,7 +275,6 @@ export function MailCanvasSaveSync({
   session: RoomDocumentCollaborationSession;
 }) {
   const queryClient = useQueryClient();
-  const editorId = useId();
   const save = useSyncExternalStore(
     session.subscribeSaveState,
     session.getSaveSnapshot,
@@ -315,19 +284,36 @@ export function MailCanvasSaveSync({
   const sequence = save.durableSequence;
   const syncedSequenceRef = useRef<number | undefined>(undefined);
   const hasUnsavedEditRef = useRef(false);
+  const savedRef = useRef(saved);
+  useLayoutEffect(() => {
+    savedRef.current = saved;
+  }, [saved]);
 
   useEffect(() => {
+    const unregister = registerOpenDocumentSession({
+      actorId: session.user?.actorId ?? "",
+      close: async () => undefined,
+      documentId,
+      hasUnsavedChanges: () => hasUnsavedEditRef.current && !savedRef.current,
+      isSaved: () => savedRef.current,
+      readOnly: session.readOnly,
+    });
     return () => {
+      const closedWithUnsavedChanges =
+        !session.readOnly && hasUnsavedEditRef.current && !savedRef.current;
       syncedSequenceRef.current = undefined;
       hasUnsavedEditRef.current = false;
-      clearMailCanvasEditorSaved(documentId, editorId);
+      unregister({ closedWithUnsavedChanges });
     };
-  }, [documentId, editorId]);
+  }, [documentId, session]);
 
   useEffect(() => {
     if (!saved) {
       hasUnsavedEditRef.current = true;
-      setMailCanvasEditorSaved(documentId, editorId, false);
+      reportOpenDocumentSaveState(documentId, {
+        hasUnsavedChanges: true,
+        saved: false,
+      });
       return;
     }
     const sequenceChanged =
@@ -337,23 +323,35 @@ export function MailCanvasSaveSync({
     if (sequence !== undefined) {
       syncedSequenceRef.current = sequence;
     }
-    if (!sequenceChanged && !hasUnsavedEditRef.current) {
-      setMailCanvasEditorSaved(documentId, editorId, true);
+    if (
+      !sequenceChanged &&
+      !hasUnsavedEditRef.current &&
+      !documentNeedsDigestRefresh(documentId)
+    ) {
+      reportOpenDocumentSaveState(documentId, {
+        hasUnsavedChanges: false,
+        saved: true,
+      });
       return;
     }
     hasUnsavedEditRef.current = false;
-    let cancelled = false;
+    // Hold Send until the mail summary/digest refresh finishes — never cancel
+    // the refresh lock if the sidebar closes while the fetch is in flight.
+    const finishRefresh = beginDocumentDigestRefresh(documentId);
+    reportOpenDocumentSaveState(documentId, {
+      hasUnsavedChanges: false,
+      saved: true,
+    });
     void queryClient
-      .invalidateQueries({ queryKey: ["mail-canvas", documentId] })
-      .finally(() => {
-        if (!cancelled) {
-          setMailCanvasEditorSaved(documentId, editorId, true);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [documentId, editorId, queryClient, saved, sequence]);
+      .refetchQueries({ queryKey: ["mail-canvas", documentId] })
+      .then(
+        () => {
+          const state = queryClient.getQueryState(["mail-canvas", documentId]);
+          finishRefresh(state?.status !== "error");
+        },
+        () => finishRefresh(false),
+      );
+  }, [documentId, queryClient, saved, sequence]);
 
   return null;
 }

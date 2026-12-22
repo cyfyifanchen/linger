@@ -65,7 +65,12 @@ describe("WebSiteAuthDecision", () => {
     });
     expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "confirm");
     fireEvent.click(alwaysCheckbox);
-    fireEvent.click(allowButton);
+    // Checking the remember box must update the visible primary button so it never says "Allow once" while submitting "always".
+    expect(
+      screen.queryByRole("button", { name: "Allow once (1h)" }),
+    ).toBeNull();
+    const alwaysButton = screen.getByRole("button", { name: "Always allow" });
+    fireEvent.click(alwaysButton);
     await waitFor(() =>
       expect(onDecision).toHaveBeenCalledWith({
         approvalScope: "always",
@@ -75,6 +80,12 @@ describe("WebSiteAuthDecision", () => {
         requestId: "decision_site_1",
       }),
     );
+
+    // Unchecking restores the one-time label and submits "once" again.
+    fireEvent.click(alwaysCheckbox);
+    expect(
+      screen.getByRole("button", { name: "Allow once (1h)" }),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() =>

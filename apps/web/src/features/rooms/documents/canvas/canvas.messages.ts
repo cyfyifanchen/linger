@@ -29,6 +29,7 @@ export const canvasMessages = defineMessages("canvas", {
   emailChanged: "The email changed. Review it and send again.",
   connectMailToSend: "Connect {app} to send",
   saving: "Saving…",
+  unsavedEditsReopen: "Unsaved changes — reopen draft to finish saving",
 
   // Attachments.
   emailAttachments: "Email attachments",

@@ -9,9 +9,9 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { getTranslation } from "@/i18n/language";
 
-import { cardNoticeLines, settledCardNotice } from "./card-notice";
+import { isDecisionCardSettled } from "./card-lifecycle";
+import { SettledCardReceipt } from "./card-receipt";
 import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 import { createTeamHubApi } from "@/features/teamhub/teamhub-api";
@@ -219,21 +219,42 @@ describe("Browser connection card", () => {
     },
   );
 
-  it("renders a distinct system notice for skipped vs connected Chrome", () => {
-    const lineText = (settled: Card) => {
-      const notice = settledCardNotice(settled, "alice");
-      expect(notice).not.toBeNull();
-      return cardNoticeLines(notice!, getTranslation())
-        .map((line) => line.parts.map((part) => part.text).join(""))
-        .join("\n");
+  it("renders a distinct receipt for skipped vs connected Chrome", () => {
+    const skipped: Card = {
+      ...connected,
+      status: "answered",
+      answer: { decision: "skipped" },
     };
-    expect(lineText(connected)).toBe("You connected Chrome");
+    expect(isDecisionCardSettled(card)).toBe(false);
+    expect(isDecisionCardSettled(connected)).toBe(true);
+    expect(isDecisionCardSettled(skipped)).toBe(true);
+
+    const { rerender } = render(
+      <SettledCardReceipt
+        card={connected}
+        currentActorId="alice"
+        messageId="message-1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant_one"
+      />,
+    );
     expect(
-      lineText({
-        ...connected,
-        status: "answered",
-        answer: { decision: "skipped" },
-      }),
-    ).toBe("You skipped Chrome and chose the built-in browser");
+      screen.getByRole("button", { name: /Authorized Chrome/ }),
+    ).toBeVisible();
+
+    rerender(
+      <SettledCardReceipt
+        card={skipped}
+        currentActorId="alice"
+        messageId="message-1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant_one"
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: /Skipped Chrome/ }),
+    ).toBeVisible();
   });
 });

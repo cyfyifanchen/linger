@@ -1,5 +1,5 @@
 import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -49,10 +49,10 @@ function describeSearchKeyError(
 }
 
 /**
- * Compact 2-row web search API key card matching Mobile A8: Hero Row with
- * single top-right "Get key ↗" + dismiss "×", and one recessed docked input
- * that auto-detects the search backend from the pasted key prefix (`tvly-`,
- * `fc-`, `BSA`, `exa-`/UUID) with no manual provider switcher clutter.
+ * Compact 2-row web search API key card: Hero Row visibly names the target
+ * provider with top-right "Get key ↗" + dismiss "×", and one recessed docked
+ * input with an embedded Save button. Key-format detection suggests switching
+ * providers explicitly instead of silently sending a key to another backend.
  */
 export function SearchKeyDecision(props: RoomMessageCardProps) {
   const {
@@ -61,7 +61,10 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
     submitting: busy,
     error,
     submit: decide,
-    onSaved,
+    saveKey,
+    saving,
+    saveError: rawSaveError,
+    clearSaveError,
     notice,
   } = useKeyDecision(props);
   const t = useT();
@@ -69,6 +72,9 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
   const queryClient = useQueryClient();
   const list = useQuery(webSearchBackendInfoQueryOptions(client));
   const [apiKey, setApiKey] = useState("");
+  const [chosenId, setChosenId] = useState<TeamHubWebSearchKeyBackend | null>(
+    null,
+  );
   const view = card.search_key;
 
   const keyBackends = (list.data?.backends ?? []).filter(isWebSearchKeyBackend);
@@ -87,12 +93,11 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
       : retired && keyBackends[0]
         ? keyBackends[0].id
         : requestedId;
-  const detectedId = detectWebSearchBackendFromKey(apiKey);
   const activeId =
-    detectedId &&
+    chosenId &&
     (keyBackends.length === 0 ||
-      keyBackends.some((item) => item.id === detectedId))
-      ? detectedId
+      keyBackends.some((item) => item.id === chosenId))
+      ? chosenId
       : fallbackId;
   const matched = keyBackends.find((item) => item.id === activeId);
   const target: {
@@ -104,39 +109,29 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
     name: webSearchBackendName(activeId),
   };
 
-  const mutation = useMutation({
-    mutationFn: ({
-      backendId,
-      key,
-    }: {
-      backendId: TeamHubWebSearchKeyBackend;
-      key: string;
-    }) =>
-      teamHubData(
-        client.api.PUT("/v0/web-search/backends/{backend}/key", {
-          params: { path: { backend: backendId } },
-          body: { api_key: key, decision_id: card.decision_id },
-        }),
-      ),
-    onSuccess: async () => {
-      setApiKey("");
-      await queryClient.invalidateQueries({ queryKey: webSearchQueryKey });
-      onSaved();
-    },
-  });
+  const detectedRawId = detectWebSearchBackendFromKey(apiKey);
+  const detectedId =
+    detectedRawId &&
+    detectedRawId !== target.id &&
+    (keyBackends.length === 0 ||
+      keyBackends.some((item) => item.id === detectedRawId))
+      ? detectedRawId
+      : undefined;
+  const detectedName = detectedId
+    ? (keyBackends.find((item) => item.id === detectedId)?.name ??
+      webSearchBackendName(detectedId))
+    : undefined;
 
   if (!view) return null;
 
-  const saveError = mutation.error
-    ? describeSearchKeyError(mutation.error, target, t)
+  const saveError = rawSaveError
+    ? describeSearchKeyError(rawSaveError, target, t)
     : undefined;
   const showInteractive = canDecide && !notice;
   const subtitleText =
     view.reason !== "missing" || retired
       ? decisionCardHeading(card, t)
-      : !showInteractive
-        ? requested.name
-        : undefined;
+      : undefined;
 
   return (
     <CardBox
@@ -158,7 +153,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                 <button
                   aria-label={t(m.notNow)}
                   className="card-hero-close"
-                  disabled={busy || mutation.isPending}
+                  disabled={busy || saving}
                   onClick={() => void decide({ decision: "deny" })}
                   type="button"
                 >
@@ -170,7 +165,7 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
           icon={<Icon icon={Search01Icon} size={19} />}
           iconVariant="system"
           subtitle={subtitleText}
-          title={t(m.addSearchKey)}
+          title={t(m.addBackendKey, { backend: target.name })}
         />
       }
       label={t(m.labelSearchKey)}
@@ -200,23 +195,79 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                 invalid={Boolean(saveError)}
                 onChange={(next) => {
                   setApiKey(next);
-                  if (mutation.error) mutation.reset();
+                  clearSaveError();
                 }}
                 onSubmit={() => {
                   const trimmed = apiKey.trim();
-                  if (!trimmed || mutation.isPending) return;
-                  mutation.mutate({ backendId: target.id, key: trimmed });
+                  if (!trimmed) return;
+                  void saveKey(async () => {
+                    await teamHubData(
+                      client.api.PUT("/v0/web-search/backends/{backend}/key", {
+                        params: { path: { backend: target.id } },
+                        body: {
+                          api_key: trimmed,
+                          decision_id: card.decision_id,
+                        },
+                      }),
+                    );
+                    setApiKey("");
+                    await queryClient.invalidateQueries({
+                      queryKey: webSearchQueryKey,
+                    });
+                  });
                 }}
                 placeholder={t(m.pasteApiKey)}
                 submitDisabled={!apiKey.trim()}
                 submitLabel={
-                  mutation.isPending
+                  saving
                     ? t(webSearchMessages.checkingKey)
                     : t(commonMessages.save)
                 }
-                submitLoading={mutation.isPending}
+                submitLoading={saving}
                 value={apiKey}
               />
+              {detectedId && detectedName ? (
+                <div
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted"
+                  role="status"
+                >
+                  <span>
+                    {t(m.detectedSearchBackendHint, {
+                      backend: detectedName,
+                    })}
+                  </span>
+                  <button
+                    className="cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
+                    disabled={busy || saving}
+                    onClick={() => {
+                      setChosenId(detectedId);
+                      clearSaveError();
+                    }}
+                    type="button"
+                  >
+                    {t(m.switchSearchBackend, { backend: detectedName })}
+                  </button>
+                </div>
+              ) : chosenId && chosenId !== fallbackId ? (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted">
+                  <span>
+                    {t(m.savingToSearchBackend, { backend: target.name })}
+                  </span>
+                  <button
+                    className="cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
+                    disabled={busy || saving}
+                    onClick={() => {
+                      setChosenId(null);
+                      clearSaveError();
+                    }}
+                    type="button"
+                  >
+                    {t(m.switchSearchBackend, {
+                      backend: webSearchBackendName(fallbackId),
+                    })}
+                  </button>
+                </div>
+              ) : null}
               {saveError ? <CardError>{saveError}</CardError> : null}
             </div>
           ) : list.data?.can_save_keys === false ? (

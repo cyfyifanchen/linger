@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { COMPOSIO_LOGO_URL } from "@/features/apps/app-icon-registry";
 import { AppLogo, AppLogoTile } from "@/features/apps/app-logo";
 import { externalAppsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { ComposioKeyDialog } from "@/features/apps/provider-key-form";
@@ -12,9 +13,6 @@ import { useT } from "@/i18n/use-translation";
 
 import { accountSettingsMessages } from "./account-settings.messages";
 import { SettingRow, SettingsCard } from "./settings-ui";
-
-/** Composio serves its own mark the same way it serves connector logos. */
-const composioLogoUrl = "https://logos.composio.dev/api/composio";
 
 /** The connector provider key on Settings › Third party; voice providers are managed in Voice settings. */
 export function ApiKeysSettings() {
@@ -57,7 +55,12 @@ export function ApiKeysSettings() {
           }}
           title={
             <span className="flex items-center gap-2.5">
-              <AppLogoTile name="Composio" small url={composioLogoUrl} />
+              <AppLogoTile
+                appKey="composio"
+                name="Composio"
+                small
+                url={COMPOSIO_LOGO_URL}
+              />
               {t(accountSettingsMessages.providerKey, { provider: "Composio" })}
             </span>
           }
@@ -69,6 +72,7 @@ export function ApiKeysSettings() {
 
 /** Shared provider API key row used across Settings › Third party and Settings › Voice. */
 export function ProviderKeySettingRow({
+  appKey,
   canSave,
   dataProvider,
   detail,
@@ -80,6 +84,7 @@ export function ProviderKeySettingRow({
   selector,
   source,
 }: {
+  appKey?: string;
   canSave: boolean;
   dataProvider?: string;
   detail: string;
@@ -99,7 +104,7 @@ export function ProviderKeySettingRow({
       description={detail}
       footer={footer}
       label={label ?? name}
-      leading={<AppLogo name={name} url={logoUrl} />}
+      leading={<AppLogo appKey={appKey} name={name} url={logoUrl} />}
       selector={selector}
     >
       {canSave ? (
@@ -132,9 +137,10 @@ function ComposioKeyRow({ onOpen }: { onOpen: () => void }) {
   );
   return (
     <ProviderKeySettingRow
+      appKey="composio"
       canSave={Boolean(key?.can_save)}
       detail={detail}
-      logoUrl={composioLogoUrl}
+      logoUrl={COMPOSIO_LOGO_URL}
       name="Composio"
       onOpen={onOpen}
       source={key?.source}

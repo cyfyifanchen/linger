@@ -1,8 +1,12 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { COMPOSIO_LOGO_URL } from "@/features/apps/app-icon-registry";
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+
 import { SettledCardReceipt } from "./card-receipt";
-import { WeChatConnectionBar } from "./decision-connection-auth-view";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
 const owner = { display_name: "Alice", id: "alice", kind: "human" as const };
@@ -96,9 +100,204 @@ describe("SettledCardReceipt", () => {
     );
   });
 
-  it("expands a settled question receipt read-only and collapses back", async () => {
+  it("uses the same expiry rule for collapsed receipts and expanded cards on timed, consumed, and always approvals", async () => {
+    // 1. Timed once-approval past expires_at: BOTH collapsed and expanded show Expired.
+    const { unmount: unmountExpired } = render(
+      <SettledCardReceipt
+        card={baseCard({
+          answer: { approval_scope: "once", decision: "approve" },
+          expires_at: "2001-01-01T00:00:00Z",
+          status: "approved",
+        })}
+        currentActorId="alice"
+        messageId="msg-exp"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    const expiredReceipt = screen.getByRole("button", {
+      name: /Expired Run full web checks/,
+    });
+    expect(expiredReceipt).toBeVisible();
+    fireEvent.click(expiredReceipt);
+    expect(await screen.findByText("Expired")).toBeVisible();
+    unmountExpired();
+
+    // 2. Consumed grant with past expires_at stays Allowed in both views.
+    const { unmount: unmountConsumed } = render(
+      <SettledCardReceipt
+        card={baseCard({
+          answer: { approval_scope: "once", decision: "approve" },
+          expires_at: "2001-01-01T00:00:00Z",
+          status: "consumed",
+        })}
+        currentActorId="alice"
+        messageId="msg-used"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    const consumedReceipt = screen.getByRole("button", {
+      name: /Allowed Run full web checks/,
+    });
+    expect(consumedReceipt).toBeVisible();
+    fireEvent.click(consumedReceipt);
+    expect(await screen.findByText(/Allowed once · Used/)).toBeVisible();
+    unmountConsumed();
+
+    // 3. Always-allowed grant with past expires_at stays Always allowed in both views.
+    render(
+      <SettledCardReceipt
+        card={baseCard({
+          answer: { approval_scope: "always", decision: "approve" },
+          expires_at: "2001-01-01T00:00:00Z",
+          status: "approved",
+        })}
+        currentActorId="alice"
+        messageId="msg-always"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    const alwaysReceipt = screen.getByRole("button", {
+      name: /Allowed Run full web checks/,
+    });
+    expect(alwaysReceipt).toHaveTextContent("Always allowed");
+    fireEvent.click(alwaysReceipt);
+    expect(await screen.findByText("Always allowed")).toBeVisible();
+  });
+
+  it("shows the actually authorized account on connection_auth receipts instead of the requested account, and omits unconfirmed accounts", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [
+      {
+        auto_reminders: false,
+        created_at: "2026-10-01T00:00:00Z",
+        id: "notion-a",
+        identity_label: "requested@acme.test",
+        provider: "notion",
+        revision: 1,
+        status: "active",
+        updated_at: "2026-10-01T00:00:00Z",
+      },
+      {
+        auto_reminders: false,
+        created_at: "2026-10-02T00:00:00Z",
+        id: "notion-b",
+        identity_label: "actual@personal.test",
+        provider: "notion",
+        revision: 1,
+        status: "active",
+        updated_at: "2026-10-02T00:00:00Z",
+      },
+    ];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const authCard: DecisionMessageCard = {
+      card_type: "personal_notice",
+      connection_auth: {
+        account: "requested@acme.test",
+        app_key: "notion",
+        connection_id: "notion-b",
+      },
+      decision_id: "auth-1",
+      decision_owner: owner,
+      intent: "decision_requested",
+      kind: "connection_auth",
+      requester: agent,
+      status: "succeeded",
+      title: "Connect Notion",
+      version: 2,
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <SettledCardReceipt
+            card={authCard}
+            currentActorId="alice"
+            messageId="msg-auth"
+            onDecision={vi.fn()}
+            roomId="room-1"
+            tenantId="tenant-1"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const receipt = screen.getByRole("button", { name: /Authorized Notion/ });
+    await waitFor(() =>
+      expect(receipt).toHaveTextContent("actual@personal.test"),
+    );
+    expect(receipt).not.toHaveTextContent("requested@acme.test");
+
+    // When the authorized connection ID is no longer present, omit secondary instead of falling back to the requested account.
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <SettledCardReceipt
+            card={{
+              ...authCard,
+              connection_auth: {
+                account: "requested@acme.test",
+                app_key: "notion",
+                connection_id: "notion-deleted",
+              },
+            }}
+            currentActorId="alice"
+            messageId="msg-auth"
+            onDecision={vi.fn()}
+            roomId="room-1"
+            tenantId="tenant-1"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: /Authorized Notion/ }),
+    ).not.toHaveTextContent("requested@acme.test");
+  });
+
+  it("renders the Composio brand logo on provider_key receipts", () => {
+    const { container } = render(
+      <SettledCardReceipt
+        card={{
+          answer: { decision: "configured" },
+          card_type: "personal_notice",
+          decision_id: "prov-1",
+          decision_owner: owner,
+          intent: "decision_requested",
+          kind: "provider_key",
+          provider_key: {},
+          requester: agent,
+          status: "answered",
+          title: "Add a Composio API key",
+          version: 2,
+        }}
+        currentActorId="alice"
+        messageId="msg-prov"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    expect(
+      container.querySelector(`img[src="${COMPOSIO_LOGO_URL}"]`),
+    ).not.toBeNull();
+  });
+
+  it("expands a settled question receipt read-only with its note and collapses back", async () => {
     const questionCard: DecisionMessageCard = {
-      answer: { answers: { day: "thu" }, decision: "submit" },
+      answer: {
+        answers: { day: "thu" },
+        comment: "Prefer after 10am",
+        decision: "submit",
+      },
       card_type: "personal_notice",
       decision_id: "q-1",
       decision_owner: owner,
@@ -145,6 +344,7 @@ describe("SettledCardReceipt", () => {
       }),
     ).toBeVisible();
     expect(screen.getByText("Thursday morning")).toBeVisible();
+    expect(screen.getByText("Prefer after 10am")).toBeVisible();
     expect(screen.getByText("Done")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
     await waitFor(() =>
@@ -208,23 +408,5 @@ describe("SettledCardReceipt", () => {
         name: /Withdrawn When should we cut the release\?/,
       }),
     ).toHaveClass("card-receipt");
-  });
-});
-
-describe("WeChatConnectionBar", () => {
-  it("renders pending, connected, and timed-out 64pt single-row states", () => {
-    const onRetry = vi.fn();
-    const { rerender } = render(<WeChatConnectionBar state="pending" />);
-    expect(screen.getByText("WeChat")).toBeVisible();
-    expect(screen.getByText("Pending")).toBeVisible();
-
-    rerender(<WeChatConnectionBar account="yunhe" state="connected" />);
-    expect(screen.getByText("WeChat · yunhe")).toBeVisible();
-    expect(screen.getByText("Connected")).toBeVisible();
-
-    rerender(<WeChatConnectionBar onRetry={onRetry} state="timeout" />);
-    expect(screen.getByText("WeChat confirmation timed out")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(onRetry).toHaveBeenCalledOnce();
   });
 });

@@ -41,6 +41,7 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
 
   const pending = card.status === "pending";
   const scope = card.answer?.approval_scope;
+  const rationale = permission.rationale?.trim();
   const command =
     !permission.patch && permission.kind !== "gui"
       ? extractShellCommand(permission.input)
@@ -107,6 +108,11 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
       {pending && screenshot ? (
         <div className="pt-2 pb-1">{screenshot}</div>
       ) : null}
+      {rationale ? (
+        <p className="pt-2 text-xs leading-[18px] text-app-muted [overflow-wrap:anywhere]">
+          {rationale}
+        </p>
+      ) : null}
       <ApprovalFooter
         decision={decision}
         reasonMode={app ? "none" : "optional"}
@@ -114,6 +120,7 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
         remember={
           app?.can_remember
             ? {
+                approveLabel: t(cardsMessages.alwaysAllow),
                 label: t(cardsMessages.alwaysAllowApp, {
                   app: app.app_name || app.bundle_id,
                 }),

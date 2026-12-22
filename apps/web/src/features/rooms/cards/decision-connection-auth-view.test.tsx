@@ -1203,14 +1203,17 @@ describe("Chat connection authorization", () => {
     expect(document.querySelector(".card-subtitle")).toBeNull();
 
     const allowBtn = await enabledButton("Allow Project Writer");
+    expect(allowBtn).toHaveTextContent("Allow");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "confirm");
 
     const alwaysCheckbox = await screen.findByRole("checkbox", {
       name: "Allow Project Writer to use Notion (Alice's Notion) and always allow writes",
     });
+    expect(screen.getByText("Always allow routine writes")).toBeVisible();
     expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "never");
     expect(alwaysCheckbox).not.toBeChecked();
     fireEvent.click(alwaysCheckbox);
+    expect(allowBtn).toHaveTextContent("Allow & Always allow writes");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(allowBtn);
 
@@ -1223,6 +1226,99 @@ describe("Chat connection authorization", () => {
         }),
       ),
     );
+  });
+
+  it("clears the remember grant when background refresh drops account A and falls back to account B", async () => {
+    const activeCard: DecisionMessageCard = {
+      ...card,
+      connection_auth: { app_key: "notion", can_remember_active: true },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [
+      {
+        auto_reminders: false,
+        created_at: "2026-10-01T00:00:00Z",
+        id: "notion-1",
+        identity_label: "Account A",
+        provider: "notion",
+        revision: 1,
+        status: "active",
+        updated_at: "2026-10-01T00:00:00Z",
+      },
+      {
+        auto_reminders: false,
+        created_at: "2026-10-02T00:00:00Z",
+        id: "notion-2",
+        identity_label: "Account B",
+        provider: "notion",
+        revision: 1,
+        status: "active",
+        updated_at: "2026-10-02T00:00:00Z",
+      },
+    ];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const decision = vi.fn().mockResolvedValue(undefined);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RoomMessageCard
+            card={activeCard}
+            currentActorId="alice"
+            messageId="message-1"
+            onDecision={decision}
+            roomId="room-1"
+            tenantId="tenant_one"
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("combobox", { name: "Notion account" }),
+    ).toHaveTextContent("Account A");
+    const checkbox = await screen.findByRole("checkbox", {
+      name: /Account A.*always allow writes/i,
+    });
+    fireEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+
+    // Background refresh removes Account A so selection automatically falls back to Account B.
+    runtime.seed.externalSources.connections =
+      runtime.seed.externalSources.connections.filter(
+        (item) => item.id !== "notion-1",
+      );
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["teamhub", "external-connections"],
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Notion account" }),
+      ).toHaveTextContent("Account B"),
+    );
+    const nextCheckbox = screen.getByRole("checkbox", {
+      name: /Account B.*always allow writes/i,
+    });
+    expect(nextCheckbox).not.toBeChecked();
+
+    const allowBtn = await enabledButton("Allow Project Writer");
+    expect(allowBtn).toHaveTextContent("Allow");
+    expect(allowBtn).not.toHaveTextContent("Always allow");
+    fireEvent.click(allowBtn);
+
+    await waitFor(() =>
+      expect(decision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "notion-2",
+          decision: "approve",
+        }),
+      ),
+    );
+    expect(decision.mock.calls[0]?.[0]).not.toHaveProperty("remember");
   });
 
   it("hides one-step always-allow when server capability is absent (old TeamHub)", async () => {

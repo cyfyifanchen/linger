@@ -9,11 +9,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import { getTranslation } from "@/i18n/language";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
-import { cardNoticeLines, settledCardNotice } from "./card-notice";
+import { isDecisionCardSettled } from "./card-lifecycle";
+import { SettledCardReceipt } from "./card-receipt";
 import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
@@ -47,15 +47,14 @@ function setup(
     },
   );
   const decision = vi.fn().mockResolvedValue(undefined);
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const renderTree = (currentCard: DecisionMessageCard) => (
+    <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
         <RoomMessageCard
-          card={next}
+          card={currentCard}
           currentActorId={actorId}
           messageId="message-1"
           onDecision={decision}
@@ -63,9 +62,16 @@ function setup(
           tenantId="tenant_one"
         />
       </TeamHubRuntimeProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { decision, runtime, saved };
+  const rendered = render(renderTree(next));
+  return {
+    decision,
+    rerenderCard: (updated: DecisionMessageCard) =>
+      rendered.rerender(renderTree(updated)),
+    runtime,
+    saved,
+  };
 }
 
 async function findBox() {
@@ -169,37 +175,57 @@ describe("Web search key card", () => {
     },
   );
 
-  it("auto-detects Brave, Firecrawl, and Exa keys from prefix without manual switching", async () => {
+  it("never silently submits to another provider on key-format detection; requires explicit switch confirmation", async () => {
     const { saved } = setup({
       ...card,
       search_key: { backend: "tavily", origin: "suggested", reason: "missing" },
     });
     const box = await findBox();
     expect(within(box).queryByRole("combobox")).toBeNull();
+    expect(
+      within(box).getByRole("heading", { level: 3, name: "Add a Tavily key" }),
+    ).toBeVisible();
 
+    // Pasting a UUID key must NOT silently redirect a Tavily card to Exa.
     const field = within(box).getByLabelText("Tavily API key");
-    fireEvent.change(field, { target: { value: "BSAdemo12345" } });
-    expect(within(box).getByLabelText("Brave Search API key")).toHaveValue(
-      "BSAdemo12345",
-    );
+    fireEvent.change(field, {
+      target: { value: "123e4567-e89b-12d3-a456-426614174000" },
+    });
+    expect(within(box).getByText("Looks like a Exa key.")).toBeVisible();
+    expect(
+      within(box).getByRole("heading", { level: 3, name: "Add a Tavily key" }),
+    ).toBeVisible();
     fireEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(saved).toEqual([
         {
-          backend: "brave",
-          body: { api_key: "BSAdemo12345", decision_id: "search-1" },
+          backend: "tavily",
+          body: {
+            api_key: "123e4567-e89b-12d3-a456-426614174000",
+            decision_id: "search-1",
+          },
         },
       ]),
     );
   });
 
-  it("auto-detects provider from pasted key prefix without clearing the pasted key", async () => {
+  it("lets the user explicitly switch provider when pasting another backend's key without clearing input", async () => {
     const { saved } = setup();
     const box = await findBox();
     await within(box).findByRole("link", { name: /Get key/ });
 
     const field = within(box).getByLabelText("Tavily API key");
     fireEvent.change(field, { target: { value: "fc-detected-secret" } });
+    expect(within(box).getByText("Looks like a Firecrawl key.")).toBeVisible();
+    fireEvent.click(
+      within(box).getByRole("button", { name: "Switch to Firecrawl" }),
+    );
+    expect(
+      within(box).getByRole("heading", {
+        level: 3,
+        name: "Add a Firecrawl key",
+      }),
+    ).toBeVisible();
     expect(within(box).getByLabelText("Firecrawl API key")).toHaveValue(
       "fc-detected-secret",
     );
@@ -211,6 +237,89 @@ describe("Web search key card", () => {
           body: { api_key: "fc-detected-secret", decision_id: "search-1" },
         },
       ]),
+    );
+  });
+
+  it("deduplicates synchronous double-clicks on Save so only one PUT is sent", async () => {
+    const { runtime } = setup();
+    let resolvePut!: () => void;
+    const putCalls: unknown[] = [];
+    runtime.server.on(
+      "PUT",
+      "/v0/web-search/backends/{backend}/key",
+      ({ body, params }) =>
+        new Promise((resolve) => {
+          putCalls.push({ backend: params.backend, body });
+          resolvePut = () =>
+            resolve(
+              runtime.seed.webSearch.backends.find(
+                (backend) => backend.id === params.backend,
+              ),
+            );
+        }),
+    );
+    const box = await findBox();
+    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+      target: { value: "tvly-once-only" },
+    });
+    const saveButton = within(box).getByRole("button", { name: "Save" });
+    fireEvent.click(saveButton);
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(putCalls).toHaveLength(1));
+    resolvePut();
+    await waitFor(() => expect(putCalls).toHaveLength(1));
+  });
+
+  it("isolates draft and check state when the same decision_id bumps version to switch providers", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let resolveStaleRead!: (value: unknown) => void;
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/messages/{messageId}",
+      () =>
+        new Promise((resolve) => {
+          resolveStaleRead = resolve;
+        }),
+    );
+    const { rerenderCard } = setup(card, "alice", runtime);
+    const box = await findBox();
+    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+      target: { value: "tvly-v1-key" },
+    });
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+    expect(
+      await within(box).findByText("Key saved. Checking the request…"),
+    ).toBeVisible();
+
+    // Version 2 arrives on the same decision_id switching backend to Brave.
+    rerenderCard({
+      ...card,
+      search_key: { backend: "brave", origin: "requested", reason: "missing" },
+      version: 2,
+    });
+
+    const v2Box = await findBox();
+    expect(
+      within(v2Box).getByRole("heading", {
+        level: 3,
+        name: "Add a Brave Search key",
+      }),
+    ).toBeVisible();
+    const braveField = within(v2Box).getByLabelText("Brave Search API key");
+    expect(braveField).toHaveValue("");
+
+    // Late v1 read settles after v2 mounted and must not overwrite or hide v2 input.
+    resolveStaleRead({
+      author: { tenant_id: "tenant_one" },
+      card: { ...card, status: "pending", version: 1 },
+      id: "message-1",
+      room_id: "room-1",
+      tenant_id: "tenant_one",
+    });
+    await waitFor(() =>
+      expect(
+        within(v2Box).getByLabelText("Brave Search API key"),
+      ).toBeVisible(),
     );
   });
 
@@ -264,6 +373,9 @@ describe("Web search key card", () => {
     fireEvent.change(within(box).getByLabelText("Tavily API key"), {
       target: { value: "BSAbadkey123" },
     });
+    fireEvent.click(
+      within(box).getByRole("button", { name: "Switch to Brave Search" }),
+    );
     fireEvent.click(within(box).getByRole("button", { name: "Save" }));
 
     expect(await within(box).findByRole("alert")).toHaveTextContent(
@@ -383,7 +495,7 @@ describe("Web search key card", () => {
   );
 });
 
-describe("Web search key notice", () => {
+describe("Web search key receipt", () => {
   const settled = (answer: DecisionMessageCard["answer"]) => ({
     ...card,
     answer,
@@ -392,30 +504,42 @@ describe("Web search key notice", () => {
     status: "answered" as const,
   });
 
-  /** The system line a settled card becomes, as the reader sees it. */
-  function noticeText(next: DecisionMessageCard, viewerId: string) {
-    const notice = settledCardNotice(next, viewerId);
-    return (
-      notice &&
-      cardNoticeLines(notice, getTranslation())
-        .map((line) => line.parts.map((part) => part.text).join(""))
-        .join("\n")
-    );
-  }
+  it("names the backend whose key was saved on the collapsed 40px receipt", () => {
+    const tavilyCard = settled({ backend: "tavily", decision: "configured" });
+    const braveCard = settled({ backend: "brave", decision: "configured" });
+    expect(isDecisionCardSettled(tavilyCard)).toBe(true);
+    expect(isDecisionCardSettled(braveCard)).toBe(true);
 
-  it("names the backend whose key was saved", () => {
+    const { rerender } = render(
+      <SettledCardReceipt
+        card={tavilyCard}
+        currentActorId="alice"
+        messageId="message-1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant_one"
+      />,
+    );
     expect(
-      noticeText(
-        settled({ backend: "tavily", decision: "configured" }),
-        "alice",
-      ),
-    ).toBe("You added a Tavily key");
+      screen.getByRole("button", { name: /Configured Tavily/ }),
+    ).toBeVisible();
+
+    rerender(
+      <SettledCardReceipt
+        card={braveCard}
+        currentActorId="bob"
+        messageId="message-1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant_one"
+      />,
+    );
     expect(
-      noticeText(settled({ backend: "brave", decision: "configured" }), "bob"),
-    ).toBe("Alice added a Brave Search key instead of Tavily");
+      screen.getByRole("button", { name: /Configured Brave Search/ }),
+    ).toBeVisible();
   });
 
   it("keeps a waiting key request a card", () => {
-    expect(settledCardNotice(card, "alice")).toBeNull();
+    expect(isDecisionCardSettled(card)).toBe(false);
   });
 });

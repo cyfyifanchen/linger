@@ -1,5 +1,5 @@
-import { Cancel01Icon, Key01Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
@@ -13,13 +13,14 @@ import { useT } from "@/i18n/use-translation";
 
 import { CardBox, CardDockedInput, CardError, CardHeader } from "./card-shell";
 import { cardsMessages } from "./cards.messages";
+import { ConnectedAppIcon } from "./connected-app-identity";
 import type { RoomMessageCardProps } from "./room-message-card-contract";
 import { useKeyDecision } from "./use-key-decision";
 
 /**
- * Compact 2-row Composio API key card matching Mobile A7: Hero Row with
+ * Compact 2-row Composio API key card: Hero Row with Composio brand icon,
  * top-right "Get key ↗" + dismiss "×", and one recessed docked input with
- * an embedded Save button.
+ * an embedded Save button protected by the shared key-save guard.
  */
 export function ProviderKeyDecision(props: RoomMessageCardProps) {
   const {
@@ -27,7 +28,10 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
     submitting: busy,
     error,
     submit,
-    onSaved,
+    saveKey,
+    saving,
+    saveError: rawSaveError,
+    clearSaveError,
     notice,
   } = useKeyDecision(props);
   const t = useT();
@@ -36,24 +40,11 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
   const catalog = useQuery(externalAppsQueryOptions(client));
   const [apiKey, setApiKey] = useState("");
 
-  const mutation = useMutation({
-    mutationFn: async (value: string) => {
-      await client.saveExternalProviderKey(value);
-      await queryClient.invalidateQueries({
-        queryKey: externalAppsQueryOptions(client).queryKey,
-      });
-    },
-    onSuccess: () => {
-      setApiKey("");
-      onSaved();
-    },
-  });
-
   const canSave = catalog.data
     ? catalog.data.provider_key.can_save !== false
     : undefined;
   const showInteractive = canDecide && !notice;
-  const saveError = mutation.error?.message;
+  const saveError = rawSaveError?.message;
 
   return (
     <CardBox
@@ -75,7 +66,7 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
                 <button
                   aria-label={t(cardsMessages.notNow)}
                   className="card-hero-close"
-                  disabled={busy || mutation.isPending}
+                  disabled={busy || saving}
                   onClick={() => void submit({ decision: "deny" })}
                   type="button"
                 >
@@ -84,8 +75,14 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
               </div>
             ) : undefined
           }
-          icon={<Icon icon={Key01Icon} size={19} />}
-          iconVariant="system"
+          icon={
+            <ConnectedAppIcon
+              appKey="composio"
+              className="size-[22px] shrink-0 object-contain"
+              size={22}
+            />
+          }
+          iconVariant="brand"
           title={t(cardsMessages.addComposioKey)}
         />
       }
@@ -101,21 +98,27 @@ export function ProviderKeyDecision(props: RoomMessageCardProps) {
                 invalid={Boolean(saveError)}
                 onChange={(next) => {
                   setApiKey(next);
-                  if (mutation.error) mutation.reset();
+                  clearSaveError();
                 }}
                 onSubmit={() => {
                   const trimmed = apiKey.trim();
-                  if (!trimmed || mutation.isPending) return;
-                  mutation.mutate(trimmed);
+                  if (!trimmed) return;
+                  void saveKey(async () => {
+                    await client.saveExternalProviderKey(trimmed);
+                    setApiKey("");
+                    await queryClient.invalidateQueries({
+                      queryKey: externalAppsQueryOptions(client).queryKey,
+                    });
+                  });
                 }}
                 placeholder={t(cardsMessages.pasteApiKey)}
                 submitDisabled={!apiKey.trim()}
                 submitLabel={
-                  mutation.isPending
+                  saving
                     ? t(connectorMessages.checkingKey)
                     : t(commonMessages.save)
                 }
-                submitLoading={mutation.isPending}
+                submitLoading={saving}
                 value={apiKey}
               />
             ) : canSave === false ? (

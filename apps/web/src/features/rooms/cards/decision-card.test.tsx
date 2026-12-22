@@ -7,9 +7,8 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { getTranslation } from "@/i18n/language";
-
-import { cardNoticeLines, settledCardNotice } from "./card-notice";
+import { isDecisionCardSettled } from "./card-lifecycle";
+import { SettledCardReceipt } from "./card-receipt";
 import { RoomMessageCard } from "./room-message-card";
 import type { DecisionMessageCard } from "./room-message-card-contract";
 
@@ -948,12 +947,18 @@ describe("RoomMessageCard", () => {
 
     const { onDecision: onAlwaysDecision, unmount: unmountAlways } =
       await renderCard(appCard());
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Always allow Safari" }),
-    );
-    fireEvent.click(
+    const safariAlwaysCheckbox = screen.getByRole("checkbox", {
+      name: "Always allow Safari",
+    });
+    expect(
       screen.getByRole("button", { name: "Allow for this task" }),
-    );
+    ).toBeVisible();
+    fireEvent.click(safariAlwaysCheckbox);
+    // Checking the remember box must switch the button label so it never reads "Allow for this task" while submitting "always".
+    expect(
+      screen.queryByRole("button", { name: "Allow for this task" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Always allow" }));
     expect(onAlwaysDecision).toHaveBeenCalledWith({
       approvalScope: "always",
       decision: "approve",
@@ -963,6 +968,11 @@ describe("RoomMessageCard", () => {
       remember: undefined,
       requestId: "decision_app_1",
     });
+    // Unchecking restores the task-scoped button label.
+    fireEvent.click(safariAlwaysCheckbox);
+    expect(
+      screen.getByRole("button", { name: "Allow for this task" }),
+    ).toBeVisible();
     unmountAlways();
 
     const { unmount: unmountSettled } = await renderCard(
@@ -1042,7 +1052,7 @@ describe("RoomMessageCard", () => {
     ).not.toBeInTheDocument();
     unmountWithdrawn();
 
-    await renderCard({
+    const { unmount: unmountStopped } = await renderCard({
       ...base,
       outcome_code: "stopped_by_user",
     });
@@ -1050,22 +1060,55 @@ describe("RoomMessageCard", () => {
     expect(
       screen.queryByRole("button", { name: "Approve" }),
     ).not.toBeInTheDocument();
+    unmountStopped();
 
-    const formatNotice = (card: DecisionMessageCard) => {
-      const notice = settledCardNotice(card, "alice");
-      expect(notice).not.toBeNull();
-      return cardNoticeLines(notice!, getTranslation()).map((entry) =>
-        entry.parts.map((part) => part.text).join(""),
-      );
-    };
+    expect(isDecisionCardSettled(base)).toBe(true);
+    const { rerender } = render(
+      <SettledCardReceipt
+        card={{ ...base, outcome_code: "withdrawn_by_agent" }}
+        currentActorId="alice"
+        messageId="message_1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
     expect(
-      formatNotice({ ...base, outcome_code: "withdrawn_by_agent" }),
-    ).toEqual(["“Create a pull request in acme/api” was withdrawn"]);
-    expect(formatNotice({ ...base, outcome_code: "stopped_by_user" })).toEqual([
-      "“Create a pull request in acme/api” was stopped",
-    ]);
-    expect(formatNotice(base)).toEqual([
-      "“Create a pull request in acme/api” expired",
-    ]);
+      screen.getByRole("button", {
+        name: /Withdrawn Create a pull request in acme\/api/,
+      }),
+    ).toBeVisible();
+
+    rerender(
+      <SettledCardReceipt
+        card={{ ...base, outcome_code: "stopped_by_user" }}
+        currentActorId="alice"
+        messageId="message_1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /Stopped Create a pull request in acme\/api/,
+      }),
+    ).toBeVisible();
+
+    rerender(
+      <SettledCardReceipt
+        card={base}
+        currentActorId="alice"
+        messageId="message_1"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /Expired Create a pull request in acme\/api/,
+      }),
+    ).toBeVisible();
   });
 });

@@ -7,7 +7,10 @@ import { defineMessages } from "@/i18n/messages";
  */
 export const cardsMessages = defineMessages("cards", {
   webSearch: "Web search",
-  addSearchKey: "Add a search API key",
+  addBackendKey: "Add a {backend} key",
+  detectedSearchBackendHint: "Looks like a {backend} key.",
+  switchSearchBackend: "Switch to {backend}",
+  savingToSearchBackend: "Saving to {backend}",
   addComposioKey: "Add a Composio key",
   operationDetails: "Operation details",
   approveSend: "Send",
@@ -19,7 +22,6 @@ export const cardsMessages = defineMessages("cards", {
   personalLink: "Personal link",
   rememberBrowser: "Use the built-in browser from now on",
   skipOnce: "Skip just this time",
-  authorizeAccount: "Account to authorize",
   continueAuthorization: "Continue authorization",
   // Shared by several cards.
   cardDecisionFailed: "Card decision failed.",
@@ -44,6 +46,7 @@ export const cardsMessages = defineMessages("cards", {
 
   // Approve or deny, with a reason.
   approve: "Approve",
+  alwaysAllow: "Always allow",
   alwaysAllowApp: "Always allow {app}",
   deny: "Deny",
   approvalActions: "Approval actions",
@@ -136,8 +139,6 @@ export const cardsMessages = defineMessages("cards", {
 
   // A connected app write.
   noSubject: "No subject",
-  emailApproval: "Send approval",
-  emailDraft: "Draft",
   readOnly: "Read only",
   emailToLine: "To {recipients}",
   emailFrom: "From",
@@ -212,9 +213,7 @@ export const cardsMessages = defineMessages("cards", {
     "Your browser blocked the authorization popup. Allow popups and try again.",
   allowAgent: "Allow {name}",
   allow: "Allow",
-  allowConnectedAccount: "Allow {agent} to use your connected {app} account?",
-  allowConnectedAccountNamed:
-    "Allow {agent} to use your connected {app} account ({account})?",
+  alwaysAllowRoutineWrites: "Always allow routine writes",
   allowAndAlwaysAllow: "Allow & Always allow writes",
   allowAndAlwaysAllowAccount:
     "Allow {agent} to use {app} ({account}) and always allow writes",
@@ -226,7 +225,6 @@ export const cardsMessages = defineMessages("cards", {
 
   // A Composio API key request.
   labelComposioKey: "Composio API key requested",
-  deploymentSettings: "Deployment settings",
   keyAdded: "Key added",
   keyChecking: "Key saved. Checking the request…",
   keyPending: "Key saved. This request is still pending.",
@@ -274,54 +272,11 @@ export const cardsMessages = defineMessages("cards", {
   permissionsUnreadable: "The Mac's permissions could not be read.",
   openLingerOnThatMac: "Open Linger on that Mac to grant these permissions.",
 
-  // The system line of a settled card. `{who}` is "You", "Someone" or
-  // `noticeActor`; a translation that needs a space after a name puts it in
-  // `noticeActor`.
-  noticeActor: "{name}",
-  noticeSomeone: "Someone",
-  noAnswer: "No answer",
-  noticeUnanswered: "No one answered “{title}” in time",
-  noticeAnswered: "{who} answered “{question}” with “{answer}”",
-  noticeAddedNote: "{who} added “{note}”",
-  noticeExpired: "“{title}” expired",
-  noticeWithdrawn: "“{title}” was withdrawn",
-  noticeStopped: "“{title}” was stopped",
-  noticeDeclined: "{who} declined “{title}”",
-  noticeDeclinedWithReason: "{who} declined “{title}”: “{reason}”",
-  noticeAllowedOnce: "{who} allowed “{title}” once",
-  noticeAllowedOnceRan: "{who} allowed “{title}” once, and it ran",
-  noticeAllowedForTask: "{who} allowed “{title}” for this task",
-  noticeAlwaysAllowed: "{who} always allowed “{title}”",
-  noticeConnectedChrome: "{who} connected Chrome",
-  noticeSkippedChrome: "{who} skipped Chrome and chose the built-in browser",
-  noticeAddedComposioKey: "{who} added the Composio API key",
-  noticeAddedSearchKey: "{who} added a {backend} key",
-  noticeAddedSearchKeyInstead:
-    "{who} added a {backend} key instead of {requested}",
-  noticeAllowedSiteOnce: "{who} allowed signed-in access to {site} for 1 hour",
-  noticeAlwaysAllowedSite: "{who} always allowed signed-in access to {site}",
-  noticeConnectedApp: "{who} connected <link>{app}</link>",
-  noticeDidNotFinish: "“{title}” did not finish",
-  noticeDidNotFinishWithOutcome: "“{title}” did not finish: {outcome}",
-  noticeGranted: "{who} granted “{title}”",
-  noticeSkipped: "{who} skipped “{title}”",
-  noticeCompleted: "{who} completed “{title}”",
-  noticeCreatedRoom: "{who} created Room <link>{room}</link>",
-  noticeApproved: "{who} approved “{title}”",
-  noticeApprovedFailed: "{who} approved “{title}”, but it failed",
-  noticeApprovedFailedWithOutcome:
-    "{who} approved “{title}”, but it failed: {outcome}",
-  noticeApprovedUnknown: "{who} approved “{title}”; the result is unknown",
-  noticeApprovedUnknownWithOutcome:
-    "{who} approved “{title}”; the result is unknown: {outcome}",
-  noticeEnded: "“{title}” ended",
-
   // Compact 40px expandable receipts and unified card controls.
   view: "View",
   collapse: "Collapse",
   getKey: "Get key",
   pasteApiKey: "Paste API key…",
-  rememberAuthorization: "Remember authorization",
   receiptAuthorized: "Authorized {app}",
   receiptSent: "Sent {title}",
   receiptApproved: "Approved {title}",
@@ -337,15 +292,4 @@ export const cardsMessages = defineMessages("cards", {
   receiptCreated: "Created {name}",
   receiptFailed: "Failed {title}",
   receiptUnknown: "Uncertain {title}",
-
-  // WeChat 64pt single-row 3-state connection bar.
-  wechatTitle: "WeChat",
-  wechatAccountTitle: "WeChat · {account}",
-  wechatPendingBadge: "Pending",
-  wechatPendingHint: 'Tap "Confirm Login" in WeChat',
-  wechatConnectedBadge: "Connected",
-  wechatConnectedHint: "Connected · Disconnect anytime",
-  wechatTimedOutTitle: "WeChat confirmation timed out",
-  wechatTimedOutHint: "No response received. Try again.",
-  wechatRetry: "Retry",
 });

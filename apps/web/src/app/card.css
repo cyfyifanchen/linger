@@ -34,7 +34,7 @@
   --chat-card-button-shadow:
     0 0 0 1px rgba(23, 23, 21, 0.1), 0 1px 2px rgba(23, 23, 21, 0.04);
 
-  --chat-card-tile-brand-bg: light-dark(#ffffff, #ffffff10);
+  --chat-card-tile-brand-bg: light-dark(#ffffff, rgba(255, 255, 255, 0.94));
   --chat-card-tile-brand-shadow:
     0 0 0 1px rgba(23, 23, 21, 0.06), 0 2px 6px rgba(23, 23, 21, 0.045);
   --chat-card-tile-system-bg: light-dark(#f5f5f1, #ffffff12);
@@ -169,6 +169,7 @@
 .card-hero-tile.is-brand {
   background: var(--chat-card-tile-brand-bg);
   box-shadow: var(--chat-card-tile-brand-shadow);
+  color: #171715;
 }
 
 .card-hero-tile.is-system {
@@ -348,8 +349,7 @@
 }
 
 .card-surface .card-action,
-.card-surface .card-inline-action,
-.card-wechat-bar .card-inline-action {
+.card-surface .card-inline-action {
   height: auto;
   max-width: 100%;
   min-height: 30px;
@@ -372,8 +372,7 @@
   line-height: 1;
 }
 
-.card-surface .card-inline-action,
-.card-wechat-bar .card-inline-action {
+.card-surface .card-inline-action {
   height: 30px;
   min-height: 30px;
   padding-inline: 14px;
@@ -383,8 +382,7 @@
 }
 
 .card-surface .card-action:active:not(:disabled),
-.card-surface .card-inline-action:active:not(:disabled),
-.card-wechat-bar .card-inline-action:active:not(:disabled) {
+.card-surface .card-inline-action:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -402,15 +400,13 @@
   outline-offset: -2px;
 }
 
-.card-surface .card-secondary,
-.card-wechat-bar .card-secondary {
+.card-surface .card-secondary {
   color: var(--app-ink);
   box-shadow: var(--chat-card-button-shadow);
   background: var(--chat-card-button);
 }
 
 .card-surface .card-secondary:hover,
-.card-wechat-bar .card-secondary:hover,
 .folder-fan-trigger:hover .folder-fan-expand-cue {
   background: light-dark(#faf9f6, #ffffff1f);
 }
@@ -711,7 +707,8 @@ button.question-choice:focus-visible {
 }
 
 .card-receipt-icon.is-brand {
-  background: light-dark(#ffffff, #ffffff12);
+  background: light-dark(#ffffff, rgba(255, 255, 255, 0.94));
+  color: #171715;
 }
 
 .card-receipt-icon.is-system {
@@ -793,75 +790,6 @@ button.question-choice:focus-visible {
 
 .card-receipt:hover .card-receipt-action {
   color: var(--app-ink);
-}
-
-/* WeChat 64px single-row 3-state bar (Pending / Connected / Timed out). */
-.card-wechat-bar {
-  display: flex;
-  min-height: 64px;
-  width: var(--chat-card-compact-width);
-  max-width: 100%;
-  align-items: center;
-  gap: 12px;
-  border-radius: 16px;
-  padding: 12px 14px;
-  background: var(--chat-card-bg);
-  box-shadow: var(--chat-card-shadow);
-  font-family: var(--app-room-font);
-  letter-spacing: 0;
-}
-
-.card-wechat-bar.is-connected {
-  background: light-dark(#f2fbf6, rgba(47, 125, 60, 0.14));
-  box-shadow:
-    0 0 0 1px light-dark(#bce8ce, rgba(129, 215, 173, 0.28)),
-    0 2px 10px -4px rgba(47, 125, 60, 0.1);
-}
-
-.card-wechat-tile {
-  display: flex;
-  width: 38px;
-  height: 38px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  background: light-dark(#f0faf4, rgba(7, 193, 96, 0.15));
-}
-
-.card-wechat-bar.is-timeout .card-wechat-tile {
-  background: light-dark(#f5f5f1, rgba(255, 255, 255, 0.08));
-  opacity: 0.6;
-}
-
-.card-wechat-pill {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  border-radius: 999px;
-  padding: 0 11px;
-  font-size: 12px;
-  font-weight: 540;
-  white-space: nowrap;
-}
-
-.card-wechat-pill.is-pending {
-  background: light-dark(#fff6eb, rgba(234, 138, 42, 0.18));
-  color: light-dark(#b85a12, #f6b977);
-}
-
-.card-wechat-pill.is-connected {
-  background: light-dark(#e3f7ec, rgba(47, 125, 60, 0.26));
-  color: light-dark(#1f7a42, #81d7ad);
-}
-
-.card-wechat-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #e6862a;
 }
 
 /* Recessed 40px docked input with embedded compact satin-black Save button. */

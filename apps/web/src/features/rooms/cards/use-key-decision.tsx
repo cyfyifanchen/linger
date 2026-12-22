@@ -4,6 +4,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { webSearchBackendName } from "@/features/web-search/web-search-backends";
@@ -23,28 +24,50 @@ import {
 } from "./room-message-card-contract";
 import { useCardDecision } from "./use-card-decision";
 
-// Saving a deployment key can succeed even when TeamHub could not settle
-// this request. Recheck only the Message, never replay the key.
+/**
+ * Shared submission guard, save error handling, and post-save recheck for API
+ * key cards (Composio provider key and web search key). Saving a deployment
+ * key can succeed even when TeamHub could not settle this request: recheck
+ * reads only the Message and never replays the key, and stale reads from an
+ * older version are ignored.
+ */
 export function useKeyDecision(props: RoomMessageCardProps) {
   const { client } = useTeamHubRuntime();
   const queries = useQueryClient();
   const t = useT();
   const { tenantId, roomId, messageId, card } = props;
+  const saveInFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [saveFailure, setSaveFailure] = useState<{
+    error: Error;
+    id: string;
+    version: number;
+  }>();
+  const latestVersionRef = useRef(card.version);
+  useLayoutEffect(() => {
+    latestVersionRef.current = card.version;
+  }, [card.version]);
+
   const check = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (expectedVersion: number) => {
       const message = await readDecisionMessage(client, tenantId, roomId, {
         messageId,
         requestId: card.decision_id,
-        expectedVersion: card.version,
+        expectedVersion,
       });
       if (knownRoomMessageCard(message.card)?.kind !== card.kind)
         throw new Error(t(m.decisionMismatch));
-      return message;
+      return { expectedVersion, message };
     },
-    onSuccess: (message) =>
-      replaceLoadedRoomMessage(queries, tenantId, roomId, message),
+    onSuccess: ({ expectedVersion, message }) => {
+      if (expectedVersion !== latestVersionRef.current) return;
+      replaceLoadedRoomMessage(queries, tenantId, roomId, message);
+    },
   });
-  const refreshed = check.data?.card;
+
+  const checkMatchesCurrent =
+    check.variables === undefined || check.variables === card.version;
+  const refreshed = checkMatchesCurrent ? check.data?.message.card : undefined;
   const decision = useCardDecision({
     ...props,
     card:
@@ -52,22 +75,62 @@ export function useKeyDecision(props: RoomMessageCardProps) {
         ? refreshed
         : card,
   });
-  const onSaved = () => check.mutate();
+
+  const onSaved = () => check.mutate(card.version);
+
+  async function saveKey(run: () => Promise<void>): Promise<boolean> {
+    if (saveInFlight.current || !decision.isCurrent()) return false;
+    saveInFlight.current = true;
+    setSaving(true);
+    setSaveFailure(undefined);
+    try {
+      await run();
+      if (!decision.isCurrent()) return false;
+      onSaved();
+      return true;
+    } catch (cause) {
+      if (!decision.isCurrent()) return false;
+      setSaveFailure({
+        error: cause instanceof Error ? cause : new Error(String(cause)),
+        id: card.decision_id,
+        version: card.version,
+      });
+      return false;
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  const saveError =
+    saveFailure &&
+    saveFailure.id === card.decision_id &&
+    saveFailure.version === card.version
+      ? saveFailure.error
+      : undefined;
+
+  const clearSaveError = () => setSaveFailure(undefined);
+
+  const checkPending = checkMatchesCurrent && check.isPending;
+  const checkError = checkMatchesCurrent && check.isError;
+  const checkSuccess = checkMatchesCurrent && check.isSuccess;
+  const checkIdle = !checkMatchesCurrent || check.isIdle;
+
   const notice =
     decision.card.status !== "pending" ? (
       keyReceipt(decision.card, t)
-    ) : !decision.canDecide || check.isIdle ? null : (
+    ) : !decision.canDecide || checkIdle ? null : (
       <>
-        {check.isError ? (
+        {checkError ? (
           <CardError>{t(m.keyCheckFailed)}</CardError>
         ) : (
           <p className="text-sm text-app-muted" role="status">
-            {t(check.isPending ? m.keyChecking : m.keyPending)}
+            {t(checkPending ? m.keyChecking : m.keyPending)}
           </p>
         )}
-        {!check.isPending && (
+        {!checkPending && (
           <CardActions>
-            {check.isSuccess && (
+            {checkSuccess && (
               <CardButton
                 disabled={decision.submitting}
                 onClick={() => void decision.submit({ decision: "deny" })}
@@ -81,13 +144,22 @@ export function useKeyDecision(props: RoomMessageCardProps) {
               onClick={onSaved}
               tone="primary"
             >
-              {t(check.isError ? commonMessages.retry : m.checkRequest)}
+              {t(checkError ? commonMessages.retry : m.checkRequest)}
             </CardButton>
           </CardActions>
         )}
       </>
     );
-  return { ...decision, onSaved, notice };
+
+  return {
+    ...decision,
+    clearSaveError,
+    notice,
+    onSaved,
+    saveError,
+    saveKey,
+    saving,
+  };
 }
 
 function keyReceipt(card: DecisionMessageCard, t: Translate) {

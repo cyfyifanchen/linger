@@ -526,6 +526,121 @@ describe("Room Chat", () => {
     sidebar.unmount();
   });
 
+  it("keeps Send disabled when the mail sidebar closes with unsaved local edits until reopened and saved", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(runtime, "room-chat-mail-early-close");
+    const firstDigest = `sha256:${"3".repeat(64)}`;
+    const secondDigest = `sha256:${"4".repeat(64)}`;
+    let mailState = {
+      can_edit: true,
+      source_digest: firstDigest,
+      status: "draft" as const,
+      subject: "Draft v1",
+      to: "alice@acme.com",
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/documents/{documentId}/mail",
+      () => mailState,
+    );
+    let posted: { source_digest?: string } | undefined;
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", ({ body }) => {
+      posted = body as { source_digest?: string };
+      return { ...mailState, status: "sent" as const };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-early-close", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    let snapshot: RoomDocumentSaveSnapshot = {
+      canEdit: true,
+      durableSequence: 1,
+      status: "Saved",
+    };
+    const listeners = new Set<() => void>();
+    const makeSession = () =>
+      ({
+        getSaveSnapshot: () => snapshot,
+        readOnly: false,
+        subscribeSaveState: (listener: () => void) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      }) as unknown as RoomDocumentCollaborationSession;
+    const emit = (next: RoomDocumentSaveSnapshot) => {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    };
+
+    const sidebar1 = render(
+      <QueryClientProvider client={queryClient}>
+        <MailCanvasSaveSync documentId={document.id} session={makeSession()} />
+      </QueryClientProvider>,
+    );
+
+    // Edit enters Local pending -> Send disables.
+    act(() => {
+      emit({
+        canEdit: true,
+        durableSequence: 1,
+        status: "Local pending",
+      });
+    });
+    await waitFor(() => expect(send).toBeDisabled());
+
+    // Closing the sidebar BEFORE durable save MUST NOT re-enable Send with stale v1.
+    sidebar1.unmount();
+    expect(send).toBeDisabled();
+    expect(within(email).getByRole("status")).toHaveTextContent(
+      "Unsaved changes — reopen draft to finish saving",
+    );
+    expect(posted).toBeUndefined();
+
+    // Reopening the sidebar, saving durably, and refreshing v2 re-enables Send with v2 digest.
+    mailState = {
+      can_edit: true,
+      source_digest: secondDigest,
+      status: "draft" as const,
+      subject: "Draft v2",
+      to: "alice@acme.com",
+    };
+    snapshot = {
+      canEdit: true,
+      durableSequence: 2,
+      status: "Saved",
+    };
+    const sidebar2 = render(
+      <QueryClientProvider client={queryClient}>
+        <MailCanvasSaveSync documentId={document.id} session={makeSession()} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(email).toHaveTextContent("Draft v2");
+      expect(send).toBeEnabled();
+    });
+
+    fireEvent.click(send);
+    expect(await within(email).findByText("Sent")).toBeVisible();
+    expect(posted?.source_digest).toBe(secondDigest);
+    sidebar2.unmount();
+  });
+
   it("places the disconnected account note in the footer leading slot beside the action buttons", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.seed.externalSources.connections = [];

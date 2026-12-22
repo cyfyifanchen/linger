@@ -2,12 +2,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import { translate } from "@/i18n/language";
 
+import { useEffectiveDecisionCard } from "./card-lifecycle";
 import { cardsMessages } from "./cards.messages";
 import type {
   DecisionProps,
   RoomCardDecision,
 } from "./room-message-card-contract";
-import { useDecisionExpired } from "./use-decision-expired";
 
 type Answer = Omit<
   RoomCardDecision,
@@ -35,14 +35,7 @@ export function useCardDecision(
     );
   const authorizing =
     card.kind === "connection_auth" && card.status === "authorizing";
-  const expirable =
-    card.status === "pending" ||
-    authorizing ||
-    (card.kind === "runtime_permission" &&
-      card.status === "approved" &&
-      card.answer?.approval_scope !== "always");
-  const deadline = expirable ? card.expires_at : undefined;
-  const lapsed = useDecisionExpired(deadline);
+  const { card: effectiveCard, lapsed } = useEffectiveDecisionCard(card);
   const canDecide = authorized && !lapsed && card.status === "pending";
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<{
@@ -126,7 +119,7 @@ export function useCardDecision(
   }
 
   return {
-    card: lapsed ? { ...card, status: "expired" as const } : card,
+    card: effectiveCard ?? card,
     canDecide,
     owner,
     submitting,

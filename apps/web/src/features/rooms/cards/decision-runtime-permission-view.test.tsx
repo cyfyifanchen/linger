@@ -492,7 +492,7 @@ describe("Runtime permission decisions", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps the header minimalist without rendering rationale boilerplate", () => {
+  it("keeps the header minimalist while showing safety rationale below the permission summary", () => {
     renderCard(
       permissionCard({
         ...patchDetail,
@@ -500,8 +500,9 @@ describe("Runtime permission decisions", () => {
           "The automatic permission review is unavailable. Review this exact action before approving it; it has not run.",
       }),
     );
+    expect(document.querySelector(".card-subtitle")).toBeNull();
     expect(
-      screen.queryByText(/automatic permission review is unavailable/i),
-    ).not.toBeInTheDocument();
+      screen.getByText(/automatic permission review is unavailable/i),
+    ).toBeVisible();
   });
 });

@@ -136,7 +136,9 @@ describe("web search in the language on screen", () => {
     const box = await screen.findByRole("region", {
       name: cards.labelSearchKey,
     });
-    expect(box).toHaveTextContent(cards.addSearchKey);
+    expect(box).toHaveTextContent(
+      cards.addBackendKey.replace("{backend}", "Tavily"),
+    );
     expect(box).toHaveTextContent(
       zhCN.cardPrompts.searchKeyRejected.replace("{backend}", "Tavily"),
     );
@@ -148,11 +150,25 @@ describe("web search in the language on screen", () => {
     ).toBeVisible();
     const field = within(box).getByPlaceholderText(cards.pasteApiKey);
     fireEvent.change(field, { target: { value: "fc-zh-demo" } });
+    // Detected key suggests switching explicitly instead of silently changing target.
+    expect(
+      within(box).getByLabelText(
+        keyField.apiKey.replace("{backend}", "Tavily"),
+      ),
+    ).toHaveValue("fc-zh-demo");
+    fireEvent.click(
+      within(box).getByRole("button", {
+        name: cards.switchSearchBackend.replace("{backend}", "Firecrawl"),
+      }),
+    );
     expect(
       within(box).getByLabelText(
         keyField.apiKey.replace("{backend}", "Firecrawl"),
       ),
     ).toHaveValue("fc-zh-demo");
+    expect(box).toHaveTextContent(
+      cards.addBackendKey.replace("{backend}", "Firecrawl"),
+    );
     expect(
       within(box).getByRole("button", { name: zhCN.common.save }),
     ).toBeEnabled();

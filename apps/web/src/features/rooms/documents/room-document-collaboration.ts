@@ -7,6 +7,7 @@ import * as Y from "yjs";
 
 import {
   registerOpenDocumentSession,
+  reportOpenDocumentSaveState,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
 import {
@@ -143,12 +144,18 @@ export async function openRoomDocumentSession(input: {
   // A preconnected socket does not replay its status event on attachment.
   if (websocketProvider.status === "connected") tracker.setConnected(true);
   let destroyed = false;
-  const destroy = async () => {
+  let unsubscribePersistence: (() => void) | undefined;
+  const destroyWithReason = async (deletedLocalCopies: boolean) => {
     if (destroyed) {
       return;
     }
     destroyed = true;
-    unregister();
+    const closedWithUnsavedChanges =
+      !input.readOnly &&
+      !deletedLocalCopies &&
+      tracker.hasUnsavedLocalChanges();
+    unsubscribePersistence?.();
+    unregister({ closedWithUnsavedChanges, deletedLocalCopies });
     window.removeEventListener("offline", markBrowserOffline);
     window.removeEventListener("online", markBrowserOnline);
     provider.destroy();
@@ -157,19 +164,34 @@ export async function openRoomDocumentSession(input: {
     await persistence?.destroy();
     document.destroy();
   };
+  const destroy = () => destroyWithReason(false);
   // Deleting the Document's local copies closes the session, whether this tab
   // or another deletes them, instead of writing to a deleted database.
   const closeForDeletion = async () => {
     if (destroyed) return;
-    await destroy();
+    await destroyWithReason(true);
     input.onLocalCopiesDeleted?.();
+  };
+  const isSaved = () => {
+    const snap = tracker.getSnapshot();
+    return snap.status === "Saved" && snap.protocolError === undefined;
   };
   const unregister = registerOpenDocumentSession({
     actorId: input.actorId,
     close: closeForDeletion,
     documentId: input.documentId,
     hasUnsavedChanges: () => tracker.hasUnsavedLocalChanges(),
+    isSaved,
+    readOnly: input.readOnly,
   });
+  if (!input.readOnly) {
+    unsubscribePersistence = tracker.subscribe(() => {
+      reportOpenDocumentSaveState(input.documentId, {
+        hasUnsavedChanges: tracker.hasUnsavedLocalChanges(),
+        saved: isSaved(),
+      });
+    });
+  }
   persistence?.db?.addEventListener(
     "versionchange",
     () => void closeForDeletion(),

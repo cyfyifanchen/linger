@@ -1582,7 +1582,7 @@ describe("Room Message timeline cards", () => {
     expect(receipt).toHaveAttribute("data-card-receipt", "collapsed");
 
     fireEvent.click(receipt);
-    expect(await screen.findByText("Expired")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("Expired")).toBeVisible());
     const collapse = screen.getByRole("button", { name: "Collapse" });
     expect(collapse).toBeVisible();
 
