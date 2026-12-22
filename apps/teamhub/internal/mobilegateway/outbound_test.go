@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flynn/noise"
 	"github.com/gorilla/websocket"
 )
 
@@ -403,9 +404,19 @@ func TestPriorityPreemptionControlAndInteractiveBeatBulkDownload(t *testing.T) {
 	phone.write(frameEnd, 5, nil)
 	close(sseSend)
 
-	// Give the server goroutines a brief moment to enqueue all three responses
-	// before releasing the gate.
-	time.Sleep(40 * time.Millisecond)
+	// Wait deterministically until pong, SSE live event (stream 3), and
+	// interactive RPC (stream 5) are all queued in outbound before releasing the
+	// write gate.
+	sess := onlySession(t, g)
+	waitCondition(t, 3*time.Second, "control/SSE/RPC frames queued", func() bool {
+		sess.outbound.mu.Lock()
+		defer sess.outbound.mu.Unlock()
+		sq3 := sess.outbound.streams[3]
+		sq5 := sess.outbound.streams[5]
+		return len(sess.outbound.control) >= 1 &&
+			sq3 != nil && len(sq3.frames) >= 1 &&
+			sq5 != nil && sq5.finished && len(sq5.frames) >= 1
+	})
 
 	// Allow the already-in-flight frame plus remaining frames: pong, SSE, and
 	// interactive RPC must all arrive well before stream 1 finishes.
@@ -479,6 +490,7 @@ func TestStreamResetPurgesQueuedBulkFramesImmediately(t *testing.T) {
 	}
 
 	// Reset stream 1 while wire is stalled; queued bulk frames must be purged.
+	sess := onlySession(t, g)
 	reset, _ := json.Marshal(resetPayload{Code: "CANCELLED"})
 	phone.write(frameReset, 1, reset)
 	select {
@@ -486,12 +498,17 @@ func TestStreamResetPurgesQueuedBulkFramesImmediately(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("download handler did not exit after stream reset")
 	}
+	waitCondition(t, 3*time.Second, "stream 1 outbound queue purged", func() bool {
+		sess.outbound.mu.Lock()
+		defer sess.outbound.mu.Unlock()
+		sq := sess.outbound.streams[1]
+		return sq == nil || (sq.purged && len(sq.frames) == 0)
+	})
 
 	// Send a follow-up interactive request, then release the wire.
 	rpcHead, _ := json.Marshal(requestHead{Method: "GET", Path: "/v0/me"})
 	phone.write(frameRequest, 3, rpcHead)
 	phone.write(frameEnd, 3, nil)
-	time.Sleep(30 * time.Millisecond)
 
 	gwWire.setGated(false)
 	gwWire.allowOne <- struct{}{}
@@ -799,17 +816,30 @@ func TestWSWireSurvivesWebSocketPingUnderBackpressureAndCancelsWrite(t *testing.
 
 	writeCtx3, writeCancel3 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer writeCancel3()
+	stalled3 := make(chan struct{})
+	var stallOnce3 sync.Once
 	cancelDone := make(chan error, 1)
 	go func() {
 		for {
-			if err := w3.Write(writeCtx3, payload); err != nil {
+			timer := time.AfterFunc(120*time.Millisecond, func() {
+				stallOnce3.Do(func() { close(stalled3) })
+			})
+			err := w3.Write(writeCtx3, payload)
+			timer.Stop()
+			if err != nil {
 				cancelDone <- err
 				return
 			}
 		}
 	}()
-	// Let TCP sndbuf fill, then cancel writeCtx3 and assert fast return.
-	time.Sleep(250 * time.Millisecond)
+	select {
+	case <-stalled3:
+	case err := <-cancelDone:
+		t.Fatalf("write loop ended before TCP backpressure stalled: %v", err)
+	case <-time.After(5 * time.Second):
+		writeCancel3()
+		t.Skip("loopback socket did not stall within 5s")
+	}
 	cancelledAt := time.Now()
 	writeCancel3()
 	select {
@@ -860,4 +890,239 @@ func TestBinaryWindowPayloadEncoding(t *testing.T) {
 	if len(got) != 4 || binary.BigEndian.Uint32(got) != 0x01020304 {
 		t.Fatalf("windowPayload = %x", got)
 	}
+}
+
+func onlySession(t *testing.T, g *Gateway) *session {
+	t.Helper()
+	var found *session
+	waitCondition(t, 3*time.Second, "tracked session", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for s := range g.sessions {
+			found = s
+			return true
+		}
+		return false
+	})
+	return found
+}
+
+func waitCondition(t *testing.T, timeout time.Duration, desc string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if check() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestEnqueueUrgentBroadcastWakesAllWaitersWhenSiblingCancels(t *testing.T) {
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+	defer sessionCancel()
+	q := newOutboundQueue(sessionCtx)
+	p := newBulkPacer(false, time.Now)
+
+	for range urgentQueueDepth {
+		if err := q.enqueueUrgent(sessionCtx, []byte("fill")); err != nil {
+			t.Fatalf("fill urgent queue: %v", err)
+		}
+	}
+
+	// Capture the current wait channel to simulate a sibling waiter that
+	// consumes a wakeup right as its own context cancels, while waiter B is
+	// also waiting for the single freed slot.
+	q.mu.Lock()
+	siblingWaitCh := q.urgentSpace
+	q.mu.Unlock()
+
+	errB := make(chan error, 1)
+	go func() {
+		errB <- q.enqueueUrgent(sessionCtx, []byte("waiter-b"))
+	}()
+
+	// Free exactly one slot. A buffered cap-1 channel would let the sibling
+	// steal the single token and strand waiter B; close-and-replace broadcasts
+	// to both.
+	if _, _, ok := q.next(time.Now(), p); !ok {
+		t.Fatal("expected queued urgent frame")
+	}
+
+	select {
+	case <-siblingWaitCh:
+	case <-time.After(time.Second):
+		t.Fatal("sibling wait channel did not receive broadcast wakeup")
+	}
+	select {
+	case err := <-errB:
+		if err != nil {
+			t.Fatalf("waiter B failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter B hung after sibling consumed wakeup (lost wakeup)")
+	}
+}
+
+func TestEnqueueStreamChecksContextUnderLockAfterPurge(t *testing.T) {
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+	defer sessionCancel()
+	q := newOutboundQueue(sessionCtx)
+
+	streamCtx, streamCancel := context.WithCancelCause(sessionCtx)
+	streamCancel(errStreamReset)
+	// Stream has never enqueued before, so purgeStream is a no-op.
+	q.purgeStream(7)
+
+	err := q.enqueueStream(streamCtx, 7, []byte("late-first-frame"), 16, streamInteractive)
+	if !errors.Is(err, errStreamReset) {
+		t.Fatalf("enqueueStream after cancel+purge = %v, want errStreamReset", err)
+	}
+	q.mu.Lock()
+	_, exists := q.streams[7]
+	q.mu.Unlock()
+	if exists {
+		t.Fatal("cancelled stream should not create a fresh outbound queue entry")
+	}
+}
+
+type idleCloseContendedWire struct {
+	writeStarted chan struct{}
+	writeMu      sync.Mutex
+	readCh       chan error
+	closeCode    int
+	closeReason  string
+	closeCalled  chan struct{}
+	closeOnce    sync.Once
+}
+
+func (w *idleCloseContendedWire) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case err := <-w.readCh:
+		return nil, err
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+func (w *idleCloseContendedWire) Write(ctx context.Context, _ []byte) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	select {
+	case <-w.writeStarted:
+	default:
+		close(w.writeStarted)
+	}
+	<-ctx.Done()
+	return context.Cause(ctx)
+}
+
+func (w *idleCloseContendedWire) Close(code int, reason string) {
+	w.closeOnce.Do(func() {
+		// Mirror wsWire.Close acquiring writeMu: if Close were called before
+		// shutdown cancelled the blocked Write, this would deadlock.
+		w.writeMu.Lock()
+		w.closeCode = code
+		w.closeReason = reason
+		w.writeMu.Unlock()
+		close(w.closeCalled)
+	})
+}
+
+func TestIdleTimeoutCancelsBlockedWriteBeforeClosingWire(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	w := &idleCloseContendedWire{
+		writeStarted: make(chan struct{}),
+		readCh:       make(chan error, 1),
+		closeCalled:  make(chan struct{}),
+	}
+	_, send, err := handshakePair(t)
+	if err != nil {
+		t.Fatalf("handshakePair: %v", err)
+	}
+	s := &session{
+		wire:     w,
+		send:     send,
+		ctx:      ctx,
+		cancel:   cancel,
+		outbound: newOutboundQueue(ctx),
+		pacer:    newBulkPacer(false, time.Now),
+		streams:  map[uint32]*stream{},
+	}
+	if err := s.outbound.enqueueControl(ctx, []byte("block-write")); err != nil {
+		t.Fatalf("enqueueControl: %v", err)
+	}
+
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		s.run()
+	}()
+
+	select {
+	case <-w.writeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writeLoop did not enter blocked Write")
+	}
+
+	// Simulate readLoop hitting idleTimeout while writeLoop holds writeMu.
+	w.readCh <- context.DeadlineExceeded
+
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session.run deadlocked on idle timeout while writeLoop held writeMu")
+	}
+	if w.closeCode != closeIdle || w.closeReason != "idle" {
+		t.Fatalf("wire.Close = (%d, %q), want (%d, %q)", w.closeCode, w.closeReason, closeIdle, "idle")
+	}
+}
+
+func handshakePair(t *testing.T) (*noise.CipherState, *noise.CipherState, error) {
+	t.Helper()
+	hostKey, err := NewStaticKey(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		return nil, nil, err
+	}
+	clientKey := phoneKey(t)
+	r, err := newResponder(hostKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	initState, err := noise.NewHandshakeState(noise.Config{
+		CipherSuite:   cipherSuite,
+		Pattern:       noise.HandshakeXK,
+		Initiator:     true,
+		Prologue:      prologue(hostKey.pair.Public),
+		StaticKeypair: clientKey,
+		PeerStatic:    hostKey.pair.Public,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	msg1, _, _, err := initState.WriteMessage(nil, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.readFirst(msg1); err != nil {
+		return nil, nil, err
+	}
+	msg2, err := r.writeSecond()
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, _, _, err := initState.ReadMessage(nil, msg2); err != nil {
+		return nil, nil, err
+	}
+	msg3, _, _, err := initState.WriteMessage(nil, []byte(`{"type":"resume"}`))
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _, recv, send, err := r.readThird(msg3)
+	return recv, send, err
 }

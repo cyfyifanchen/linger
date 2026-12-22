@@ -85,7 +85,6 @@ type session struct {
 	wire           wire
 	route          string
 	downlinkWindow int
-	writeTimeout   time.Duration
 	recv           *noise.CipherState
 	send           *noise.CipherState
 	logger         *slog.Logger
@@ -171,7 +170,6 @@ func (g *Gateway) serve(parent context.Context, w wire, route string) {
 		wire:           w,
 		route:          route,
 		downlinkWindow: downlinkWindow,
-		writeTimeout:   sessionWriteTimeout,
 		recv:           recv,
 		send:           send,
 		logger:         g.logger.With("phone_id", phone.ID, "route", route),
@@ -243,9 +241,14 @@ func (s *session) run() {
 		s.writeLoop()
 	}()
 	err := s.readLoop()
+	idle := errors.Is(err, context.DeadlineExceeded) && s.ctx.Err() == nil
 	s.shutdown(err)
 	<-done
-	s.wire.Close(closeNormal, "")
+	if idle {
+		s.wire.Close(closeIdle, "idle")
+	} else {
+		s.wire.Close(closeNormal, "")
+	}
 }
 
 func (s *session) shutdown(cause error) {
@@ -316,7 +319,7 @@ func (s *session) writeLoop() {
 			return
 		}
 		start := s.pacer.now()
-		ctx, cancel := context.WithTimeout(s.ctx, s.writeTimeout)
+		ctx, cancel := context.WithTimeout(s.ctx, sessionWriteTimeout)
 		err = s.wire.Write(ctx, ciphertext)
 		cancel()
 		if err != nil {
@@ -339,9 +342,6 @@ func (s *session) readLoop() error {
 		ciphertext, err := s.wire.Read(ctx)
 		cancel()
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				s.wire.Close(closeIdle, "idle")
-			}
 			return err
 		}
 		plaintext, err := s.recv.Decrypt(nil, nil, ciphertext)
