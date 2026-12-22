@@ -19,7 +19,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
-import { MailCanvasSaveSync } from "../documents/canvas/canvas-mail-send";
+import {
+  getMailCanvasPersistenceStatus,
+  MailCanvasSaveSync,
+} from "../documents/canvas/canvas-mail-send";
 import {
   deleteRoomDocumentLocalCopies,
   registerOpenDocumentSession,
@@ -1245,6 +1248,100 @@ describe("Room Chat", () => {
       "title",
       `To ${longRecipients}`,
     );
+  });
+
+  it("omits the digest Retry button beside Connect Gmail to send when disconnected and digest refresh also failed", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.seed.externalSources.connections = [];
+    const document = seedRoomDocument(
+      runtime,
+      "room-chat-mail-disconnected-digest-failed",
+    );
+    let getCount = 0;
+    let postCount = 0;
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => {
+      getCount += 1;
+      if (getCount === 1) {
+        return {
+          can_edit: true,
+          source_digest: `sha256:${"d".repeat(64)}`,
+          status: "draft" as const,
+          subject: "Disconnected draft",
+          to: "alice@acme.com",
+        };
+      }
+      return teamHubErrorResponse(500, "INTERNAL", "temporary read error");
+    });
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", () => {
+      postCount += 1;
+      return {
+        can_edit: true,
+        source_digest: `sha256:${"d".repeat(64)}`,
+        status: "sent" as const,
+        subject: "Disconnected draft",
+        to: "alice@acme.com",
+      };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message(
+        "message-mail-disconnected-digest-failed",
+        "Disconnected draft",
+      ),
+      segments: [
+        {
+          content: "Disconnected draft",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    expect(await within(email).findByRole("status")).toHaveTextContent(
+      "Connect Gmail to send",
+    );
+
+    let hasUnsaved = false;
+    const unregister = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+
+    await waitFor(() =>
+      expect(getMailCanvasPersistenceStatus(document.id)).toBe("digest_failed"),
+    );
+    expect(getCount).toBe(2);
+    expect(within(email).getByRole("status")).toHaveTextContent(
+      "Connect Gmail to send",
+    );
+    expect(within(email).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(email).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(postCount).toBe(0);
+    unregister();
   });
 
   it("warms only the Document surface chunk once a Document card is shown", async () => {

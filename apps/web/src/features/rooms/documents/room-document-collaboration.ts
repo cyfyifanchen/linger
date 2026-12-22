@@ -136,7 +136,9 @@ export async function openRoomDocumentSession(input: {
         tracker.markRemoteHydrated();
       }
     },
-    onUnsyncedChanges: ({ number }) => tracker.setUnsyncedChanges(number),
+    // Hocuspocus's onUnsyncedChanges emits 1 on SyncStep1 startSync even with
+    // zero edits; the tracker derives unsaved edits from Yjs transactions and
+    // hydrated-vs-durable-head divergence instead.
     token,
     websocketProvider,
   });

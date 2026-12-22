@@ -17,7 +17,6 @@ describe("Room Document save tracker React subscription", () => {
     tracker.markLocalHydrated();
     tracker.markRemoteHydrated();
     tracker.setConnected(true);
-    tracker.setUnsyncedChanges(0);
     tracker.acceptDurableAck({
       head: {
         document_id: "document-1",

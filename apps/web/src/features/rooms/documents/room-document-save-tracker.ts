@@ -44,6 +44,8 @@ export class RoomDocumentSaveTracker {
   #durableHead?: DurableHead;
   #durableDeleteSetHash?: string;
   #localHydrated = false;
+  #localHydratedDeleteSetHash?: string;
+  #localHydratedStateVector?: Map<number, number>;
   #minimumDurableSequence = 0;
   #notificationScheduled = false;
   #protocolError?: RoomDocumentSaveSnapshot["protocolError"];
@@ -56,7 +58,6 @@ export class RoomDocumentSaveTracker {
     status: "Connecting",
   };
   #unacknowledgedLocalChanges = false;
-  #unsyncedChanges = 0;
 
   constructor(input: {
     document: Y.Doc;
@@ -145,17 +146,28 @@ export class RoomDocumentSaveTracker {
 
   getSnapshot = (): RoomDocumentSaveSnapshot => this.#snapshot;
 
-  /** Whether this editor changed the Document since its last durable ACK. */
+  /**
+   * Whether this editor has local or restored offline changes not yet
+   * acknowledged by a matching durable ACK. Transport handshake sync counters
+   * (such as Hocuspocus SyncStep1) do not count as local edits.
+   */
   hasUnsavedLocalChanges(): boolean {
     return (
-      !this.#readOnly &&
-      !this.#saved() &&
-      (this.#unacknowledgedLocalChanges || this.#unsyncedChanges > 0)
+      !this.#readOnly && !this.#saved() && this.#unacknowledgedLocalChanges
     );
   }
 
   markLocalHydrated(): void {
+    const firstHydration = !this.#localHydrated;
     this.#localHydrated = true;
+    if (firstHydration && !this.#readOnly) {
+      this.#localHydratedStateVector = Y.decodeStateVector(
+        Y.encodeStateVector(this.#document),
+      );
+      this.#localHydratedDeleteSetHash = fingerprintRoomDocumentDeletes(
+        this.#document,
+      );
+    }
     this.#refresh();
   }
 
@@ -179,11 +191,6 @@ export class RoomDocumentSaveTracker {
     this.#refresh();
   }
 
-  setUnsyncedChanges(count: number): void {
-    this.#unsyncedChanges = Math.max(0, count);
-    this.#refresh();
-  }
-
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -195,7 +202,6 @@ export class RoomDocumentSaveTracker {
     }
     if (transaction.local) {
       this.#unacknowledgedLocalChanges = true;
-      this.#unsyncedChanges = Math.max(1, this.#unsyncedChanges);
     }
     if (this.#localHydrated && this.#remoteHydrated) {
       this.#minimumDurableSequence = Math.max(
@@ -207,6 +213,15 @@ export class RoomDocumentSaveTracker {
   };
 
   #refresh(): void {
+    if (!this.#readOnly) {
+      if (this.#saved()) {
+        this.#unacknowledgedLocalChanges = false;
+        this.#localHydratedStateVector = undefined;
+        this.#localHydratedDeleteSetHash = undefined;
+      } else if (this.#hasRestoredLocalDivergence()) {
+        this.#unacknowledgedLocalChanges = true;
+      }
+    }
     const next = this.#deriveSnapshot();
     if (sameSnapshot(this.#snapshot, next)) {
       return;
@@ -216,6 +231,31 @@ export class RoomDocumentSaveTracker {
       this.#notificationScheduled = true;
       queueMicrotask(this.#notifySubscribers);
     }
+  }
+
+  #hasRestoredLocalDivergence(): boolean {
+    if (!this.#localHydrated || this.#durableHead === undefined) {
+      return false;
+    }
+    if (
+      this.#localHydratedStateVector !== undefined &&
+      stateVectorExceedsHead(this.#localHydratedStateVector, this.#durableHead)
+    ) {
+      return true;
+    }
+    if (
+      this.#durableDeleteSetHash !== undefined &&
+      this.#localHydratedDeleteSetHash !== undefined &&
+      this.#localHydratedDeleteSetHash !== getEmptyDeleteSetHash() &&
+      this.#localHydratedDeleteSetHash !== this.#durableDeleteSetHash &&
+      (this.#durableDeleteSetHash === getEmptyDeleteSetHash() ||
+        (this.#remoteHydrated &&
+          this.#durableDeleteSetHash !==
+            fingerprintRoomDocumentDeletes(this.#document)))
+    ) {
+      return true;
+    }
+    return false;
   }
 
   readonly #notifySubscribers = () => {
@@ -268,8 +308,7 @@ export class RoomDocumentSaveTracker {
       return { ...shared, status: "Connecting" };
     }
     const saved = this.#saved();
-    const hasPendingLocalChanges =
-      !saved && (this.#unacknowledgedLocalChanges || this.#unsyncedChanges > 0);
+    const hasPendingLocalChanges = !saved && this.#unacknowledgedLocalChanges;
     if (!this.#connectionObserved) {
       return { ...shared, status: "Connecting" };
     }
@@ -377,11 +416,52 @@ function isDurableHead(value: unknown): value is DurableHead {
   );
 }
 
+let emptyDeleteSetHash: string | undefined;
+
+function getEmptyDeleteSetHash(): string {
+  if (emptyDeleteSetHash === undefined) {
+    const empty = new Y.Doc();
+    emptyDeleteSetHash = fingerprintRoomDocumentDeletes(empty);
+    empty.destroy();
+  }
+  return emptyDeleteSetHash;
+}
+
+function stateVectorExceedsHead(
+  localVector: Map<number, number>,
+  head: DurableHead,
+): boolean {
+  if (localVector.size === 0) {
+    return false;
+  }
+  let headVector: Map<number, number>;
+  try {
+    headVector = Y.decodeStateVector(base64ToBytes(head.state_vector));
+  } catch {
+    return false;
+  }
+  for (const [client, clock] of localVector) {
+    if (clock > (headVector.get(client) ?? 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function localStateVectorMatchesHead(
   document: Y.Doc,
   head: DurableHead,
 ): boolean {
   return bytesToBase64(Y.encodeStateVector(document)) === head.state_vector;
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

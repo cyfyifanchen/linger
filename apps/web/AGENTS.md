@@ -730,16 +730,19 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - Feishu Mail setup in the connection card and app management dialog reads the
   same account-scoped status. Rechecking does not create a connection or
   open OAuth. The connect action starts authorization after setup is ready.
-- A mail canvas (`gmail` or `feishu_mail` target) message segment renders as its email card
-  (`rooms/chat/message-mail-canvas.tsx`), laid out like a message approval:
-  subject and recipient line with open-in-panel and expand controls, then
-  Send and Don't send, or one receipt line once decided; an unknown result
-  keeps Send again and Don't send. Only members who can edit see the actions,
-  and with several Gmail accounts a Send from picker chooses the sender.
-  Expanding mounts the same collaborative editor as the side panel; Send waits
-  until it is saved and posts the digest the card last loaded, refreshed after
-  each durable save. Clicking Send is what uploads to Gmail; the side-panel
-  canvas has no Send.
+- A mail canvas (`gmail`, `outlook`, or `feishu_mail` target) message segment renders as a
+  compact porcelain email card (`rooms/chat/message-mail-canvas.tsx`), laid out like a
+  message approval: single-line truncated subject and full-width recipient line with an
+  `Edit draft` button (and clickable subject) that opens the draft in the Room side panel,
+  followed by Send and Don't send (or one receipt line once decided; an unknown result keeps
+  Send again and Don't send). Only members who can edit see the actions; with several active
+  accounts for the target app, a left-slot pill chooses the sender, and when disconnected the
+  connect-account note occupies that same left slot. Send binds to the real collaboration
+  session's durable save generation (`room-document-local-copies.ts` + `canvas-mail-send.tsx`),
+  waits for a version-matched `GET /v0/documents/{documentId}/mail` digest refresh (with an
+  inline GET-only `Retry` shown only alongside the digest-refresh failure note), and never
+  unlocks when closed with unpersisted local edits or restored offline changes. Clicking Send
+  uploads to the mail provider; the side-panel canvas has no Send.
 - Active product data comes from TeamHub, never retired Workspace APIs. Web has
   no fixture backend and no build mode that swaps TeamHub out.
 - Unit tests that need TeamHub use `createTestTeamHubRuntime`

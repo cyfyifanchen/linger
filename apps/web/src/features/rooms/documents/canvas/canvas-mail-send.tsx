@@ -441,14 +441,17 @@ export function useMailCanvasSend(
     Boolean(mail.data?.subject.trim()) &&
     Boolean(mail.data?.to.trim()) &&
     (status === "draft" || status === "failed" || status === "unknown");
-  const digestRefreshFailed = persistenceStatus === "digest_failed";
+  const showDigestRefreshError =
+    !busy &&
+    !(!account && connections.isSuccess) &&
+    persistenceStatus === "digest_failed";
   const note = busy
     ? (progressText(status ?? "queued", app, t) ?? t(canvasMessages.preparing))
     : !account && connections.isSuccess
       ? t(canvasMessages.connectMailToSend, { app })
       : persistenceStatus === "unsaved_closed"
         ? t(canvasMessages.unsavedEditsReopen)
-        : digestRefreshFailed
+        : showDigestRefreshError
           ? t(canvasMessages.digestRefreshFailed)
           : !saved
             ? t(canvasMessages.saving)
@@ -463,7 +466,7 @@ export function useMailCanvasSend(
     choose: setChosen,
     decline: () => decline.mutate(),
     declining: decline.isPending,
-    digestRefreshFailed,
+    digestRefreshFailed: showDigestRefreshError,
     mail: mail.data,
     note,
     problem: busy ? undefined : problem,
