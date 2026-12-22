@@ -361,7 +361,8 @@ func (d *Daemon) resolveProviderPrepareSpec(ctx context.Context, command protoco
 	}
 	d.applyLocalModelPiProfile(&spec)
 	spec.SupportsActivityProgress = d.activityProgress.Load()
-	spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+	spec.ContextWindow = d.resolveLocalModelContextWindowForSpec(spec)
+	d.applyPinnedMinimalSkills(&spec)
 	return spec, "", ""
 }
 

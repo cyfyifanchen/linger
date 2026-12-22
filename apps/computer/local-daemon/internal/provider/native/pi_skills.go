@@ -1,12 +1,14 @@
 package native
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -53,11 +55,18 @@ func piIsManagedLocalModel(spec RunSpec) bool {
 	return piIsManagedLocalModelName(spec.Model, spec.DefaultModel)
 }
 
-func piMinimalSkillsThreshold(spec RunSpec) int {
-	if piIsManagedLocalModel(spec) {
-		return piLocalMinimalSkillsMaxContextWindow
+// UsesMinimalSkillIndexForModel reports whether a Pi run on the given model
+// and context window uses the compact inline skill index instead of Pi's
+// full-description --skill expansion.
+func UsesMinimalSkillIndexForModel(model, defaultModel string, contextWindow int, disableMicroPrefix bool) bool {
+	limit := piMinimalSkillsMaxContextWindow
+	if piIsManagedLocalModelName(model, defaultModel) {
+		limit = piLocalMinimalSkillsMaxContextWindow
 	}
-	return piMinimalSkillsMaxContextWindow
+	if disableMicroPrefix {
+		limit = piLegacyMinimalSkillsMaxContextWindow
+	}
+	return contextWindow > 0 && contextWindow <= limit
 }
 
 // UsesMinimalSkillIndex reports whether spec uses the compact inline skill
@@ -67,11 +76,7 @@ func UsesMinimalSkillIndex(spec RunSpec) bool {
 }
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
-	limit := piMinimalSkillsThreshold(spec)
-	if spec.DisableMicroPrefix {
-		limit = piLegacyMinimalSkillsMaxContextWindow
-	}
-	return spec.ContextWindow > 0 && spec.ContextWindow <= limit
+	return UsesMinimalSkillIndexForModel(spec.Model, spec.DefaultModel, spec.ContextWindow, spec.DisableMicroPrefix)
 }
 
 // EffectivePiSystemPrompt returns spec.SystemPrompt with the compact inline
@@ -81,10 +86,10 @@ func EffectivePiSystemPrompt(spec RunSpec) string {
 }
 
 // piEffectiveSystemPrompt returns spec.SystemPrompt with the compact skill
-// index appended at the end (after StaticPrefixEndMarker) for 16K-class models.
-// Keeping it after the marker preserves KV prefix alignment with warmup.
+// index appended at the end for minimal-tier models unless the caller already
+// placed a pinned minimal skill index into spec.SystemPrompt.
 func piEffectiveSystemPrompt(spec RunSpec) string {
-	if !usesMinimalSkillIndex(spec) {
+	if spec.SkillsIndexed || !usesMinimalSkillIndex(spec) {
 		return spec.SystemPrompt
 	}
 	index := piMinimalSkillIndex(spec.Dir)
@@ -97,44 +102,117 @@ func piEffectiveSystemPrompt(spec RunSpec) string {
 	return strings.TrimRight(spec.SystemPrompt, "\n") + "\n\n" + index
 }
 
-func piMinimalSkillIndex(dir string) string {
-	if strings.TrimSpace(dir) == "" {
-		return ""
+func lstatNonSymlinkDir(path string) (os.FileInfo, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !info.IsDir() {
+		return nil, false
 	}
-	skillsDir := filepath.Join(dir, ".agents", "skills")
-	entries, err := os.ReadDir(skillsDir)
+	return info, true
+}
+
+// ReadPiMinimalSkills reads skill directories under <dir>/.agents/skills and
+// returns their compact entries sorted by Name ascending. Symlinks and
+// non-regular files are ignored.
+func ReadPiMinimalSkills(dir string) []PiSkillEntry {
+	entries, _ := readPiMinimalSkillsWithModTime(dir)
+	return entries
+}
+
+func readPiMinimalSkillsWithModTime(dir string) ([]PiSkillEntry, time.Time) {
+	trimmedDir := strings.TrimSpace(dir)
+	if trimmedDir == "" {
+		return nil, time.Time{}
+	}
+	agentsDir := filepath.Join(trimmedDir, ".agents")
+	if _, ok := lstatNonSymlinkDir(agentsDir); !ok {
+		return nil, time.Time{}
+	}
+	skillsDir := filepath.Join(agentsDir, "skills")
+	dirInfo, ok := lstatNonSymlinkDir(skillsDir)
+	if !ok {
+		return nil, time.Time{}
+	}
+	newest := dirInfo.ModTime()
+	skillsRoot, err := os.OpenRoot(skillsDir)
 	if err != nil {
-		return ""
+		return nil, time.Time{}
 	}
-	const header = "<skills>\nRead .agents/skills/<name>/SKILL.md when a task matches:\n"
-	const footer = "</skills>"
-	type skill struct{ name, hint string }
-	var skills []skill
-	var used piTextSize
-	used.add(header + footer)
+	defer skillsRoot.Close()
+	dirFile, err := skillsRoot.Open(".")
+	if err != nil {
+		return nil, time.Time{}
+	}
+	entries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return nil, time.Time{}
+	}
+	var skills []PiSkillEntry
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || !entry.IsDir() {
 			continue
 		}
-		skillFile := filepath.Join(skillsDir, name, "SKILL.md")
-		info, statErr := os.Stat(skillFile)
-		if statErr != nil || info.IsDir() {
+		skillDirInfo, dirErr := skillsRoot.Lstat(name)
+		if dirErr != nil || skillDirInfo.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !skillDirInfo.IsDir() {
 			continue
 		}
-		skills = append(skills, skill{name, piSkillHintFromMarkdown(skillFile)})
-		used.add(name + "\n")
+		rel := filepath.Join(name, "SKILL.md")
+		info, statErr := skillsRoot.Lstat(rel)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		file, openErr := skillsRoot.Open(rel)
+		if openErr != nil {
+			continue
+		}
+		fileInfo, fstatErr := file.Stat()
+		if fstatErr != nil || !fileInfo.Mode().IsRegular() {
+			_ = file.Close()
+			continue
+		}
+		hint := piSkillHintFromReader(file)
+		_ = file.Close()
+		if fileInfo.ModTime().After(newest) {
+			newest = fileInfo.ModTime()
+		}
+		skills = append(skills, PiSkillEntry{
+			Name: name,
+			Hint: hint,
+		})
 	}
 	if len(skills) == 0 {
+		return nil, time.Time{}
+	}
+	slices.SortFunc(skills, func(a, b PiSkillEntry) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return skills, newest
+}
+
+func formatPiSkillIndexBlock(tag string, entries []PiSkillEntry) string {
+	if len(entries) == 0 {
 		return ""
 	}
-
+	header := "<" + tag + ">\nRead .agents/skills/<name>/SKILL.md when a task matches:\n"
+	footer := "</" + tag + ">"
+	skills := slices.Clone(entries)
+	var used piTextSize
+	used.add(header + footer)
+	for _, entry := range skills {
+		used.add(entry.Name + "\n")
+	}
 	// Short hints leave their unused share for longer ones, independent of name order.
-	slices.SortStableFunc(skills, func(a, b skill) int { return len(a.hint) - len(b.hint) })
+	slices.SortStableFunc(skills, func(a, b PiSkillEntry) int {
+		if diff := len(a.Hint) - len(b.Hint); diff != 0 {
+			return diff
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	lines := make([]string, len(skills))
 	for i, s := range skills {
-		lines[i] = s.name
-		if hint := piFitSkillHint(s.hint, used, len(skills)-i); hint != "" {
+		lines[i] = s.Name
+		if hint := piFitSkillHint(s.Hint, used, len(skills)-i); hint != "" {
 			lines[i] += ": " + hint
 			used.add(": " + hint)
 		}
@@ -143,8 +221,27 @@ func piMinimalSkillIndex(dir string) string {
 	return header + strings.Join(lines, "\n") + "\n" + footer
 }
 
+// FormatPiMinimalSkillIndex formats entries as a compact <skills> prompt block
+// bounded by the cold-resume byte and token budgets.
+func FormatPiMinimalSkillIndex(entries []PiSkillEntry) string {
+	return formatPiSkillIndexBlock("skills", entries)
+}
+
+// FormatPiAdditionalSkillIndex formats extra workspace skills as a trailing
+// <additional-skills> prompt block.
+func FormatPiAdditionalSkillIndex(entries []PiSkillEntry) string {
+	return formatPiSkillIndexBlock("additional-skills", entries)
+}
+
+func piMinimalSkillIndex(dir string) string {
+	return FormatPiMinimalSkillIndex(ReadPiMinimalSkills(dir))
+}
+
 // Measure against a copy so only the trimmed hint counts toward the next share.
 func piFitSkillHint(hint string, used piTextSize, left int) string {
+	if hint == "" {
+		return ""
+	}
 	tokens := used.tokens()
 	if used.bytes >= piSkillIndexMaxBytes || tokens >= piSkillIndexMaxTokens {
 		return ""
@@ -167,7 +264,11 @@ func piSkillHintFromMarkdown(skillFile string) string {
 		return ""
 	}
 	defer file.Close()
-	buf, err := io.ReadAll(io.LimitReader(file, piSkillFrontmatterReadLimit))
+	return piSkillHintFromReader(file)
+}
+
+func piSkillHintFromReader(r io.Reader) string {
+	buf, err := io.ReadAll(io.LimitReader(r, piSkillFrontmatterReadLimit))
 	if err != nil {
 		return ""
 	}

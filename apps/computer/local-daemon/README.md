@@ -511,6 +511,19 @@ before a Run, the downloaded model that Run's Agent names.
   RAM-resident (`resident: "ram"`) KV prefixes for the default effort
   (`linger-meta` and `linger-alter-ego`, selecting minimal, compact, or full
   instructions from the model's effective `effective_posture.context_tokens`).
+  For minimal-tier models (up to 64K for managed local/BYOK, 32K general, or
+  16K with `micro_prefix` disabled), warm-up scans materialized workspaces
+  under `state/context-views` (ignoring symlinks and non-regular files) for the
+  shared minimal Pi skill index, embeds `<skills>` before
+  `StaticPrefixEndMarker`, and commits the pinned `(Name, Hint)` entries into a
+  generation-fenced `PinnedMinimalSkillsCache` persisted atomically at
+  `state/pinned-minimal-skills.json` (invalidated on local-model unload, reload,
+  or `StopAll`, and preserved across clean Daemon restarts while local model
+  engines keep running). Matching live Runs and `provider.prepare` calls embed
+  the identical `<skills>` block before the static-prefix boundary and append
+  any workspace-specific extra skills at the tail inside `<additional-skills>`,
+  falling back cleanly to the post-dynamic `<skills>` block whenever any pinned
+  entry is missing or modified.
   When PolyStrata reports `effort_position == "start"`, the Daemon then warms
   each remaining supported non-default effort at low priority (yielding whenever
   active user leases hold the model) as SSD-only lazy pins (`resident: "disk"`,
@@ -827,7 +840,11 @@ model it is:
   coding-assistant prompt, tool list and pointers to Pi's own docs.
   For context windows up to 32K (up to 64K for managed local and BYOK models;
   16K with `micro_prefix` disabled), Pi gets
-  a compact skill index after the static prefix. The index uses the cold-resume
+  a compact skill index: when PolyStrata prefix warm-up pinned a matching common
+  skill subset for the active model, that `<skills>` block sits immediately
+  before the static-prefix boundary with any extra workspace skills appended at
+  the tail in `<additional-skills>`; otherwise the full workspace `<skills>`
+  index sits after the dynamic instructions. Each block uses the cold-resume
   estimator to stay within 375 tokens and 1,500 bytes. It reserves space for
   every name, then shares the remaining budget among first-sentence hints of
   up to 160 characters each. If names alone exceed either limit, the index

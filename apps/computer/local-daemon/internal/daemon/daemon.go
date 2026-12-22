@@ -106,6 +106,10 @@ type Options struct {
 	// HostRAMBytes returns host total RAM in bytes as a fallback when PolyStrata
 	// status omits hardware RAM metadata.
 	HostRAMBytes func() uint64
+	// PinnedMinimalSkills holds minimal-tier Pi skill entries currently pinned
+	// by prefix warm-up so matching Runs align their <skills> block before the
+	// static-prefix boundary.
+	PinnedMinimalSkills *native.PinnedMinimalSkillsCache
 }
 
 type OperationResolver interface {
@@ -314,8 +318,9 @@ type Daemon struct {
 	modelSource         ModelSourceManager
 	// dialNetwork opens and closes one connection for the reachability check
 	// after a failed model call; nil dials for real.
-	dialNetwork  func(ctx context.Context, network, address string) error
-	runtimeSetup RuntimeSetupManager
+	dialNetwork         func(ctx context.Context, network, address string) error
+	runtimeSetup        RuntimeSetupManager
+	pinnedMinimalSkills *native.PinnedMinimalSkillsCache
 	// localModelsMu orders runner.local_models sends with their revision.
 	localModelsMu       sync.Mutex
 	localModelsRevision uint64
@@ -481,6 +486,7 @@ func New(options Options) (*Daemon, error) {
 		warmupRoomPrefix:         options.WarmupRoomPrefix,
 		probeRoomWarmupCaps:      options.ProbeRoomWarmupCapabilities,
 		hostRAMBytesFn:           options.HostRAMBytes,
+		pinnedMinimalSkills:      options.PinnedMinimalSkills,
 		welcomeRefreshStagger:    defaultWelcomeRefreshStagger,
 		contextDispatchLimit:     defaultContextDispatchLimit,
 		retryDelay:               defaultRetryDelay(options.RetryDelay),

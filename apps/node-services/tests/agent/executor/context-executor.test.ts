@@ -2536,6 +2536,7 @@ interface PreflightHarnessOptions {
   ) => Promise<void>;
   readonly statusPublisher?: RuntimeStatusPublisher;
   readonly executionEpoch?: string;
+  readonly instructionTier?: "full" | "compact" | "minimal";
 }
 
 const createPreflightHarness = async (
@@ -2568,6 +2569,9 @@ const createPreflightHarness = async (
           sandboxMode: "workspace-write",
           resources: { mcpServers: [] },
         },
+        ...(options.instructionTier
+          ? { instructionTier: options.instructionTier }
+          : {}),
         setActiveRunContext() {},
         async deactivate() {
           await provider.close();
@@ -3064,6 +3068,131 @@ describe("ContextExecutor preflight before activation", () => {
       await harness.executor.stop();
     },
   );
+
+  it.each(["minimal", "compact", "full"] as const)(
+    "renders accepted notifications compactly with mentioned cue only for minimal instructionTier (tier=%s)",
+    async (instructionTier) => {
+      const provider = new RecordingProvider();
+      const harness = await createPreflightHarness(provider, {
+        instructionTier,
+      });
+      await harness.create(harness.createOptions);
+      const mentionedMessage = {
+        ...message("notif-1", ""),
+        acceptedNotification: {
+          inboxId: "room:room-1",
+          after: "1",
+          through: "2",
+          messages: [
+            {
+              id: "msg-1",
+              body: "Check status",
+              author: "Alice",
+              mentioned: true,
+            },
+          ],
+        },
+      } as unknown as Message;
+
+      await harness.executor.submitTrustedTurn([mentionedMessage]);
+      await harness.executor.start();
+      await eventually(() => expect(provider.inputs).toHaveLength(1));
+
+      const delivered = provider.inputs[0]!.text;
+      if (instructionTier === "minimal") {
+        expect(delivered).toContain("[Inbox room:room-1 (1)]");
+        expect(delivered).toContain(
+          'message_id="msg-1" Alice [mentioned you]: "Check status"',
+        );
+        expect(delivered).toContain(
+          "Deliver visible replies via standalone teamhub message send.",
+        );
+        expect(delivered).not.toContain("Inbox updates are available:");
+        expect(delivered).not.toContain("Use the messages shown above");
+      } else {
+        expect(delivered).toContain("Inbox updates are available:");
+        expect(delivered).toContain("- Inbox room:room-1");
+        expect(delivered).toContain("Use the messages shown above");
+        expect(delivered).not.toContain(
+          "Deliver visible replies via standalone teamhub message send.",
+        );
+      }
+
+      if (instructionTier === "minimal") {
+        const unmentionedMessage = {
+          ...message("notif-2", ""),
+          acceptedNotification: {
+            inboxId: "room:room-1",
+            after: "2",
+            through: "3",
+            messages: [
+              {
+                id: "msg-2",
+                body: "Side note",
+                author: "Bob",
+                mentioned: false,
+              },
+            ],
+          },
+        } as unknown as Message;
+        await harness.executor.submitTrustedTurn([unmentionedMessage]);
+        await eventually(() => expect(provider.inputs).toHaveLength(2));
+        const secondDelivered = provider.inputs[1]!.text;
+        expect(secondDelivered).toContain("[Inbox room:room-1 (1)]");
+        expect(secondDelivered).not.toContain(
+          "Deliver visible replies via standalone teamhub message send.",
+        );
+      }
+      await harness.executor.stop();
+    },
+  );
+
+  it("keeps the default inbox envelope for alter_ego Contexts even on minimal instructionTier", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      instructionTier: "minimal",
+    });
+    const alterEgoRef: ExecutionContextRef = {
+      kind: "alter_ego",
+      agentId: "agent-1",
+      taskId: "task-42",
+    };
+    await harness.create({
+      ...harness.createOptions,
+      ref: alterEgoRef,
+      features: testFeaturePorts(alterEgoRef),
+    });
+    const alterEgoMessage = {
+      ...message("notif-ae-1", ""),
+      acceptedNotification: {
+        inboxId: "meta:task-42",
+        after: "1",
+        through: "2",
+        messages: [
+          {
+            id: "msg-ae-1",
+            body: "Continue drafting",
+            author: "Orchestrator",
+            mentioned: true,
+          },
+        ],
+      },
+    } as unknown as Message;
+
+    await harness.executor.submitTrustedTurn([alterEgoMessage]);
+    await harness.executor.start();
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+
+    const delivered = provider.inputs[0]!.text;
+    expect(delivered).toContain("Inbox updates are available:");
+    expect(delivered).toContain("- Inbox meta:task-42");
+    expect(delivered).toContain("Use the messages shown above");
+    expect(delivered).not.toContain("[Inbox meta:task-42");
+    expect(delivered).not.toContain(
+      "Deliver visible replies via standalone teamhub message send.",
+    );
+    await harness.executor.stop();
+  });
 });
 
 describe("ContextExecutor activation abort", () => {

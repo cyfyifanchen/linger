@@ -92,6 +92,11 @@ type Options struct {
 	EnsureLoadTimeout time.Duration
 	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
 	WarmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	// OnPrefixWarmupInvalidated runs after releasing Library locks whenever a
+	// model's prefix warm-up state is semantically invalidated (empty piModel
+	// invalidates all models). Process teardown via Close does not invoke it so
+	// persisted pins survive restarts while local model engines stay running.
+	OnPrefixWarmupInvalidated func(piModel string)
 	// IdleUnloadTTL is how long a loaded model may sit unused before automatic
 	// `library unload`. Zero or negative disables idle auto-unload (the default);
 	// a positive duration enables the idle sweeper for that idle span.
@@ -182,12 +187,14 @@ type Library struct {
 	probeUnknown    map[string]probeFingerprint
 	polySlots       map[string]polySlotResult
 	// polySlotGenerations fences in-flight slot lookups against lifecycle changes.
-	polySlotGenerations map[string]uint64
-	prober              *concurrencyProber
-	warmupPrefix        func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
-	beforeModelTeardown func()
-	prefixWarmups       map[string]*activePrefixWarmup
-	prefixWarmed        map[string]prefixWarmupFingerprint
+	polySlotGenerations       map[string]uint64
+	prober                    *concurrencyProber
+	warmupPrefix              func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
+	beforeModelTeardown       func()
+	onPrefixWarmupInvalidated func(piModel string)
+	prefixWarmups             map[string]*activePrefixWarmup
+	prefixWarmupInFlight      map[string][]<-chan struct{}
+	prefixWarmed              map[string]prefixWarmupFingerprint
 	// causes holds, by model, the cause the last job's error line gave. The
 	// tool's status keeps only the code, so each read puts the cause back on
 	// a row that still fails with that code.
@@ -334,16 +341,17 @@ func New(options Options) *Library {
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
-		ensureLoadTimeout:   options.EnsureLoadTimeout,
-		warmupPrefix:        options.WarmupPrefix,
-		beforeModelTeardown: options.BeforeModelTeardown,
-		idleUnloadTTL:       idleUnloadTTL, idleSweepInterval: idleSweepInterval,
+		ensureLoadTimeout:         options.EnsureLoadTimeout,
+		warmupPrefix:              options.WarmupPrefix,
+		beforeModelTeardown:       options.BeforeModelTeardown,
+		onPrefixWarmupInvalidated: options.OnPrefixWarmupInvalidated,
+		idleUnloadTTL:             idleUnloadTTL, idleSweepInterval: idleSweepInterval,
 		managedPiRoots:     options.ManagedPiRoots,
 		withPiSettingsSync: options.WithPiSettingsSync,
 		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), downloadTracker: newDownloadProgressTracker(defaultDownloadStallGrace), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
 		polySlots:           make(map[string]polySlotResult),
 		polySlotGenerations: make(map[string]uint64),
-		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
+		prefixWarmups:       make(map[string]*activePrefixWarmup), prefixWarmupInFlight: make(map[string][]<-chan struct{}), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
 		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
@@ -526,7 +534,7 @@ func (l *Library) Close() {
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()
 	}
-	l.cancelAllPrefixWarmupsLocked()
+	l.stopAllPrefixWarmupsLocked()
 	l.cancelStartupRestoreLocked()
 	l.cancelBackgroundPrefetchLocked()
 	clear(l.pendingEngineUpgrades)
@@ -1768,10 +1776,11 @@ func (l *Library) UnloadAllLoaded(ctx context.Context) {
 		}
 		l.cancelProbe(modelID)
 		l.mu.Lock()
-		l.cancelPrefixWarmupLocked(modelID)
+		invalidated := l.cancelPrefixWarmupLocked(modelID)
 		l.unloading[modelID] = struct{}{}
 		l.mu.Unlock()
 		l.notifyBeforeModelTeardown()
+		l.notifyPrefixWarmupInvalidatedModels(invalidated)
 
 		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
 		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: modelID})
@@ -2680,13 +2689,14 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 			// Registered before the answer: a caller that waits for the
 			// accepted job must find it running.
 			if accepted {
+				var invalidated []string
 				l.mu.Lock()
 				if action.Name == ActionLoad {
 					l.cancelProbeLocked(action.Model)
-					l.cancelPrefixWarmupLocked(action.Model)
+					invalidated = append(invalidated, l.cancelPrefixWarmupLocked(action.Model)...)
 					for _, unloadModel := range action.UnloadFirst {
 						l.cancelProbeLocked(unloadModel)
-						l.cancelPrefixWarmupLocked(unloadModel)
+						invalidated = append(invalidated, l.cancelPrefixWarmupLocked(unloadModel)...)
 					}
 				}
 				l.jobs[action.Model] = &job{action: action}
@@ -2695,6 +2705,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 				if action.Name == ActionLoad {
 					l.notifyBeforeModelTeardown()
 				}
+				l.notifyPrefixWarmupInvalidatedModels(invalidated)
 			}
 			answer.give(refusal)
 		}
@@ -3821,6 +3832,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 			}
 			l.mu.Unlock()
 			for _, item := range deferred {
+				l.notifyPrefixWarmupInvalidatedModels(item.invalidated)
 				if item.overlayID != 0 {
 					l.notifyBeforeModelTeardown()
 					l.publishEngineUpgradeSnapshot(true)
@@ -4219,10 +4231,11 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 		l.mu.Unlock()
 		return
 	}
-	l.cancelPrefixWarmupLocked(id)
+	invalidated := l.cancelPrefixWarmupLocked(id)
 	l.unloading[id] = struct{}{}
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 	defer func() {
 		l.mu.Lock()
 		delete(l.unloading, id)

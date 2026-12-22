@@ -1,4 +1,6 @@
+export { COMPACT_MENTIONED_DELIVERY_CUE } from "./accepted-notification.js";
 export {
+  COMPACT_INBOX_PROMPT_TEMPLATE,
   DEFAULT_INBOX_PROMPT_TEMPLATE,
   renderDirectInboxChange,
   renderDirectMessagePreviews,

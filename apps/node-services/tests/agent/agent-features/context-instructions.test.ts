@@ -703,6 +703,7 @@ describe("16K minimal instruction tier", () => {
       "## How a turn works",
       "1. Reply first: if quick, send the answer right away with teamhub message send; otherwise",
       "For greetings, small talk, and opinions, reply in one standalone teamhub message send call (no files, browsing, or Skills); use a Skill only when the task matches.",
+      "Use incoming messages directly when sufficient; read earlier history with teamhub message read/search only when needed.",
       "## Who you answer to",
       "teamhub docs list [--shared]",
       "teamhub docs get <id>",
@@ -900,6 +901,9 @@ describe("Windows vs POSIX conditional prompt rendering", () => {
       }
       if (instructionTier === "minimal" && contextKind === "meta") {
         expect(prompt.length).toBeLessThanOrEqual(9_200);
+        expect(prompt).toContain(
+          "Use incoming messages directly when sufficient; read earlier history with teamhub message read/search only when needed.",
+        );
       }
     },
   );

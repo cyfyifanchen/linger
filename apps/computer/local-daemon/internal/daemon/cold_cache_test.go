@@ -281,6 +281,146 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 	}
 }
 
+func TestColdCacheResume64KLocalAndPinnedSkills(t *testing.T) {
+	t.Run("64K local model includes minimal skill index in estimate", func(t *testing.T) {
+		d, _, spec, _ := coldCacheResumeFixture(t)
+		spec.ContextWindow = 64 * 1024
+		spec.SystemPrompt = strings.Repeat("s", 4*(coldCacheRotatePromptTokens-2))
+		skill := filepath.Join(spec.WorkingDirectory, ".agents", "skills", "example")
+		if err := os.MkdirAll(skill, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\ndescription: Local 64K skill.\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
+			t.Fatalf("64K local prompt omitted minimal skill index: %d tokens", tokens)
+		}
+		d.executor.DisableMicroPrefix = true
+		if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
+			t.Fatalf("64K local prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+		}
+	})
+
+	t.Run("pinned skills and additional skills are counted once without double counting", func(t *testing.T) {
+		d, _, spec, _ := coldCacheResumeFixture(t)
+		spec.ContextWindow = 24 * 1024
+		staticPart := strings.Repeat("s", 4*2000)
+		dynamicPart := "Dynamic tail"
+		spec.SystemPrompt = staticPart + "\n\n" + dynamicPart
+		spec.StaticPrefixBytes = len(staticPart)
+
+		writeSkill := func(name, desc string) {
+			t.Helper()
+			dir := filepath.Join(spec.WorkingDirectory, ".agents", "skills", name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeSkill("common-a", "Shared skill alpha.")
+		writeSkill("extra-b", "Workspace extra skill beta.")
+
+		cache := native.NewPinnedMinimalSkillsCache()
+		seedPinnedSkills(cache, localmodels.NormalizeLocalPiModel(localRunModel), []native.PiSkillEntry{
+			{Name: "common-a", Hint: "Shared skill alpha"},
+		})
+		d.pinnedMinimalSkills = cache
+
+		pinnedSpec := spec
+		d.applyPinnedMinimalSkills(&pinnedSpec)
+		if !pinnedSpec.SkillsIndexed {
+			t.Fatal("applyPinnedMinimalSkills did not mark SkillsIndexed=true")
+		}
+		if !strings.Contains(pinnedSpec.SystemPrompt, "<skills>") || !strings.Contains(pinnedSpec.SystemPrompt, "<additional-skills>") {
+			t.Fatalf("expected both <skills> and <additional-skills> in system prompt:\n%s", pinnedSpec.SystemPrompt)
+		}
+
+		_, pinnedTokens := d.inspectPiSessionCache(t.Context(), pinnedSpec)
+		doubleCountSpec := pinnedSpec
+		doubleCountSpec.SkillsIndexed = false
+		_, doubleCountTokens := d.inspectPiSessionCache(t.Context(), doubleCountSpec)
+		if pinnedTokens >= doubleCountTokens {
+			t.Fatalf("pinned estimate double-counted skills: pinned=%d doubleCount=%d", pinnedTokens, doubleCountTokens)
+		}
+	})
+
+	t.Run("handleOperationStart applies pinned skills before cold-cache inspection", func(t *testing.T) {
+		root, workspace := t.TempDir(), t.TempDir()
+		lib := &coldCacheLibrary{instance: &localmodels.PiModelInstance{}}
+		lib.managedPiDir = t.TempDir()
+		backend := &coldCacheRuntime{}
+
+		// Build a static+dynamic system prompt that stays just under the rotation
+		// threshold alone, but crosses it once pinned <skills> + <additional-skills>
+		// are embedded (or vice versa: stays under the threshold when counted once,
+		// whereas double-counting would cross it).
+		writeSkill := func(name, desc string) {
+			t.Helper()
+			dir := filepath.Join(workspace, ".agents", "skills", name)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeSkill("common-a", strings.Repeat("alpha ", 12))
+		writeSkill("extra-b", strings.Repeat("beta ", 12))
+
+		pinnedEntries := []native.PiSkillEntry{
+			{Name: "common-a", Hint: strings.TrimSpace(strings.Repeat("alpha ", 12))},
+		}
+		cache := native.NewPinnedMinimalSkillsCache()
+		seedPinnedSkills(cache, localmodels.NormalizeLocalPiModel(localRunModel), pinnedEntries)
+
+		staticPart := strings.Repeat("s", 4*(coldCacheRotatePromptTokens-110))
+		dynamicPart := "Dynamic tail"
+		spec := provider.OperationSpec{
+			OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi", WorkingDirectory: workspace,
+			Model: localRunModel, ContextWindow: 24 * 1024,
+			SystemPrompt: staticPart + "\n\n" + dynamicPart, StaticPrefixBytes: len(staticPart),
+			Prompt: "next", ResumeSessionID: "pinned-session",
+		}
+		d, stream := acceptedStartDaemon(t, nil, nil, nil)
+		d.runtimeFailureDetail.Store(true)
+		d.localModels = lib
+		d.pinnedMinimalSkills = cache
+		d.operationResolver = &coldCacheResolver{spec: spec}
+		d.executor = provider.Executor{RuntimeHomeRoot: root, TempBase: t.TempDir(), NewBackend: func(string, native.Profile) (native.Runtime, error) {
+			return backend, nil
+		}}
+		writeColdCacheSession(t, root, workspace, spec.ResumeSessionID)
+
+		// Verify exact threshold: once pinned skills are applied, single-counted
+		// tokens stay <= coldCacheRotatePromptTokens while unpinned/double-counted
+		// tokens would exceed it only if SkillsIndexed were omitted.
+		bound := bindOperationSpec(coldCacheStartCommand("check"), spec)
+		d.applyLocalModelPiProfile(&bound)
+		bound.ContextWindow = d.resolveLocalModelContextWindowForSpec(bound)
+		d.applyPinnedMinimalSkills(&bound)
+		_, singleTokens := d.inspectPiSessionCache(t.Context(), bound)
+		unindexed := bound
+		unindexed.SkillsIndexed = false
+		_, doubleTokens := d.inspectPiSessionCache(t.Context(), unindexed)
+		if singleTokens > coldCacheRotatePromptTokens || doubleTokens <= coldCacheRotatePromptTokens {
+			t.Fatalf("test threshold miscalibrated: single=%d double=%d limit=%d", singleTokens, doubleTokens, coldCacheRotatePromptTokens)
+		}
+
+		command := coldCacheStartCommand("resume-pinned")
+		if err := d.handleOperationStart(t.Context(), stream, command); err != nil {
+			t.Fatal(err)
+		}
+		d.WaitForOperations()
+		awaitAcceptedOperationEvent(t, stream, command.OperationID, protocol.EventOperationCompleted)
+		if len(backend.prompts) != 1 {
+			t.Fatalf("expected pinned resume to complete without spurious rotation, starts=%d", len(backend.prompts))
+		}
+	})
+}
+
 func TestColdCacheResumeWithManySkills(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

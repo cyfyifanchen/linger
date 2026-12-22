@@ -163,13 +163,18 @@ const joinPiScript = `#!/bin/sh
 echo x >> "$LAUNCH_LOG"
 session_dir=""
 session_id=""
+system_prompt=""
 while [ $# -gt 0 ]; do
  case "$1" in
  --session-dir) session_dir="$2"; shift 2 ;;
  --session-id) session_id="$2"; shift 2 ;;
+ --system-prompt) system_prompt="$2"; shift 2 ;;
  *) shift ;;
  esac
 done
+if [ -n "$SYSTEM_PROMPT_COPY" ] && [ -n "$system_prompt" ] && [ -f "$system_prompt" ]; then
+ cp "$system_prompt" "$SYSTEM_PROMPT_COPY"
+fi
 while IFS= read -r line; do
  rid=$(printf '%s' "$line" | "$LINGER_TEST_SED" -n 's/.*"id":"\([^"]*\)".*/\1/p')
  case "$line" in
@@ -712,6 +717,93 @@ func TestProviderPreparePiJoinedStartAdoptsPreparedProcess(t *testing.T) {
 	d.WaitForOperations()
 	if got := fixture.launches(t); got != 1 {
 		t.Fatalf("Pi spawns=%d, want one shared by the prepare and its start", got)
+	}
+}
+
+// A Pi prepare and its adopting run.start must apply PinnedMinimalSkillsCache
+// identically so piShape.systemPrompt matches byte-for-byte and the parked
+// resident Pi process is reused with pinned <skills> in the static prefix and
+// workspace-only skills in <additional-skills> at the tail.
+func TestProviderPreparePiAdoptsResidentProcessWithPinnedMinimalSkills(t *testing.T) {
+	fixture := newJoinProviderFixture(t, "pi")
+	d := fixture.daemon
+	d.openMCPProxies = mcpproxy.Open
+
+	const (
+		localModel = "localmodels-lib-qwen4/Qwen4-24K"
+		staticPart = "StaticCoreMinimal"
+		dynamic    = "DynamicMeta"
+	)
+	writeSkill := func(name, desc string) {
+		t.Helper()
+		dir := filepath.Join(fixture.spec.WorkingDirectory, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: "+desc+"\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill("common-a", "Shared skill alpha.")
+	writeSkill("extra-b", "Workspace extra skill beta.")
+
+	cache := native.NewPinnedMinimalSkillsCache()
+	seedPinnedSkills(cache, localModel, []native.PiSkillEntry{{Name: "common-a", Hint: "Shared skill alpha"}})
+	d.pinnedMinimalSkills = cache
+
+	capturedPrompt := filepath.Join(t.TempDir(), "captured-system-prompt.md")
+	spec := fixture.spec
+	spec.Environment = make(map[string]string, len(fixture.spec.Environment)+1)
+	for k, v := range fixture.spec.Environment {
+		spec.Environment[k] = v
+	}
+	spec.Environment["SYSTEM_PROMPT_COPY"] = capturedPrompt
+	spec.Model = "pi-default"
+	spec.DefaultModel = localModel
+	spec.ContextWindow = 24 * 1024
+	spec.SystemPrompt = staticPart + "\n\n" + dynamic
+	spec.StaticPrefixBytes = len(staticPart)
+	spec.Prompt, spec.MCPRelays = "hello", json.RawMessage(`[]`)
+	d.operationResolver = joinProviderResolver{spec: spec}
+
+	// Release gate immediately so prepare finishes parking before start arrives.
+	if err := os.WriteFile(fixture.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := map[string]any{"provider": "pi", "sessionId": joinClaudeSession, "lingerMaterialized": false}
+	prepare := providerPrepareCommand("prepare-pi-pinned")
+	prepare.RuntimeType = "pi"
+	prepare.Payload = mustJSON(map[string]any{"prepare_id": "prepare-pi-pinned", "runtime": map[string]any{"type": "pi", "model": "pi-default"}, "session": session})
+	if err := d.handleProviderPrepare(context.Background(), fixture.stream, prepare); err != nil {
+		t.Fatal(err)
+	}
+	if payload := waitForProviderPrepared(t, fixture.stream, "prepare-pi-pinned"); payload["outcome"] != "ready" {
+		t.Fatalf("prepare payload=%v, want ready", payload)
+	}
+
+	start := startFromPrepare(prepareCommand("operation-pi-pinned"))
+	start.RuntimeType, start.ExecutionContextKey = "pi", "context-1"
+	start.Payload = mustJSON(map[string]any{"kind": "run.start", "runtime": map[string]any{"type": "pi", "model": "pi-default"}, "session": session, "input": map[string]any{"type": "text", "text": "hello"}, "run_resources": map[string]any{"mcp_servers": []any{}}})
+	if err := d.handleOperationStart(context.Background(), fixture.stream, start); err != nil {
+		t.Fatal(err)
+	}
+	if terminal := fixture.waitForTerminal(t); terminal.Type != protocol.EventOperationCompleted {
+		t.Fatalf("terminal=%s payload=%s, want operation.completed", terminal.Type, terminal.Payload)
+	}
+	d.WaitForOperations()
+	if got := fixture.launches(t); got != 1 {
+		t.Fatalf("Pi spawns=%d, want 1 (pinned skills system prompt must match across prepare and start)", got)
+	}
+	rawPrompt, err := os.ReadFile(capturedPrompt)
+	if err != nil {
+		t.Fatalf("read captured system prompt: %v", err)
+	}
+	gotPrompt := string(rawPrompt)
+	skillsIdx := strings.Index(gotPrompt, "<skills>")
+	dynIdx := strings.Index(gotPrompt, dynamic)
+	extraIdx := strings.Index(gotPrompt, "<additional-skills>")
+	if skillsIdx < 0 || dynIdx < 0 || extraIdx < 0 || !(skillsIdx < dynIdx && dynIdx < extraIdx) {
+		t.Fatalf("unexpected pinned prompt layout (skills=%d dynamic=%d extra=%d):\n%s", skillsIdx, dynIdx, extraIdx, gotPrompt)
 	}
 }
 

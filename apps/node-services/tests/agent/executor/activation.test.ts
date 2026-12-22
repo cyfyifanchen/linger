@@ -1071,6 +1071,7 @@ describe("Context Runtime Activator", () => {
           expect(harness.requests[0]!.instructionTier).toBe(
             instructionTier === "full" ? undefined : instructionTier,
           );
+          expect(active.instructionTier).toBe(instructionTier);
         } finally {
           await active.deactivate();
         }
@@ -1116,6 +1117,7 @@ describe("Context Runtime Activator", () => {
         expect(instructions).toContain("Keep replies to one line");
         expect(instructions).not.toContain("Entry 39");
         expect(harness.requests[0]!.instructionTier).toBe("minimal");
+        expect(active.instructionTier).toBe("minimal");
       } finally {
         await active.deactivate();
       }

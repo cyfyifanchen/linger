@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
@@ -232,6 +233,27 @@ func (d *Daemon) resolveLocalModelContextWindow(runtimeType, model string, disco
 		return discovered
 	}
 	return d.localModelContextWindow(runtimeType, model)
+}
+
+// resolveEffectivePiModel returns the concrete Pi model selector for a Run,
+// falling back to defaultModel when model is empty or "pi-default".
+func resolveEffectivePiModel(model, defaultModel string) string {
+	effective := strings.TrimSpace(model)
+	if effective == "" || effective == "pi-default" {
+		return strings.TrimSpace(defaultModel)
+	}
+	return effective
+}
+
+// resolveLocalModelContextWindowForSpec resolves the live local context window
+// for spec, mapping an omitted or "pi-default" Pi model to spec.DefaultModel so
+// effective posture overrides apply consistently across prepare and start.
+func (d *Daemon) resolveLocalModelContextWindowForSpec(spec provider.OperationSpec) int {
+	model := spec.Model
+	if spec.Provider == "pi" {
+		model = resolveEffectivePiModel(spec.Model, spec.DefaultModel)
+	}
+	return d.resolveLocalModelContextWindow(spec.Provider, model, spec.ContextWindow)
 }
 
 // willLoadLocalModel reports whether a Pi Run targeting model will trigger a

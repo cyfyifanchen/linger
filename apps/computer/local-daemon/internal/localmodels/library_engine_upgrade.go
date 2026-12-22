@@ -41,8 +41,9 @@ type pendingEngineUpgrade struct {
 }
 
 type deferredEngineUpgradeLaunch struct {
-	action    Action
-	overlayID uint64
+	action      Action
+	overlayID   uint64
+	invalidated []string
 }
 
 type engineUpgradeLaunchOpts struct {
@@ -456,10 +457,10 @@ func (l *Library) prepareDeferredEngineUpgradeLocked(id string, pending pendingE
 		}
 		l.jobs[id] = &job{action: action}
 		l.cancelProbeLocked(id)
-		l.cancelPrefixWarmupLocked(id)
+		invalidated := l.cancelPrefixWarmupLocked(id)
 		delete(l.engineUpgradeNotices, id)
 		delete(l.causes, id)
-		return &deferredEngineUpgradeLaunch{action: action, overlayID: overlayID}
+		return &deferredEngineUpgradeLaunch{action: action, overlayID: overlayID, invalidated: invalidated}
 	}
 	action.StageOnly = row == nil || row.State == "loaded"
 	return &deferredEngineUpgradeLaunch{action: action}
@@ -769,9 +770,10 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 				l.jobs[action.Model] = &job{action: action}
 			}
 			l.cancelProbeLocked(action.Model)
-			l.cancelPrefixWarmupLocked(action.Model)
+			invalidated := l.cancelPrefixWarmupLocked(action.Model)
 			l.mu.Unlock()
 			l.notifyBeforeModelTeardown()
+			l.notifyPrefixWarmupInvalidatedModels(invalidated)
 			if changedPhase {
 				l.publishEngineUpgradeSnapshot(true)
 			}
@@ -1013,7 +1015,7 @@ func (l *Library) completeEngineUpgradeStage(action Action, overlayID uint64) {
 	cur.progress = nil
 	l.jobs[action.Model] = &job{action: swapAction}
 	l.cancelProbeLocked(action.Model)
-	l.cancelPrefixWarmupLocked(action.Model)
+	invalidated := l.cancelPrefixWarmupLocked(action.Model)
 	var published *wire.LocalModelsSnapshot
 	if l.current != nil && l.current.Available {
 		l.advanceObservedAtLocked()
@@ -1033,6 +1035,7 @@ func (l *Library) completeEngineUpgradeStage(action Action, overlayID uint64) {
 	}
 	l.publishMu.Unlock()
 	l.notifyBeforeModelTeardown()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 	slog.Info("local_models.engine_upgrade_stage_complete_swapping", "model", action.Model)
 	l.launchDeferredEngineUpgrade(swapAction, overlayID)
 }
@@ -1061,12 +1064,13 @@ func (l *Library) invalidateEngineUpgradeCaches(modelID string) {
 	l.cancelProbeLocked(modelID)
 	delete(l.probeUnknown, modelID)
 	delete(l.piInstances, modelID)
-	l.cancelPrefixWarmupLocked(modelID)
+	invalidated := l.cancelPrefixWarmupLocked(modelID)
 	delete(l.prefixWarmed, modelID)
 	l.evictThinkingControlsForModelLocked(modelID)
 	prober := l.prober
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
+	l.notifyPrefixWarmupInvalidatedModels(invalidated)
 	if prober != nil && prober.cache != nil {
 		prober.cache.delete(modelID)
 	}

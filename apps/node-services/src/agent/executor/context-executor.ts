@@ -2064,6 +2064,11 @@ export class ContextExecutor<TRuntimeSettings> {
               (input) => features.notificationContext(input),
               // Coordination reminders cover the Agent's own initiations.
               this.#ghost.actorId,
+              {
+                compact:
+                  this.ref.kind === "meta" &&
+                  activeRuntime.instructionTier === "minimal",
+              },
             ),
           ),
         onRunEvent: (event) => features.onRunEvent(event),

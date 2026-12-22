@@ -267,6 +267,7 @@ export interface ActivatedContextRuntime {
   readonly runtimeName: string;
   readonly runtimeSession: RuntimeSession;
   readonly sessionSpec: ProviderSessionOptions;
+  readonly instructionTier?: InstructionTier;
   readonly executionResources?: ExecutionResources;
   /** Called only before claiming a new ordinary Run, never during steer. */
   prepareNextRun?(
@@ -948,6 +949,7 @@ function createActivatedContextRuntime<TRuntimeSettings>(
     runtimeName: backend.runtimeName,
     runtimeSession: scope.runtimeSession,
     sessionSpec: backend.sessionSpec,
+    instructionTier: scope.instructionTier,
     ...(executionResources ? { executionResources } : {}),
     ...(checksExecutionResources || checksInstructionTier || checksShellDialect
       ? {
