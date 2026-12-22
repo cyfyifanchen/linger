@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,7 +144,7 @@ func (a *App) getLocalComputerModelSource(c *gin.Context) {
 // and the owner is asked about it again.
 func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	var request httpapi.ModelSourceSwitchRequest
-	if err := decodeJSON(c, &request); err != nil || !validModelSourceSwitch(request) {
+	if !decodeModelSourceRequest(c, &request) || !validModelSourceSwitch(request) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Model source switch is invalid")
 		return
 	}
@@ -237,7 +238,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 // Computer without saving it anywhere.
 func (a *App) testLocalComputerModelSource(c *gin.Context) {
 	var request httpapi.ByokTestRequest
-	if err := decodeJSON(c, &request); err != nil || !validByokInput(request.Byok) {
+	if !decodeModelSourceRequest(c, &request) || !validByokInput(request.Byok) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK configuration is invalid")
 		return
 	}
@@ -518,6 +519,53 @@ func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directP
 		return &legacy
 	}
 	return request.Runtime
+}
+
+// The struct decoder folds key case, accepts duplicate keys, and treats
+// null as an omitted optional boolean. Check both flat objects before any
+// owner declaration can be lost or overwritten during typed decoding.
+func decodeModelSourceRequest(c *gin.Context, target any) bool {
+	var raw json.RawMessage
+	if err := decodeJSON(c, &raw); err != nil {
+		return false
+	}
+	return validModelSourceFields(json.NewDecoder(bytes.NewReader(raw)), true) &&
+		decodeStrictJSONBytes(raw, target) == nil
+}
+
+var modelSourceFieldName = regexp.MustCompile(`^[a-z_]+$`)
+
+func validModelSourceFields(decoder *json.Decoder, allowByok bool) bool {
+	if tok, err := decoder.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		tok, err := decoder.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok || !modelSourceFieldName.MatchString(name) || seen[name] {
+			return false
+		}
+		seen[name] = true
+		if name == "byok" {
+			if !allowByok || !validModelSourceFields(decoder, false) {
+				return false
+			}
+			continue
+		}
+		value, err := decoder.Token()
+		if _, nested := value.(json.Delim); err != nil || nested {
+			return false
+		}
+		switch name {
+		case "supports_vision", "reuse_saved_key", "force_terminate":
+			if _, ok := value.(bool); !ok {
+				return false
+			}
+		}
+	}
+	tok, err := decoder.Token()
+	return err == nil && tok == json.Delim('}')
 }
 
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {

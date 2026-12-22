@@ -293,6 +293,44 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     expect(screen.getByTestId("location")).toHaveTextContent("/login");
   });
 
+  it("requires a fresh image opt-in if the protocol changes at the same URL", async () => {
+    let source: ModelSourceStatus = {
+      byok: {
+        base_url: "https://api.example.com",
+        path: "/v1",
+        endpoint: "/custom",
+        protocol: "openai-responses",
+        model_id: "demo",
+        configured: true,
+        key_saved: true,
+        supports_vision: false,
+      },
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok/demo",
+    };
+    const view = labView();
+    const { queryClient } = await renderModelsInDataRouter({
+      source: () => source,
+      view,
+    });
+    const control = { name: "This model supports images" };
+    fireEvent.click(await screen.findByRole("switch", control));
+    expect(screen.getByRole("switch", control)).toBeChecked();
+    source = { ...source, byok: { ...source.byok, protocol: "openai-chat" } };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: modelSourceQueryKey(tenantId, view.computer.computer_id),
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("switch", control)).not.toBeChecked(),
+    );
+    expect(screen.getByLabelText("API URL")).toHaveValue(
+      "https://api.example.com/v1/custom",
+    );
+  });
+
   it("drops cancelled BYOK drafts so refetched config is not flagged dirty or tested with stale fields", async () => {
     const initialSource: ModelSourceStatus = {
       byok: {

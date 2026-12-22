@@ -181,6 +181,28 @@ describe("Runner Gateway model source", () => {
         LocalComputerCapabilityError,
       );
       expect(legacy.sent.some(isModelSourceCommand)).toBe(false);
+      const reading = gateway.modelSource({ ...target, action: "status" });
+      await vi.waitFor(() =>
+        expect(legacy.sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const query = legacy.sent.find(isModelSourceCommand)!;
+      await legacy.connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        action: "status",
+        protocol_version: query.protocol_version,
+        command_id: query.command_id,
+        runner_id: query.runner_id,
+        tenant_id: query.tenant_id,
+        owner_actor_id: query.owner_actor_id,
+        connection_epoch: query.connection_epoch,
+        expires_at: query.expires_at,
+        status,
+      });
+      await expect(reading).resolves.toEqual({
+        status: { ...status, byok: { configured: true, key_saved: true } },
+      });
     },
   );
 

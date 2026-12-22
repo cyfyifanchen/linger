@@ -667,7 +667,9 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
   Only the Computer owner can read or set the BYOK image declaration.
-  TeamHub requires a live `byok.supports_vision` field before applying an edit
+  Apply and Test require unique, case-sensitive field names and a boolean
+  for any supplied image declaration. TeamHub requires a live
+  `byok.supports_vision` field before applying an edit
   that includes it. The runtime inventory projects each model's optional
   `supports_vision` from stored diagnostics, preserving false and omission.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and

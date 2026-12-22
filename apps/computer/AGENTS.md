@@ -121,7 +121,10 @@
     feature.
     Computer 0.81.0 accepts an owner's `supports_vision` declaration for
     one BYOK address, protocol, model ID, and credential. Pi uses text only
-    by default and repairs legacy dual-input profiles on reconciliation.
+    by default. Startup repairs legacy and orphaned profiles even with a
+    different primary source. Managed BYOK routes and input take precedence
+    over per-model Pi overrides. A vision-only edit preserves manual context
+    and concurrency for the same configuration.
     The Daemon omits image support from each hello. After a `model_vision`
     welcome it publishes known Pi input capabilities at a new revision and
     reports the effective boolean in BYOK summaries, including false before

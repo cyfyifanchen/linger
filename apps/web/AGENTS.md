@@ -153,9 +153,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   edits while offline). When the owner's live BYOK summary includes
   `supports_vision`, Settings offers an image input switch. It defaults to
   text only and clears the opt-in on a URL, model ID, or key change.
-  BYOK addresses requests as base URL + path + endpoint
-  and sends the format the address's ending names (else the Runtime's own);
-  it edits the saved endpoint in place, lists models only on request, and
+  Settings reuses the saved base URL, path, endpoint, and protocol when
+  switching to an unchanged address. For a new address, the URL suffix
+  identifies the protocol when present. Settings lists models on request and
   shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint

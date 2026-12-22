@@ -183,11 +183,10 @@ export function ByokPanel({
   const [menuOpen, setMenuOpen] = useState(false);
   const ids = useId();
 
-  const parsedUrl = parseByokFullUrl(urlValue, {
-    preserveEmptyEndpointForUrl:
-      saved.configured && !saved.endpoint ? initialUrl : undefined,
-    preserveProtocol: saved.configured ? saved.protocol : undefined,
-  });
+  const parsedUrl = parseByokFullUrl(
+    urlValue,
+    saved.configured ? saved : undefined,
+  );
   const urlInvalid = urlValue.trim() !== "" && !parsedUrl;
   // Never reuse a saved key when the owner points BYOK at a different host.
   const canReuseSavedKey =

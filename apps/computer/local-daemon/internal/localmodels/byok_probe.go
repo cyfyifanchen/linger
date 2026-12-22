@@ -1132,6 +1132,11 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
 		target.Vision = saved.Vision
+		// Settings sends a vision-only edit without the manual resource fields.
+		if input.SupportsVision != nil && input.ContextWindow == nil && input.Concurrency == nil {
+			target.ExplicitContextWindow = saved.ExplicitContextWindow
+			target.Concurrency = saved.Concurrency
+		}
 		if saved.ThinkingControl != piThinkingControlQwenChatTemplate {
 			target.SupportedEfforts = saved.SupportedEfforts
 		}
@@ -1146,8 +1151,6 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		target.ContextWindow = *input.ContextWindow
 		target.ExplicitContextWindow = true
 	}
-	// Omitting concurrency on an explicit BYOK input resets to automatic
-	// concurrency (0) rather than inheriting a previously saved manual limit.
 	if input.Concurrency != nil {
 		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}

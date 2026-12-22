@@ -102,29 +102,31 @@ func (c *PiCatalog) LibraryOnly() bool {
 // authentication_required only because its own catalog was empty is ready once
 // library models fill it.
 func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlayState, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
-	if c == nil {
-		return diagnostics
-	}
 	index := slices.IndexFunc(diagnostics, func(diagnostic provider.RuntimeDiagnostic) bool { return diagnostic.Type == "pi" })
 	if index < 0 {
-		c.libraryOnly.Store(false)
+		if c != nil {
+			c.libraryOnly.Store(false)
+		}
 		return diagnostics
 	}
 	pi := diagnostics[index]
-	if pi.Status != "ready" && pi.Status != "authentication_required" {
-		c.libraryOnly.Store(false)
-		return diagnostics
-	}
+	mergeLibrary := c != nil && (pi.Status == "ready" || pi.Status == "authentication_required")
 	var library []provider.RuntimeModel
 	loaded := make(map[string]*wire.LocalModel)
 	if snapshot != nil && snapshot.Available {
-		remembered := c.remember(pi.Models, snapshot.Models)
+		var remembered map[string]provider.RuntimeModel
+		if mergeLibrary {
+			remembered = c.remember(pi.Models, snapshot.Models)
+		}
 		for i, row := range snapshot.Models {
 			if !InPiCatalog(row) {
 				continue
 			}
 			if row.State == "loaded" {
 				loaded[NormalizeLocalPiModel(row.PiModel)] = &snapshot.Models[i]
+			}
+			if !mergeLibrary {
+				continue
 			}
 			entry, ok := remembered[row.PiModel]
 			if !ok {
@@ -141,7 +143,7 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 			}
 			library = append(library, entry)
 		}
-	} else {
+	} else if mergeLibrary {
 		c.mu.Lock()
 		remembered := c.read()
 		c.mu.Unlock()
@@ -204,10 +206,12 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 	if dropped > 0 {
 		truncated = strconv.Itoa(dropped)
 	}
-	c.report("local_models.pi_catalog_truncated", truncated, "dropped", dropped)
 	libraryOnly := len(models) > len(pi.Models) && len(pi.Models) == 0 && pi.Status == "authentication_required" &&
 		pi.Error != nil && pi.Error.Code == "RUNTIME_AUTHENTICATION_REQUIRED"
-	c.libraryOnly.Store(libraryOnly)
+	if c != nil {
+		c.report("local_models.pi_catalog_truncated", truncated, "dropped", dropped)
+		c.libraryOnly.Store(libraryOnly)
+	}
 	if len(models) == len(pi.Models) && !updatedModels {
 		return diagnostics
 	}

@@ -549,8 +549,19 @@ function ComputerModels({
   });
   const switching = switcher.pending !== undefined;
   // Preserve BYOK edits across Local model ↔ BYOK tab switches on this
-  // Computer, resetting automatically after a successful save or mode switch.
-  const byokDraftKey = status ? `${status.mode}:${switcher.saveRevision}` : "";
+  // Computer. A refetched status can change the protocol or path split even
+  // when the displayed URL is identical, invalidating the draft's opt-in.
+  const byokDraftKey = status?.byok
+    ? JSON.stringify([
+        status.mode,
+        switcher.saveRevision,
+        status.byok.base_url,
+        status.byok.path,
+        status.byok.endpoint,
+        status.byok.protocol,
+        status.byok.model_id,
+      ])
+    : "";
   const [byokDraftState, setByokDraftState] = useState<{
     draft: ByokDraftState;
     key: string;

@@ -595,6 +595,26 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 	}
 }
 
+func TestPiVisionRequiresEvidenceForManagedAliases(t *testing.T) {
+	for _, catalog := range []*localmodels.PiCatalog{nil, localmodels.NewPiCatalog(t.TempDir())} {
+		models := []provider.RuntimeModel{}
+		for _, id := range []string{"localmodels-byok-vendor/demo", "localmodels-llm/demo", "localmodels-lib-demo/demo", "remote/demo"} {
+			models = append(models, provider.RuntimeModel{ID: id, SupportsVision: new(true)})
+		}
+		raw := provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "pi", Status: "ready", Models: models}}}
+		got := shapeDiscoveredResult(raw, t.TempDir(), catalog, nil).Diagnostics[0].Models
+		for i, model := range got {
+			enabled := model.SupportsVision != nil && *model.SupportsVision
+			if enabled != (model.ID == "remote/demo") {
+				t.Errorf("unexpected vision for %s with catalog=%t", model.ID, catalog != nil)
+			}
+			if models[i].SupportsVision == nil || !*models[i].SupportsVision {
+				t.Fatal("mutated raw catalog")
+			}
+		}
+	}
+}
+
 func TestByokRuntimeCatalogsIgnoreLegacyVision(t *testing.T) {
 	const id = "localmodels-byok/demo"
 	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{{ID: id, SupportsVision: new(true)}}}}
