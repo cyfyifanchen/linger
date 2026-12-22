@@ -10,6 +10,7 @@ export function runStatusView(run: TeamHubRoomRunStatus): TeamHubRunStatus {
     status: run.status,
     replied: run.replied,
     revision: run.event_ordinal,
+    ...(run.may_have_image_notice ? { may_have_image_notice: true } : {}),
     ...(run.queued === undefined ? {} : { queued: run.queued }),
     ...(run.stop_reason === undefined ? {} : { stop_reason: run.stop_reason }),
     ...(run.visibility_kind === undefined

@@ -277,26 +277,33 @@ export function MessageTimeline({
     [runStatuses, runtimePresentationEventsByRunStatusId, t],
   );
   const imageNotices = new Map<string | undefined, ReactNode[]>();
-  for (const { runStatus, imageNotice } of runtimeStatusViews) {
+  const latestRuns = useMemo(
+    () => latestRunsByAgent(runStatuses),
+    [runStatuses],
+  );
+  for (const row of runtimeStatusViews) {
+    const { runStatus, imageNotice } = row;
     if (!imageNotice) continue;
+    const actorId = runStatus.agent.id;
     const { message, messageId } = imageNotice;
-    const anchor =
-      messageId && candidateMessages.some((item) => item.id === messageId)
-        ? messageId
-        : undefined;
-    const notices = imageNotices.get(anchor) ?? [];
+    if (messageId) {
+      if (!candidateMessages.some((item) => item.id === messageId)) continue;
+    } else {
+      const updated = agentRuntimeUpdatedAtByActorId[actorId];
+      if (
+        latestRuns.get(actorId)?.id !== runStatus.id ||
+        (updated && isTimestampAfter(updated, runStatus.updated_at))
+      )
+        continue;
+    }
+    const notices = imageNotices.get(messageId) ?? [];
     notices.push(
       <ChatTimelineNotice
         key={runStatus.id}
         tone="warning"
         onClick={
           onOpenAgentActivity
-            ? () =>
-                onOpenAgentActivity(
-                  runStatus.agent.id,
-                  runStatus.id,
-                  runStatus.run_id,
-                )
+            ? () => onOpenAgentActivity(actorId, runStatus.id, runStatus.run_id)
             : undefined
         }
       >
@@ -306,7 +313,7 @@ export function MessageTimeline({
         })}
       </ChatTimelineNotice>,
     );
-    imageNotices.set(anchor, notices);
+    imageNotices.set(messageId, notices);
   }
   const bottomPaddingClass =
     bottomClearance === "dock_with_pill"
@@ -1838,14 +1845,7 @@ function isTimestampAfter(later: string, earlier: string): boolean {
   return later > earlier;
 }
 
-function latestRunStatusesByAgent(
-  runStatuses: readonly TeamHubRunStatus[],
-  runtimePresentationEventsByRunStatusId: Readonly<
-    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
-  >,
-  cache: RuntimeTimelineViewCache | undefined,
-  t: Translate,
-): AgentRunStatusView[] {
+function latestRunsByAgent(runStatuses: readonly TeamHubRunStatus[]) {
   const latestByAgent = new Map<string, TeamHubRunStatus>();
   for (const runStatus of runStatuses) {
     const current = latestByAgent.get(runStatus.agent.id);
@@ -1864,10 +1864,21 @@ function latestRunStatusesByAgent(
       latestByAgent.set(runStatus.agent.id, runStatus);
     }
   }
+  return latestByAgent;
+}
+
+function latestRunStatusesByAgent(
+  runStatuses: readonly TeamHubRunStatus[],
+  runtimePresentationEventsByRunStatusId: Readonly<
+    Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
+  >,
+  cache: RuntimeTimelineViewCache | undefined,
+  t: Translate,
+): AgentRunStatusView[] {
   // Select before projection: a completed Run may have no displayable history.
   return buildRuntimeTimelineViews({
     cache,
-    runStatuses: [...latestByAgent.values()],
+    runStatuses: [...latestRunsByAgent(runStatuses).values()],
     runtimePresentationEventsByRunStatusId,
     t,
   });

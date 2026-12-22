@@ -113,6 +113,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   in canonical order before writing placement events. Moving in Shared
   with me only changes the Human's private mappings. Trashing affects the
   originals and must use the same lifecycle as single-Document trash.
+- Room Run history includes an optional image notice hint for successful Runs
+  with matching image activity metadata. Clients read the published events of
+  those Runs to validate the notice and anchor it to a Room reply.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.

@@ -11,10 +11,12 @@ import (
 func TestAgentRuntimeInboxTerminalRunReloadsByInvocationMessage(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	for _, tc := range []struct {
-		name       string
-		terminal   string
-		wantStatus string
+		name        string
+		terminal    string
+		wantStatus  string
+		imageNotice bool
 	}{
+		{name: "omitted", terminal: `{"type":"succeeded"}`, wantStatus: "succeeded", imageNotice: true},
 		{name: "complete", terminal: `{"type":"succeeded"}`, wantStatus: "succeeded"},
 		{name: "canceled", terminal: `{"type":"canceled"}`, wantStatus: "canceled"},
 	} {
@@ -35,6 +37,15 @@ func TestAgentRuntimeInboxTerminalRunReloadsByInvocationMessage(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if tc.imageNotice {
+				events := []agentruntimestate.OfferedPresentationEvent{
+					{CommandID: "image-omitted-start", Event: json.RawMessage(`{"type":"activity.started","activity_id":"omitted-1","kind":"image","title":"Image omitted","content":[{"label":"Image input","format":"json","content":"{\"code\":\"image_input_omitted\",\"reason\":\"text_only\"}"}]}`)},
+					{CommandID: "image-omitted-end", Event: json.RawMessage(`{"type":"activity.finished","activity_id":"omitted-1","outcome":"succeeded"}`)},
+				}
+				if _, err := env.service.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{LocalRunID: submitted.RunID, Events: events}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := env.service.FinishLocalRun(t.Context(), agentruntimestate.FinishLocalRunInput{ContextKey: env.contextKey, Epoch: env.epoch,
 				RunID: submitted.RunID, Terminal: json.RawMessage(tc.terminal),
 			}); err != nil {
@@ -54,6 +65,9 @@ func TestAgentRuntimeInboxTerminalRunReloadsByInvocationMessage(t *testing.T) {
 			}
 			if err != nil || len(runs) != 1 || status != tc.wantStatus {
 				t.Fatalf("reload %s by accepted inbox message: count=%d status=%q err=%v", tc.name, len(runs), status, err)
+			}
+			if runs[0].MayHaveImageNotice != tc.imageNotice {
+				t.Fatalf("image notice hint = %t, want %t", runs[0].MayHaveImageNotice, tc.imageNotice)
 			}
 			unrelated, err := query.ListRuntimePresentationRunsForAccountByRoom(t.Context(), store.ListRuntimePresentationRunsForAccountByRoomParams{
 				AccountID: accountID, RoomID: roomID, MessageIds: []string{"unrelated-message"},

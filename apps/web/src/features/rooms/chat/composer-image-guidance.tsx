@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
@@ -10,7 +10,6 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
-import type { LocalComputer } from "../members/agent-move-target";
 import { agentRuntimeMessages as m } from "../members/agent-runtime.messages";
 import { runtimeModelLabel } from "../members/runtime-model-label";
 import {
@@ -34,7 +33,7 @@ export interface ImageGuidanceContext {
   tenantId: string;
   roomId: string;
   registrations: ReadonlyMap<string, TeamHubTenantAgent>;
-  implicitAgentId?: string;
+  implicitAgentIds: readonly string[];
   busyAgentIds: readonly string[];
 }
 
@@ -53,15 +52,15 @@ export default function ComposerImageGuidance(props: Props) {
     tenantId,
     registrations,
     mentions,
-    implicitAgentId,
+    implicitAgentIds,
     onSend,
     sendDisabled,
   } = props;
   const t = useT();
-  const ids = new Set(
-    mentions.filter((actor) => actor.kind === "agent").map((actor) => actor.id),
-  );
-  if (implicitAgentId) ids.add(implicitAgentId);
+  const ids = new Set(implicitAgentIds);
+  for (const actor of mentions) {
+    if (actor.kind === "agent") ids.add(actor.id);
+  }
   const recipients = Array.from(ids, (id) => registrations.get(id)).filter(
     (item): item is TeamHubTenantAgent =>
       item?.runtime.placement?.type === "local",
@@ -72,8 +71,7 @@ export default function ComposerImageGuidance(props: Props) {
     refetchOnMount: "always",
     refetchInterval: 5000,
   });
-  if (computers.isPending) return null;
-  const notices = recipients.flatMap((registration) => {
+  const affected = recipients.flatMap((registration) => {
     const { runtime } = registration;
     const computer = computers.isError
       ? undefined
@@ -84,8 +82,42 @@ export default function ComposerImageGuidance(props: Props) {
     if (!capability) return [];
     return [{ registration, computer, capability }];
   });
+  const computerIds = [
+    ...new Set(
+      affected.flatMap(({ computer, registration, capability }) => {
+        const editable = canEditAgentRuntime({
+          currentActorId: props.currentActorId,
+          registration,
+        });
+        return computer?.status === "online" &&
+          !computer.upgrade_required &&
+          (editable || !capability.textOnly)
+          ? [computer.computer_id]
+          : [];
+      }),
+    ),
+  ];
+  const inventories = useQueries({
+    queries: computerIds.map((id) => ({
+      ...localModelsQueryOptions(client, tenantId, id),
+      refetchInterval: 5000,
+    })),
+  });
+  if (computers.isPending) return null;
+  const notices = affected.flatMap((entry) => {
+    const { registration, computer } = entry;
+    const models = computer
+      ? inventories[computerIds.indexOf(computer.computer_id)]
+      : undefined;
+    const inventory = installedVisionModels(
+      registration,
+      computer,
+      models?.isFetchedAfterMount && !models.isError ? models.data : undefined,
+    );
+    return inventory.currentIdle ? [] : [{ ...entry, inventory }];
+  });
   if (!notices.length) return null;
-  const rows = notices.map(({ registration, computer, capability }, index) => {
+  const rows = notices.map(({ registration, inventory, capability }, index) => {
     const { actor, runtime } = registration;
     const model = runtimeModelLabel(
       capability.model ?? { id: runtime.model, label: runtime.model },
@@ -103,7 +135,7 @@ export default function ComposerImageGuidance(props: Props) {
           <VisionSwitch
             {...props}
             registration={registration}
-            computer={computer}
+            inventory={inventory}
           />
           {onSend && index === notices.length - 1 ? (
             <button
@@ -133,7 +165,7 @@ export default function ComposerImageGuidance(props: Props) {
 
 interface SwitchProps extends ImageGuidanceContext {
   registration: TeamHubTenantAgent;
-  computer?: LocalComputer;
+  inventory: ReturnType<typeof installedVisionModels>;
 }
 
 function VisionSwitch(props: SwitchProps) {
@@ -141,7 +173,7 @@ function VisionSwitch(props: SwitchProps) {
     client,
     tenantId,
     registration,
-    computer,
+    inventory: { choices, reason },
     busyAgentIds,
     currentActorId,
   } = props;
@@ -158,17 +190,6 @@ function VisionSwitch(props: SwitchProps) {
     client,
     tenantId,
     runtime.placement?.computer_id ?? "",
-  );
-  const models = useQuery({
-    ...inventory,
-    enabled:
-      editable && computer?.status === "online" && !computer.upgrade_required,
-    refetchInterval: 5000,
-  });
-  const { choices, reason } = installedVisionModels(
-    registration,
-    computer,
-    models.isError || !models.isFetchedAfterMount ? undefined : models.data,
   );
   const close = () => setEditing(undefined);
   const update = useRoomRuntimeUpdate(

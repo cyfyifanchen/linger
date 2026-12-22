@@ -11779,6 +11779,9 @@ type RoomRunStatus struct {
 	// EventOrdinal Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
 	EventOrdinal int64 `json:"event_ordinal"`
 
+	// MayHaveImageNotice Hint on successful Runs in Room history to read the published presentation for an image input notice. The structured activity determines whether to show a notice. Omitted when unknown.
+	MayHaveImageNotice *bool `json:"may_have_image_notice,omitempty"`
+
 	// QueueAhead Optional count of active or queued runs ahead of a starting Run waiting to run.
 	QueueAhead *int32 `json:"queue_ahead,omitempty"`
 

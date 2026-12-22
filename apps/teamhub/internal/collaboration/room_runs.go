@@ -48,13 +48,17 @@ func (s *Service) RuntimePresentationRuns(ctx context.Context, accountID, roomID
 	}
 	items := make([]httpapi.RoomRunStatus, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, agentruntimestate.RoomRunStatus(agentruntimestate.RoomRunStatusFields{
+		status := agentruntimestate.RoomRunStatus(agentruntimestate.RoomRunStatusFields{
 			RunID: row.RunID, RoomID: roomID, RunStatus: row.Status, Replied: row.Replied,
 			AgentActorID: row.AgentActorID, AgentKind: row.AgentKind, AgentDisplayName: row.AgentDisplayName,
 			EventOrdinal: row.EventOrdinal, StopReason: row.StopReason,
 			VisibilityKind: row.VisibilityKind, QueueAhead: agentruntimestate.OptionalQueueAhead(row.QueueAhead), VisibilityTitle: row.VisibilityTitle,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-		}))
+		})
+		if row.MayHaveImageNotice {
+			status.MayHaveImageNotice = &row.MayHaveImageNotice
+		}
+		items = append(items, status)
 	}
 	return items, nil
 }

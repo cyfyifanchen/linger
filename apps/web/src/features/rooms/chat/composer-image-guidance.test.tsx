@@ -61,7 +61,7 @@ function fixture() {
       status: "ready",
       models: [
         { id: byok, label: "Atlas", supports_vision: false },
-        { id: second, label: "Lens", supports_vision: true },
+        { id: second, label: "Lens" },
         {
           id: iris,
           label: "Iris Vision",
@@ -116,6 +116,7 @@ function fixture() {
 
   function mount({
     shared = false,
+    implicit = false,
     busy = false,
     creator = true,
     context = false,
@@ -144,7 +145,7 @@ function fixture() {
           imageGuidance={{
             ...common,
             registrations,
-            implicitAgentId: shared ? undefined : agent.actor.id,
+            implicitAgentIds: shared && !implicit ? [] : [agent.actor.id],
             busyAgentIds: busy ? [agent.actor.id] : [],
           }}
           initialValue={text}
@@ -299,6 +300,19 @@ describe("Room image guidance", () => {
     expect(screen.queryByRole("button", { name: "Send as file" })).toBeNull();
   });
 
+  it.each(["@Nova review", "@Codex @Nova review", "sharing a file"])(
+    "includes an implicit Another Me just once for %s",
+    async (text) => {
+      const { agent, mount } = fixture();
+      agent.agent_type = "anotherme";
+      mount({ shared: true, implicit: true, text });
+      await attach();
+      expect(await screen.findAllByText(/Codex is using Atlas/)).toHaveLength(
+        1,
+      );
+    },
+  );
+
   it("groups affected recipients with independent creator permissions", async () => {
     const { mount, other } = fixture();
     other.runtime.model = byok;
@@ -388,6 +402,9 @@ describe("Room image guidance", () => {
         }),
       ),
     );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/unverified|text-only model/)).toBeNull();
+    expect(screen.queryByRole("button", { name: switchName })).toBeNull();
   });
 
   it.each(["busy", "offline", "memory"] as const)(

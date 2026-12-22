@@ -81,6 +81,21 @@ export function hasSingleWakeableAgentForCompose(input: {
   );
 }
 
+/** Compose warm-up needs a single recipient. Every Another Me receives
+ * regular Room messages, while collaboration Threads require mentions. */
+export function implicitImageRecipients(
+  kind: "room" | "direct" | "thread",
+  directAgentId: string | undefined,
+  agentMembers: readonly { actor: { id: string } }[],
+  registrations: ReadonlyMap<string, { agent_type: string }>,
+) {
+  if (kind === "direct") return directAgentId ? [directAgentId] : [];
+  if (kind === "thread") return [];
+  return agentMembers.flatMap(({ actor }) =>
+    registrations.get(actor.id)?.agent_type === "anotherme" ? [actor.id] : [],
+  );
+}
+
 interface RoomChatComposerSectionProps {
   actions: RoomChatTimelineActions;
   data: RoomChatData;
@@ -294,12 +309,12 @@ export function RoomChatComposerSection({
           roomId,
           tenantId,
           registrations: agentRegistrations,
-          implicitAgentId:
-            room.kind === "direct"
-              ? directAgentRegistration?.actor.id
-              : hasSingleWakeableAgent
-                ? agentMembers[0]?.actor.id
-                : undefined,
+          implicitAgentIds: implicitImageRecipients(
+            room.kind,
+            directAgentRegistration?.actor.id,
+            agentMembers,
+            agentRegistrations,
+          ),
           busyAgentIds: switchingBusyIds,
         }}
         agentOptionsReady={agentDirectory.isSuccess}

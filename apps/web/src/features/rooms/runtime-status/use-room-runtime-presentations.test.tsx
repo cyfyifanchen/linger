@@ -3,6 +3,7 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { runStatusView } from "@/features/teamhub/run-status";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import {
   teamHubErrorResponse,
@@ -22,6 +23,84 @@ import { useRoomRuntimePresentations } from "./use-room-runtime-presentations";
 const sharedConsumerRunStatuses = [testRunStatus(1)];
 
 describe("Room Runtime presentations", () => {
+  it("replays the marked completed Run after reload without reading ordinary completed history", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const page: TeamHubRuntimePresentationEventPage = {
+      has_more: false,
+      published_through_ordinal: "2",
+      items: [
+        {
+          event_ordinal: "1",
+          segment_id: "segment-1",
+          event: {
+            type: "activity.started",
+            kind: "image",
+            activity_id: "omitted-1",
+            title: "Image omitted",
+            content: [
+              {
+                format: "json",
+                content: JSON.stringify({
+                  code: "image_input_omitted",
+                  reason: "text_only",
+                }),
+              },
+            ],
+          },
+        },
+        {
+          event_ordinal: "2",
+          segment_id: "segment-1",
+          event: {
+            type: "activity.finished",
+            activity_id: "omitted-1",
+            outcome: "succeeded",
+          },
+        },
+      ],
+    };
+    const read = vi.fn<TestRouteHandler>(() => page);
+    runtime.server.on("GET", EVENTS_PATH, read);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+    const completed = {
+      ...testRunStatus(2),
+      status: "completed" as const,
+      event_ordinal: 2,
+    };
+    const runs = [
+      runStatusView({ ...completed, run_id: "ordinary" }),
+      runStatusView({ ...completed, may_have_image_notice: true }),
+    ];
+    const { result, unmount } = renderHook(
+      () =>
+        useRoomRuntimePresentations({
+          activeRunStatuses: [],
+          runStatuses: runs,
+          roomId: "room-1",
+          tenantId: "tenant-1",
+        }),
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(result.current.eventsByRunStatusId[completed.run_id]).toEqual(
+        page.items,
+      ),
+    );
+    expect(result.current.eventsByRunStatusId.ordinary).toBeUndefined();
+    expect(read).toHaveBeenCalledOnce();
+    unmount();
+    queryClient.clear();
+  });
+
   it("loads failed history after refresh without an active Run Status or cached events", async () => {
     const runtime = createTestTeamHubRuntime();
     const page: TeamHubRuntimePresentationEventPage = {

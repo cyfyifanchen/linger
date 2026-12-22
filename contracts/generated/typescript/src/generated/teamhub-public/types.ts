@@ -8503,6 +8503,8 @@ export interface components {
        * @description Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
        */
       event_ordinal: number;
+      /** @description Hint on successful Runs in Room history to read the published presentation for an image input notice. The structured activity determines whether to show a notice. Omitted when unknown. */
+      may_have_image_notice?: boolean;
       /** @description The reason TeamHub recorded when the Run was canceled, such as task_terminal. */
       stop_reason?: string;
       created_at: components["schemas"]["Timestamp"];

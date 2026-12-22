@@ -84,6 +84,7 @@ export function installedVisionModels(
     findRuntimeModelMatch(pi.models, "pi", runtime.model)
   )
     return { choices, reason: "unavailable" as const };
+  let currentIdle = false;
   let reason: "unavailable" | "memory" | "loading" | "failed" = "unavailable";
   const selectable = new Map<string, (typeof pi.models)[number] | undefined>();
   for (const item of pi.models) {
@@ -96,11 +97,7 @@ export function installedVisionModels(
     if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   for (const { model, used_by } of view.models) {
-    if (
-      model.vision !== true ||
-      used_by.some((user) => user.agent_id === agent_management_id)
-    )
-      continue;
+    if (model.vision !== true) continue;
     if (
       model.state === "loading" ||
       model.state === "downloading" ||
@@ -121,8 +118,7 @@ export function installedVisionModels(
       !(
         selector.startsWith("localmodels-lib-") ||
         selector.startsWith("localmodels-library/")
-      ) ||
-      sameLocalPiModel(current?.id ?? runtime.model, selector)
+      )
     )
       continue;
     const target = selectable.get(selector);
@@ -146,6 +142,13 @@ export function installedVisionModels(
       reason = "memory";
       continue;
     }
+    if (sameLocalPiModel(current?.id ?? runtime.model, selector)) {
+      // The daemon omits runtime vision for idle library rows. Only the
+      // same loadable row we could offer as a switch confirms idle support.
+      currentIdle = model.state === "idle" && current?.id === target.id;
+      continue;
+    }
+    if (used_by.some((user) => user.agent_id === agent_management_id)) continue;
     choices.push({
       id: target.id,
       allowed: target.allowed_reasoning_effort ?? [],
@@ -154,5 +157,5 @@ export function installedVisionModels(
     });
   }
   choices.sort((a, b) => Number(b.loaded) - Number(a.loaded));
-  return { choices, reason };
+  return { choices, reason, currentIdle };
 }

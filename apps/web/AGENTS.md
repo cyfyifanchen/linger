@@ -47,11 +47,15 @@ tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
   The Room composer checks image attachments and selected image context against
-  each recipient’s runtime catalog. Its lazy notice keeps file sharing available.
+  each recipient’s runtime catalog, including every Another Me in a shared
+  Room. Its lazy notice keeps file sharing available. For idle library models
+  with no runtime flag, the Computer inventory can confirm image support.
   Only the Agent creator can confirm a switch to a usable local vision model
   on the same Computer and workspace. Saving rechecks the inventory, placement,
   Agent revision, availability and reasoning depth. The timeline and Activity
-  Sidebar show image omissions from structured Run events.
+  Sidebar show image omissions from structured Run events. The Room history
+  hint lets the timeline restore notices on reload without fetching all
+  completed Runs’ events.
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
