@@ -7,7 +7,6 @@ import {
   estimateContentTokens,
   extractUiExecObservationMeta,
   finiteNonNegative,
-  isLocalManagedModel,
   isPlainRecord,
   isUiExecToolName,
   nonNegativeSafeInt,
@@ -24,9 +23,6 @@ const UI_OBS_DEFAULT_MIN_CHARS = 400;
 const UI_OBS_DEFAULT_MIN_SAVINGS_TOKENS = 250;
 const UI_OBS_DEFAULT_MIN_EPOCH_COUNT = 3;
 const UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS = 2000;
-const UI_OBS_LOCAL_MAX_WATERMARK_TOKENS = 36_000;
-const UI_OBS_LOCAL_MAX_TARGET_TOKENS = 24_000;
-const UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS = 4_000;
 
 function mergeCurrentSystemMessage(messages) {
   const contentParts = [];
@@ -490,8 +486,6 @@ function selectMaskingCandidates(
     targetTokens,
     compactThreshold,
     emergencyTokens = 0,
-    softCapOnly = false,
-    softCapMinSavingsTokens = 0,
   },
 ) {
   const buildCandidates = (slice, protectedIds) => {
@@ -563,15 +557,6 @@ function selectMaskingCandidates(
     observations.slice(0, keepOneStart),
     keepOneProtectedIds,
   );
-  if (
-    softCapOnly &&
-    keepTwo.selected.length > 0 &&
-    keepTwo.totalSaved >= Math.max(minSavingsTokens, softCapMinSavingsTokens) &&
-    fitsCompactThreshold(keepTwo.totalSaved) &&
-    !meetsTarget(keepOneProtected.totalSaved)
-  ) {
-    return keepTwo;
-  }
   if (
     keepOneProtected.selected.length > 0 &&
     keepOneProtected.totalSaved >= minSavingsTokens &&
@@ -675,17 +660,6 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
   const minEpochSavingsTokens =
     nonNegativeSafeInt(opts.minEpochSavingsTokens) ??
     UI_OBS_DEFAULT_MIN_EPOCH_SAVINGS_TOKENS;
-  const localMaxWatermarkTokens =
-    nonNegativeSafeInt(opts.localMaxWatermarkTokens) ??
-    UI_OBS_LOCAL_MAX_WATERMARK_TOKENS;
-  const localMaxTargetTokens =
-    nonNegativeSafeInt(opts.localMaxTargetTokens) ??
-    UI_OBS_LOCAL_MAX_TARGET_TOKENS;
-  const localMinEpochSavingsTokens = Math.max(
-    minEpochSavingsTokens,
-    nonNegativeSafeInt(opts.localMinEpochSavingsTokens) ??
-      UI_OBS_LOCAL_MIN_EPOCH_SAVINGS_TOKENS,
-  );
   const invalidatedWindowKeys = new Set();
   let invalidateAllWindows = false;
   const inFlightInvalidations = new Map();
@@ -831,23 +805,9 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       deps.estimateTokens,
     );
 
-    const pctWatermarkTokens = Math.floor(compactThreshold * watermarkRatio);
-    const pctTargetTokens = Math.floor(compactThreshold * targetRatio);
+    const watermarkTokens = Math.floor(compactThreshold * watermarkRatio);
+    const targetTokens = Math.floor(compactThreshold * targetRatio);
     const emergencyTokens = Math.floor(compactThreshold * emergencyRatio);
-    const localSoftCapActive =
-      isLocalManagedModel(ctx?.model) &&
-      localMaxWatermarkTokens > 0 &&
-      pctWatermarkTokens > localMaxWatermarkTokens;
-    const watermarkTokens = localSoftCapActive
-      ? localMaxWatermarkTokens
-      : pctWatermarkTokens;
-    const targetTokens = localSoftCapActive
-      ? Math.min(
-          pctTargetTokens,
-          localMaxTargetTokens,
-          Math.floor(watermarkTokens * 0.8),
-        )
-      : pctTargetTokens;
     let projectedTokens;
     if (priorHadContextEdit) {
       projectedTokens = baseProjectionTokens;
@@ -861,12 +821,11 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
         projectedTokens = baseProjectionTokens;
       }
     }
+    // Pi trusts current usage until a context edit invalidates it. Use the
+    // full projection to check post-edit fit, not to trigger early edits.
     if (projectedTokens < watermarkTokens || observations.length < 2) {
       return undefined;
     }
-    const softCapOnly =
-      localSoftCapActive && projectedTokens < pctWatermarkTokens;
-
     const chosen = selectMaskingCandidates(observations, pendingEditedIds, {
       minChars,
       minSavingsTokens,
@@ -875,13 +834,8 @@ export function registerUiObservationMasking(pi, opts = {}, deps = {}) {
       targetTokens,
       compactThreshold,
       emergencyTokens,
-      softCapOnly,
-      softCapMinSavingsTokens: localMinEpochSavingsTokens,
     });
     if (!chosen) {
-      return undefined;
-    }
-    if (softCapOnly && chosen.totalSaved < localMinEpochSavingsTokens) {
       return undefined;
     }
     if (

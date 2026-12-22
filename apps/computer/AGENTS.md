@@ -701,6 +701,9 @@
   extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
   cutoff from 32K to 16K; Agent Service's server-side 32K minimal tier remains a
   static cross-service baseline).
+- Pi UI masking preserves cached prefixes until 85% of the context window
+  after the compaction reserve. Use Pi's current usage for this decision and
+  check the estimated post-edit history against the compaction threshold.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

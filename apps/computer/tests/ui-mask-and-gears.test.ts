@@ -948,7 +948,7 @@ it("uses Pi DEFAULT_COMPACTION_SETTINGS.reserveTokens when pi.getSettings() is u
   expect(noOp).toBeUndefined();
 });
 
-it("applies local-model soft watermark cap on 128K local models without affecting cloud or BYOK providers", async () => {
+it("preserves local UI prefixes until context pressure and respects projection overflow", async () => {
   const { registerUiObservationMasking } = await loadPiMcp();
 
   const handlers = new Map<string, Handler[]>();
@@ -990,7 +990,7 @@ it("applies local-model soft watermark cap on 128K local models without affectin
     ],
   });
 
-  // 1. Small reclaimable savings (~1500 tok < 4000 local soft min) at 38K/128K does NOT bust KV cache.
+  // Small observations below the watermark leave the prefix intact.
   const small1 = makeObs(1, 2000);
   const small2 = makeObs(2, 2000);
   const small3 = makeObs(3, 2000);
@@ -1038,8 +1038,7 @@ it("applies local-model soft watermark cap on 128K local models without affectin
   ) as MaskTurnEndResult | undefined;
   expect(smallRes).toBeUndefined();
 
-  // 2. Once >= 4,000 tokens of historical ui_exec accumulate at 42K/128K (well below 85% = 97.5K),
-  // local managed model sweeps them in one epochal batch while keeping the 2 most recent observations.
+  // Enough history to reclaim several thousand tokens on each turn.
   const big1 = makeObs(1, 8000);
   const big2 = makeObs(2, 8000);
   const big3 = makeObs(3, 8000);
@@ -1082,31 +1081,30 @@ it("applies local-model soft watermark cap on 128K local models without affectin
     },
   };
 
-  // Below 36K soft watermark -> no masking.
-  const belowCap = turnEnd!(bigEvent, {
-    model: {
-      provider: "localmodels-lib-qwen4-35b-a3b",
-      id: "qwen4-35b-a3b",
-      contextWindow: 131072,
-    },
-    getContextUsage: () => ({ tokens: 35000 }),
-  }) as MaskTurnEndResult | undefined;
-  expect(belowCap).toBeUndefined();
-
-  // Above 36K soft watermark on local model -> masks b1..b4 (keeps b5, b6).
+  const model = {
+    provider: "localmodels-lib-qwen4-35b-a3b",
+    id: "qwen4-35b-a3b",
+    contextWindow: 131072,
+  };
+  const watermark = Math.floor((model.contextWindow - 16384) * 0.85);
+  for (const tokens of [35000, 36000, 42000, watermark - 1]) {
+    expect(
+      turnEnd!(bigEvent, {
+        model,
+        getContextUsage: () => ({ tokens }),
+      }),
+    ).toBeUndefined();
+  }
   const localSweep = turnEnd!(bigEvent, {
-    model: {
-      provider: "localmodels-lib-qwen4-35b-a3b",
-      id: "qwen4-35b-a3b",
-      contextWindow: 131072,
-    },
-    getContextUsage: () => ({ tokens: 42000 }),
+    model,
+    getContextUsage: () => ({ tokens: watermark }),
   }) as MaskTurnEndResult | undefined;
   expect(localSweep?.entries.map((e) => e.targetId)).toEqual([
     "b1",
     "b2",
     "b3",
     "b4",
+    "b5",
   ]);
 
   // Cloud and BYOK providers (including legacy localmodels/localmodels-byok) on 128K-200K windows
@@ -1132,7 +1130,7 @@ it("applies local-model soft watermark cap on 128K local models without affectin
     expect(cloudRes).toBeUndefined();
   }
 
-  // Soft-cap branch must still honor compactThreshold when baseProjectionTokens diverges
+  // Masking must still honor compactThreshold when baseProjectionTokens diverges
   // above compactThreshold (90K reported usage vs ~120K recomputed projection; compactThreshold = 114688):
   // keepTwo saves ~4,740 (leaving ~115,300 > 114,688) so it must fall through to keepOne (~109,320 <= 114,688).
   const m1 = makeObs(21, 6400);
@@ -1141,50 +1139,30 @@ it("applies local-model soft watermark cap on 128K local models without affectin
   const m4 = makeObs(24, 24000);
   const m5 = makeObs(25, 24000);
   const divergePad = { role: "user", content: "u".repeat(412200) };
-  const divergeRes = turnEnd!(
-    {
-      message: { stopReason: "toolUse", usage: { input: 89000, output: 100 } },
-      toolResults: [m5],
-      toolResultEntryIds: ["m5"],
-      context: {
-        contextEntries: [
-          {
-            sourceEntry: { id: "u0", type: "message", message: divergePad },
-            messages: [divergePad],
-          },
-          {
-            sourceEntry: { id: "m1", type: "message", message: m1 },
-            messages: [m1],
-          },
-          {
-            sourceEntry: { id: "m2", type: "message", message: m2 },
-            messages: [m2],
-          },
-          {
-            sourceEntry: { id: "m3", type: "message", message: m3 },
-            messages: [m3],
-          },
-          {
-            sourceEntry: { id: "m4", type: "message", message: m4 },
-            messages: [m4],
-          },
-          {
-            sourceEntry: { id: "m5", type: "message", message: m5 },
-            messages: [m5],
-          },
-        ],
-        contextMessages: [divergePad, m1, m2, m3, m4, m5],
+  const contextMessages = [divergePad, m1, m2, m3, m4, m5];
+  const withDivergentEstimate = (tokens: number) =>
+    turnEnd!(
+      {
+        message: {
+          stopReason: "toolUse",
+          usage: { input: 89000, output: 100 },
+        },
+        toolResults: [m5],
+        toolResultEntryIds: ["m5"],
+        context: {
+          contextEntries: contextMessages.map((message, index) => ({
+            sourceEntry: { id: `m${index}`, type: "message", message },
+            messages: [message],
+          })),
+          contextMessages,
+        },
       },
-    },
-    {
-      model: {
-        provider: "localmodels-lib-qwen4-35b-a3b",
-        id: "qwen4-35b-a3b",
-        contextWindow: 131072,
-      },
-      getContextUsage: () => ({ tokens: 90000 }),
-    },
-  ) as MaskTurnEndResult | undefined;
+      { model, getContextUsage: () => ({ tokens }) },
+    ) as MaskTurnEndResult | undefined;
+  // Before editing, Pi trusts current usage over the character estimate.
+  expect(withDivergentEstimate(90000)).toBeUndefined();
+  // After editing, Pi re-estimates the whole projection, which must still fit.
+  const divergeRes = withDivergentEstimate(watermark);
   expect(divergeRes?.entries.map((e) => e.targetId)).toEqual([
     "m1",
     "m2",
@@ -1333,7 +1311,7 @@ it("protects the full delta dependency chain across multiple deltas/windows and 
     },
     {
       model: localModel,
-      getContextUsage: () => ({ tokens: 42000 }),
+      getContextUsage: () => ({ tokens: 98000 }),
     },
   ) as MaskTurnEndResult | undefined;
   expect(protectedSweep?.entries.map((e) => e.targetId)).toEqual([
@@ -1414,7 +1392,7 @@ it("protects the full delta dependency chain across multiple deltas/windows and 
     },
     {
       model: localModel,
-      getContextUsage: () => ({ tokens: 42000 }),
+      getContextUsage: () => ({ tokens: 98000 }),
     },
   ) as MaskTurnEndResult | undefined;
   expect(partialSweep?.entries.map((e) => e.targetId)).toEqual([
@@ -1465,7 +1443,7 @@ it("protects the full delta dependency chain across multiple deltas/windows and 
     },
     {
       model: localModel,
-      getContextUsage: () => ({ tokens: 42000 }),
+      getContextUsage: () => ({ tokens: 98000 }),
     },
   ) as MaskTurnEndResult | undefined;
   expect(supersededSweep?.entries.map((e) => e.targetId)).toEqual([
@@ -1473,9 +1451,10 @@ it("protects the full delta dependency chain across multiple deltas/windows and 
     "e4",
     "e4b",
     "e5",
+    "e6",
   ]);
 
-  // 4. With only [k1(full), d2(diff)]: soft-cap does NOT drop the sole keyframe anchor k1,
+  // 4. With only [k1(full), d2(diff)]: normal pressure does NOT drop the sole keyframe anchor k1,
   //    whereas emergency pressure drops k1 AND arms baseline invalidation for the next ui_exec call.
   const pairEvent = {
     message: { stopReason: "toolUse", usage: { input: 41000, output: 100 } },
@@ -1495,11 +1474,11 @@ it("protects the full delta dependency chain across multiple deltas/windows and 
       contextMessages: [k1, d2],
     },
   };
-  const softCapPreservesSoleAnchor = turnEnd!(pairEvent, {
+  const normalPressurePreservesSoleAnchor = turnEnd!(pairEvent, {
     model: localModel,
-    getContextUsage: () => ({ tokens: 42000 }),
+    getContextUsage: () => ({ tokens: 98000 }),
   }) as MaskTurnEndResult | undefined;
-  expect(softCapPreservesSoleAnchor).toBeUndefined();
+  expect(normalPressurePreservesSoleAnchor).toBeUndefined();
 
   const emergencyOverridesAnchor = turnEnd!(pairEvent, {
     model: localModel,
@@ -1717,7 +1696,7 @@ it("prefers trusted window_obs (including empty []) over guest text when tracing
         id: "qwen4-35b-a3b",
         contextWindow: 131072,
       },
-      getContextUsage: () => ({ tokens: 42000 }),
+      getContextUsage: () => ({ tokens: 98000 }),
     },
   ) as MaskTurnEndResult | undefined;
 
