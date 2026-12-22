@@ -2,6 +2,7 @@
    deliveries and rich embeds. Keep these defaults independent of chat copy and
    login typography. */
 :root {
+  --chat-card-file-width: 340px;
   --chat-card-compact-width: 420px;
   --chat-card-width: 500px;
   --chat-card-radius: 18px;
@@ -82,6 +83,7 @@
   --color-app-success: var(--app-success);
   --color-app-border: var(--app-border);
   width: var(--chat-card-compact-width);
+  min-width: 0;
   font-family: var(--app-room-font);
   letter-spacing: 0;
   color: var(--app-ink);
@@ -114,7 +116,9 @@
 
 /* A delivery owns one surface. Its content can fill the available width. */
 .card-delivery-content {
+  --chat-card-file-width: 100%;
   --chat-card-compact-width: 100%;
+  --chat-card-width: 100%;
   --folder-deck-inset: 0;
   --folder-rail-margin: -13px;
 }
@@ -309,6 +313,10 @@
   justify-content: flex-end;
   gap: var(--chat-card-button-gap);
   padding-top: 14px;
+}
+
+.card-actions-row > .card-actions {
+  padding-top: 0;
 }
 
 .card-actions-leading {
@@ -906,7 +914,7 @@ button.question-choice:focus-visible {
    surface composited from 4 Figma glow layers + tilted 2-page cover artwork). */
 .card-file-watercolor {
   position: relative;
-  width: min(100%, 340px);
+  width: var(--chat-card-file-width);
   min-height: 102px;
   border-radius: 18px;
   background-color: light-dark(#f5f1eb, #1f1e1b);

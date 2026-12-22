@@ -459,8 +459,6 @@
     "email": "邮件",
     "emailNoSubject": "无主题",
     "openInSidePanel": "在侧边栏中打开",
-    "collapseEmail": "收起邮件",
-    "expandEmail": "展开邮件",
     "emailTo": "收件人：{recipients}",
     "emailNoRecipients": "无收件人",
     "emailSent": "已发送",

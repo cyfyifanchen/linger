@@ -5,7 +5,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { externalConnectionsQueryOptions } from "@/features/apps/connected-apps-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -13,6 +20,7 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { translate, type Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
+import type { RoomDocumentCollaborationSession } from "../room-document-collaboration";
 import type { RoomDocumentEditor } from "../room-document-comment-schema";
 import { type CanvasDocument, canvasText } from "./canvas-document";
 import { canvasMessages } from "./canvas.messages";
@@ -211,5 +219,141 @@ export function CanvasMailSentSync({
       }),
     });
   }, [canvas, editable, editor, status]);
+  return null;
+}
+
+const editorSavedStates = new Map<string, Map<string, boolean>>();
+const editorSavedListeners = new Map<string, Set<() => void>>();
+
+function notifyMailCanvasEditorSaved(documentId: string) {
+  const listeners = editorSavedListeners.get(documentId);
+  if (!listeners) return;
+  for (const listener of listeners) listener();
+}
+
+function setMailCanvasEditorSaved(
+  documentId: string,
+  editorId: string,
+  saved: boolean,
+) {
+  let editors = editorSavedStates.get(documentId);
+  if (!editors) {
+    editors = new Map();
+    editorSavedStates.set(documentId, editors);
+  }
+  if (editors.get(editorId) === saved) return;
+  editors.set(editorId, saved);
+  notifyMailCanvasEditorSaved(documentId);
+}
+
+function clearMailCanvasEditorSaved(documentId: string, editorId: string) {
+  const editors = editorSavedStates.get(documentId);
+  if (!editors || !editors.delete(editorId)) return;
+  if (editors.size === 0) editorSavedStates.delete(documentId);
+  notifyMailCanvasEditorSaved(documentId);
+}
+
+function isMailCanvasEditorsSaved(documentId: string): boolean {
+  const editors = editorSavedStates.get(documentId);
+  if (!editors || editors.size === 0) return true;
+  for (const saved of editors.values()) {
+    if (!saved) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns whether every mounted editor for this mail canvas currently has its
+ * edits persisted, so the chat card disables Send while a side-panel edit is
+ * still in flight.
+ */
+export function useMailCanvasEditorsSaved(documentId: string): boolean {
+  return useSyncExternalStore(
+    useCallback(
+      (onStoreChange) => {
+        let listeners = editorSavedListeners.get(documentId);
+        if (!listeners) {
+          listeners = new Set();
+          editorSavedListeners.set(documentId, listeners);
+        }
+        listeners.add(onStoreChange);
+        return () => {
+          const current = editorSavedListeners.get(documentId);
+          if (!current) return;
+          current.delete(onStoreChange);
+          if (current.size === 0) editorSavedListeners.delete(documentId);
+        };
+      },
+      [documentId],
+    ),
+    () => isMailCanvasEditorsSaved(documentId),
+    () => true,
+  );
+}
+
+/**
+ * Keeps the chat card synchronized with an open mail-canvas editor in the
+ * sidebar or Document page: holds Send while edits are unsaved, and refreshes
+ * the mail summary once a change becomes durable so subject, recipients, and
+ * source_digest stay current.
+ */
+export function MailCanvasSaveSync({
+  documentId,
+  session,
+}: {
+  documentId: string;
+  session: RoomDocumentCollaborationSession;
+}) {
+  const queryClient = useQueryClient();
+  const editorId = useId();
+  const save = useSyncExternalStore(
+    session.subscribeSaveState,
+    session.getSaveSnapshot,
+    session.getSaveSnapshot,
+  );
+  const saved = save.status === "Saved" && save.protocolError === undefined;
+  const sequence = save.durableSequence;
+  const syncedSequenceRef = useRef<number | undefined>(undefined);
+  const hasUnsavedEditRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      syncedSequenceRef.current = undefined;
+      hasUnsavedEditRef.current = false;
+      clearMailCanvasEditorSaved(documentId, editorId);
+    };
+  }, [documentId, editorId]);
+
+  useEffect(() => {
+    if (!saved) {
+      hasUnsavedEditRef.current = true;
+      setMailCanvasEditorSaved(documentId, editorId, false);
+      return;
+    }
+    const sequenceChanged =
+      sequence !== undefined &&
+      syncedSequenceRef.current !== undefined &&
+      syncedSequenceRef.current !== sequence;
+    if (sequence !== undefined) {
+      syncedSequenceRef.current = sequence;
+    }
+    if (!sequenceChanged && !hasUnsavedEditRef.current) {
+      setMailCanvasEditorSaved(documentId, editorId, true);
+      return;
+    }
+    hasUnsavedEditRef.current = false;
+    let cancelled = false;
+    void queryClient
+      .invalidateQueries({ queryKey: ["mail-canvas", documentId] })
+      .finally(() => {
+        if (!cancelled) {
+          setMailCanvasEditorSaved(documentId, editorId, true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId, editorId, queryClient, saved, sequence]);
+
   return null;
 }

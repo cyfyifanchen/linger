@@ -511,7 +511,6 @@ function ConversationMessageRow({
           fallback={file}
           key={block.segment.document_id}
           onOpen={() => onOpenMessageFile(block.segment)}
-          tenantId={tenantId}
         />
       ) : (
         file
@@ -1130,7 +1129,7 @@ export function PendingMessageRow({
           // Spaced like the committed row, whose first block has no margin.
           <div
             className={cn(
-              "flex justify-end",
+              "flex min-w-0 justify-end",
               (index > 0 || message.body) && "mt-1.5",
             )}
             key={attachment.clientId}

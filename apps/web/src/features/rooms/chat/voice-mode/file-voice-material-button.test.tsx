@@ -95,7 +95,7 @@ describe("FileVoiceMaterialButton", () => {
 
     expect(
       voiceButton().closest("[data-message-file-item]")?.parentElement,
-    ).toHaveClass("w-(--chat-card-compact-width)");
+    ).toHaveClass("w-(--chat-card-file-width)");
     fireEvent.click(voiceButton());
     expect(
       screen.getByRole("button", { name: "clip.mp4 added to voice" }),
