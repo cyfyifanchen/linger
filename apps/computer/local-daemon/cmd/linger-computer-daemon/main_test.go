@@ -595,6 +595,45 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 	}
 }
 
+func TestPiVisionRequiresEvidenceForManagedAliases(t *testing.T) {
+	for _, catalog := range []*localmodels.PiCatalog{nil, localmodels.NewPiCatalog(t.TempDir())} {
+		models := []provider.RuntimeModel{}
+		for _, id := range []string{"localmodels-byok-vendor/demo", "localmodels-llm/demo", "localmodels-lib-demo/demo", "remote/demo"} {
+			models = append(models, provider.RuntimeModel{ID: id, SupportsVision: new(true)})
+		}
+		raw := provider.DiscoveryResult{Diagnostics: []provider.RuntimeDiagnostic{{Type: "pi", Status: "ready", Models: models}}}
+		got := shapeDiscoveredResult(raw, t.TempDir(), catalog, nil).Diagnostics[0].Models
+		for i, model := range got {
+			enabled := model.SupportsVision != nil && *model.SupportsVision
+			if enabled != (model.ID == "remote/demo") {
+				t.Errorf("unexpected vision for %s with catalog=%t", model.ID, catalog != nil)
+			}
+			if models[i].SupportsVision == nil || !*models[i].SupportsVision {
+				t.Fatal("mutated raw catalog")
+			}
+		}
+	}
+}
+
+func TestByokRuntimeCatalogsIgnoreLegacyVision(t *testing.T) {
+	const id = "localmodels-byok/demo"
+	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{{ID: id, SupportsVision: new(true)}}}}
+	for _, source := range []*localmodels.OverlayState{nil, {Mode: "byok", RuntimeModel: id, ModelLabel: "demo"}} {
+		creds := &localmodels.ByokCredentials{ModelID: "demo"}
+		if *byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("an unverified legacy profile advertised image input")
+		}
+		creds.Vision.Owner = new(true)
+		if !*byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("owner opt-in was lost")
+		}
+		creds.ModelID = "another"
+		if *byokRuntimeCatalogs(diagnostics, source, creds)[0].Models[0].SupportsVision {
+			t.Fatal("a different model inherited image input")
+		}
+	}
+}
+
 func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *testing.T) {
 	diagnostics := []provider.RuntimeDiagnostic{{
 		Type: "pi",

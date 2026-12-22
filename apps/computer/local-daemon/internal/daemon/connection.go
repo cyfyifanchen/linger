@@ -110,10 +110,20 @@ func (d *Daemon) connectionHello(ctx context.Context, deviceIdentity transport.I
 	runtimes, runtimeDiagnostics, runtimeObservations, snapshotRev := d.runtimeInventoryWithRevision()
 	// runner.hello is sent before runner.welcome reveals service_features, so
 	// welcome-gated fields (non-legacy reasoning efforts, available_version,
-	// and explicit model concurrency) are stripped here and published right
+	// model vision and concurrency) are stripped here and published right
 	// after welcome when supported.
-	helloDiagnostics, _ := filterGatewayDiagnosticsJSON(runtimeDiagnostics, false, false, false)
+	helloDiagnostics := filterGatewayDiagnosticsJSON(runtimeDiagnostics, diagnosticFeatures{})
 	registrations := d.enabledRegistrationObservations(mergeRegistrationObservations(runtimeObservations, registrationObservations(knownRegistrations)))
+	// Each registration embeds its own diagnostic in the same pre-welcome frame.
+	for i, registration := range registrations {
+		var diagnostic provider.RuntimeDiagnostic
+		if json.Unmarshal(registration.RuntimeDiagnostics, &diagnostic) == nil && stripModelVision(diagnostic.Models) {
+			registrations[i].RuntimeDiagnostics, err = json.Marshal(diagnostic)
+			if err != nil {
+				return transport.Hello{}, 0, fmt.Errorf("encode Runtime registration diagnostic: %w", err)
+			}
+		}
+	}
 	helloRev = d.advanceDiagnosticsRevisionAbove(registrations, snapshotRev)
 	hello = transport.Hello{
 		ProtocolVersion:    d.protocolVersion,
@@ -425,6 +435,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.setGatewayState("connected")
 	d.byokEndpoint.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokEndpoint))
 	d.byokConcurrency.Store(slices.Contains(command.ServiceFeatures, serviceFeatureByokConcurrency))
+	d.modelVision.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelVision))
 	d.directPiModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDirectPiModelSource))
 	d.antigravityModelSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityModelSource))
 	d.localModelsDiagnostics.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDiagnostics))
@@ -553,7 +564,7 @@ func (d *Daemon) UpdateRuntimeInventory(ctx context.Context, runtimes []string, 
 	if d.diagnosticsStream == nil || revision <= d.sentDiagnosticsRevision {
 		return nil
 	}
-	payload, _ = filterGatewayDiagnosticsJSON(payload, d.dynamicReasoningEfforts.Load(), d.runtimeAvailableVersion.Load(), d.byokConcurrency.Load())
+	payload = filterGatewayDiagnosticsJSON(payload, d.diagnosticFeatures())
 	if err := d.diagnosticsStream.Send(ctx, protocol.Event{
 		Type: protocol.EventRuntimeDiagnostics, ProtocolVersion: d.protocolVersion,
 		RunnerID: d.computerID, Revision: revision, SentAt: time.Now().UTC(),
@@ -683,6 +694,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.dynamicReasoningEfforts.Store(false)
 		d.windowsGitBashFeature.Store(false)
 		d.byokConcurrency.Store(false)
+		d.modelVision.Store(false)
 		d.antigravityModelSource.Store(false)
 		d.runtimeAvailableVersion.Store(false)
 		d.antigravityHistory.Store(false)
@@ -903,8 +915,7 @@ func (d *Daemon) setLocalTtsStream(stream transport.Stream, enabled bool) {
 // activateStreamAndReplay makes stream the live connection; localModels says
 // whether its Agent Service accepts runner.local_models. It publishes the
 // latest runtime diagnostics when inventory advanced after runner.hello, when
-// the Agent Service advertises dynamic_reasoning_efforts / byok_concurrency
-// and runner.hello stripped those fields, or when a Windows Computer reports
+// the Agent Service accepts fields stripped from runner.hello, or when a Windows Computer reports
 // negotiated windows_git_bash availability.
 func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.Stream, operationIDs []string, localModels bool, helloRev uint64) error {
 	d.connectionMu.Lock()
@@ -919,16 +930,13 @@ func (d *Daemon) activateStreamAndReplay(ctx context.Context, stream transport.S
 	if err := d.replayRetainedEvents(ctx, stream, operationIDs); err != nil {
 		return err
 	}
-	allowDynamicEfforts := d.dynamicReasoningEfforts.Load()
-	allowAvailableVersion := d.runtimeAvailableVersion.Load()
 	reportWindowsGitBash := d.WindowsGitBashReport()
-	allowByokConcurrency := d.byokConcurrency.Load()
 	// Lock order is strictly connectionMu -> inventoryMu; never invert.
 	d.inventoryMu.Lock()
 	latestRev := d.diagnosticsRevision
 	latestDiag := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	helloFiltered, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, false, false, false)
-	postWelcomeDiag, _ := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency)
+	helloFiltered := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, diagnosticFeatures{})
+	postWelcomeDiag := filterGatewayDiagnosticsJSON(d.runtimeDiagnostics, d.diagnosticFeatures())
 	unlockedByWelcome := !bytes.Equal(helloFiltered, postWelcomeDiag)
 	needPublish := len(latestDiag) > 0 &&
 		((helloRev != 0 && latestRev > d.sentDiagnosticsRevision) ||
@@ -987,38 +995,70 @@ func filterLegacyAgentRunnerEfforts(records []assignment.Record) []assignment.Re
 	return result
 }
 
-func filterGatewayDiagnosticsJSON(raw json.RawMessage, allowDynamicEfforts, allowAvailableVersion, allowByokConcurrency bool) (json.RawMessage, bool) {
-	if len(raw) == 0 || (allowDynamicEfforts && allowAvailableVersion && allowByokConcurrency) {
-		return raw, false
+// Only mutate the models decoded for this frame, never the cached inventory.
+func stripModelVision(models []provider.RuntimeModel) bool {
+	changed := false
+	for i, model := range models {
+		if model.SupportsVision != nil {
+			models[i].SupportsVision = nil
+			changed = true
+		}
+	}
+	return changed
+}
+
+type diagnosticFeatures struct {
+	dynamicEfforts, availableVersion, byokConcurrency, modelVision bool
+}
+
+func (d *Daemon) diagnosticFeatures() diagnosticFeatures {
+	return diagnosticFeatures{
+		dynamicEfforts:   d.dynamicReasoningEfforts.Load(),
+		availableVersion: d.runtimeAvailableVersion.Load(),
+		byokConcurrency:  d.byokConcurrency.Load(),
+		modelVision:      d.modelVision.Load(),
+	}
+}
+
+func filterGatewayDiagnosticsJSON(raw json.RawMessage, allow diagnosticFeatures) json.RawMessage {
+	if len(raw) == 0 || (allow.dynamicEfforts && allow.availableVersion && allow.byokConcurrency && allow.modelVision) {
+		return raw
 	}
 	var diagnostics []provider.RuntimeDiagnostic
 	if json.Unmarshal(raw, &diagnostics) != nil {
-		return raw, false
+		return raw
 	}
 	changed := false
-	if !allowDynamicEfforts {
+	if !allow.dynamicEfforts {
 		var effortChanged bool
 		diagnostics, effortChanged = provider.FilterLegacyReasoningEfforts(diagnostics)
 		changed = changed || effortChanged
 	}
-	if !allowAvailableVersion {
+	if !allow.availableVersion {
 		var versionChanged bool
 		diagnostics, versionChanged = provider.StripAvailableVersions(diagnostics)
 		changed = changed || versionChanged
 	}
-	if !allowByokConcurrency {
+	if !allow.byokConcurrency {
 		var concurrencyChanged bool
 		diagnostics, concurrencyChanged = provider.StripRuntimeModelConcurrency(diagnostics)
 		changed = changed || concurrencyChanged
 	}
+	if !allow.modelVision {
+		for _, diagnostic := range diagnostics {
+			if stripModelVision(diagnostic.Models) {
+				changed = true
+			}
+		}
+	}
 	if !changed {
-		return raw, false
+		return raw
 	}
 	encoded, err := json.Marshal(diagnostics)
 	if err != nil {
-		return raw, false
+		return raw
 	}
-	return encoded, true
+	return encoded
 }
 
 // deliverRecordedOperationEvent reports how long the delivery waited for the

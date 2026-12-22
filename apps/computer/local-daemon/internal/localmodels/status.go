@@ -461,6 +461,12 @@ func sanitizeModel(model *wire.LocalModel) {
 		model.Architecture = ""
 	}
 	if len(model.Capabilities) > 0 {
+		// Apply the populated capability veto before stripping unknown entries
+		// so a newer kit reporting only unfamiliar capabilities cannot enable
+		// image input by leaving the sanitized wire slice empty.
+		if !slices.Contains(model.Capabilities, "vision") {
+			model.Vision = false
+		}
 		filtered := make([]string, 0, len(model.Capabilities))
 		for _, capability := range model.Capabilities {
 			if slices.Contains(capabilities, capability) && !slices.Contains(filtered, capability) {

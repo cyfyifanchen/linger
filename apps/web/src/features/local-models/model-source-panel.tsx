@@ -52,11 +52,20 @@ export function activeSourceLabel(status: ModelSourceStatus, t: Translate) {
   return t(m.modeLocal);
 }
 
+export interface ModelSourceSwitchOptions {
+  capabilityOnly?: boolean;
+  expectedConfigRevision?: string;
+  supportsCapabilityOnly?: boolean;
+}
+
 export interface ModelSourceSwitcher {
   clearFeedback: () => void;
   failure: string | undefined;
   pending: ModelSourceSwitchRequest | undefined;
-  request: (body: ModelSourceSwitchRequest) => void;
+  request: (
+    body: ModelSourceSwitchRequest,
+    options?: ModelSourceSwitchOptions,
+  ) => void;
   saveRevision: number;
 }
 
@@ -81,14 +90,42 @@ export function useModelSourceSwitch({
   const [busy, setBusy] = useState<{
     agents: string[];
     body: ModelSourceSwitchRequest;
+    supportsCapabilityOnly?: boolean;
   } | null>(null);
   // The answer to the last switch, kept so its notice follows the language.
-  const [switched, setSwitched] = useState<ModelSourceView | null>(null);
+  const [switched, setSwitched] = useState<{
+    capabilityOnly: boolean;
+    view: ModelSourceView;
+  } | null>(null);
   const [saveRevision, setSaveRevision] = useState(0);
   const mutation = useMutation({
-    mutationFn: (body: ModelSourceSwitchRequest) =>
-      switchModelSource(client, tenantId, computerId, body),
-    onError: (error, body) => {
+    mutationFn: ({
+      body,
+      capabilityOnly,
+      expectedConfigRevision,
+      supportsCapabilityOnly,
+    }: {
+      body: ModelSourceSwitchRequest;
+      capabilityOnly?: boolean;
+      expectedConfigRevision?: string;
+      supportsCapabilityOnly?: boolean;
+    }) => {
+      const requestBody: ModelSourceSwitchRequest =
+        body.mode === "byok" && (capabilityOnly || supportsCapabilityOnly)
+          ? {
+              ...body,
+              capability_only: Boolean(capabilityOnly && !body.force_terminate),
+              ...(expectedConfigRevision
+                ? { expected_config_revision: expectedConfigRevision }
+                : {}),
+            }
+          : body;
+      return switchModelSource(client, tenantId, computerId, requestBody);
+    },
+    onError: (
+      error,
+      { body, expectedConfigRevision, supportsCapabilityOnly },
+    ) => {
       if (
         error instanceof TeamHubError &&
         error.code === "LOCAL_COMPUTER_OFFLINE"
@@ -104,16 +141,25 @@ export function useModelSourceSwitch({
       if (
         error instanceof TeamHubError &&
         error.code === "AGENT_HAS_ACTIVE_RUNS"
-      )
+      ) {
+        const retryRevision =
+          error.appliedConfigRevision ?? expectedConfigRevision;
         setBusy({
           agents: (error.details ?? []).map((detail) => detail.reason),
-          body,
+          body: retryRevision
+            ? { ...body, expected_config_revision: retryRevision }
+            : body,
+          supportsCapabilityOnly,
         });
+      }
     },
     onMutate: () => setSwitched(null),
-    onSuccess: (view) => {
+    onSuccess: (view, variables) => {
       queryClient.setQueryData(modelSourceQueryKey(tenantId, computerId), view);
-      setSwitched(view);
+      setSwitched({
+        capabilityOnly: Boolean(variables.capabilityOnly),
+        view,
+      });
       setSaveRevision((current) => current + 1);
       void Promise.all([
         queryClient.invalidateQueries({
@@ -142,8 +188,14 @@ export function useModelSourceSwitch({
       mutation.isError && failureError?.code !== "AGENT_HAS_ACTIVE_RUNS"
         ? modelSourceFailureCopy(failureError, t)
         : undefined,
-    pending: mutation.isPending ? mutation.variables : undefined,
-    request: (body) => mutation.mutate(body),
+    pending: mutation.isPending ? mutation.variables?.body : undefined,
+    request: (body, options) =>
+      mutation.mutate({
+        body,
+        capabilityOnly: options?.capabilityOnly,
+        expectedConfigRevision: options?.expectedConfigRevision,
+        supportsCapabilityOnly: options?.supportsCapabilityOnly,
+      }),
     saveRevision,
   };
   const feedback = (
@@ -151,7 +203,7 @@ export function useModelSourceSwitch({
       {switched ? (
         <div className="mt-4">
           <FormFeedback tone="success">
-            {switchedNotice(switched, t)}
+            {switchedNotice(switched.view, t, switched.capabilityOnly)}
           </FormFeedback>
         </div>
       ) : null}
@@ -161,7 +213,11 @@ export function useModelSourceSwitch({
           computerName={computerName}
           onClose={() => setBusy(null)}
           onConfirm={() => {
-            mutation.mutate({ ...busy.body, force_terminate: true });
+            mutation.mutate({
+              body: { ...busy.body, force_terminate: true },
+              expectedConfigRevision: busy.body.expected_config_revision,
+              supportsCapabilityOnly: busy.supportsCapabilityOnly,
+            });
             setBusy(null);
           }}
           piScoped={isPiScopedSwitch(
@@ -184,10 +240,17 @@ function isPiScopedSwitch(
   return directPi === true && (mode === "byok" || mode === "local");
 }
 
-function switchedNotice(view: ModelSourceView, t: Translate) {
+function switchedNotice(
+  view: ModelSourceView,
+  t: Translate,
+  capabilityOnly = false,
+) {
   if (!view.status) return t(m.switched);
   const updated = view.updated_agent_count ?? 0;
   const ended = view.terminated_run_count ?? 0;
+  if (capabilityOnly && updated === 0 && ended === 0) {
+    return t(m.byokVisionSaved);
+  }
   const piScoped = isPiScopedSwitch(view.status.mode, view.status.direct_pi);
   const parts = [
     t(piScoped ? m.agentsNowUse : m.agentsNowUseAll, {

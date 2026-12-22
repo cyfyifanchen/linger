@@ -80,6 +80,7 @@ export type ServiceFeature =
   | "local_models_kit_auto_update"
   | "local_models_engine_upgrade"
   | "byok_concurrency"
+  | "model_vision"
   | "model_invoke_delta"
   | "antigravity_model_source"
   | "activity_progress";
@@ -308,6 +309,14 @@ export type CapabilityModelSource = LocalSkillCommandIdentity & {
   runtime?: "claude" | "codex" | "pi" | "antigravity";
   local_model_id?: LocalModelId;
   byok?: ByokConfigInput;
+  /**
+   * True when updating only the saved BYOK image-input capability on an already-active direct-Pi Computer; sent only after runner.welcome declares model_vision.
+   */
+  capability_only?: boolean;
+  /**
+   * Opaque BYOK config_revision (including "unconfigured") or post-Apply applied_config_revision confirmation token expected by the caller; sent only after runner.welcome declares model_vision.
+   */
+  expected_config_revision?: string;
 };
 /**
  * A path appended to a BYOK base URL: empty, or whole segments each led by one slash.
@@ -1584,6 +1593,10 @@ export interface ByokConfigInput {
   model_id?: string;
   context_window?: number;
   /**
+   * Owner declaration for this endpoint, protocol and model. Only sent to Computers that support model_vision.
+   */
+  supports_vision?: boolean;
+  /**
    * Explicit maximum concurrent model requests; omitted uses automatic concurrency.
    */
   concurrency?: number;
@@ -1901,6 +1914,10 @@ export interface RuntimeModel {
    * True for the model the Runtime runs when none is selected.
    */
   is_default?: boolean;
+  /**
+   * Whether the Runtime accepts images. Omitted when unknown and until runner.welcome declares model_vision.
+   */
+  supports_vision?: boolean;
   /**
    * Explicitly configured or statically probed maximum concurrent model requests (for example from BYOK settings or private llama.cpp /props); sent only after the Agent Service declares byok_concurrency.
    */
@@ -3521,6 +3538,14 @@ export interface ByokSummary {
   endpoint?: ByokUrlPath;
   model_id?: string;
   context_window?: number;
+  /**
+   * Effective image support, false for unconfigured or unverified models. Omitted unless runner.welcome declares model_vision.
+   */
+  supports_vision?: boolean;
+  /**
+   * Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or "unconfigured" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or unless runner.welcome declares model_vision.
+   */
+  config_revision?: string;
   /**
    * Explicit maximum concurrent model requests; sent only to an Agent Service that declares byok_concurrency.
    */

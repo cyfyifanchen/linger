@@ -676,6 +676,27 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   non-owner error details/paths.
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
+  Only the Computer owner can read or set the BYOK image declaration.
+  Apply and Test require unique, case-sensitive field names and a boolean
+  for any supplied image declaration. TeamHub requires a live
+  `byok.supports_vision` field before applying an edit
+  that includes it. Saving a non-forced BYOK image declaration edit (including
+  idempotent retries of the same value) on an already-active direct-Pi Computer
+  updates Pi's BYOK profile without blocking on or switching Pi Agents assigned
+  to local library models; explicit `capability_only: false` and explicit
+  `force_terminate` requests always run the full Computer-wide switch path,
+  while legacy clients that omit `capability_only` retain automatic detection.
+  Requests setting `capability_only: true` are rejected with
+  `409 MODEL_SOURCE_STALE` before Apply if the live source, active BYOK runtime
+  model, or opaque `expected_config_revision` changed, forward atomic
+  `capability_only` and `expected_config_revision` validation when the Computer
+  advertises `config_revision`, and never fall through to
+  `SwitchComputerRuntime` or `BusyComputerAgents`. Full BYOK switches carrying
+  `expected_config_revision` similarly reject stale saved-key revisions with
+  `409 MODEL_SOURCE_STALE` before Apply and forward the expected revision to
+  the Computer. The runtime
+  inventory projects each model's optional
+  `supports_vision` from stored diagnostics, preserving false and omission.
   On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
   local model switches target `pi` Agents plus any legacy BYOK sentinel Agents
   (`localmodels-byok` / `*/localmodels-byok`) via `OnlyRuntimeType: "pi"` in
@@ -693,7 +714,9 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   `mode`) before updating Agents. Work found before `apply` refuses the switch
   with `AGENT_HAS_ACTIVE_RUNS` unless the owner sent `force_terminate`; work
   that starts during `apply` keeps only its Agent behind, answered with the same
-  code after the others moved. Allowlisted BYOK endpoint refusals and
+  code after the others moved (carrying `applied_config_revision` for BYOK
+  switches so a confirmed `force_terminate` retry targets the newly applied
+  revision while still rejecting later changes). Allowlisted BYOK endpoint refusals and
   `BYOK_GATEWAY_FAILED` forward Computer messages scrubbed of credentials, URL
   query strings/userinfo, and user-home paths (`safeComputerMessage`), unmapped
   refusals return generic `MODEL_SOURCE_FAILED` (HTTP 502), and timeouts,

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -437,7 +438,7 @@ func TestPiVisionWarmFallbackRechecksSavedPlan(t *testing.T) {
 				lib.healthCheck = gatewayAnswers
 				spec := DirectPiModelSpec{Provider: "localmodels-lib-demo", Model: "demo", PiModel: "localmodels-lib-demo/demo", BaseURL: startHealthServer(t).URL + "/v1", Vision: true}
 				row := loadedRowWithBaseURL(spec.BaseURL)
-				row["pi_model"], row["pi_spec"] = spec.PiModel, spec
+				row["pi_model"], row["pi_spec"], row["vision"] = spec.PiModel, spec, spec.Vision
 				fake.write("status.json", status(row))
 				lib.Refresh(t.Context())
 				assertPiInput(t, fake.state, spec.Provider, piInput(true))
@@ -542,7 +543,7 @@ func visionAdmissionSpec(t *testing.T, name string, vision bool) DirectPiModelSp
 
 func visionStatusRow(id string, spec DirectPiModelSpec) map[string]any {
 	row := loadedRowWithBaseURL(spec.BaseURL)
-	row["id"], row["pi_model"], row["pi_spec"] = id, spec.PiModel, spec
+	row["id"], row["pi_model"], row["pi_spec"], row["vision"] = id, spec.PiModel, spec, spec.Vision
 	return row
 }
 
@@ -1417,6 +1418,2511 @@ func TestPiVisionStopReleasesReload(t *testing.T) {
 				defer lib.mu.Unlock()
 				return !lib.awaitingLoadLocked(testModel) && lib.current.Models[0].State == "idle"
 			})
+		})
+	}
+}
+
+func TestPiVisionExplicitFalseMatchesProfileAndCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		rowVision    bool
+		capabilities []string
+		specVision   bool
+	}{
+		{name: "row_vision_false_overrides_pi_spec_true", rowVision: false, capabilities: []string{"coding", "vision"}, specVision: true},
+		{name: "capabilities_without_vision_overrides_pi_spec_true", rowVision: true, capabilities: []string{"coding"}, specVision: true},
+		{name: "pi_spec_false_overrides_row_vision_true", rowVision: true, capabilities: []string{"coding", "vision"}, specVision: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+			spec := visionAdmissionSpec(t, "contra", tc.specVision)
+			row := loadedRowWithBaseURL(spec.BaseURL)
+			row["id"], row["pi_model"], row["pi_spec"] = testModel, spec.PiModel, spec
+			row["vision"], row["capabilities"] = tc.rowVision, tc.capabilities
+			fake.write("status.json", status(row))
+			snap := lib.Refresh(t.Context())
+			assertPiInput(t, fake.state, spec.Provider, piInput(false))
+
+			piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+			profileHasVision := slices.Contains(piModels[0].Input, "image")
+			catalog := NewPiCatalog(t.TempDir())
+			merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+				Type:   "pi",
+				Status: "ready",
+				Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "Contra", SupportsVision: &profileHasVision}},
+			}}, nil, &snap)
+			if len(merged) != 1 || len(merged[0].Models) != 1 {
+				t.Fatalf("unexpected catalog diagnostics: %+v", merged)
+			}
+			got := merged[0].Models[0].SupportsVision
+			if got == nil || *got {
+				t.Fatalf("published catalog supports_vision = %v, want false to match text-only Pi profile", got)
+			}
+		})
+	}
+}
+
+func TestPiSpecsFromSnapshotReusesBoundedPlanLookup(t *testing.T) {
+	stateDir := t.TempDir()
+	modelsDir := filepath.Join(stateDir, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalDeploy := filepath.Join(stateDir, "deploy-canonical")
+	beyondDeploy := filepath.Join(stateDir, "deploy-beyond")
+	for i := range maxDiskModelFiles + 10 {
+		name := fmt.Sprintf("m-%04d.json", i)
+		if err := os.WriteFile(filepath.Join(modelsDir, name), []byte(`{"id":"filler","state":"idle"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePlan := func(filename, id, baseURL, deployDir string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"id":%q,"state":"loaded","plan":{"endpoint":{"base_url":%q},"service":{"deploy_dir":%q}}}`, id, baseURL, deployDir)
+		if err := os.WriteFile(filepath.Join(modelsDir, filename), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePlan(sanitizeModelFilename("canon-model")+".json", "canon-model", "http://127.0.0.1:18101/v1", canonicalDeploy)
+	writePlan("zzz-beyond-cap.json", "beyond-model", "http://127.0.0.1:18102/v1", beyondDeploy)
+	writePlan(sanitizeModelFilename("unsafe-model")+".json", "unsafe-model", "http://127.0.0.1:18103/v1", "../relative-escape")
+
+	parsedSpec := DirectPiModelSpec{
+		Provider: "localmodels-lib-parsed", Model: "parsed", PiModel: "localmodels-lib-parsed/parsed",
+		BaseURL: "http://127.0.0.1:18100/v1", ContextTokens: 32768,
+	}
+	snap := wire.LocalModelsSnapshot{
+		Available: true,
+		Models: []wire.LocalModel{
+			{ID: "parsed-model", State: "loaded", PiModel: parsedSpec.PiModel, Endpoint: &wire.LocalModelEndpoint{BaseURL: parsedSpec.BaseURL}},
+			{ID: "canon-model", State: "loaded", PiModel: "localmodels-lib-canon/canon", Endpoint: &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:18101/v1"}},
+			{ID: "beyond-model", State: "loaded", PiModel: "localmodels-lib-beyond/beyond", Endpoint: &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:18102/v1"}},
+			{ID: "unsafe-model", State: "loaded", PiModel: "localmodels-lib-unsafe/unsafe", Endpoint: &wire.LocalModelEndpoint{BaseURL: "http://127.0.0.1:18103/v1"}},
+		},
+	}
+	specs := specsFromSnapshot(stateDir, snap, []DirectPiModelSpec{parsedSpec})
+	byProvider := make(map[string]DirectPiModelSpec, len(specs))
+	for _, s := range specs {
+		byProvider[s.Provider] = s
+	}
+	wantCanonicalKey := filepath.Join(canonicalDeploy, "api-key")
+	if got := byProvider["localmodels-lib-canon"].APIKeyFile; got != wantCanonicalKey {
+		t.Fatalf("canonical keyFile = %q, want %q", got, wantCanonicalKey)
+	}
+	if got := byProvider["localmodels-lib-beyond"].APIKeyFile; got != "" {
+		t.Fatalf("beyond-cap keyFile = %q, want empty because scan must stop at %d files", got, maxDiskModelFiles)
+	}
+	if got := byProvider["localmodels-lib-unsafe"].APIKeyFile; got != "" {
+		t.Fatalf("unsafe relative deploy_dir keyFile = %q, want empty", got)
+	}
+}
+
+func TestPiVisionCapabilitiesSanitizationAndOmittedVision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		omitVision   bool
+		rowVision    bool
+		capabilities []string
+		omitCaps     bool
+		omitPiSpec   bool
+		wantVision   bool
+	}{
+		{
+			name:         "unknown_only_capabilities_veto_vision",
+			rowVision:    true,
+			capabilities: []string{"audio_realtime"},
+			wantVision:   false,
+		},
+		{
+			name:       "omitted_capabilities_keeps_declared_vision",
+			rowVision:  true,
+			omitCaps:   true,
+			wantVision: true,
+		},
+		{
+			name:       "omitted_row_vision_fails_closed",
+			omitVision: true,
+			omitCaps:   true,
+			wantVision: false,
+		},
+		{
+			name:       "legacy_row_without_pi_spec_or_capabilities_keeps_vision",
+			rowVision:  true,
+			omitCaps:   true,
+			omitPiSpec: true,
+			wantVision: true,
+		},
+		{
+			name:         "legacy_row_without_pi_spec_unknown_only_capabilities_vetoes_vision",
+			rowVision:    true,
+			capabilities: []string{"audio_realtime"},
+			omitPiSpec:   true,
+			wantVision:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+			spec := visionAdmissionSpec(t, "capcheck", true)
+			row := loadedRowWithBaseURL(spec.BaseURL)
+			row["id"], row["pi_model"] = testModel, spec.PiModel
+			if !tc.omitPiSpec {
+				row["pi_spec"] = spec
+			}
+			if tc.omitVision {
+				delete(row, "vision")
+			} else {
+				row["vision"] = tc.rowVision
+			}
+			if tc.omitCaps {
+				delete(row, "capabilities")
+			} else {
+				row["capabilities"] = tc.capabilities
+			}
+			fake.write("status.json", status(row))
+			snap := lib.Refresh(t.Context())
+			if len(snap.Models) != 1 {
+				t.Fatalf("snapshot models = %d, want 1", len(snap.Models))
+			}
+			if snap.Models[0].Vision != tc.wantVision {
+				t.Fatalf("snapshot row.Vision = %v, want %v", snap.Models[0].Vision, tc.wantVision)
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(tc.wantVision))
+
+			piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+			profileHasVision := slices.Contains(piModels[0].Input, "image")
+			catalog := NewPiCatalog(t.TempDir())
+			merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+				Type:   "pi",
+				Status: "ready",
+				Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "CapCheck", SupportsVision: &profileHasVision}},
+			}}, nil, &snap)
+			if len(merged) != 1 || len(merged[0].Models) != 1 {
+				t.Fatalf("unexpected catalog diagnostics: %+v", merged)
+			}
+			got := merged[0].Models[0].SupportsVision
+			if got == nil || *got != tc.wantVision {
+				t.Fatalf("published catalog supports_vision = %v, want %v", got, tc.wantVision)
+			}
+		})
+	}
+}
+
+func TestColdAdmissionMinimalIndexReusesSingleLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "coldscan", true)
+	spec.BaseURL = engine.URL + "/v1"
+	writeRuntimeIndex(t, fake.state, map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{
+			map[string]any{
+				"id":      "unrelated-malformed",
+				"state":   "loaded",
+				"pi_spec": "bad",
+			},
+			map[string]any{
+				"id":         testModel,
+				"state":      "loaded",
+				"base_url":   spec.BaseURL,
+				"health_url": engine.URL + "/health",
+			},
+		},
+	})
+	// Store the plan under a non-canonical filename so canonical lookup misses
+	// and legacy directory scanning must run.
+	writeDiskModelRecord(t, fake.state, "legacy-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("expected cold admission fast path to admit healthy loaded model: %v", err)
+	}
+	release := lib.AcquireUse(spec.PiModel)
+	defer release()
+	lib.mu.Lock()
+	leases := lib.activity[testModel].activeLeases
+	lib.mu.Unlock()
+	if leases != 1 {
+		t.Fatalf("active leases after cold AcquireUse = %d, want 1", leases)
+	}
+	wantPiDir := ManagedPiDir(fake.state)
+	if got := lib.ManagedPiDirFor(spec.PiModel); got != wantPiDir {
+		t.Fatalf("first ManagedPiDirFor = %q, want %q", got, wantPiDir)
+	}
+	if got := lib.ManagedPiDirFor(spec.PiModel); got != wantPiDir {
+		t.Fatalf("second ManagedPiDirFor = %q, want %q", got, wantPiDir)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(true))
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across full cold Run prep = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionFailedHealthProbeReusesSingleLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	var healthy atomic.Bool
+	healthy.Store(true)
+	lib.healthCheck = func(context.Context, string) bool { return healthy.Load() }
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			if healthy.Load() {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "warmprobe", true)
+	spec.BaseURL = engine.URL + "/v1"
+	const siblingModel = "sibling-vision:Q4_K_M"
+	siblingSpec := visionAdmissionSpec(t, "warmsibling", true)
+	siblingSpec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(
+		visionStatusRow(testModel, spec),
+		visionStatusRow(siblingModel, siblingSpec),
+	))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snap := lib.Refresh(t.Context())
+	if !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	// No runtime-index.json; store both loaded legacy records under
+	// non-canonical filenames so findDiskModelByID must scan library/models/.
+	writeDiskModelRecord(t, fake.state, "legacy-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+	writeDiskModelRecord(t, fake.state, "legacy-sibling-noncanonical.json", map[string]any{
+		"id":       siblingModel,
+		"state":    "loaded",
+		"pi_model": siblingSpec.PiModel,
+		"base_url": siblingSpec.BaseURL,
+		"pi_spec":  siblingSpec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": siblingSpec.BaseURL, "model": siblingSpec.Model},
+			"launch":   map[string]any{"vision": true, "window": siblingSpec.ContextTokens},
+		},
+	})
+	healthy.Store(false)
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	// Cached admission probes health -> fails -> ensureLocalModel ->
+	// refreshRunTarget -> specsFromSnapshot must reuse the first legacy scan
+	// for both the target vision model and its loaded sibling.
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded after failed warm health probe: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(true))
+	assertPiInput(t, fake.state, siblingSpec.Provider, piInput(true))
+	currentSnap := lib.Snapshot()
+	catalog := NewPiCatalog(t.TempDir())
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{
+			{ID: spec.PiModel, Label: "WarmTarget", SupportsVision: new(true)},
+			{ID: siblingSpec.PiModel, Label: "WarmSibling", SupportsVision: new(true)},
+		},
+	}}, nil, currentSnap)
+	for i, model := range merged[0].Models {
+		if model.SupportsVision == nil || !*model.SupportsVision {
+			t.Fatalf("catalog model[%d] (%s) SupportsVision = %v, want true", i, model.ID, model.SupportsVision)
+		}
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count on failed warm health probe = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionFailedProbeOverlappingRefreshDoesNotRepublishStaleVision(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "overlapveto", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	writeDiskModelRecord(t, fake.state, "legacy-overlap-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+
+	probeEntered := make(chan struct{})
+	probeRelease := make(chan struct{})
+	var firstProbe atomic.Bool
+	lib.healthCheck = func(context.Context, string) bool {
+		if firstProbe.CompareAndSwap(false, true) {
+			close(probeEntered)
+			<-probeRelease
+		}
+		return false
+	}
+
+	ensureDone := make(chan error, 1)
+	go func() {
+		ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+	}()
+
+	<-probeEntered
+	// While the warm probe is in flight, the non-canonical launch record turns
+	// vision off and an overlapping refresh commits that veto.
+	writeDiskModelRecord(t, fake.state, "legacy-overlap-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+		},
+	})
+	overlapSnap := lib.Refresh(t.Context())
+	if !overlapSnap.Available {
+		t.Fatalf("overlapping refresh unavailable: %+v", overlapSnap)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+
+	close(probeRelease)
+	if err := <-ensureDone; err != nil {
+		t.Fatalf("EnsureLoaded after overlapping refresh: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	currentSnap := lib.Snapshot()
+	catalog := NewPiCatalog(t.TempDir())
+	piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+	profileHasVision := slices.Contains(piModels[0].Input, "image")
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "Overlap", SupportsVision: &profileHasVision}},
+	}}, nil, currentSnap)
+	if got := merged[0].Models[0].SupportsVision; got == nil || *got {
+		t.Fatalf("published catalog supports_vision after overlapping veto = %v, want false", got)
+	}
+}
+
+func TestDeclinedFastPathReusesLegacyScanAcrossFallbackRefresh(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "declinedfp", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Healthy runtime-index entry with capability-only (incomplete) pi_spec and
+	// no matching saved plan in library/models/ -> pi_admission.go:80 scans
+	// library/models/, then library_disk.go declines tryDiskLoadedFastPath, and
+	// fallback refreshRunTarget must reuse that same-generation legacy scan.
+	writeRuntimeIndex(t, fake.state, map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []map[string]any{{
+			"id":         testModel,
+			"state":      "loaded",
+			"base_url":   spec.BaseURL,
+			"health_url": engine.URL + "/health",
+			"pi_spec": map[string]any{
+				"pi_model": spec.PiModel,
+				"base_url": spec.BaseURL,
+				"vision":   true,
+			},
+		}},
+	})
+	writeDiskModelRecord(t, fake.state, "unrelated-legacy.json", map[string]any{
+		"id":       "other-model:Q4_K_M",
+		"state":    "idle",
+		"pi_model": "localmodels-lib-other/other",
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded after declined fast path: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(true))
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across declined fast path + fallback refresh = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionFailedProbeFileOnlyVetoWithoutOverlappingRefresh(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "fileonlyveto", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	writeDiskModelRecord(t, fake.state, "legacy-fileonly-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	probeEntered := make(chan struct{})
+	probeRelease := make(chan struct{})
+	var firstProbe atomic.Bool
+	lib.healthCheck = func(context.Context, string) bool {
+		if firstProbe.CompareAndSwap(false, true) {
+			close(probeEntered)
+			<-probeRelease
+		}
+		return false
+	}
+
+	ensureDone := make(chan error, 1)
+	go func() {
+		ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+	}()
+
+	<-probeEntered
+	// Rewrite ONLY the non-canonical launch file on disk to vision=false WITHOUT
+	// running an overlapping Library.Refresh (all three in-memory counters stay unchanged).
+	writeDiskModelRecord(t, fake.state, "legacy-fileonly-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+		},
+	})
+	close(probeRelease)
+
+	if err := <-ensureDone; err != nil {
+		t.Fatalf("EnsureLoaded after file-only veto: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	currentSnap := lib.Snapshot()
+	catalog := NewPiCatalog(t.TempDir())
+	piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+	profileHasVision := slices.Contains(piModels[0].Input, "image")
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "FileOnly", SupportsVision: &profileHasVision}},
+	}}, nil, currentSnap)
+	if got := merged[0].Models[0].SupportsVision; got == nil || *got {
+		t.Fatalf("published catalog supports_vision after file-only veto = %v, want false", got)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across file-only revalidation = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionFailedProbeDiskMissReusesSingleLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "warmmiss", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	// No runtime-index.json and no saved plan matching testModel -> disk miss
+	// in admitCachedPiModel before probing cached liveHealth.
+	writeDiskModelRecord(t, fake.state, "unrelated-warm-miss.json", map[string]any{
+		"id":       "other-model:Q4_K_M",
+		"state":    "idle",
+		"pi_model": "localmodels-lib-other/other",
+	})
+	lib.healthCheck = func(context.Context, string) bool { return false }
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded after warm disk-miss failed probe: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(true))
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across warm disk-miss failed probe = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionSuccessfulProbeRevalidatesLegacyFileVeto(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "warmsuccessveto", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	writeDiskModelRecord(t, fake.state, "legacy-warmsuccess-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	probeEntered := make(chan struct{})
+	probeRelease := make(chan struct{})
+	var firstProbe atomic.Bool
+	lib.healthCheck = func(context.Context, string) bool {
+		if firstProbe.CompareAndSwap(false, true) {
+			close(probeEntered)
+			<-probeRelease
+		}
+		return true
+	}
+
+	ensureDone := make(chan error, 1)
+	go func() {
+		ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+	}()
+
+	<-probeEntered
+	// Rewrite ONLY the non-canonical launch file on disk to vision=false WITHOUT
+	// an overlapping Library refresh while the probe is blocked, then let the
+	// probe return healthy (true).
+	writeDiskModelRecord(t, fake.state, "legacy-warmsuccess-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+		},
+	})
+	close(probeRelease)
+
+	if err := <-ensureDone; err != nil {
+		t.Fatalf("EnsureLoaded after warm successful probe with file-only veto: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	currentSnap := lib.Snapshot()
+	catalog := NewPiCatalog(t.TempDir())
+	piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+	profileHasVision := slices.Contains(piModels[0].Input, "image")
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "WarmSuccessVeto", SupportsVision: &profileHasVision}},
+	}}, nil, currentSnap)
+	if got := merged[0].Models[0].SupportsVision; got == nil || *got {
+		t.Fatalf("published catalog supports_vision after warm successful probe veto = %v, want false", got)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across warm successful probe revalidation = %d, want 1", got)
+	}
+}
+
+func TestColdAdmissionSuccessfulProbeRevalidatesLegacyFileVeto(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "coldsuccessveto", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	writeDiskModelRecord(t, fake.state, "legacy-coldsuccess-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+		},
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	probeEntered := make(chan struct{})
+	probeRelease := make(chan struct{})
+	var firstProbe atomic.Bool
+	lib.healthCheck = func(context.Context, string) bool {
+		if firstProbe.CompareAndSwap(false, true) {
+			close(probeEntered)
+			<-probeRelease
+		}
+		return true
+	}
+
+	ensureDone := make(chan error, 1)
+	go func() {
+		ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+	}()
+
+	<-probeEntered
+	writeDiskModelRecord(t, fake.state, "legacy-coldsuccess-noncanonical.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": spec.BaseURL,
+		"pi_spec":  spec,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+			"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+		},
+	})
+	close(probeRelease)
+
+	if err := <-ensureDone; err != nil {
+		t.Fatalf("EnsureLoaded after cold successful probe with file-only veto: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	catalog := NewPiCatalog(t.TempDir())
+	piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+	profileHasVision := slices.Contains(piModels[0].Input, "image")
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "ColdSuccessVeto", SupportsVision: &profileHasVision}},
+	}}, nil, lib.Snapshot())
+	if got := merged[0].Models[0].SupportsVision; got != nil && *got {
+		t.Fatalf("published catalog supports_vision after cold successful probe veto = %v, want false or omitted", *got)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across cold successful probe revalidation = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionFailedProbeDiskMissMalformedSiblingReusesSingleLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "warmmissmalformed", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	// No runtime-index.json, no matching saved plan for testModel, and one
+	// malformed sibling JSON file -> scan.hadParseErrors == true. Fallback
+	// refresh must reuse the first scan (scan count == 1) while strictly
+	// withholding vision due to the incomplete scan.
+	modelsDir := filepath.Join(fake.state, "library", "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "corrupt-sibling.json"), []byte(`{"id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib.healthCheck = func(context.Context, string) bool { return false }
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded after warm disk-miss malformed sibling: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	currentSnap := lib.Snapshot()
+	catalog := NewPiCatalog(t.TempDir())
+	piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+	profileHasVision := slices.Contains(piModels[0].Input, "image")
+	merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+		Type:   "pi",
+		Status: "ready",
+		Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "MalformedSibling", SupportsVision: &profileHasVision}},
+	}}, nil, currentSnap)
+	if got := merged[0].Models[0].SupportsVision; got == nil || *got {
+		t.Fatalf("published catalog supports_vision with malformed sibling = %v, want false", got)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count across warm disk-miss malformed sibling = %d, want 1", got)
+	}
+}
+
+func TestColdAdmissionRejectsMidProbeSelectorChange(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+
+	specA := visionAdmissionSpec(t, "coldalpha", true)
+	specA.BaseURL = engine.URL + "/v1"
+	specB := visionAdmissionSpec(t, "coldbeta", true)
+	specB.BaseURL = engine.URL + "/v1"
+
+	// Live status reflects the post-rewrite reality: testModel now serves selector B, not A.
+	fake.write("status.json", status(visionStatusRow(testModel, specB)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cold disk initially has a non-canonical legacy record for selector A.
+	writeDiskModelRecord(t, fake.state, "legacy-selector-change.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": specA.PiModel,
+		"base_url": specA.BaseURL,
+		"pi_spec":  specA,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": specA.BaseURL, "model": specA.Model},
+			"launch":   map[string]any{"vision": true, "window": specA.ContextTokens},
+		},
+	})
+
+	probeEntered := make(chan struct{})
+	probeRelease := make(chan struct{})
+	var firstProbe atomic.Bool
+	lib.healthCheck = func(context.Context, string) bool {
+		if firstProbe.CompareAndSwap(false, true) {
+			close(probeEntered)
+			<-probeRelease
+		}
+		return true
+	}
+
+	ensureDone := make(chan error, 1)
+	go func() {
+		ensureDone <- lib.EnsureLoaded(t.Context(), specA.PiModel)
+	}()
+
+	<-probeEntered
+	// Rewrite the same legacy file to selector B with the same library ID and endpoint.
+	writeDiskModelRecord(t, fake.state, "legacy-selector-change.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": specB.PiModel,
+		"base_url": specB.BaseURL,
+		"pi_spec":  specB,
+		"plan": map[string]any{
+			"endpoint": map[string]any{"base_url": specB.BaseURL, "model": specB.Model},
+			"launch":   map[string]any{"vision": true, "window": specB.ContextTokens},
+		},
+	})
+	close(probeRelease)
+
+	err := <-ensureDone
+	if err == nil {
+		t.Fatalf("EnsureLoaded(%q) returned ready after mid-probe selector rewrite to %q; models=%+v", specA.PiModel, specB.PiModel, readManagedPiModels(ManagedPiDir(fake.state)))
+	}
+	if _, hasA := readManagedPiModels(ManagedPiDir(fake.state))[specA.Provider]; hasA {
+		t.Fatalf("EnsureLoaded(%q) should not have published stale selector A", specA.PiModel)
+	}
+}
+
+func TestWarmCachedLiveLoadIdleIndexRevalidatesLegacyFileVetoAfterProbe(t *testing.T) {
+	for _, indexState := range []string{"idle", "failed"} {
+		t.Run("index_"+indexState, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(engine.Close)
+
+			spec := visionAdmissionSpec(t, "cachedlive"+indexState, true)
+			spec.BaseURL = engine.URL + "/v1"
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			if err := lib.awaitSettled(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := lib.Refresh(t.Context()); !snap.Available {
+				t.Fatalf("expected warm snapshot, got %+v", snap)
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(true))
+
+			// Runtime index lags in idle/failed while legacy non-canonical plan
+			// starts out vision-capable for the same loaded endpoint.
+			writeRuntimeIndex(t, fake.state, map[string]any{
+				"schema": runtimeIndexSchemaV1,
+				"models": []any{map[string]any{
+					"id":       testModel,
+					"state":    indexState,
+					"pi_model": spec.PiModel,
+				}},
+			})
+			writeDiskModelRecord(t, fake.state, "legacy-cachedlive-plan.json", map[string]any{
+				"id":       testModel,
+				"state":    "loaded",
+				"pi_model": spec.PiModel,
+				"base_url": spec.BaseURL,
+				"pi_spec":  spec,
+				"plan": map[string]any{
+					"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+					"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+				},
+			})
+
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probeEntered := make(chan struct{})
+			probeRelease := make(chan struct{})
+			var firstProbe atomic.Bool
+			lib.healthCheck = func(context.Context, string) bool {
+				if firstProbe.CompareAndSwap(false, true) {
+					close(probeEntered)
+					<-probeRelease
+				}
+				return true
+			}
+
+			ensureDone := make(chan error, 1)
+			go func() {
+				ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+			}()
+
+			<-probeEntered
+			// Rewrite legacy plan file to vision=false during the blocked liveHealth probe.
+			vetoSpec := spec
+			vetoSpec.Vision = false
+			writeDiskModelRecord(t, fake.state, "legacy-cachedlive-plan.json", map[string]any{
+				"id":       testModel,
+				"state":    "loaded",
+				"pi_model": spec.PiModel,
+				"base_url": spec.BaseURL,
+				"pi_spec":  vetoSpec,
+				"plan": map[string]any{
+					"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+					"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+				},
+			})
+			close(probeRelease)
+
+			if err := <-ensureDone; err != nil {
+				t.Fatalf("EnsureLoaded with %s index and mid-probe file veto: %v", indexState, err)
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(false))
+			catalog := NewPiCatalog(t.TempDir())
+			piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+			profileHasVision := slices.Contains(piModels[0].Input, "image")
+			merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+				Type:   "pi",
+				Status: "ready",
+				Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "CachedLiveVeto", SupportsVision: &profileHasVision}},
+			}}, nil, lib.Snapshot())
+			if got := merged[0].Models[0].SupportsVision; got == nil || *got {
+				t.Fatalf("published catalog supports_vision = %v, want false", got)
+			}
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestWarmAdmissionLoadedRecordMissingEndpointReusesSingleLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+
+	spec := visionAdmissionSpec(t, "missingep", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	// Non-canonical loaded record with missing/invalid endpoint produces an empty
+	// health URL after the first legacy scan; fallback refresh must reuse that scan.
+	writeDiskModelRecord(t, fake.state, "legacy-missing-endpoint.json", map[string]any{
+		"id":       testModel,
+		"state":    "loaded",
+		"pi_model": spec.PiModel,
+		"base_url": "not-a-loopback-url",
+	})
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded with missing-endpoint legacy record: %v", err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count with missing endpoint = %d, want 1", got)
+	}
+}
+
+func TestWarmAdmissionDeclinedSelectPiSpecPropagatesLazyLegacyScan(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	lib.backgroundRefresh = func() {}
+
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+	altEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(altEngine.Close)
+
+	spec := visionAdmissionSpec(t, "declinedselect", true)
+	spec.BaseURL = engine.URL + "/v1"
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	if err := lib.awaitSettled(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if snap := lib.Refresh(t.Context()); !snap.Available {
+		t.Fatalf("expected warm snapshot, got %+v", snap)
+	}
+
+	// Minimal runtime-index row on a new healthy port (no pi_model, no legacy
+	// scan yet) + non-canonical legacy file still in idle: selectPiSpec calls
+	// plans.resolve -> plans.lookup (lazily populating plans.legacy), cannot
+	// match live.BaseURL, and declines at pi_admission.go:246. Fallback refresh
+	// must reuse plans.legacy instead of running a second directory scan.
+	writeRuntimeIndex(t, fake.state, map[string]any{
+		"schema": runtimeIndexSchemaV1,
+		"models": []any{map[string]any{
+			"id":       testModel,
+			"state":    "loaded",
+			"base_url": altEngine.URL + "/v1",
+			"pi_spec":  map[string]any{"vision": true},
+		}},
+	})
+	writeDiskModelRecord(t, fake.state, "legacy-declined-selector.json", map[string]any{
+		"id":       testModel,
+		"state":    "idle",
+		"pi_model": spec.PiModel,
+	})
+	lib.healthCheck = func(context.Context, string) bool { return true }
+
+	var scans atomic.Int32
+	targetDir := filepath.Clean(fake.state)
+	hook := func(dir string) {
+		if filepath.Clean(dir) == targetDir {
+			scans.Add(1)
+		}
+	}
+	prev := onScanLibraryModelFiles.Swap(&hook)
+	t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+	if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+		t.Fatalf("EnsureLoaded after declined selectPiSpec: %v", err)
+	}
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("legacy directory scan count after declined selectPiSpec = %d, want 1", got)
+	}
+}
+
+func TestWarmCachedLiveLoadPriorDiskMissReconcilesCanonicalPlanAfterProbe(t *testing.T) {
+	for _, writeVeto := range []bool{true, false} {
+		name := "control_no_file"
+		if writeVeto {
+			name = "veto_canonical_written_during_probe"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(engine.Close)
+
+			spec := visionAdmissionSpec(t, "priormiss"+name, true)
+			spec.BaseURL = engine.URL + "/v1"
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			if err := lib.awaitSettled(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := lib.Refresh(t.Context()); !snap.Available {
+				t.Fatalf("expected warm snapshot, got %+v", snap)
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(true))
+
+			// No runtime-index.json and no disk record for testModel initially (found == false, known == true).
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probeEntered := make(chan struct{})
+			probeRelease := make(chan struct{})
+			var firstProbe atomic.Bool
+			lib.healthCheck = func(context.Context, string) bool {
+				if firstProbe.CompareAndSwap(false, true) {
+					close(probeEntered)
+					<-probeRelease
+				}
+				return true
+			}
+
+			ensureDone := make(chan error, 1)
+			go func() {
+				ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+			}()
+
+			<-probeEntered
+			if writeVeto {
+				vetoSpec := spec
+				vetoSpec.Vision = false
+				writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json", map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  vetoSpec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+					},
+				})
+			}
+			close(probeRelease)
+
+			if err := <-ensureDone; err != nil {
+				t.Fatalf("EnsureLoaded (%s): %v", name, err)
+			}
+			wantVision := !writeVeto
+			assertPiInput(t, fake.state, spec.Provider, piInput(wantVision))
+			catalog := NewPiCatalog(t.TempDir())
+			piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+			profileHasVision := slices.Contains(piModels[0].Input, "image")
+			merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+				Type:   "pi",
+				Status: "ready",
+				Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "PriorMiss", SupportsVision: &profileHasVision}},
+			}}, nil, lib.Snapshot())
+			gotVision := merged[0].Models[0].SupportsVision
+			if gotVision == nil || *gotVision != wantVision {
+				t.Fatalf("published catalog supports_vision (%s) = %v, want %t", name, gotVision, wantVision)
+			}
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count (%s) = %d, want 1", name, got)
+			}
+		})
+	}
+}
+
+func TestColdAdmissionRuntimeIndexPostProbeRevalidation(t *testing.T) {
+	t.Run("selector_change_rejected", func(t *testing.T) {
+		fake := newFakeTool(t)
+		lib := newEnsureLibrary(t, fake, 0)
+		lib.backgroundRefresh = func() {}
+
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(engine.Close)
+
+		specA := visionAdmissionSpec(t, "idxalpha", true)
+		specA.BaseURL = engine.URL + "/v1"
+		specB := visionAdmissionSpec(t, "idxbeta", true)
+		specB.BaseURL = engine.URL + "/v1"
+
+		// Live status reflects post-rewrite reality: testModel serves B, not A.
+		fake.write("status.json", status(visionStatusRow(testModel, specB)))
+		if err := lib.awaitSettled(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Complete runtime-index.json ONLY (no legacy plan files) initially has selector A.
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{visionIndexRow(testModel, specA)},
+		})
+
+		probeEntered := make(chan struct{})
+		probeRelease := make(chan struct{})
+		var firstProbe atomic.Bool
+		lib.healthCheck = func(context.Context, string) bool {
+			if firstProbe.CompareAndSwap(false, true) {
+				close(probeEntered)
+				<-probeRelease
+			}
+			return true
+		}
+
+		ensureDone := make(chan error, 1)
+		go func() {
+			ensureDone <- lib.EnsureLoaded(t.Context(), specA.PiModel)
+		}()
+
+		<-probeEntered
+		// Rewrite runtime-index.json to selector B at the same library ID and port.
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{visionIndexRow(testModel, specB)},
+		})
+		close(probeRelease)
+
+		if err := <-ensureDone; err == nil {
+			t.Fatalf("EnsureLoaded(%q) returned ready with stale profile after runtime-index selector rewrite to %q; models=%+v",
+				specA.PiModel, specB.PiModel, readManagedPiModels(ManagedPiDir(fake.state)))
+		}
+		if _, hasA := readManagedPiModels(ManagedPiDir(fake.state))[specA.Provider]; hasA {
+			t.Fatalf("EnsureLoaded(%q) should not have published stale selector A", specA.PiModel)
+		}
+	})
+
+	t.Run("same_model_vision_tightening", func(t *testing.T) {
+		fake := newFakeTool(t)
+		lib := newEnsureLibrary(t, fake, 0)
+		lib.backgroundRefresh = func() {}
+
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(engine.Close)
+
+		spec := visionAdmissionSpec(t, "idxtighten", true)
+		spec.BaseURL = engine.URL + "/v1"
+		fake.write("status.json", status(visionStatusRow(testModel, spec)))
+		if err := lib.awaitSettled(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{visionIndexRow(testModel, spec)},
+		})
+
+		var scans atomic.Int32
+		targetDir := filepath.Clean(fake.state)
+		hook := func(dir string) {
+			if filepath.Clean(dir) == targetDir {
+				scans.Add(1)
+			}
+		}
+		prev := onScanLibraryModelFiles.Swap(&hook)
+		t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+		probeEntered := make(chan struct{})
+		probeRelease := make(chan struct{})
+		var firstProbe atomic.Bool
+		lib.healthCheck = func(context.Context, string) bool {
+			if firstProbe.CompareAndSwap(false, true) {
+				close(probeEntered)
+				<-probeRelease
+			}
+			return true
+		}
+
+		ensureDone := make(chan error, 1)
+		go func() {
+			ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+		}()
+
+		<-probeEntered
+		tightened := spec
+		tightened.Vision = false
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{visionIndexRow(testModel, tightened)},
+		})
+		close(probeRelease)
+
+		if err := <-ensureDone; err != nil {
+			t.Fatalf("EnsureLoaded after runtime-index vision tightening: %v", err)
+		}
+		assertPiInput(t, fake.state, spec.Provider, piInput(false))
+		catalog := NewPiCatalog(t.TempDir())
+		piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+		profileHasVision := slices.Contains(piModels[0].Input, "image")
+		merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+			Type:   "pi",
+			Status: "ready",
+			Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "IdxTighten", SupportsVision: &profileHasVision}},
+		}}, nil, lib.Snapshot())
+		if got := merged[0].Models[0].SupportsVision; got != nil && *got {
+			t.Fatalf("published catalog supports_vision after runtime-index tightening = %v, want false or omitted", *got)
+		}
+		if got := scans.Load(); got != 0 {
+			t.Fatalf("legacy directory scan count after runtime-index tightening = %d, want 0", got)
+		}
+	})
+
+	t.Run("unchanged_control", func(t *testing.T) {
+		fake := newFakeTool(t)
+		lib := newEnsureLibrary(t, fake, 0)
+		lib.backgroundRefresh = func() {}
+
+		engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(engine.Close)
+
+		spec := visionAdmissionSpec(t, "idxcontrol", true)
+		spec.BaseURL = engine.URL + "/v1"
+		fake.write("status.json", status(visionStatusRow(testModel, spec)))
+		if err := lib.awaitSettled(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		writeRuntimeIndex(t, fake.state, map[string]any{
+			"schema": runtimeIndexSchemaV1,
+			"models": []any{visionIndexRow(testModel, spec)},
+		})
+
+		var scans atomic.Int32
+		targetDir := filepath.Clean(fake.state)
+		hook := func(dir string) {
+			if filepath.Clean(dir) == targetDir {
+				scans.Add(1)
+			}
+		}
+		prev := onScanLibraryModelFiles.Swap(&hook)
+		t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+		lib.healthCheck = func(context.Context, string) bool { return true }
+		if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+			t.Fatalf("EnsureLoaded unchanged runtime-index control: %v", err)
+		}
+		assertPiInput(t, fake.state, spec.Provider, piInput(true))
+		if got := scans.Load(); got > 1 {
+			t.Fatalf("legacy directory scan count on unchanged runtime-index control = %d, want <= 1", got)
+		}
+	})
+}
+
+func TestWarmCachedLiveLoadReconcilesRuntimeIndexVetoAfterProbe(t *testing.T) {
+	for _, initialIndex := range []string{"absent", "idle", "failed"} {
+		for _, writeVeto := range []bool{true, false} {
+			mode := "control"
+			if writeVeto {
+				mode = "index_veto"
+			}
+			t.Run(initialIndex+"/"+mode, func(t *testing.T) {
+				fake := newFakeTool(t)
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.backgroundRefresh = func() {}
+
+				engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}))
+				t.Cleanup(engine.Close)
+
+				spec := visionAdmissionSpec(t, "idxpostprobe"+initialIndex+mode, true)
+				spec.BaseURL = engine.URL + "/v1"
+				fake.write("status.json", status(visionStatusRow(testModel, spec)))
+				if err := lib.awaitSettled(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if snap := lib.Refresh(t.Context()); !snap.Available {
+					t.Fatalf("expected warm snapshot, got %+v", snap)
+				}
+				assertPiInput(t, fake.state, spec.Provider, piInput(true))
+
+				if initialIndex != "absent" {
+					writeRuntimeIndex(t, fake.state, map[string]any{
+						"schema": runtimeIndexSchemaV1,
+						"models": []any{map[string]any{
+							"id":       testModel,
+							"state":    initialIndex,
+							"pi_model": spec.PiModel,
+						}},
+					})
+				}
+
+				var scans atomic.Int32
+				targetDir := filepath.Clean(fake.state)
+				hook := func(dir string) {
+					if filepath.Clean(dir) == targetDir {
+						scans.Add(1)
+					}
+				}
+				prev := onScanLibraryModelFiles.Swap(&hook)
+				t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+				probeEntered := make(chan struct{})
+				probeRelease := make(chan struct{})
+				var firstProbe atomic.Bool
+				lib.healthCheck = func(context.Context, string) bool {
+					if firstProbe.CompareAndSwap(false, true) {
+						close(probeEntered)
+						<-probeRelease
+					}
+					return true
+				}
+
+				ensureDone := make(chan error, 1)
+				go func() {
+					ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}()
+
+				<-probeEntered
+				if writeVeto {
+					vetoSpec := spec
+					vetoSpec.Vision = false
+					writeRuntimeIndex(t, fake.state, map[string]any{
+						"schema": runtimeIndexSchemaV1,
+						"models": []any{visionIndexRow(testModel, vetoSpec)},
+					})
+				}
+				close(probeRelease)
+
+				if err := <-ensureDone; err != nil {
+					t.Fatalf("EnsureLoaded (%s/%s): %v", initialIndex, mode, err)
+				}
+				wantVision := !writeVeto
+				assertPiInput(t, fake.state, spec.Provider, piInput(wantVision))
+				catalog := NewPiCatalog(t.TempDir())
+				piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+				profileHasVision := slices.Contains(piModels[0].Input, "image")
+				merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+					Type:   "pi",
+					Status: "ready",
+					Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "IdxPostProbe", SupportsVision: &profileHasVision}},
+				}}, nil, lib.Snapshot())
+				gotVision := merged[0].Models[0].SupportsVision
+				if gotVision == nil || *gotVision != wantVision {
+					t.Fatalf("published catalog supports_vision (%s/%s) = %v, want %t", initialIndex, mode, gotVision, wantVision)
+				}
+				if got := scans.Load(); got != 1 {
+					t.Fatalf("legacy directory scan count (%s/%s) = %d, want 1", initialIndex, mode, got)
+				}
+			})
+		}
+	}
+}
+
+func TestBootstrapDiskFastPathTwoRowLegacyFileMidProbeVeto(t *testing.T) {
+	for _, vetoSecond := range []bool{true, false} {
+		name := "control_unchanged"
+		if vetoSecond {
+			name = "veto_second_row_during_probe"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(engine1.Close)
+			engine2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(engine2.Close)
+
+			spec1 := visionAdmissionSpec(t, "bootone", true)
+			spec1.BaseURL = engine1.URL + "/v1"
+			spec2 := visionAdmissionSpec(t, "boottwo", true)
+			spec2.BaseURL = engine2.URL + "/v1"
+			const id1 = "demo-one:Q4_K_M"
+			const id2 = "demo-two:Q4_K_M"
+
+			writeRuntimeIndex(t, fake.state, map[string]any{
+				"schema": runtimeIndexSchemaV1,
+				"models": []any{
+					visionIndexRow(id1, spec1),
+					visionIndexRow(id2, spec2),
+				},
+			})
+			writeDiskModelRecord(t, fake.state, "legacy-boot-row-1.json", map[string]any{
+				"id":       id1,
+				"state":    "loaded",
+				"pi_model": spec1.PiModel,
+				"base_url": spec1.BaseURL,
+				"pi_spec":  spec1,
+				"plan": map[string]any{
+					"endpoint": map[string]any{"base_url": spec1.BaseURL, "model": spec1.Model},
+					"launch":   map[string]any{"vision": true, "window": spec1.ContextTokens},
+				},
+			})
+			writeDiskModelRecord(t, fake.state, "legacy-boot-row-2.json", map[string]any{
+				"id":       id2,
+				"state":    "loaded",
+				"pi_model": spec2.PiModel,
+				"base_url": spec2.BaseURL,
+				"pi_spec":  spec2,
+				"plan": map[string]any{
+					"endpoint": map[string]any{"base_url": spec2.BaseURL, "model": spec2.Model},
+					"launch":   map[string]any{"vision": true, "window": spec2.ContextTokens},
+				},
+			})
+
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probe2Entered := make(chan struct{})
+			probe2Release := make(chan struct{})
+			var probed2 atomic.Bool
+			lib.healthCheck = func(_ context.Context, healthURL string) bool {
+				if strings.HasPrefix(healthURL, engine2.URL) && probed2.CompareAndSwap(false, true) {
+					close(probe2Entered)
+					<-probe2Release
+				}
+				return true
+			}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				lib.BootstrapDiskFastPath(t.Context())
+			}()
+
+			<-probe2Entered
+			if vetoSecond {
+				veto2 := spec2
+				veto2.Vision = false
+				writeDiskModelRecord(t, fake.state, "legacy-boot-row-2.json", map[string]any{
+					"id":       id2,
+					"state":    "loaded",
+					"pi_model": spec2.PiModel,
+					"base_url": spec2.BaseURL,
+					"pi_spec":  veto2,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec2.BaseURL, "model": spec2.Model},
+						"launch":   map[string]any{"vision": false, "window": spec2.ContextTokens},
+					},
+				})
+			}
+			close(probe2Release)
+			<-done
+
+			assertPiInput(t, fake.state, spec1.Provider, piInput(true))
+			assertPiInput(t, fake.state, spec2.Provider, piInput(!vetoSecond))
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count (%s) = %d, want 1", name, got)
+			}
+		})
+	}
+}
+
+func TestInitialLegacyPlanMidProbeRuntimeIndexVeto(t *testing.T) {
+	for _, mode := range []string{"warm", "cold"} {
+		for _, writeVeto := range []bool{true, false} {
+			name := mode + "/control_unchanged"
+			if writeVeto {
+				name = mode + "/veto_written_during_probe"
+			}
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeTool(t)
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.backgroundRefresh = func() {}
+
+				engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}))
+				t.Cleanup(engine.Close)
+
+				spec := visionAdmissionSpec(t, "legacyidx", true)
+				spec.BaseURL = engine.URL + "/v1"
+
+				if mode == "warm" {
+					fake.write("status.json", status(visionStatusRow(testModel, spec)))
+					if err := lib.awaitSettled(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if snap := lib.Refresh(t.Context()); !snap.Available {
+						t.Fatalf("expected warm snapshot, got %+v", snap)
+					}
+				}
+
+				// No runtime-index.json initially; model is loaded from a
+				// non-canonical legacy plan file (rec.indexed == false).
+				writeDiskModelRecord(t, fake.state, "legacy-init-noncanonical.json", map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+
+				var scans atomic.Int32
+				targetDir := filepath.Clean(fake.state)
+				hook := func(dir string) {
+					if filepath.Clean(dir) == targetDir {
+						scans.Add(1)
+					}
+				}
+				prev := onScanLibraryModelFiles.Swap(&hook)
+				t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+				probeEntered := make(chan struct{})
+				probeRelease := make(chan struct{})
+				var probed atomic.Bool
+				lib.healthCheck = func(context.Context, string) bool {
+					if probed.CompareAndSwap(false, true) {
+						close(probeEntered)
+						<-probeRelease
+					}
+					return true
+				}
+
+				ensureDone := make(chan error, 1)
+				go func() {
+					ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}()
+
+				<-probeEntered
+				if writeVeto {
+					vetoSpec := spec
+					vetoSpec.Vision = false
+					writeRuntimeIndex(t, fake.state, map[string]any{
+						"schema": runtimeIndexSchemaV1,
+						"models": []any{visionIndexRow(testModel, vetoSpec)},
+					})
+				}
+				close(probeRelease)
+
+				if err := <-ensureDone; err != nil {
+					t.Fatalf("EnsureLoaded (%s): %v", name, err)
+				}
+				wantVision := !writeVeto
+				assertPiInput(t, fake.state, spec.Provider, piInput(wantVision))
+				if mode == "warm" {
+					catalog := NewPiCatalog(t.TempDir())
+					piModels := readManagedPiModels(ManagedPiDir(fake.state))[spec.Provider].Models
+					profileHasVision := slices.Contains(piModels[0].Input, "image")
+					merged := catalog.Merge([]provider.RuntimeDiagnostic{{
+						Type:   "pi",
+						Status: "ready",
+						Models: []provider.RuntimeModel{{ID: spec.PiModel, Label: "LegacyIdxVeto", SupportsVision: &profileHasVision}},
+					}}, nil, lib.Snapshot())
+					gotVision := merged[0].Models[0].SupportsVision
+					if gotVision == nil || *gotVision != wantVision {
+						t.Fatalf("published catalog supports_vision (%s) = %v, want %t", name, gotVision, wantVision)
+					}
+				}
+				if got := scans.Load(); got != 1 {
+					t.Fatalf("legacy directory scan count (%s) = %d, want 1", name, got)
+				}
+			})
+		}
+	}
+}
+
+func TestFailedProbeLegacyAPIKeyFileRevalidatesBeforeReuse(t *testing.T) {
+	for _, mutation := range []string{"removed", "moved", "control_unchanged"} {
+		t.Run(mutation, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(engine.Close)
+			otherEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(otherEngine.Close)
+
+			spec := visionAdmissionSpec(t, "legacykey", false)
+			spec.BaseURL = engine.URL + "/v1"
+
+			deployDir := filepath.Join(fake.state, "legacy-deploy")
+			if err := os.MkdirAll(deployDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			keyPath := filepath.Join(deployDir, "api-key")
+			if err := os.WriteFile(keyPath, []byte("secret-legacy-token\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// Warm status row intentionally omits pi_spec so fallback refresh
+			// derives the Pi spec via specsFromSnapshotWithLegacy -> plans.apiKeyFile.
+			rowNoSpec := visionStatusRow(testModel, spec)
+			delete(rowNoSpec, "pi_spec")
+			fake.write("status.json", status(rowNoSpec))
+			if err := lib.awaitSettled(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := lib.Refresh(t.Context()); !snap.Available {
+				t.Fatalf("expected warm snapshot, got %+v", snap)
+			}
+
+			// Non-canonical legacy plan file with the API key file for spec.BaseURL.
+			legacyFilename := "legacy-key-source.json"
+			writeDiskModelRecord(t, fake.state, legacyFilename, map[string]any{
+				"id":       testModel,
+				"state":    "loaded",
+				"pi_model": spec.PiModel,
+				"base_url": spec.BaseURL,
+				"plan": map[string]any{
+					"endpoint": map[string]any{
+						"base_url":   spec.BaseURL,
+						"health_url": engine.URL + "/health",
+						"model":      spec.Model,
+					},
+					"service": map[string]any{"deploy_dir": deployDir},
+					"launch":  map[string]any{"vision": false, "window": spec.ContextTokens},
+				},
+			})
+
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probeEntered := make(chan struct{})
+			probeRelease := make(chan struct{})
+			var probed atomic.Bool
+			lib.healthCheck = func(context.Context, string) bool {
+				if probed.CompareAndSwap(false, true) {
+					close(probeEntered)
+					<-probeRelease
+				}
+				return false
+			}
+
+			ensureDone := make(chan error, 1)
+			go func() {
+				ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+			}()
+
+			<-probeEntered
+			legacyPath := filepath.Join(fake.state, "library", "models", legacyFilename)
+			switch mutation {
+			case "removed":
+				if err := os.Remove(legacyPath); err != nil {
+					t.Fatalf("remove legacy plan: %v", err)
+				}
+			case "moved":
+				writeDiskModelRecord(t, fake.state, legacyFilename, map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": otherEngine.URL + "/v1",
+					"plan": map[string]any{
+						"endpoint": map[string]any{
+							"base_url":   otherEngine.URL + "/v1",
+							"health_url": otherEngine.URL + "/health",
+							"model":      spec.Model,
+						},
+						"service": map[string]any{"deploy_dir": deployDir},
+						"launch":  map[string]any{"vision": false, "window": spec.ContextTokens},
+					},
+				})
+			}
+			close(probeRelease)
+
+			if err := <-ensureDone; err != nil {
+				t.Fatalf("EnsureLoaded (%s): %v", mutation, err)
+			}
+
+			providers := readManagedPiModels(ManagedPiDir(fake.state))
+			gotKey := providers[spec.Provider].APIKey
+			if mutation == "control_unchanged" {
+				if gotKey != "secret-legacy-token" {
+					t.Fatalf("control_unchanged APIKey = %q, want %q", gotKey, "secret-legacy-token")
+				}
+			} else if gotKey == "secret-legacy-token" {
+				t.Fatalf("%s resurrected stale API key from %s: got %q", mutation, legacyFilename, gotKey)
+			}
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count (%s) = %d, want 1", mutation, got)
+			}
+		})
+	}
+}
+
+func TestInitialLegacyPlanMidProbeRuntimeIndexChangedHealthURL(t *testing.T) {
+	for _, mode := range []string{"warm", "cold"} {
+		for _, changeHealth := range []bool{true, false} {
+			name := mode + "/control_same_health_url"
+			if changeHealth {
+				name = mode + "/changed_health_url_503"
+			}
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeTool(t)
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.backgroundRefresh = func() {}
+
+				engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/health":
+						w.WriteHeader(http.StatusOK)
+					case "/ready":
+						w.WriteHeader(http.StatusServiceUnavailable)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				t.Cleanup(engine.Close)
+
+				spec := visionAdmissionSpec(t, "idxhealth", true)
+				spec.BaseURL = engine.URL + "/v1"
+
+				// Fallback status reports text-only so declining the fast path
+				// is directly observable via the synced Pi profile input list.
+				fallbackSpec := spec
+				fallbackSpec.Vision = false
+				if mode == "warm" {
+					fake.write("status.json", status(visionStatusRow(testModel, spec)))
+					if err := lib.awaitSettled(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if snap := lib.Refresh(t.Context()); !snap.Available {
+						t.Fatalf("expected warm snapshot, got %+v", snap)
+					}
+				}
+				fake.write("status.json", status(visionStatusRow(testModel, fallbackSpec)))
+
+				// Initially only a non-canonical legacy plan file exists (no runtime-index.json).
+				writeDiskModelRecord(t, fake.state, "legacy-health-noncanonical.json", map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+
+				var scans atomic.Int32
+				targetDir := filepath.Clean(fake.state)
+				hook := func(dir string) {
+					if filepath.Clean(dir) == targetDir {
+						scans.Add(1)
+					}
+				}
+				prev := onScanLibraryModelFiles.Swap(&hook)
+				t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+				probeEntered := make(chan struct{})
+				probeRelease := make(chan struct{})
+				var probed atomic.Bool
+				lib.healthCheck = func(_ context.Context, healthURL string) bool {
+					if strings.HasSuffix(healthURL, "/health") && probed.CompareAndSwap(false, true) {
+						close(probeEntered)
+						<-probeRelease
+						return true
+					}
+					return strings.HasSuffix(healthURL, "/health")
+				}
+
+				ensureDone := make(chan error, 1)
+				go func() {
+					ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}()
+
+				<-probeEntered
+				row := visionIndexRow(testModel, spec)
+				if changeHealth {
+					row["health_url"] = engine.URL + "/ready"
+				} else {
+					row["health_url"] = engine.URL + "/health"
+				}
+				writeRuntimeIndex(t, fake.state, map[string]any{
+					"schema": runtimeIndexSchemaV1,
+					"models": []any{row},
+				})
+				close(probeRelease)
+
+				if err := <-ensureDone; err != nil {
+					t.Fatalf("EnsureLoaded (%s): %v", name, err)
+				}
+				// When health_url changed to /ready (503), fast path MUST be declined
+				// and fallback status (text-only) must win instead of publishing stale vision.
+				assertPiInput(t, fake.state, spec.Provider, piInput(!changeHealth))
+				if got := scans.Load(); got != 1 {
+					t.Fatalf("legacy directory scan count (%s) = %d, want 1", name, got)
+				}
+			})
+		}
+	}
+}
+
+func TestInitialLegacyPlanMidProbeCanonicalPlanVeto(t *testing.T) {
+	for _, mode := range []string{"warm", "cold"} {
+		for _, scenario := range []string{"canonical_vision_false", "canonical_changed_health_url", "control_no_canonical"} {
+			name := mode + "/" + scenario
+			t.Run(name, func(t *testing.T) {
+				fake := newFakeTool(t)
+				lib := newEnsureLibrary(t, fake, 0)
+				lib.backgroundRefresh = func() {}
+
+				engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/health":
+						w.WriteHeader(http.StatusOK)
+					case "/ready":
+						w.WriteHeader(http.StatusServiceUnavailable)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				t.Cleanup(engine.Close)
+
+				spec := visionAdmissionSpec(t, "canonveto", true)
+				spec.BaseURL = engine.URL + "/v1"
+
+				fallbackSpec := spec
+				fallbackSpec.Vision = false
+				if mode == "warm" {
+					fake.write("status.json", status(visionStatusRow(testModel, spec)))
+					if err := lib.awaitSettled(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if snap := lib.Refresh(t.Context()); !snap.Available {
+						t.Fatalf("expected warm snapshot, got %+v", snap)
+					}
+				}
+				// For canonical_changed_health_url, fallback status returns text-only
+				// so declining the fast path is unambiguously observed.
+				if scenario == "canonical_changed_health_url" {
+					fake.write("status.json", status(visionStatusRow(testModel, fallbackSpec)))
+				}
+
+				// Initially ONLY a non-canonical legacy plan file exists (no runtime-index.json, no canonical file).
+				writeDiskModelRecord(t, fake.state, "legacy-only-noncanonical.json", map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+
+				var scans atomic.Int32
+				targetDir := filepath.Clean(fake.state)
+				hook := func(dir string) {
+					if filepath.Clean(dir) == targetDir {
+						scans.Add(1)
+					}
+				}
+				prev := onScanLibraryModelFiles.Swap(&hook)
+				t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+				probeEntered := make(chan struct{})
+				probeRelease := make(chan struct{})
+				var probed atomic.Bool
+				lib.healthCheck = func(_ context.Context, healthURL string) bool {
+					if strings.HasSuffix(healthURL, "/health") && probed.CompareAndSwap(false, true) {
+						close(probeEntered)
+						<-probeRelease
+						return true
+					}
+					return strings.HasSuffix(healthURL, "/health")
+				}
+
+				ensureDone := make(chan error, 1)
+				go func() {
+					ensureDone <- lib.EnsureLoaded(t.Context(), spec.PiModel)
+				}()
+
+				<-probeEntered
+				switch scenario {
+				case "canonical_vision_false":
+					vetoSpec := spec
+					vetoSpec.Vision = false
+					writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json", map[string]any{
+						"id":       testModel,
+						"state":    "loaded",
+						"pi_model": spec.PiModel,
+						"base_url": spec.BaseURL,
+						"pi_spec":  vetoSpec,
+						"plan": map[string]any{
+							"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+							"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+						},
+					})
+				case "canonical_changed_health_url":
+					writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json", map[string]any{
+						"id":         testModel,
+						"state":      "loaded",
+						"pi_model":   spec.PiModel,
+						"base_url":   spec.BaseURL,
+						"health_url": engine.URL + "/ready",
+						"pi_spec":    spec,
+						"plan": map[string]any{
+							"endpoint": map[string]any{
+								"base_url":   spec.BaseURL,
+								"health_url": engine.URL + "/ready",
+								"model":      spec.Model,
+							},
+							"launch": map[string]any{"vision": true, "window": spec.ContextTokens},
+						},
+					})
+				}
+				close(probeRelease)
+
+				if err := <-ensureDone; err != nil {
+					t.Fatalf("EnsureLoaded (%s): %v", name, err)
+				}
+				wantVision := scenario == "control_no_canonical"
+				assertPiInput(t, fake.state, spec.Provider, piInput(wantVision))
+				if got := scans.Load(); got != 1 {
+					t.Fatalf("legacy directory scan count (%s) = %d, want 1", name, got)
+				}
+			})
+		}
+	}
+}
+
+func TestWarmCachedLiveLoadPriorDiskMissCanonicalReadinessReconciliation(t *testing.T) {
+	cases := []struct {
+		name        string
+		wantHealthy bool
+		wantVision  bool
+	}{
+		{name: "canonical_changed_health_url_503", wantHealthy: false},
+		{name: "canonical_non_loaded_state", wantHealthy: false},
+		{name: "canonical_changed_base_url", wantHealthy: false},
+		{name: "canonical_changed_selector", wantHealthy: false},
+		{name: "canonical_corrupt_json", wantHealthy: false},
+		{name: "canonical_vision_false", wantHealthy: true, wantVision: false},
+		{name: "control_matching_canonical", wantHealthy: true, wantVision: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/health":
+					w.WriteHeader(http.StatusOK)
+				case "/ready":
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(engine.Close)
+			otherEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(otherEngine.Close)
+
+			spec := visionAdmissionSpec(t, "pmcanon"+tc.name, true)
+			spec.BaseURL = engine.URL + "/v1"
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			if err := lib.awaitSettled(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := lib.Refresh(t.Context()); !snap.Available {
+				t.Fatalf("expected warm snapshot, got %+v", snap)
+			}
+
+			// No runtime-index.json and no plan files initially (found == false, known == true).
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probeEntered := make(chan struct{})
+			probeRelease := make(chan struct{})
+			var firstProbe atomic.Bool
+			lib.healthCheck = func(_ context.Context, healthURL string) bool {
+				if strings.HasSuffix(healthURL, "/health") && firstProbe.CompareAndSwap(false, true) {
+					close(probeEntered)
+					<-probeRelease
+					return true
+				}
+				return strings.HasSuffix(healthURL, "/health")
+			}
+
+			healthyCh := make(chan bool, 1)
+			go func() {
+				healthyCh <- lib.IsLoadedHealthy(t.Context(), spec.PiModel)
+			}()
+
+			<-probeEntered
+			canonName := sanitizeModelFilename(testModel) + ".json"
+			switch tc.name {
+			case "canonical_changed_health_url_503":
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":         testModel,
+					"state":      "loaded",
+					"pi_model":   spec.PiModel,
+					"base_url":   spec.BaseURL,
+					"health_url": engine.URL + "/ready",
+					"pi_spec":    spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{
+							"base_url":   spec.BaseURL,
+							"health_url": engine.URL + "/ready",
+							"model":      spec.Model,
+						},
+						"launch": map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+			case "canonical_non_loaded_state":
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":       testModel,
+					"state":    "idle",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+			case "canonical_changed_base_url":
+				movedSpec := spec
+				movedSpec.BaseURL = otherEngine.URL + "/v1"
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": otherEngine.URL + "/v1",
+					"pi_spec":  movedSpec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": otherEngine.URL + "/v1", "model": spec.Model},
+						"launch":   map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+			case "canonical_changed_selector":
+				otherSpec := visionAdmissionSpec(t, "pmother", true)
+				otherSpec.BaseURL = spec.BaseURL
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": otherSpec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  otherSpec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": otherSpec.Model},
+						"launch":   map[string]any{"vision": true, "window": otherSpec.ContextTokens},
+					},
+				})
+			case "canonical_corrupt_json":
+				modelsDir := filepath.Join(fake.state, "library", "models")
+				if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(modelsDir, canonName), []byte("{corrupt"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "canonical_vision_false":
+				vetoSpec := spec
+				vetoSpec.Vision = false
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":       testModel,
+					"state":    "loaded",
+					"pi_model": spec.PiModel,
+					"base_url": spec.BaseURL,
+					"pi_spec":  vetoSpec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{"base_url": spec.BaseURL, "model": spec.Model},
+						"launch":   map[string]any{"vision": false, "window": spec.ContextTokens},
+					},
+				})
+			case "control_matching_canonical":
+				writeDiskModelRecord(t, fake.state, canonName, map[string]any{
+					"id":         testModel,
+					"state":      "loaded",
+					"pi_model":   spec.PiModel,
+					"base_url":   spec.BaseURL,
+					"health_url": engine.URL + "/health",
+					"pi_spec":    spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{
+							"base_url":   spec.BaseURL,
+							"health_url": engine.URL + "/health",
+							"model":      spec.Model,
+						},
+						"launch": map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+			}
+			close(probeRelease)
+
+			gotHealthy := <-healthyCh
+			if gotHealthy != tc.wantHealthy {
+				t.Fatalf("IsLoadedHealthy (%s) = %t, want %t", tc.name, gotHealthy, tc.wantHealthy)
+			}
+			if tc.wantHealthy {
+				assertPiInput(t, fake.state, spec.Provider, piInput(tc.wantVision))
+			}
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count (%s) = %d, want 1", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestWarmCachedStateLessDeploymentMetadataReconcilesPostProbeReadiness(t *testing.T) {
+	cases := []struct {
+		name        string
+		wantHealthy bool
+	}{
+		{name: "runtime_index_changed_health_url_503", wantHealthy: false},
+		{name: "runtime_index_non_loaded_state", wantHealthy: false},
+		{name: "canonical_changed_health_url_503", wantHealthy: false},
+		{name: "control_matching_health_url", wantHealthy: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			lib.backgroundRefresh = func() {}
+
+			engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/health":
+					w.WriteHeader(http.StatusOK)
+				case "/ready":
+					w.WriteHeader(http.StatusServiceUnavailable)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(engine.Close)
+
+			spec := visionAdmissionSpec(t, "stateless"+tc.name, true)
+			spec.BaseURL = engine.URL + "/v1"
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			if err := lib.awaitSettled(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if snap := lib.Refresh(t.Context()); !snap.Available {
+				t.Fatalf("expected warm snapshot, got %+v", snap)
+			}
+
+			// State-less legacy deployment metadata record (id set, state omitted).
+			deployDir := filepath.Join(fake.state, "stateless-deploy")
+			if err := os.MkdirAll(deployDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeDiskModelRecord(t, fake.state, "legacy-deploy-metadata.json", map[string]any{
+				"id": testModel,
+				"plan": map[string]any{
+					"service": map[string]any{"deploy_dir": deployDir},
+				},
+			})
+
+			var scans atomic.Int32
+			targetDir := filepath.Clean(fake.state)
+			hook := func(dir string) {
+				if filepath.Clean(dir) == targetDir {
+					scans.Add(1)
+				}
+			}
+			prev := onScanLibraryModelFiles.Swap(&hook)
+			t.Cleanup(func() { onScanLibraryModelFiles.Store(prev) })
+
+			probeEntered := make(chan struct{})
+			probeRelease := make(chan struct{})
+			var firstProbe atomic.Bool
+			lib.healthCheck = func(_ context.Context, healthURL string) bool {
+				if strings.HasSuffix(healthURL, "/health") && firstProbe.CompareAndSwap(false, true) {
+					close(probeEntered)
+					<-probeRelease
+					return true
+				}
+				return strings.HasSuffix(healthURL, "/health")
+			}
+
+			healthyCh := make(chan bool, 1)
+			go func() {
+				healthyCh <- lib.IsLoadedHealthy(t.Context(), spec.PiModel)
+			}()
+
+			<-probeEntered
+			switch tc.name {
+			case "runtime_index_changed_health_url_503":
+				row := visionIndexRow(testModel, spec)
+				row["health_url"] = engine.URL + "/ready"
+				writeRuntimeIndex(t, fake.state, map[string]any{
+					"schema": runtimeIndexSchemaV1,
+					"models": []any{row},
+				})
+			case "runtime_index_non_loaded_state":
+				writeRuntimeIndex(t, fake.state, map[string]any{
+					"schema": runtimeIndexSchemaV1,
+					"models": []any{map[string]any{
+						"id":       testModel,
+						"state":    "idle",
+						"pi_model": spec.PiModel,
+					}},
+				})
+			case "canonical_changed_health_url_503":
+				writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json", map[string]any{
+					"id":         testModel,
+					"state":      "loaded",
+					"pi_model":   spec.PiModel,
+					"base_url":   spec.BaseURL,
+					"health_url": engine.URL + "/ready",
+					"pi_spec":    spec,
+					"plan": map[string]any{
+						"endpoint": map[string]any{
+							"base_url":   spec.BaseURL,
+							"health_url": engine.URL + "/ready",
+							"model":      spec.Model,
+						},
+						"launch": map[string]any{"vision": true, "window": spec.ContextTokens},
+					},
+				})
+			case "control_matching_health_url":
+				row := visionIndexRow(testModel, spec)
+				row["health_url"] = engine.URL + "/health"
+				writeRuntimeIndex(t, fake.state, map[string]any{
+					"schema": runtimeIndexSchemaV1,
+					"models": []any{row},
+				})
+			}
+			close(probeRelease)
+
+			gotHealthy := <-healthyCh
+			if gotHealthy != tc.wantHealthy {
+				t.Fatalf("IsLoadedHealthy (%s) = %t, want %t", tc.name, gotHealthy, tc.wantHealthy)
+			}
+			if tc.wantHealthy {
+				// State-less legacy deployment metadata keeps monotonic text-only restriction.
+				assertPiInput(t, fake.state, spec.Provider, piInput(false))
+			}
+			if got := scans.Load(); got != 1 {
+				t.Fatalf("legacy directory scan count (%s) = %d, want 1", tc.name, got)
+			}
 		})
 	}
 }

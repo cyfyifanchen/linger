@@ -193,6 +193,9 @@ export const FIRST_RUNTIME_SETUP_COMPUTER_VERSION = "0.79.0";
 // additionalProperties: false and close the connection on unknown fields.
 export const FIRST_ROOM_PREFIX_WARMUP_COMPUTER_VERSION = "0.80.0";
 
+// Older Computers reject the supports_vision field on strict BYOK commands.
+export const FIRST_MODEL_VISION_COMPUTER_VERSION = "0.81.0";
+
 /** Reports whether the Computer Daemon decodes `warm_prefix` on `provider.prepare`. */
 export function supportsProviderPrepareWarmPrefix(
   daemonVersion: string | undefined,
@@ -236,6 +239,7 @@ export interface LocalComputerModel {
   readonly contextWindow?: number;
   /** The model the Runtime runs when none is selected. */
   readonly isDefault?: boolean;
+  readonly supportsVision?: boolean;
   /** How the Runtime reaches the model: through a configured gateway (api)
    * or the signed-in account (subscription). */
   readonly link?: "api" | "subscription";
@@ -631,6 +635,8 @@ export interface LocalModelSourceCommand {
   readonly runtime?: LocalRuntimeType;
   readonly localModelId?: string;
   readonly byok?: ByokConfigInput;
+  readonly capabilityOnly?: boolean;
+  readonly expectedConfigRevision?: string;
   readonly signal?: AbortSignal;
 }
 
@@ -978,6 +984,9 @@ export const runtimeModelCatalogForComputer = (
         ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(model.is_default ? { isDefault: true } : {}),
+        ...(model.supports_vision !== undefined
+          ? { supportsVision: model.supports_vision }
+          : {}),
         ...(model.link ? { link: model.link } : {}),
         ...(explicitConcurrency !== undefined
           ? { concurrency: explicitConcurrency, concurrencyFixed: true }
@@ -1036,6 +1045,8 @@ export const validateRuntimeModelCatalog = (
             model.contextWindow < 1)) ||
         (model.isDefault !== undefined &&
           typeof model.isDefault !== "boolean") ||
+        (model.supportsVision !== undefined &&
+          typeof model.supportsVision !== "boolean") ||
         (model.link !== undefined &&
           model.link !== "api" &&
           model.link !== "subscription") ||

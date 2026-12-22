@@ -5,6 +5,7 @@ import { teamHubErrorText } from "./teamhub-error-text";
 import type { TeamHubErrorResponse } from "./teamhub-types";
 
 export class TeamHubError extends Error {
+  readonly appliedConfigRevision?: string;
   readonly code: string;
   readonly details?: TeamHubErrorResponse["error"]["details"];
   readonly requestId?: string;
@@ -15,6 +16,7 @@ export class TeamHubError extends Error {
   readonly status: number;
 
   constructor(input: {
+    appliedConfigRevision?: string;
     code: string;
     details?: TeamHubErrorResponse["error"]["details"];
     message: string;
@@ -26,6 +28,7 @@ export class TeamHubError extends Error {
   }) {
     super(input.message);
     this.name = "TeamHubError";
+    this.appliedConfigRevision = input.appliedConfigRevision;
     this.code = input.code;
     this.serverMessage = input.serverMessage;
     this.details = input.details;
@@ -55,7 +58,15 @@ export async function readTeamHubError(response: Response) {
 
   const code = body?.error?.code ?? `HTTP_${response.status}`;
   const serverMessage = body?.error?.message;
+  const rawAppliedRevision = (
+    body?.error as { applied_config_revision?: unknown } | undefined
+  )?.applied_config_revision;
+  const appliedConfigRevision =
+    typeof rawAppliedRevision === "string" && rawAppliedRevision !== ""
+      ? rawAppliedRevision
+      : undefined;
   return new TeamHubError({
+    appliedConfigRevision,
     code,
     details: body?.error?.details,
     message: teamHubErrorText(

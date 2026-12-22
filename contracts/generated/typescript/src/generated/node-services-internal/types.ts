@@ -2306,6 +2306,10 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration. */
+      supports_vision?: boolean;
+      /** @description Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or "unconfigured" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or when the Computer or service does not negotiate model_vision. */
+      config_revision?: string;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -2329,6 +2333,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only. */
+      supports_vision?: boolean;
       reuse_saved_key?: boolean;
     };
     /** @description Internal command sent from TeamHub to Agent Service to switch a Computer's model source. */
@@ -2337,6 +2343,10 @@ export interface components {
       runtime?: components["schemas"]["ModelSourceRuntime"];
       local_model_id?: components["schemas"]["LocalModelId"];
       byok?: components["schemas"]["ByokInput"];
+      /** @description True when updating only the saved BYOK image-input capability on an already-active direct-Pi Computer; the Computer verifies live mode, overlay, and expected_config_revision atomically before writing. */
+      capability_only?: boolean;
+      /** @description Opaque BYOK config_revision (including "unconfigured") or post-Apply applied_config_revision confirmation token observed by the caller; rejected with MODEL_SOURCE_STALE if the live BYOK configuration, credentials, or (for applied_config_revision) effective supports_vision state changed. */
+      expected_config_revision?: string;
     };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {

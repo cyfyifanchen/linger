@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // An admission reads the kit's canonical plan first. Legacy filenames
-// require at most one bounded directory scan across the whole model set.
+// require at most one bounded directory scan across the whole model set;
+// subsequent lookups treat the scan strictly as a location cache and
+// revalidate the single matched file before returning it.
 type piPlanLookup struct {
 	stateDir string
 	legacy   *diskScanResult
@@ -30,17 +33,175 @@ func (plans *piPlanLookup) lookup(id string) (record diskModelRecord, incomplete
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return diskModelRecord{}, true
 	}
-	if plans.legacy == nil {
+	reused := plans.legacy != nil
+	if !reused {
 		scan := scanLibraryModelFiles(plans.stateDir)
 		plans.legacy = &scan
 	}
 	rec, found := matchDiskModelByID(plans.legacy.records, id)
+	if found && reused && rec.sourcePath != "" {
+		fresh, ok := rec.revalidateLegacyFile()
+		if !ok {
+			return diskModelRecord{}, true
+		}
+		rec = fresh
+	}
 	return rec, !found && plans.legacy.hadParseErrors
 }
 
 func (plans *piPlanLookup) reconcileLive(id string, spec *DirectPiModelSpec) {
 	plan, incomplete := plans.lookup(id)
 	plan.reconcileLive(spec, incomplete)
+}
+
+func reconcileLoadedLiveCandidate(candidate diskModelRecord, spec *DirectPiModelSpec, probedHealthURL string) bool {
+	if candidate.State != "loaded" {
+		return false
+	}
+	if candidate.effectiveBaseURL() != normalizeEndpointURL(spec.BaseURL) {
+		return false
+	}
+	candidateHealthURL := candidate.healthURL()
+	if candidateHealthURL == "" || candidateHealthURL != probedHealthURL {
+		return false
+	}
+	candidateSelector := candidate.PiModel
+	if candidateSelector == "" && !candidate.PiSpec.lacksModelIdentity() {
+		if selected, validSpec := candidate.toDirectPiSpec(); validSpec {
+			candidateSelector = selected.PiModel
+		}
+	}
+	if candidateSelector != "" && !sameLocalPiModel(candidateSelector, spec.PiModel) {
+		return false
+	}
+	candidate.reconcileLive(spec, false)
+	return true
+}
+
+// reconcileCachedLivePostProbe runs unified post-probe readiness and monotonic
+// vision reconciliation across every cached-live admission branch (prior disk
+// miss, state-less deployment metadata, pre-existing non-loaded records, and
+// synthesized specs) with zero extra directory walks.
+func (plans *piPlanLookup) reconcileCachedLivePostProbe(id string, spec *DirectPiModelSpec, probedHealthURL string, priorRec diskModelRecord, priorFound bool) bool {
+	// 1. Reconcile runtime-index.json (1 bounded file read, 0 directory walks).
+	if idx, valid := readRuntimeIndex(plans.stateDir); valid {
+		if idxRec, matched := matchDiskModelByID(idx.models, id); matched {
+			priorNonLoadedIndex := priorFound && priorRec.indexed && priorRec.State != "" && priorRec.State != "loaded"
+			if idxRec.State == "loaded" {
+				if !reconcileLoadedLiveCandidate(idxRec, spec, probedHealthURL) {
+					return false
+				}
+			} else if !priorNonLoadedIndex || idxRec.State != priorRec.State {
+				return false
+			}
+		} else if idx.hadParseErrors {
+			spec.Vision = false
+		}
+	} else if idx.hadParseErrors {
+		return false
+	}
+
+	// 2. Reconcile canonical <sanitize(id)>.json plan file (1 bounded file read, 0 directory walks).
+	if plans.stateDir != "" && ValidModelID(id) {
+		canonicalPath := filepath.Join(plans.stateDir, "library", "models", sanitizeModelFilename(id)+".json")
+		canon, err := readSavedModelFile(canonicalPath)
+		if err == nil {
+			if canon.ID != id {
+				return false
+			}
+			sameCanonicalFile := priorFound && !priorRec.indexed && filepath.Clean(priorRec.sourcePath) == filepath.Clean(canonicalPath)
+			priorStateLess := sameCanonicalFile && priorRec.State == "" && canon.State == ""
+			priorNonLoaded := sameCanonicalFile && priorRec.State != "" && priorRec.State != "loaded" && canon.State == priorRec.State
+			switch {
+			case priorStateLess:
+				if canon.effectiveBaseURL() != "" && canon.effectiveBaseURL() != normalizeEndpointURL(spec.BaseURL) {
+					return false
+				}
+				if strings.TrimSpace(canon.HealthURL) != "" && (canon.healthURL() == "" || canon.healthURL() != probedHealthURL) {
+					return false
+				}
+				spec.Vision = false
+			case priorNonLoaded:
+				// Pre-existing non-loaded canonical plan predating a confirmed live load.
+			default:
+				if !reconcileLoadedLiveCandidate(canon, spec, probedHealthURL) {
+					return false
+				}
+			}
+			return true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+
+	// 3. Canonical plan absent: revalidate the matched legacy record or reuse
+	//    the bounded legacy scan without extra directory walks.
+	if priorFound && !priorRec.indexed && priorRec.sourcePath != "" {
+		fresh, ok := priorRec.revalidateLegacyFile()
+		if !ok {
+			return false
+		}
+		switch {
+		case priorRec.State == "" && fresh.State == "":
+			if fresh.effectiveBaseURL() != "" && fresh.effectiveBaseURL() != normalizeEndpointURL(spec.BaseURL) {
+				return false
+			}
+			if strings.TrimSpace(fresh.HealthURL) != "" && (fresh.healthURL() == "" || fresh.healthURL() != probedHealthURL) {
+				return false
+			}
+			spec.Vision = false
+		case fresh.State == "loaded":
+			if !reconcileLoadedLiveCandidate(fresh, spec, probedHealthURL) {
+				return false
+			}
+		case fresh.State != priorRec.State:
+			return false
+		}
+		return true
+	}
+
+	plan, incomplete := plans.lookup(id)
+	if plan.ID != "" && plan.State == "loaded" {
+		if !reconcileLoadedLiveCandidate(plan, spec, probedHealthURL) {
+			return false
+		}
+		return true
+	}
+	plan.reconcileLive(spec, incomplete)
+	return true
+}
+
+func (plans *piPlanLookup) apiKeyFile(id, baseURL string) string {
+	if plans.stateDir == "" {
+		return ""
+	}
+	normalizedURL := normalizeEndpointURL(baseURL)
+	rec, _ := plans.lookup(id)
+	if rec.APIKeyFile != "" && (rec.effectiveBaseURL() == "" || normalizedURL == "" || normalizeEndpointURL(rec.effectiveBaseURL()) == normalizedURL) {
+		return rec.APIKeyFile
+	}
+	if normalizedURL == "" {
+		return ""
+	}
+	if plans.legacy == nil {
+		scan := scanLibraryModelFiles(plans.stateDir)
+		plans.legacy = &scan
+	}
+	for _, candidate := range plans.legacy.records {
+		if candidate.APIKeyFile == "" || normalizeEndpointURL(candidate.effectiveBaseURL()) != normalizedURL {
+			continue
+		}
+		if candidate.sourcePath != "" {
+			fresh, err := readSavedModelFile(candidate.sourcePath)
+			if err != nil || fresh.APIKeyFile == "" || normalizeEndpointURL(fresh.effectiveBaseURL()) != normalizedURL {
+				continue
+			}
+			return fresh.APIKeyFile
+		}
+		return candidate.APIKeyFile
+	}
+	return ""
 }
 
 // Bind a live selector before comparing the plan. A capability alone can
@@ -150,17 +311,29 @@ func (l *Library) ensureDiskPiProfileSynced(ctx context.Context, records []diskM
 	return revision, l.publishPiProfile(ctx, stateDir, piLoadTarget{id: id, piModel: targetSpec.PiModel}, version.stopGen)
 }
 
+// admissionLegacyScan pairs a pre-probe legacy directory scan with the Library
+// generation captured before the scan ran so fallback refreshes discard it if
+// an overlapping refresh or unload committed meanwhile.
+type admissionLegacyScan struct {
+	scan    *diskScanResult
+	version diskAdmissionVersion
+}
+
 // The zero result asks for live status. Only a failed probe permits a
 // direct reload from an idle disk record. A publication error is terminal.
 type piAdmission struct {
 	ready           bool
 	failedHealthURL string
+	diskScan        *diskScanResult
+	diskScanVersion diskAdmissionVersion
+	diskRecord      diskModelRecord
+	diskFound       bool
 	err             error
 }
 
 func (l *Library) admitCachedPiModel(ctx context.Context, row wire.LocalModel) piAdmission {
 	l.mu.Lock()
-	version := diskAdmissionVersion{stopGen: l.stopGen, specGen: l.specGen}
+	version := diskAdmissionVersion{stopGen: l.stopGen, specGen: l.specGen, commits: l.commits}
 	current := l.rowLocked(func(model wire.LocalModel) bool {
 		return model.ID == row.ID && model.State == "loaded" && sameLocalPiModel(model.PiModel, row.PiModel)
 	})
@@ -177,32 +350,52 @@ func (l *Library) admitCachedPiModel(ctx context.Context, row wire.LocalModel) p
 	}
 	live, known := l.PiSpecForModel(row.PiModel)
 	liveHealth := l.resolvedCachedHealthURL(row)
-	plans := piPlanLookup{stateDir: tool.StateDirectory}
 	scan, rec, found := findDiskModelByID(tool.StateDirectory, row.ID)
+	plans := piPlanLookup{stateDir: tool.StateDirectory, legacy: scan.legacy}
+	fallback := func(failedURL string, record diskModelRecord) piAdmission {
+		if plans.legacy != nil {
+			scan.legacy = plans.legacy
+		}
+		return piAdmission{
+			failedHealthURL: failedURL,
+			diskScan:        &scan,
+			diskScanVersion: version,
+			diskRecord:      record,
+			diskFound:       found,
+		}
+	}
 	spec := live
 	if found && rec.State == "loaded" {
 		health := rec.healthURL()
 		if health == "" {
-			return piAdmission{}
+			return fallback("", rec)
 		}
 		if l.probeHealth(ctx, health) {
-			selected, ok := plans.selectPiSpec(rec, live)
+			revalidated, ok := rec.revalidatePostProbe(tool.StateDirectory, row.PiModel)
+			if !ok {
+				return fallback("", revalidated)
+			}
+			selected, ok := plans.selectPiSpec(revalidated, live)
 			if !ok || !sameLocalPiModel(selected.PiModel, row.PiModel) {
-				return piAdmission{}
+				return fallback("", revalidated)
 			}
 			_, result := l.ensureDiskPiProfileSynced(ctx, scan.records, row.ID, selected, version)
+			if !result.ready && result.err == nil {
+				return fallback("", revalidated)
+			}
 			return result
 		}
 		// A readiness path can change without a change of engine. A failed
 		// probe for this base URL requires status, even if /health still works.
 		if health == liveHealth || (row.Endpoint != nil && rec.effectiveBaseURL() == normalizeEndpointURL(row.Endpoint.BaseURL)) {
-			return piAdmission{failedHealthURL: health}
+			return fallback(health, rec)
 		}
 	}
 	// Idle, failed and dead-port records can predate a confirmed load.
-	// A partial scan on a miss requires a new status read.
+	// A partial scan on a miss requires a new status read; carry the scanned
+	// incomplete legacy result so fallback refresh reuses it without rescanning.
 	if scan.hadParseErrors || row.Endpoint == nil {
-		return piAdmission{}
+		return fallback("", rec)
 	}
 	if found && rec.State != "" {
 		l.mu.Lock()
@@ -210,27 +403,35 @@ func (l *Library) admitCachedPiModel(ctx context.Context, row wire.LocalModel) p
 		confirmed := load != nil && load.liveVision != nil && load.matches(live)
 		l.mu.Unlock()
 		if !confirmed || normalizeEndpointURL(live.BaseURL) != normalizeEndpointURL(row.Endpoint.BaseURL) {
-			return piAdmission{}
+			return fallback("", rec)
 		}
-		plans.reconcileLive(row.ID, &spec)
 	} else if known && normalizeEndpointURL(spec.BaseURL) != normalizeEndpointURL(row.Endpoint.BaseURL) {
 		// A disk admission can move a load ahead of the cached snapshot.
-		return piAdmission{}
-	} else if !known {
-		fallback := specsFromSnapshot(tool.StateDirectory, wire.LocalModelsSnapshot{Models: []wire.LocalModel{row}}, nil)
-		if len(fallback) != 1 {
-			return failure
-		}
-		spec = fallback[0]
+		return fallback("", rec)
 	}
 	if !l.probeHealth(ctx, liveHealth) {
-		return piAdmission{failedHealthURL: liveHealth}
+		return fallback(liveHealth, rec)
+	}
+	if !known {
+		fallbackSpecs := specsFromSnapshotWithLegacy(tool.StateDirectory, wire.LocalModelsSnapshot{Models: []wire.LocalModel{row}}, nil, scan.legacy)
+		if len(fallbackSpecs) != 1 {
+			return failure
+		}
+		spec = fallbackSpecs[0]
 	}
 	if found && rec.State == "" {
-		// Legacy deployment metadata may only identify the key file.
+		// Legacy deployment metadata may only identify the key file; keep
+		// monotonic text-only restriction while still validating post-probe
+		// runtime-index and canonical readiness.
 		spec.Vision = false
 	}
+	if !plans.reconcileCachedLivePostProbe(row.ID, &spec, liveHealth, rec, found) {
+		return fallback("", rec)
+	}
 	_, result := l.ensureDiskPiProfileSynced(ctx, nil, row.ID, spec, version)
+	if !result.ready && result.err == nil {
+		return fallback("", rec)
+	}
 	return result
 }
 

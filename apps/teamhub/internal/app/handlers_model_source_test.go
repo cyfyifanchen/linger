@@ -239,3 +239,54 @@ func TestWriteModelSourceFailureClassifiesTimeoutsCancelsAndRedactsAllowedMessag
 		t.Fatalf("BYOK_GATEWAY_FAILED redacted benign binary path '/bin/ps' in %q", body.Error.Message)
 	}
 }
+
+func TestDecodeModelSourceRequestCapabilityOnlyForms(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	baseByok := `"byok":{"base_url":"https://api.example.com","path":"/v1","endpoint":"/chat/completions","protocol":"openai-chat","model_id":"demo","reuse_saved_key":true,"supports_vision":true}`
+	for _, tc := range []struct {
+		name      string
+		payload   string
+		wantValid bool
+		wantCap   *bool
+	}{
+		{name: "omitted", payload: `{"mode":"byok","runtime":"pi",` + baseByok + `}`, wantValid: true, wantCap: nil},
+		{name: "true", payload: `{"mode":"byok","runtime":"pi","capability_only":true,` + baseByok + `}`, wantValid: true, wantCap: new(true)},
+		{name: "false", payload: `{"mode":"byok","runtime":"pi","capability_only":false,` + baseByok + `}`, wantValid: true, wantCap: new(false)},
+		{name: "null", payload: `{"mode":"byok","runtime":"pi","capability_only":null,` + baseByok + `}`, wantValid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/model-source", strings.NewReader(tc.payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			var req httpapi.ModelSourceSwitchRequest
+			got := decodeModelSourceRequest(c, &req)
+			if got != tc.wantValid {
+				t.Fatalf("decodeModelSourceRequest(%s) = %v, want %v", tc.name, got, tc.wantValid)
+			}
+			if tc.wantValid {
+				if (req.CapabilityOnly == nil) != (tc.wantCap == nil) || (tc.wantCap != nil && *req.CapabilityOnly != *tc.wantCap) {
+					t.Fatalf("CapabilityOnly = %v, want %v", req.CapabilityOnly, tc.wantCap)
+				}
+			}
+		})
+	}
+}
+
+func TestSwitchLocalComputerModelSourceRejectsNullCapabilityOnlyBeforeManagement(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	application := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	payload := `{"mode":"byok","runtime":"pi","capability_only":null,"byok":{"base_url":"https://api.example.com","path":"/v1","endpoint":"/chat/completions","protocol":"openai-chat","model_id":"demo","reuse_saved_key":true,"supports_vision":true}}`
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("request_id", "req_null_capability_only")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v0/tenants/t1/local-computers/c1/model-source", strings.NewReader(payload))
+	c.Request.Header.Set("Content-Type", "application/json")
+	application.switchLocalComputerModelSource(c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("capability_only:null status = %d body=%s, want 400", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"INVALID_REQUEST"`) {
+		t.Fatalf("capability_only:null body = %s, want INVALID_REQUEST", w.Body.String())
+	}
+}

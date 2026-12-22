@@ -5490,6 +5490,8 @@ export interface components {
       label: string;
       allowed_reasoning_effort?: components["schemas"]["AgentReasoningEffort"][];
       default_reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
+      /** @description Whether the Runtime accepts image input for this model. Absent when unknown. */
+      supports_vision?: boolean;
       /** @description The model the Runtime runs when none is selected. */
       is_default?: boolean;
     };
@@ -6808,6 +6810,10 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration. */
+      supports_vision?: boolean;
+      /** @description Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or "unconfigured" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or when the Computer or service does not negotiate model_vision. */
+      config_revision?: string;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -6832,13 +6838,14 @@ export interface components {
       terminated_run_count?: number;
     };
     /**
-     * @description error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504).
+     * @description error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. When returned after the Computer already applied a BYOK switch, applied_config_revision carries an opaque confirmation token binding the written BYOK config_revision and effective supports_vision state so a confirmed force_terminate retry echoes it verbatim in expected_config_revision while still rejecting later configuration, credential, or capability changes. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504). MODEL_SOURCE_STALE: a capability_only edit targeted a model source or BYOK configuration that changed in another session (409).
      * @enum {string}
      */
     ModelSourceErrorCode:
       | "LOCAL_COMPUTER_OFFLINE"
       | "MODEL_SOURCE_FORBIDDEN"
       | "MODEL_SOURCE_UNAVAILABLE"
+      | "MODEL_SOURCE_STALE"
       | "AGENT_HAS_ACTIVE_RUNS"
       | "RUNTIME_NOT_ENABLED"
       | "LOCAL_MODEL_NO_ROOM"
@@ -6859,6 +6866,8 @@ export interface components {
       message: string;
       request_id: string;
       details?: components["schemas"]["ErrorDetail"][];
+      /** @description Opaque confirmation token binding the written BYOK config_revision and effective supports_vision state when AGENT_HAS_ACTIVE_RUNS is returned post-Apply; clients echo it verbatim in expected_config_revision on confirmed force_terminate retry. Omitted on pre-Apply refusals and non-BYOK switches. */
+      applied_config_revision?: string;
     };
     ModelSourceErrorResponse: {
       error: components["schemas"]["ModelSourceError"];
@@ -6872,6 +6881,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only. */
+      supports_vision?: boolean;
       reuse_saved_key?: boolean;
     };
     /** @description Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch. */
@@ -6882,6 +6893,10 @@ export interface components {
       byok?: components["schemas"]["ByokInput"];
       /** @description True ends running work on the Computer's Agents; absent means false. */
       force_terminate?: boolean;
+      /** @description True when the owner edited only the BYOK image-input capability on an already-active direct-Pi Computer. TeamHub rejects the request with 409 MODEL_SOURCE_STALE before applying if the live source or saved BYOK configuration changed. */
+      capability_only?: boolean;
+      /** @description Opaque BYOK config_revision (including "unconfigured") or post-Apply applied_config_revision confirmation token observed by the client. Rejected with 409 MODEL_SOURCE_STALE if the live BYOK configuration, API key, or (for applied_config_revision) effective supports_vision state changed. */
+      expected_config_revision?: string;
     };
     /** @description A BYOK endpoint address and key, enough to list its models at base_url + path + /models with protocol's key header. The API key is never persisted in TeamHub or Agent Service. */
     ByokEndpointInput: {

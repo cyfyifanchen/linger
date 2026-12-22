@@ -207,6 +207,7 @@ describe("Runner Gateway local models", () => {
       [
         "local_models",
         "byok_endpoint",
+        "model_vision",
         "local_models_diagnostics",
         "model_invoke_outcomes",
         "local_models_engine",

@@ -715,6 +715,12 @@ export const createLocalComputerRouteHandlers = (options: {
         ...(body.runtime ? { runtime: body.runtime } : {}),
         ...(body.local_model_id ? { localModelId: body.local_model_id } : {}),
         ...(body.byok ? { byok: body.byok } : {}),
+        ...(body.capability_only !== undefined
+          ? { capabilityOnly: body.capability_only }
+          : {}),
+        ...(body.expected_config_revision !== undefined
+          ? { expectedConfigRevision: body.expected_config_revision }
+          : {}),
         signal: context.req.raw.signal,
       });
       if (!status) {
@@ -865,6 +871,7 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           "api_key",
           "model_id",
           "context_window",
+          "supports_vision",
           "reuse_saved_key",
         ].includes(key),
     ) ||
@@ -872,6 +879,8 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     !BYOK_MODEL_ID_PATTERN.test(value.model_id.trim()) ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
+    (value.supports_vision !== undefined &&
+      typeof value.supports_vision !== "boolean") ||
     (value.context_window !== undefined &&
       (!Number.isSafeInteger(value.context_window) ||
         Number(value.context_window) < 1 ||
@@ -889,6 +898,9 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     ...address,
     ...(value.api_key !== undefined ? { api_key: value.api_key } : {}),
     model_id: value.model_id.trim(),
+    ...(value.supports_vision !== undefined
+      ? { supports_vision: value.supports_vision }
+      : {}),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
       : {}),
@@ -952,20 +964,36 @@ interface ModelSourceApplyBody {
   readonly runtime?: LocalModelSourceCommand["runtime"];
   readonly local_model_id?: string;
   readonly byok?: ByokConfigInput;
+  readonly capability_only?: boolean;
+  readonly expected_config_revision?: string;
 }
 
 const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
   if (
     !isRecord(value) ||
     Object.keys(value).some(
-      (key) => !["mode", "runtime", "local_model_id", "byok"].includes(key),
+      (key) =>
+        ![
+          "mode",
+          "runtime",
+          "local_model_id",
+          "byok",
+          "capability_only",
+          "expected_config_revision",
+        ].includes(key),
     ) ||
     (value.mode !== "local" &&
       value.mode !== "subscription" &&
       value.mode !== "byok") ||
     (value.runtime !== undefined && !isModelSourceRuntime(value.runtime)) ||
     (value.local_model_id !== undefined &&
-      !isLocalModelId(value.local_model_id))
+      !isLocalModelId(value.local_model_id)) ||
+    (value.capability_only !== undefined &&
+      typeof value.capability_only !== "boolean") ||
+    (value.expected_config_revision !== undefined &&
+      (typeof value.expected_config_revision !== "string" ||
+        value.expected_config_revision.length === 0 ||
+        value.expected_config_revision.length > 128))
   ) {
     throw new LocalComputerHttpError(
       400,
@@ -980,6 +1008,12 @@ const parseModelSourceApplyCommand = (value: unknown): ModelSourceApplyBody => {
       ? { local_model_id: value.local_model_id }
       : {}),
     ...(value.byok !== undefined ? { byok: parseByokInput(value.byok) } : {}),
+    ...(value.capability_only !== undefined
+      ? { capability_only: value.capability_only }
+      : {}),
+    ...(value.expected_config_revision !== undefined
+      ? { expected_config_revision: value.expected_config_revision }
+      : {}),
   };
 };
 
@@ -1021,6 +1055,7 @@ const modelSourceRequestError = (error: unknown): Error => {
     }
     if (
       error.code === "MODEL_SOURCE_UNSUPPORTED" ||
+      error.code === "MODEL_SOURCE_STALE" ||
       error.code === "RUNTIME_NOT_ENABLED" ||
       error.code === "TOOL_NOT_INSTALLED"
     ) {

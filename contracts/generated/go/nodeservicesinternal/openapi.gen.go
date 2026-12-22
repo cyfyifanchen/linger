@@ -2410,6 +2410,9 @@ type ByokInput struct {
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol      ByokProtocol `json:"protocol"`
 	ReuseSavedKey *bool        `json:"reuse_saved_key,omitempty"`
+
+	// SupportsVision The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokModel A model a BYOK endpoint lists.
@@ -2434,9 +2437,12 @@ type ByokProtocol string
 
 // ByokSummary Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
 type ByokSummary struct {
-	BaseUrl       *string `json:"base_url,omitempty"`
-	Configured    bool    `json:"configured"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	BaseUrl *string `json:"base_url,omitempty"`
+
+	// ConfigRevision Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or "unconfigured" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or when the Computer or service does not negotiate model_vision.
+	ConfigRevision *string `json:"config_revision,omitempty"`
+	Configured     bool    `json:"configured"`
+	ContextWindow  *int    `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint *ByokUrlPath `json:"endpoint,omitempty"`
@@ -2448,6 +2454,9 @@ type ByokSummary struct {
 
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol *ByokProtocol `json:"protocol,omitempty"`
+
+	// SupportsVision Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokTestRequest A BYOK endpoint to verify with one request from the Computer.
@@ -3568,6 +3577,12 @@ type ModelCallResult struct {
 type ModelSourceApplyCommand struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok *ByokInput `json:"byok,omitempty"`
+
+	// CapabilityOnly True when updating only the saved BYOK image-input capability on an already-active direct-Pi Computer; the Computer verifies live mode, overlay, and expected_config_revision atomically before writing.
+	CapabilityOnly *bool `json:"capability_only,omitempty"`
+
+	// ExpectedConfigRevision Opaque BYOK config_revision (including "unconfigured") or post-Apply applied_config_revision confirmation token observed by the caller; rejected with MODEL_SOURCE_STALE if the live BYOK configuration, credentials, or (for applied_config_revision) effective supports_vision state changed.
+	ExpectedConfigRevision *string `json:"expected_config_revision,omitempty"`
 
 	// LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	LocalModelId *LocalModelId `json:"local_model_id,omitempty"`

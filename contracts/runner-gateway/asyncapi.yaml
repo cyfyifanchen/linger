@@ -159,6 +159,10 @@ info:
     a runner.welcome whose service_features names byok_concurrency
     (runner.hello always strips concurrency and older Agent Services receive
     failed instead of rate_limited so they accept the connection).
+    Computer 0.81.0 and later accepts supports_vision on BYOK inputs. Only
+    after runner.welcome names model_vision does it report supports_vision
+    on ByokSummary and publish a new RuntimeModel diagnostic revision for
+    known image capabilities. Every runner.hello omits the field.
     execute with kind runtime_setup and execute with kind model_source carrying
     runtime "antigravity" go only to Computer 0.79.0 and later; the Computer
     reports status.runtime "antigravity" on ModelSourceStatus only after a

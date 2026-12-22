@@ -777,17 +777,19 @@ func (l *Library) scheduleBackgroundRefresh() {
 type diskAdmissionVersion struct {
 	stopGen uint64
 	specGen uint64
+	commits uint64
 }
 
 func (l *Library) diskVersion() diskAdmissionVersion {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return diskAdmissionVersion{stopGen: l.stopGen, specGen: l.specGen}
+	return diskAdmissionVersion{stopGen: l.stopGen, specGen: l.specGen, commits: l.commits}
 }
 
 type diskLoadedFastPathOptions struct {
 	touchActivity   bool
 	scheduleRefresh bool
+	expectedPiModel string
 }
 
 func (l *Library) recordHealthURL(rec diskModelRecord) {
@@ -837,6 +839,16 @@ func (l *Library) tryDiskLoadedFastPath(
 	version diskAdmissionVersion,
 	opts diskLoadedFastPathOptions,
 ) bool {
+	return l.tryDiskLoadedFastPathWithScan(ctx, &scan, rec, version, opts)
+}
+
+func (l *Library) tryDiskLoadedFastPathWithScan(
+	ctx context.Context,
+	scan *diskScanResult,
+	rec diskModelRecord,
+	version diskAdmissionVersion,
+	opts diskLoadedFastPathOptions,
+) bool {
 	if rec.State != "loaded" {
 		return false
 	}
@@ -862,16 +874,25 @@ func (l *Library) tryDiskLoadedFastPath(
 	if tool == nil {
 		return false
 	}
-	plans := piPlanLookup{stateDir: tool.StateDirectory}
-	var live DirectPiModelSpec
-	if !unavailable {
-		live, _ = l.PiSpecForModel(rec.PiModel)
-	}
-	spec, ok := plans.selectPiSpec(rec, live)
+	revalidated, ok := rec.revalidatePostProbe(tool.StateDirectory, opts.expectedPiModel)
 	if !ok {
 		return false
 	}
-	if _, result := l.ensureDiskPiProfileSynced(ctx, scan.records, rec.ID, spec, version); !result.ready {
+	plans := piPlanLookup{stateDir: tool.StateDirectory, legacy: scan.legacy}
+	var live DirectPiModelSpec
+	if !unavailable {
+		live, _ = l.PiSpecForModel(revalidated.PiModel)
+	}
+	spec, ok := plans.selectPiSpec(revalidated, live)
+	if plans.legacy != nil {
+		scan.legacy = plans.legacy
+	}
+	if !ok ||
+		(opts.expectedPiModel != "" && !sameLocalPiModel(spec.PiModel, opts.expectedPiModel)) ||
+		(rec.PiModel != "" && !sameLocalPiModel(spec.PiModel, rec.PiModel)) {
+		return false
+	}
+	if _, result := l.ensureDiskPiProfileSynced(ctx, scan.records, revalidated.ID, spec, version); !result.ready {
 		return false
 	}
 	if opts.touchActivity && !l.touchActivityIfNotUnloading(rec.ID) {
@@ -939,8 +960,8 @@ func (l *Library) BootstrapDiskFastPath(ctx context.Context) {
 	if version.stopGen != startStopGen {
 		return
 	}
-	plans := piPlanLookup{stateDir: tool.StateDirectory}
 	scan := readDiskModelRecords(tool.StateDirectory)
+	plans := piPlanLookup{stateDir: tool.StateDirectory, legacy: scan.legacy}
 	for _, rec := range scan.records {
 		if ctx.Err() != nil {
 			return
@@ -958,10 +979,14 @@ func (l *Library) BootstrapDiskFastPath(ctx context.Context) {
 		if !l.recordHealthURLIfStopGen(rec, startStopGen) {
 			return
 		}
-		live, _ := l.PiSpecForModel(rec.PiModel)
-		if spec, ok := plans.selectPiSpec(rec, live); ok {
+		revalidated, ok := rec.revalidatePostProbe(tool.StateDirectory, rec.PiModel)
+		if !ok {
+			continue
+		}
+		live, _ := l.PiSpecForModel(revalidated.PiModel)
+		if spec, ok := plans.selectPiSpec(revalidated, live); ok && (rec.PiModel == "" || sameLocalPiModel(spec.PiModel, rec.PiModel)) {
 			enriched := l.enrichLocalSpecsThinkingControl(ctx, []DirectPiModelSpec{spec}, startStopGen)
-			version.specGen, _ = l.ensureDiskPiProfileSynced(ctx, scan.records, rec.ID, enriched[0], version)
+			version.specGen, _ = l.ensureDiskPiProfileSynced(ctx, scan.records, revalidated.ID, enriched[0], version)
 		}
 	}
 }
@@ -1270,6 +1295,10 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 // share startup status. After a failed probe or a warm lookup, even a
 // newly committed refresh may have read the previous endpoint.
 func (l *Library) refresh(ctx context.Context, reuseStartup bool) wire.LocalModelsSnapshot {
+	return l.refreshWithLegacy(ctx, reuseStartup, admissionLegacyScan{})
+}
+
+func (l *Library) refreshWithLegacy(ctx context.Context, reuseStartup bool, legacy admissionLegacyScan) wire.LocalModelsSnapshot {
 	select {
 	case l.refreshMu <- struct{}{}:
 		defer l.endRefresh()
@@ -1287,13 +1316,21 @@ func (l *Library) refresh(ctx context.Context, reuseStartup bool) wire.LocalMode
 		return unavailable(CodeToolFailed, "local model status read canceled", l.now())
 	}
 	startStopGen, revision := l.stopGen, l.specGen
+	var legacyScan *diskScanResult
+	if legacy.scan != nil && l.stopGen == legacy.version.stopGen && l.specGen == legacy.version.specGen && l.commits == legacy.version.commits {
+		legacyScan = legacy.scan
+	}
 	l.mu.Unlock()
 	// A disk admission may complete during status. Re-read once so a cold
 	// caller still gets the rest of the catalog without replaying stale specs.
 	for attempt := 0; ; attempt++ {
 		readAfterSettle := l.settled()
 		snapshot, parsedSpecs := l.read(ctx)
-		result, superseded := l.finishRefreshLocked(ctx, l.currentTool(), snapshot, parsedSpecs, startStopGen, readAfterSettle, revision)
+		attemptLegacy := legacyScan
+		if attempt > 0 {
+			attemptLegacy = nil
+		}
+		result, superseded := l.finishRefreshWithLegacyLocked(ctx, l.currentTool(), snapshot, parsedSpecs, startStopGen, readAfterSettle, revision, attemptLegacy)
 		if !superseded || ctx.Err() != nil {
 			return result
 		}
@@ -1401,6 +1438,19 @@ func (l *Library) finishRefreshLocked(
 	readAfterSettle bool,
 	revision uint64,
 ) (wire.LocalModelsSnapshot, bool) {
+	return l.finishRefreshWithLegacyLocked(ctx, tool, snapshot, parsedSpecs, startStopGen, readAfterSettle, revision, nil)
+}
+
+func (l *Library) finishRefreshWithLegacyLocked(
+	ctx context.Context,
+	tool *Tool,
+	snapshot wire.LocalModelsSnapshot,
+	parsedSpecs []DirectPiModelSpec,
+	startStopGen uint64,
+	readAfterSettle bool,
+	revision uint64,
+	legacyScan *diskScanResult,
+) (wire.LocalModelsSnapshot, bool) {
 	if ctx.Err() != nil {
 		// A read cut short by its caller says nothing about the library.
 		return snapshot, false
@@ -1423,7 +1473,7 @@ func (l *Library) finishRefreshLocked(
 		if tool != nil {
 			toolStateDir = tool.StateDirectory
 		}
-		rawSpecs := specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
+		rawSpecs := specsFromSnapshotWithLegacy(toolStateDir, snapshot, parsedSpecs, legacyScan)
 		l.mu.Lock()
 		stopped := l.stoppingCount > 0 || l.stopGen != startStopGen
 		if stopped || l.specGen != revision {
@@ -3277,22 +3327,44 @@ func (l *Library) ensureLocalModel(ctx context.Context, tool *Tool, target piLoa
 	// $LOCALMODELS_STATE/runtime-index.json (localmodels.runtime-index/v1)
 	// with fallback to $LOCALMODELS_STATE/library/models/*.json + direct
 	// loopback /health.
+	var admissionLegacy admissionLegacyScan
+	if admission.diskScan != nil && admission.diskScan.legacy != nil {
+		admissionLegacy = admissionLegacyScan{scan: admission.diskScan.legacy, version: admission.diskScanVersion}
+	}
 	if tryDisk {
 		version := l.diskVersion()
 		if version.stopGen != stopGen {
 			return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: target.id}
 		}
-		scan, rec, found := target.findOnDisk(tool.StateDirectory)
+		var (
+			scan        diskScanResult
+			rec         diskModelRecord
+			found       bool
+			scanVersion = version
+		)
+		if admission.diskScan != nil {
+			scan, rec, found = *admission.diskScan, admission.diskRecord, admission.diskFound
+			scanVersion = admission.diskScanVersion
+		} else {
+			scan, rec, found = target.findOnDisk(tool.StateDirectory)
+		}
+		if scan.legacy != nil {
+			admissionLegacy = admissionLegacyScan{scan: scan.legacy, version: scanVersion}
+		}
 		reuseStartup = reuseStartup && !found && !scan.hadParseErrors
 		if found {
 			cachedLoadedUnhealthy := admission.failedHealthURL != ""
 			sameDeadURL := cachedLoadedUnhealthy && rec.healthURL() == admission.failedHealthURL
 			needBgRefresh := !known || !snapshotTrusted || cached == nil || cached.State != "loaded" || cachedLoadedUnhealthy
-			if !sameDeadURL && l.tryDiskLoadedFastPath(ctx, scan, rec, version, diskLoadedFastPathOptions{
+			if !sameDeadURL && l.tryDiskLoadedFastPathWithScan(ctx, &scan, rec, version, diskLoadedFastPathOptions{
 				touchActivity:   true,
 				scheduleRefresh: needBgRefresh,
+				expectedPiModel: target.piModel,
 			}) {
 				return nil
+			}
+			if scan.legacy != nil {
+				admissionLegacy = admissionLegacyScan{scan: scan.legacy, version: scanVersion}
 			}
 			if state, direct := l.directLoadStateFromDisk(ctx, rec, scan, cachedLoadedUnhealthy); direct {
 				target.id = rec.ID
@@ -3303,7 +3375,7 @@ func (l *Library) ensureLocalModel(ctx context.Context, tool *Tool, target piLoa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	row, err := l.refreshRunTarget(ctx, target, reuseStartup)
+	row, err := l.refreshRunTarget(ctx, target, reuseStartup, admissionLegacy)
 	if err != nil {
 		return err
 	}
@@ -3326,14 +3398,14 @@ func (l *Library) ensureAndPublish(ctx context.Context, target piLoadTarget, sta
 	return l.publishPiProfile(ctx, tool.StateDirectory, target, stopGen).err
 }
 
-func (l *Library) refreshRunTarget(ctx context.Context, target piLoadTarget, reuseStartup bool) (wire.LocalModel, error) {
+func (l *Library) refreshRunTarget(ctx context.Context, target piLoadTarget, reuseStartup bool, legacy admissionLegacyScan) (wire.LocalModel, error) {
 	readCtx := ctx
 	if reuseStartup && target.id == "" {
 		var cancel context.CancelFunc
 		readCtx, cancel = context.WithTimeout(ctx, firstReadTimeout)
 		defer cancel()
 	}
-	snapshot := l.refresh(readCtx, reuseStartup)
+	snapshot := l.refreshWithLegacy(readCtx, reuseStartup, legacy)
 	if err := ctx.Err(); err != nil {
 		return wire.LocalModel{}, err
 	}
@@ -3651,6 +3723,18 @@ func loadCodeOf(err error) string {
 	return ""
 }
 
+func (l *Library) loadedPiInstanceIDLocked(piModel string) string {
+	if l.closed || l.stoppingCount > 0 {
+		return ""
+	}
+	for id, instance := range l.piInstances {
+		if sameLocalPiModel(instance.piModel, piModel) && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) {
+			return id
+		}
+	}
+	return ""
+}
+
 // AcquireUse holds an active use lease for the local library model whose
 // pi_model is piModel, preventing idle auto-unload while a Run or model_invoke
 // uses it. An empty piModel leases every loaded library model, because a Pi
@@ -3671,7 +3755,9 @@ func (l *Library) AcquireUse(piModel string) func() {
 	} else if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }); row != nil {
 		ids = []string{row.ID}
 	} else if l.current == nil {
-		if tool := l.currentTool(); tool != nil && tool.StateDirectory != "" {
+		if id := l.loadedPiInstanceIDLocked(piModel); id != "" {
+			ids = []string{id}
+		} else if tool := l.currentTool(); tool != nil && tool.StateDirectory != "" {
 			// Release mu around disk I/O; on-disk lookup is fast, and we re-lock
 			// below.
 			stateDir := tool.StateDirectory
@@ -3818,7 +3904,9 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 	if tool.StateDirectory != "" {
 		version := l.diskVersion()
 		if scan, rec, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {
-			return l.tryDiskLoadedFastPath(ctx, scan, rec, version, diskLoadedFastPathOptions{})
+			return l.tryDiskLoadedFastPath(ctx, scan, rec, version, diskLoadedFastPathOptions{
+				expectedPiModel: piModel,
+			})
 		}
 		return !IsLocalRuntimeModel(piModel)
 	}
@@ -3860,6 +3948,10 @@ func (l *Library) ManagedPiDirFor(piModel string) string {
 			return ManagedPiDir(tool.StateDirectory)
 		}
 		return ""
+	}
+	if l.loadedPiInstanceIDLocked(piModel) != "" {
+		l.mu.Unlock()
+		return ManagedPiDir(tool.StateDirectory)
 	}
 	l.mu.Unlock()
 	if _, _, found := findDiskModelByPiModel(tool.StateDirectory, piModel); found {

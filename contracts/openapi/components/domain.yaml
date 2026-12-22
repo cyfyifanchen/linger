@@ -102,6 +102,9 @@ components:
             $ref: "#/components/schemas/AgentReasoningEffort"
         default_reasoning_effort:
           $ref: "#/components/schemas/AgentReasoningEffort"
+        supports_vision:
+          type: boolean
+          description: Whether the Runtime accepts image input for this model. Absent when unknown.
         is_default:
           type: boolean
           description: The model the Runtime runs when none is selected.

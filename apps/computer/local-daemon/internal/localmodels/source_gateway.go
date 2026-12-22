@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -77,7 +78,16 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 		return false
 	}
 	before := ReadOverlay(m.stateDir)
-	if err := m.EnsureGateway(ctx, "pi"); err != nil {
+	// An existing BYOK profile is visible to Pi even under a subscription.
+	// Repair it without selecting it as the primary provider.
+	model := ""
+	for id := range readManagedPiModels(ManagedPiDir(m.stateDir)) {
+		if native.IsByokPiProvider(id) {
+			model = id
+			break
+		}
+	}
+	if err := m.EnsureGatewayForModel(ctx, "pi", model); err != nil {
 		slog.Warn("model_source.startup_reconcile_failed", "error", err)
 	}
 	if before != nil && before.Mode == "subscription" && before.NeedsCleanup {
@@ -393,25 +403,28 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 		}
 		return err
 	}
-	if creds == nil {
-		return nil
-	}
-	// Schedule legacy BYOK metadata backfill asynchronously so the active user
-	// message -> provider_ready path never blocks on remote probe round trips.
-	if m.needsByokThinkingBackfill(*creds) || m.needsByokNativeJSONSchemaBackfill(*creds) {
-		m.scheduleByokBackfill(*creds, expectedByokGen)
-	}
-	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
-	expectedModel := byokPiProviderID + "/" + creds.ModelID
 	piDir := ManagedPiDir(m.stateDir)
-	if isByokMode {
-		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
-			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
-			managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+	if creds == nil {
+		if (!isByokMode && !explicitByok) || len(unboundByokInputRepairs(readManagedPiModels(piDir), "")) == 0 {
 			return nil
 		}
-	} else if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
-		return nil
+	} else {
+		// Schedule legacy BYOK metadata backfill asynchronously so the active user
+		// message -> provider_ready path never blocks on remote probe round trips.
+		if m.needsByokThinkingBackfill(*creds) || m.needsByokNativeJSONSchemaBackfill(*creds) {
+			m.scheduleByokBackfill(*creds, expectedByokGen)
+		}
+		piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
+		expectedModel := byokPiProviderID + "/" + creds.ModelID
+		if isByokMode {
+			if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
+				overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
+				managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+				return nil
+			}
+		} else if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+			return nil
+		}
 	}
 
 	if m.waiting != nil {
@@ -437,10 +450,16 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 		return err
 	}
 	if creds == nil {
+		_, err := m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+			return wire.ModelSourceStatus{}, repairOrphanByokInput(m.stateDir)
+		})
+		if err != nil {
+			return &ModelSourceError{Code: CodeToolFailed, Message: "Could not repair image input in the managed Pi profile."}
+		}
 		return nil
 	}
-	piBaseURL, piAPI, direct = DirectPiByokTarget(*creds)
-	expectedModel = byokPiProviderID + "/" + creds.ModelID
+	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
+	expectedModel := byokPiProviderID + "/" + creds.ModelID
 	if isByokMode {
 		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
 			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&

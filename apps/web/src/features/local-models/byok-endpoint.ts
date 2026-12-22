@@ -35,11 +35,6 @@ export interface ByokParsedUrl {
   readonly runtime: ModelSourceRuntime;
 }
 
-export interface ParseByokUrlOptions {
-  readonly preserveEmptyEndpointForUrl?: string;
-  readonly preserveProtocol?: ByokProtocol;
-}
-
 /** Trims surrounding whitespace and trailing slashes from a full BYOK URL. */
 export function normalizeByokFullUrl(value: string): string {
   return value.trim().replace(/\/+$/u, "");
@@ -70,7 +65,10 @@ function isAnthropicHostname(hostname: string): boolean {
  */
 export function parseByokFullUrl(
   rawUrl: string,
-  options?: ParseByokUrlOptions,
+  saved?: Pick<
+    ModelSourceStatus["byok"],
+    "base_url" | "path" | "endpoint" | "protocol"
+  >,
 ): ByokParsedUrl | null {
   const normalized = normalizeByokFullUrl(rawUrl);
   if (!normalized || /[\s?#\\]/u.test(normalized)) return null;
@@ -96,19 +94,20 @@ export function parseByokFullUrl(
   let protocol: ByokProtocol;
   let explicitEndpoint: boolean;
 
-  if (matchedSuffix) {
+  // A custom endpoint need not end with its protocol's standard suffix.
+  // Match the saved route before inferring anything from an edited URL.
+  const unchanged = saved && normalized === formatByokFullUrl(saved);
+  if (unchanged) {
+    path = normalizeByokPath(saved.path ?? "");
+    endpoint = normalizeByokPath(saved.endpoint ?? "");
+    protocol =
+      saved.protocol ??
+      matchedSuffix?.[0] ??
+      (isAnthropicHostname(parsed.hostname) ? "anthropic" : "openai-chat");
+    explicitEndpoint = true;
+  } else if (matchedSuffix) {
     [protocol, endpoint] = matchedSuffix;
     path = rawPathname.slice(0, -endpoint.length);
-    explicitEndpoint = true;
-  } else if (
-    options?.preserveEmptyEndpointForUrl &&
-    normalized === options.preserveEmptyEndpointForUrl
-  ) {
-    path = rawPathname;
-    endpoint = "";
-    protocol =
-      options.preserveProtocol ??
-      (isAnthropicHostname(parsed.hostname) ? "anthropic" : "openai-chat");
     explicitEndpoint = true;
   } else {
     path = rawPathname || DEFAULT_BYOK_PATH;
@@ -122,7 +121,7 @@ export function parseByokFullUrl(
   if (!validByokPath(path) || !validByokPath(endpoint)) return null;
 
   return {
-    baseUrl: parsed.origin,
+    baseUrl: unchanged && saved.base_url ? saved.base_url : parsed.origin,
     endpoint,
     explicitEndpoint,
     origin: parsed.origin,

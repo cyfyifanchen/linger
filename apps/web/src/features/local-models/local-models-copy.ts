@@ -573,6 +573,7 @@ const modelSourceRefusals: Record<
   MODEL_SOURCE_FAILED: m.sourceSwitchFailed,
   MODEL_SOURCE_FORBIDDEN: m.sourceForbidden,
   MODEL_SOURCE_SERVICE_UNAVAILABLE: m.refusalServiceUnavailable,
+  MODEL_SOURCE_STALE: m.sourceStale,
   MODEL_SOURCE_UNAVAILABLE: m.sourceUnavailable,
   MODEL_SOURCE_UNCONFIRMED: m.sourceUnconfirmed,
   RUNTIME_NOT_ENABLED: m.sourceRuntimeNotEnabled,

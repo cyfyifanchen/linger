@@ -511,7 +511,7 @@ function ComputerModels({
     sourceOffline,
     tenantId,
   ]);
-  const status = source.data?.status;
+  const status = source.data?.viewer_is_owner ? source.data.status : undefined;
   const [tab, setTab] = useState<ModelsPageTab | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
@@ -549,8 +549,21 @@ function ComputerModels({
   });
   const switching = switcher.pending !== undefined;
   // Preserve BYOK edits across Local model ↔ BYOK tab switches on this
-  // Computer, resetting automatically after a successful save or mode switch.
-  const byokDraftKey = status ? `${status.mode}:${switcher.saveRevision}` : "";
+  // Computer. A refetch can change the route or revoke image support even
+  // when the displayed URL is identical.
+  const byokDraftKey = status?.byok
+    ? JSON.stringify([
+        status.mode,
+        switcher.saveRevision,
+        status.byok.config_revision,
+        status.byok.base_url,
+        status.byok.path,
+        status.byok.endpoint,
+        status.byok.protocol,
+        status.byok.model_id,
+        status.byok.supports_vision,
+      ])
+    : "";
   const [byokDraftState, setByokDraftState] = useState<{
     draft: ByokDraftState;
     key: string;

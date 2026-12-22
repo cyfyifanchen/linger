@@ -1,3 +1,4 @@
+import { isRecord } from "@linger/service-kit";
 import type {
   AgentToDaemonEnvelope,
   DaemonToAgentEnvelope,
@@ -33,6 +34,7 @@ import {
   FIRST_PI_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_ANTIGRAVITY_MODEL_INVOKE_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
+  FIRST_MODEL_VISION_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_DIAGNOSTICS_COMPUTER_VERSION,
   FIRST_MODEL_INVOKE_OUTCOMES_COMPUTER_VERSION,
   FIRST_LOCAL_MODELS_ENGINE_COMPUTER_VERSION,
@@ -347,7 +349,10 @@ export class RunnerConnections {
       .retainedOperations(hello.runner_id);
     const connection = this.#replaceConnection(claims, hello, pending, peer);
     try {
-      await this.send(connection, this.#welcome(connection, pending));
+      const welcome = this.#welcome(connection, pending);
+      await this.send(connection, welcome);
+      connection.modelVision =
+        welcome.service_features?.includes("model_vision") === true;
       const commandId = `registration-snapshot-${this.context.createId()}`;
       (connection.pendingRegistrationSnapshots ??= new Set()).add(commandId);
       await this.send(connection, {
@@ -418,6 +423,14 @@ export class RunnerConnections {
         "Runner Runtime inventory does not match diagnostics",
       );
     }
+    // Both the catalog and the free-form registration observations are
+    // persisted before welcome, when no service feature has been negotiated.
+    for (const diagnostic of hello.runtime_diagnostics) {
+      assertNoModelVision(diagnostic.models);
+    }
+    for (const registration of hello.runtime_registrations) {
+      assertNoModelVision(registration.runtime_diagnostics.models);
+    }
     return hello;
   }
 
@@ -470,6 +483,7 @@ export class RunnerConnections {
       phase: "reconciling",
       operationReconciled: false,
       runtimeDiagnosticsRevision: 0,
+      modelVision: false,
       windowsGitBash,
       localModelsRevision: 0,
       localModelsKitRevision: 0,
@@ -529,6 +543,12 @@ export class RunnerConnections {
                 FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
               )
                 ? (["byok_endpoint"] as const)
+                : []),
+              ...(isComputerVersionAtLeast(
+                connection.hello.daemon_version,
+                FIRST_MODEL_VISION_COMPUTER_VERSION,
+              )
+                ? (["model_vision"] as const)
                 : []),
               ...(isComputerVersionAtLeast(
                 connection.hello.daemon_version,
@@ -712,6 +732,11 @@ export class RunnerConnections {
         throw new RunnerGatewayProtocolError(
           "Runner Runtime diagnostic revision is stale",
         );
+      }
+      if (!connection.modelVision) {
+        for (const diagnostic of envelope.runtime_diagnostics) {
+          assertNoModelVision(diagnostic.models);
+        }
       }
       assertRuntimeModelCatalogCapability({
         ...connection.hello,
@@ -1415,6 +1440,19 @@ const runtimeRegistrationSnapshot = (
       observation: structuredClone(observation),
     };
   });
+
+function assertNoModelVision(models: unknown) {
+  if (
+    Array.isArray(models) &&
+    models.some(
+      (model) => isRecord(model) && model.supports_vision !== undefined,
+    )
+  ) {
+    throw new RunnerGatewayProtocolError(
+      "Runtime catalog requires negotiated model_vision",
+    );
+  }
+}
 
 const owner = (
   connection: ConnectedRunner,

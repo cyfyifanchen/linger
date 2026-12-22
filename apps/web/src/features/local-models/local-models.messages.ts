@@ -221,6 +221,10 @@ export const localModelsMessages = defineMessages("localModels", {
   terminateConfirm: "Terminate tasks & Switch",
   modelSource: "Model source",
   inUse: "In use",
+  byokVision: "This model supports images",
+  byokVisionHint:
+    "BYOK uses text only by default. Turn this on only if the model accepts images, or the session may stall.",
+  byokVisionSaved: "Image input setting saved.",
   byokUrl: "API URL",
   byokUrlInvalid: "Enter a full http(s) URL without query parameters.",
   byokShowSuggestions: "Show {label} suggestions",
@@ -520,6 +524,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "Only the person who connected this computer can change its models.",
   sourceUnavailable:
     "This computer can't switch models. Update Linger on it, then try again.",
+  sourceStale:
+    "The model source changed in another session. Review the updated settings and try again.",
   sourceUnconfirmed:
     "The computer didn't answer in time. It may still be switching; check again in a minute.",
   sourceByokProbeUnconfirmed:

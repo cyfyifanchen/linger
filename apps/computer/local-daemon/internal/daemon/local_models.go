@@ -30,6 +30,9 @@ const serviceFeatureByokEndpoint = "byok_endpoint"
 // strips concurrency when absent and always omits it in runner.hello.
 const serviceFeatureByokConcurrency = "byok_concurrency"
 
+// serviceFeatureModelVision gates image declarations on runtime models and BYOK settings.
+const serviceFeatureModelVision = "model_vision"
+
 // serviceFeatureDirectPiModelSource in runner.welcome's service_features says
 // the Agent Service accepts direct_pi on ModelSourceStatus. Older services
 // reject unknown properties on ModelSourceStatus, so the Daemon omits it when

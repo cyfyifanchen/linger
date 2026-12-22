@@ -102,24 +102,30 @@ func (c *PiCatalog) LibraryOnly() bool {
 // authentication_required only because its own catalog was empty is ready once
 // library models fill it.
 func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlayState, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
-	if c == nil {
-		return diagnostics
-	}
 	index := slices.IndexFunc(diagnostics, func(diagnostic provider.RuntimeDiagnostic) bool { return diagnostic.Type == "pi" })
 	if index < 0 {
-		c.libraryOnly.Store(false)
+		if c != nil {
+			c.libraryOnly.Store(false)
+		}
 		return diagnostics
 	}
 	pi := diagnostics[index]
-	if pi.Status != "ready" && pi.Status != "authentication_required" {
-		c.libraryOnly.Store(false)
-		return diagnostics
-	}
+	mergeLibrary := c != nil && (pi.Status == "ready" || pi.Status == "authentication_required")
 	var library []provider.RuntimeModel
+	loaded := make(map[string]*wire.LocalModel)
 	if snapshot != nil && snapshot.Available {
-		remembered := c.remember(pi.Models, snapshot.Models)
-		for _, row := range snapshot.Models {
+		var remembered map[string]provider.RuntimeModel
+		if mergeLibrary {
+			remembered = c.remember(pi.Models, snapshot.Models)
+		}
+		for i, row := range snapshot.Models {
 			if !InPiCatalog(row) {
+				continue
+			}
+			if row.State == "loaded" {
+				loaded[NormalizeLocalPiModel(row.PiModel)] = &snapshot.Models[i]
+			}
+			if !mergeLibrary {
 				continue
 			}
 			entry, ok := remembered[row.PiModel]
@@ -137,7 +143,7 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 			}
 			library = append(library, entry)
 		}
-	} else {
+	} else if mergeLibrary {
 		c.mu.Lock()
 		remembered := c.read()
 		c.mu.Unlock()
@@ -152,24 +158,23 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 	}
 	models := slices.Clone(pi.Models)
 	updatedModels := false
-	if snapshot != nil && snapshot.Available {
-		effectiveByID := make(map[string]int)
-		for _, row := range snapshot.Models {
-			if !InPiCatalog(row) || row.State != "loaded" || row.EffectivePosture == nil || row.EffectivePosture.ContextTokens == 0 {
-				continue
-			}
-			if cw := effectiveContextWindow(row); cw > 0 {
-				effectiveByID[row.PiModel] = cw
-				if norm := NormalizeLocalPiModel(row.PiModel); norm != row.PiModel {
-					effectiveByID[norm] = cw
-				}
-			}
-		}
-		for i, model := range models {
-			if cw, ok := effectiveByID[model.ID]; ok && model.ContextWindow != cw {
-				models[i].ContextWindow = cw
+	// Pi can still list a stale profile before the first library snapshot.
+	for i, model := range models {
+		row := loaded[NormalizeLocalPiModel(model.ID)]
+		if row == nil {
+			if IsLocalRuntimeModel(model.ID) && model.SupportsVision != nil {
+				models[i].SupportsVision = nil
 				updatedModels = true
 			}
+			continue
+		}
+		if model.SupportsVision != nil && *model.SupportsVision && !loadedRowAllowsVision(*row) {
+			models[i].SupportsVision = new(false)
+			updatedModels = true
+		}
+		if cw := loadedEffectiveContextWindow(*row); cw > 0 && model.ContextWindow != cw {
+			models[i].ContextWindow = cw
+			updatedModels = true
 		}
 	}
 	dropped := 0
@@ -186,6 +191,8 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 			entry.Label = entry.ID
 		}
 		entry.Label = provider.ClipRuntimeModelLabel(entry.Label)
+		// A remembered row can outlive the loaded model and its input profile.
+		entry.SupportsVision = nil
 		entry.IsDefault = false
 		if entry.AllowedReasoningEffort == nil {
 			entry.AllowedReasoningEffort = []string{}
@@ -199,10 +206,12 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 	if dropped > 0 {
 		truncated = strconv.Itoa(dropped)
 	}
-	c.report("local_models.pi_catalog_truncated", truncated, "dropped", dropped)
 	libraryOnly := len(models) > len(pi.Models) && len(pi.Models) == 0 && pi.Status == "authentication_required" &&
 		pi.Error != nil && pi.Error.Code == "RUNTIME_AUTHENTICATION_REQUIRED"
-	c.libraryOnly.Store(libraryOnly)
+	if c != nil {
+		c.report("local_models.pi_catalog_truncated", truncated, "dropped", dropped)
+		c.libraryOnly.Store(libraryOnly)
+	}
 	if len(models) == len(pi.Models) && !updatedModels {
 		return diagnostics
 	}
@@ -268,6 +277,7 @@ func (c *PiCatalog) remember(listed []provider.RuntimeModel, rows []wire.LocalMo
 		if !library[model.ID] {
 			continue
 		}
+		model.SupportsVision = nil
 		model.IsDefault = false
 		if previous, ok := remembered[model.ID]; ok && sameRuntimeModel(previous, model) {
 			continue

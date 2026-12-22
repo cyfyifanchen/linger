@@ -79,6 +79,11 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        supports_vision:
+          description: >-
+            The owner's image input declaration for this endpoint, protocol and
+            model. A new configuration defaults to text only.
+          type: boolean
         reuse_saved_key:
           type: boolean
     ByokEndpointInput:
@@ -175,6 +180,21 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        supports_vision:
+          description: >-
+            Effective image support, false by default even before setup.
+            Omitted when the Computer or service cannot accept the declaration.
+          type: boolean
+        config_revision:
+          description: >-
+            Opaque revision token for the saved BYOK endpoint, model, limits,
+            and credential material (excluding supports_vision), or
+            "unconfigured" when byok.json is cleanly absent. Omitted when saved
+            credentials are corrupt or unreadable, or when the Computer or
+            service does not negotiate model_vision.
+          type: string
+          minLength: 1
+          maxLength: 128
         key_saved:
           type: boolean
     ModelSourceStatus:
@@ -244,6 +264,22 @@ components:
           $ref: "./local-models.yaml#/components/schemas/LocalModelId"
         byok:
           $ref: "#/components/schemas/ByokInput"
+        capability_only:
+          description: >-
+            True when updating only the saved BYOK image-input capability on an
+            already-active direct-Pi Computer; the Computer verifies live mode,
+            overlay, and expected_config_revision atomically before writing.
+          type: boolean
+        expected_config_revision:
+          description: >-
+            Opaque BYOK config_revision (including "unconfigured") or
+            post-Apply applied_config_revision confirmation token observed by
+            the caller; rejected with MODEL_SOURCE_STALE if the live BYOK
+            configuration, credentials, or (for applied_config_revision)
+            effective supports_vision state changed.
+          type: string
+          minLength: 1
+          maxLength: 128
     ModelSourceSwitchRequest:
       description: >-
         Owner request to switch a Computer between local models, native
@@ -266,6 +302,23 @@ components:
         force_terminate:
           description: True ends running work on the Computer's Agents; absent means false.
           type: boolean
+        capability_only:
+          description: >-
+            True when the owner edited only the BYOK image-input capability on
+            an already-active direct-Pi Computer. TeamHub rejects the request
+            with 409 MODEL_SOURCE_STALE before applying if the live source or
+            saved BYOK configuration changed.
+          type: boolean
+        expected_config_revision:
+          description: >-
+            Opaque BYOK config_revision (including "unconfigured") or
+            post-Apply applied_config_revision confirmation token observed by
+            the client. Rejected with 409 MODEL_SOURCE_STALE if the live BYOK
+            configuration, API key, or (for applied_config_revision) effective
+            supports_vision state changed.
+          type: string
+          minLength: 1
+          maxLength: 128
     ModelSourceView:
       description: Current model source state of one Local Computer as viewed from Settings.
       type: object
@@ -295,7 +348,13 @@ components:
         localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS:
         Agents on the Computer have running work and force_terminate was
         false; details carries one entry per such Agent, with field "agent"
-        and the Agent's display name as reason. RUNTIME_NOT_ENABLED,
+        and the Agent's display name as reason. When returned after the
+        Computer already applied a BYOK switch, applied_config_revision carries
+        an opaque confirmation token binding the written BYOK config_revision
+        and effective supports_vision state so a confirmed force_terminate
+        retry echoes it verbatim in expected_config_revision while still
+        rejecting later configuration, credential, or capability changes.
+        RUNTIME_NOT_ENABLED,
         LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint
         refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND,
         BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals
@@ -309,12 +368,15 @@ components:
         Computer failed with an error that has no code of its own here (502).
         MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached
         (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the
-        deadline; it may still switch (504).
+        deadline; it may still switch (504). MODEL_SOURCE_STALE: a
+        capability_only edit targeted a model source or BYOK configuration that
+        changed in another session (409).
       type: string
       enum:
         - LOCAL_COMPUTER_OFFLINE
         - MODEL_SOURCE_FORBIDDEN
         - MODEL_SOURCE_UNAVAILABLE
+        - MODEL_SOURCE_STALE
         - AGENT_HAS_ACTIVE_RUNS
         - RUNTIME_NOT_ENABLED
         - LOCAL_MODEL_NO_ROOM
@@ -332,6 +394,7 @@ components:
         - ModelSourceErrorCodeLocalComputerOffline
         - ModelSourceErrorCodeModelSourceForbidden
         - ModelSourceErrorCodeModelSourceUnavailable
+        - ModelSourceErrorCodeModelSourceStale
         - ModelSourceErrorCodeAgentHasActiveRuns
         - ModelSourceErrorCodeRuntimeNotEnabled
         - ModelSourceErrorCodeLocalModelNoRoom
@@ -365,6 +428,16 @@ components:
           type: array
           items:
             $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        applied_config_revision:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: >-
+            Opaque confirmation token binding the written BYOK config_revision
+            and effective supports_vision state when AGENT_HAS_ACTIVE_RUNS is
+            returned post-Apply; clients echo it verbatim in
+            expected_config_revision on confirmed force_terminate retry.
+            Omitted on pre-Apply refusals and non-BYOK switches.
     ModelSourceErrorResponse:
       type: object
       additionalProperties: false

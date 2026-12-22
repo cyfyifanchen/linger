@@ -30,6 +30,7 @@ const sampleStatus = {
     model_id: "claude-sonnet-4-6",
     context_window: 200_000,
     key_saved: true,
+    supports_vision: false,
   },
 } as const;
 
@@ -115,6 +116,7 @@ describe("Agent Management model-source routes", () => {
           endpoint: "/messages",
           protocol: "anthropic",
           api_key: secretKey,
+          supports_vision: true,
           model_id: "claude-sonnet-4-6",
         },
       }),
@@ -129,6 +131,7 @@ describe("Agent Management model-source routes", () => {
           path: "/v1",
           endpoint: "/messages",
           protocol: "anthropic",
+          supports_vision: true,
         }),
       }),
     );
@@ -146,13 +149,45 @@ describe("Agent Management model-source routes", () => {
           endpoint: "/messages",
           protocol: "anthropic",
           api_key: secretKey,
+          supports_vision: false,
           model_id: "claude-sonnet-4-6",
         },
       }),
     });
     expect(applyRes.status).toBe(200);
+    expect(fn.mock.calls[1]?.[0].byok?.supports_vision).toBe(false);
     expect(await applyRes.text()).not.toContain(secretKey);
   });
+
+  it.each([
+    { supports_vision: "true" },
+    { supports_vision: null },
+    { vision: true },
+  ])(
+    "rejects invalid BYOK image settings without echoing credentials",
+    async (extra) => {
+      const fn = vi.fn(async () => ({ status: sampleStatus }));
+      const res = await buildTestApp(fn).request(basePath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode: "byok",
+          byok: {
+            base_url: "https://api.example.com",
+            path: "/v1",
+            endpoint: "/messages",
+            protocol: "anthropic",
+            api_key: secretKey,
+            model_id: "demo",
+            ...extra,
+          },
+        }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toContain(secretKey);
+      expect(fn).not.toHaveBeenCalled();
+    },
+  );
 
   it("lists a BYOK endpoint's models from the address and key alone", async () => {
     const modelList = {
@@ -304,6 +339,51 @@ describe("Agent Management model-source routes", () => {
       code: "MODEL_SOURCE_UNSUPPORTED",
       message:
         "The localmodels tool on this Computer does not support model sources.",
+    });
+  });
+
+  it("maps MODEL_SOURCE_STALE on POST apply to HTTP 409 and forwards capability_only and expected_config_revision", async () => {
+    const received: unknown[] = [];
+    const app = buildTestApp(async (command) => {
+      received.push(command);
+      throw new LocalModelSourceError(
+        "MODEL_SOURCE_STALE",
+        "The Computer's model source changed; refresh and try again.",
+        false,
+      );
+    });
+
+    const postRes = await app.request(basePath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        mode: "byok",
+        runtime: "pi",
+        capability_only: true,
+        expected_config_revision: "rev-stale-alpha",
+        byok: {
+          base_url: "https://api.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "demo",
+          reuse_saved_key: true,
+          supports_vision: true,
+        },
+      }),
+    });
+    expect(postRes.status).toBe(409);
+    expect(await postRes.json()).toEqual({
+      code: "MODEL_SOURCE_STALE",
+      message: "The Computer's model source changed; refresh and try again.",
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      action: "apply",
+      mode: "byok",
+      runtime: "pi",
+      capabilityOnly: true,
+      expectedConfigRevision: "rev-stale-alpha",
     });
   });
 

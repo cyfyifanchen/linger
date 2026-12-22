@@ -404,6 +404,16 @@ export class RunnerLocalCapabilities {
       );
     }
     if (
+      (command.byok?.supports_vision !== undefined ||
+        command.capabilityOnly !== undefined ||
+        command.expectedConfigRevision !== undefined) &&
+      !connection.modelVision
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to configure BYOK image input",
+      );
+    }
+    if (
       command.byok?.concurrency !== undefined &&
       !isComputerVersionAtLeast(
         connection.hello.daemon_version,
@@ -445,6 +455,12 @@ export class RunnerLocalCapabilities {
       ...(command.runtime ? { runtime: command.runtime } : {}),
       ...(command.localModelId ? { local_model_id: command.localModelId } : {}),
       ...(command.byok ? { byok: command.byok } : {}),
+      ...(command.capabilityOnly !== undefined
+        ? { capability_only: command.capabilityOnly }
+        : {}),
+      ...(command.expectedConfigRevision !== undefined
+        ? { expected_config_revision: command.expectedConfigRevision }
+        : {}),
     });
     const signal = command.signal;
     let onAbort: (() => void) | undefined;
@@ -491,8 +507,20 @@ export class RunnerLocalCapabilities {
         result.error.retryable,
       );
     }
+    let status = result.status;
+    if (
+      !connection.modelVision &&
+      status &&
+      (status.byok.supports_vision !== undefined ||
+        status.byok.config_revision !== undefined)
+    ) {
+      const byok = { ...status.byok };
+      delete byok.supports_vision;
+      delete byok.config_revision;
+      status = { ...status, byok };
+    }
     return {
-      ...(result.status ? { status: result.status } : {}),
+      ...(status ? { status } : {}),
       ...(result.test_result ? { testResult: result.test_result } : {}),
       ...(result.model_list ? { modelList: result.model_list } : {}),
     };

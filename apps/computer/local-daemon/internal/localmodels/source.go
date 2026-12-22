@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -53,10 +55,12 @@ func (e *ModelSourceError) Error() string { return e.Message }
 
 // ModelSourceApply describes one model-source switch requested by the Computer owner.
 type ModelSourceApply struct {
-	Mode         string
-	Runtime      string
-	LocalModelID string
-	Byok         *wire.ByokConfigInput
+	Mode                   string
+	Runtime                string
+	LocalModelID           string
+	Byok                   *wire.ByokConfigInput
+	CapabilityOnly         bool
+	ExpectedConfigRevision string
 	// RuntimePaths carries optional caller-observed runtime executable paths
 	// (e.g. setup descriptors) to merge and persist atomically into
 	// model-source.json without a secondary TypeScript writer.
@@ -994,7 +998,7 @@ func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) 
 		slog.Warn("model_source.byok_credentials_invalid", "error", err)
 		creds = nil
 	}
-	summary := ByokSummaryFrom(creds)
+	summary := ByokSummaryFromLoad(creds, err)
 	if overlay := ReadOverlay(m.stateDir); overlay != nil {
 		return wire.ModelSourceStatus{
 			Mode:         overlay.Mode,
@@ -1236,6 +1240,12 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			Message: "Invalid local model identifier.",
 		}
 	}
+	if apply.CapabilityOnly && apply.Mode != "byok" {
+		return wire.ModelSourceStatus{}, &ModelSourceError{
+			Code:    "MODEL_SOURCE_INVALID",
+			Message: "Capability-only updates apply only to BYOK mode.",
+		}
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1259,7 +1269,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 				return m.applySubscriptionLocked(runCtx, apply.Runtime, persistedPaths)
 			})
 		case "byok":
-			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
+			return m.applyByokLocked(runCtx, apply.Byok, apply.CapabilityOnly, apply.ExpectedConfigRevision, persistedPaths)
 		case "local":
 			return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 		default:
@@ -1411,15 +1421,45 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 	}); err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	creds, _ := LoadByokCredentials(m.stateDir)
+	creds, loadErr := LoadByokCredentials(m.stateDir)
 	return wire.ModelSourceStatus{
 		Mode:    "subscription",
 		Runtime: targetRuntime,
-		Byok:    ByokSummaryFrom(creds),
+		Byok:    ByokSummaryFromLoad(creds, loadErr),
 	}, nil
 }
 
-func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+func byokExpectedRevisionMatches(expected string, saved *ByokCredentials, loadErr error) bool {
+	if loadErr != nil {
+		return false
+	}
+	if expected == ByokUnconfiguredConfigRevision {
+		return saved == nil
+	}
+	liveRevision := ByokConfigRevision(saved)
+	if saved == nil || liveRevision == "" {
+		return false
+	}
+	if strings.HasPrefix(expected, ByokAppliedRevisionPrefix) {
+		applied := ByokAppliedRevision(liveRevision, saved.Vision.enabled())
+		return applied != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(applied)) == 1
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(liveRevision)) == 1
+}
+
+func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, capabilityOnly bool, expectedRevision string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	if capabilityOnly {
+		return m.applyByokCapabilityOnlyLocked(input, expectedRevision, previousPaths)
+	}
+	if expectedRevision != "" {
+		saved, loadErr := LoadByokCredentials(m.stateDir)
+		if !byokExpectedRevisionMatches(expectedRevision, saved, loadErr) {
+			return wire.ModelSourceStatus{}, &ModelSourceError{
+				Code:    "MODEL_SOURCE_STALE",
+				Message: "The Computer's model source changed; refresh and try again.",
+			}
+		}
+	}
 	endpoint, err := ResolveByokEndpoint(m.stateDir, input, false, true)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
@@ -1445,6 +1485,47 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 			return wire.ModelSourceStatus{}, err
 		}
 		return m.materializeByokLocked(creds, previousPaths)
+	})
+}
+
+func (m *ModelSource) applyByokCapabilityOnlyLocked(input *wire.ByokConfigInput, expectedRevision string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	staleErr := &ModelSourceError{
+		Code:    "MODEL_SOURCE_STALE",
+		Message: "The Computer's model source changed; refresh and try again.",
+	}
+	if input == nil || input.SupportsVision == nil || input.APIKey != "" || expectedRevision == "" {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	overlay := ReadOverlay(m.stateDir)
+	saved, err := LoadByokCredentials(m.stateDir)
+	if err != nil || saved == nil || overlay == nil || overlay.Mode != "byok" || overlay.Runtime != "pi" ||
+		overlay.RuntimeModel != byokPiProviderID+"/"+saved.ModelID {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	if saved.KeySaved && (input.ReuseSavedKey == nil || !*input.ReuseSavedKey) {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	if input.ContextWindow != nil && *input.ContextWindow != saved.ContextWindow {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	if input.Concurrency != nil && *input.Concurrency != saved.Concurrency {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	endpoint, resolveErr := ResolveByokEndpoint(m.stateDir, input, false, true)
+	if resolveErr != nil || !endpoint.matches(saved) {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	liveRevision := ByokConfigRevision(saved)
+	if liveRevision == "" || subtle.ConstantTimeCompare([]byte(expectedRevision), []byte(liveRevision)) != 1 {
+		return wire.ModelSourceStatus{}, staleErr
+	}
+	updated := *saved
+	updated.Vision.Owner = cloneBoolPtr(input.SupportsVision)
+	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		if err := SaveByokCredentials(m.stateDir, updated); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		return m.materializeByokLocked(updated, previousPaths)
 	})
 }
 
@@ -1629,7 +1710,7 @@ func (m *ModelSource) singleDiskLoad(id, provider string) bool {
 }
 
 func (m *ModelSource) materializeLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
-	creds, _ := LoadByokCredentials(m.stateDir)
+	creds, loadErr := LoadByokCredentials(m.stateDir)
 	if creds != nil {
 		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
 			_, _, _ = writeByokPiProfileLocked(m.stateDir, *creds, piBaseURL, piAPI, false)
@@ -1661,7 +1742,7 @@ func (m *ModelSource) materializeLocalLocked(specs []DirectPiModelSpec, preferre
 		Mode:         "local",
 		Runtime:      "pi",
 		RuntimeModel: activePiModel,
-		Byok:         ByokSummaryFrom(creds),
+		Byok:         ByokSummaryFromLoad(creds, loadErr),
 	}, nil
 }
 
@@ -1763,19 +1844,25 @@ func unavailableSnapshotError(snapshot wire.LocalModelsSnapshot) error {
 	return &ModelSourceError{Code: code, Message: detail, Retryable: code == CodeToolFailed}
 }
 
+// ByokCatalogVision prevents a stale Pi profile from advertising image input
+// for an unverified endpoint or a different model.
+func (c *ByokCredentials) ByokCatalogVision(piModel string, reported *bool) *bool {
+	if reported == nil || !*reported {
+		return reported
+	}
+	return new(c != nil && piModel == byokPiProviderID+"/"+c.ModelID && c.Vision.enabled())
+}
+
 // IsByokRuntimeModel reports whether id names a Daemon-managed BYOK model.
 func IsByokRuntimeModel(id string) bool {
-	return id == "localmodels-byok" ||
-		strings.HasSuffix(id, "/localmodels-byok") ||
-		strings.HasPrefix(id, "localmodels-byok/")
+	provider, _, _ := strings.Cut(id, "/")
+	return native.IsByokPiProvider(provider) || strings.HasSuffix(id, "/localmodels-byok")
 }
 
 // IsLocalRuntimeModel reports whether id names a Daemon-managed local model.
 func IsLocalRuntimeModel(id string) bool {
-	return !IsByokRuntimeModel(id) &&
-		(strings.HasPrefix(id, localPiProviderPrefix) ||
-			strings.HasPrefix(id, "localmodels/") ||
-			strings.HasPrefix(id, "localmodels-library/"))
+	provider, _, _ := strings.Cut(id, "/")
+	return native.IsManagedPiProvider(provider) && !IsByokRuntimeModel(id)
 }
 
 func isByokRuntimeModel(id string) bool  { return IsByokRuntimeModel(id) }

@@ -330,6 +330,7 @@
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
         "byok_concurrency",
+        "model_vision",
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress"
@@ -469,6 +470,10 @@
         },
         "is_default": {
           "description": "True for the model the Runtime runs when none is selected.",
+          "type": "boolean"
+        },
+        "supports_vision": {
+          "description": "Whether the Runtime accepts images. Omitted when unknown and until runner.welcome declares model_vision.",
           "type": "boolean"
         },
         "concurrency": {
@@ -1961,6 +1966,10 @@
           "minimum": 1,
           "maximum": 2147483647
         },
+        "supports_vision": {
+          "description": "Owner declaration for this endpoint, protocol and model. Only sent to Computers that support model_vision.",
+          "type": "boolean"
+        },
         "concurrency": {
           "description": "Explicit maximum concurrent model requests; omitted uses automatic concurrency.",
           "type": "integer",
@@ -2002,6 +2011,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 2147483647
+        },
+        "supports_vision": {
+          "description": "Effective image support, false for unconfigured or unverified models. Omitted unless runner.welcome declares model_vision.",
+          "type": "boolean"
+        },
+        "config_revision": {
+          "description": "Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or \"unconfigured\" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or unless runner.welcome declares model_vision.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         },
         "concurrency": {
           "description": "Explicit maximum concurrent model requests; sent only to an Agent Service that declares byok_concurrency.",
@@ -2144,6 +2163,16 @@
             },
             "byok": {
               "$ref": "#/$defs/ByokConfigInput"
+            },
+            "capability_only": {
+              "description": "True when updating only the saved BYOK image-input capability on an already-active direct-Pi Computer; sent only after runner.welcome declares model_vision.",
+              "type": "boolean"
+            },
+            "expected_config_revision": {
+              "description": "Opaque BYOK config_revision (including \"unconfigured\") or post-Apply applied_config_revision confirmation token expected by the caller; sent only after runner.welcome declares model_vision.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           }
         }

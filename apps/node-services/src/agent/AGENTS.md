@@ -213,6 +213,11 @@ request. The Live route must not retry it again, with or without tools.
   `byok_endpoint` service feature. A BYOK input carrying `concurrency` goes only
   to Computer 0.77.0 or later (`FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION`), whose
   welcome also names the `byok_concurrency` service feature.
+  Computer 0.81.0 and later receives the independent `model_vision` welcome
+  feature and can accept `supports_vision` on BYOK requests. The gateway
+  rejects vision fields in hello and unnegotiated catalog updates and omits
+  them from legacy BYOK summaries. Negotiated updates relay both boolean
+  values to TeamHub and omit unknown capabilities.
 - One-click managed Runtime setup (`execute` `runtime_setup` in
   `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) and
   `execute` `model_source` with `runtime: "antigravity"` go only to

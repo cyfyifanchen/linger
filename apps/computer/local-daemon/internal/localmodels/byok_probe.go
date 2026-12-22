@@ -3,6 +3,9 @@ package localmodels
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,28 +98,38 @@ var (
 	}
 )
 
+// ByokVision records the owner's choice for one endpoint, credential and model.
+type ByokVision struct {
+	Owner *bool `json:"owner,omitempty"`
+}
+
+func (v ByokVision) enabled() bool {
+	return v.Owner != nil && *v.Owner
+}
+
 // ByokCredentials holds validated BYOK endpoint settings persisted in
 // <state_dir>/byok.json with owner-only permissions.
 type ByokCredentials struct {
-	Schema                       string   `json:"schema"`
-	Protocol                     string   `json:"protocol"`
-	BaseURL                      string   `json:"base_url"`
-	Path                         string   `json:"path"`
-	Endpoint                     string   `json:"endpoint"`
-	APIKey                       string   `json:"api_key"`
-	ModelID                      string   `json:"model_id"`
-	ContextWindow                uint64   `json:"context_window"`
-	ExplicitContextWindow        bool     `json:"explicit_context_window"`
-	SupportedEfforts             []string `json:"supported_efforts,omitempty"`
-	Concurrency                  uint64   `json:"concurrency,omitempty"`
-	ProbedSlots                  uint64   `json:"probed_slots,omitempty"`
-	Engine                       string   `json:"engine,omitempty"`
-	ThinkingControl              string   `json:"thinking_control,omitempty"`
-	NativeJSONSchema             string   `json:"native_json_schema,omitempty"`
-	NativeJSONSchemaProbeVersion int      `json:"native_json_schema_probe_version,omitempty"`
-	ReasoningBudgetSupported     bool     `json:"reasoning_budget_supported,omitempty"`
-	StreamingLowSupported        bool     `json:"streaming_low_supported,omitempty"`
-	KeySaved                     bool     `json:"key_saved"`
+	Vision                       ByokVision `json:"vision,omitzero"`
+	Schema                       string     `json:"schema"`
+	Protocol                     string     `json:"protocol"`
+	BaseURL                      string     `json:"base_url"`
+	Path                         string     `json:"path"`
+	Endpoint                     string     `json:"endpoint"`
+	APIKey                       string     `json:"api_key"`
+	ModelID                      string     `json:"model_id"`
+	ContextWindow                uint64     `json:"context_window"`
+	ExplicitContextWindow        bool       `json:"explicit_context_window"`
+	SupportedEfforts             []string   `json:"supported_efforts,omitempty"`
+	Concurrency                  uint64     `json:"concurrency,omitempty"`
+	ProbedSlots                  uint64     `json:"probed_slots,omitempty"`
+	Engine                       string     `json:"engine,omitempty"`
+	ThinkingControl              string     `json:"thinking_control,omitempty"`
+	NativeJSONSchema             string     `json:"native_json_schema,omitempty"`
+	NativeJSONSchemaProbeVersion int        `json:"native_json_schema_probe_version,omitempty"`
+	ReasoningBudgetSupported     bool       `json:"reasoning_budget_supported,omitempty"`
+	StreamingLowSupported        bool       `json:"streaming_low_supported,omitempty"`
+	KeySaved                     bool       `json:"key_saved"`
 }
 
 // EffectiveConcurrency returns the operator-configured BYOK concurrency when
@@ -138,6 +151,7 @@ func (c *ByokCredentials) EffectiveConcurrency() uint64 {
 // ByokEndpoint is a validated BYOK target ready for probing, model listing, or
 // writing a Pi provider configuration.
 type ByokEndpoint struct {
+	Vision                ByokVision
 	BaseURL               string
 	Path                  string
 	Endpoint              string
@@ -154,7 +168,12 @@ type ByokEndpoint struct {
 // The same model ID can resolve to different backends for different keys.
 func (e ByokEndpoint) matches(saved *ByokCredentials) bool {
 	return saved != nil && saved.ModelID == e.ModelID && saved.Protocol == e.Protocol &&
-		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
+		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && sameByokCredential(saved.APIKey, e.APIKey)
+}
+
+func sameByokCredential(a, b string) bool {
+	left, right := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(left[:], right[:]) == 1
 }
 
 // RequestURL returns the concrete upstream URL where inference requests go.
@@ -867,6 +886,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		if runtime.GOOS != "windows" {
 			if cached, ok := byokCredentialsCache.get(path, info); ok {
 				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
+				cached.Vision.Owner = cloneBoolPtr(cached.Vision.Owner)
 				return &cached, nil
 			}
 		}
@@ -890,25 +910,26 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
 	var doc struct {
-		Schema                       string `json:"schema"`
-		Protocol                     string `json:"protocol"`
-		BaseURL                      string `json:"base_url"`
-		UpstreamURL                  string `json:"upstream_url"`
-		Path                         string `json:"path"`
-		Endpoint                     string `json:"endpoint"`
-		APIKey                       string `json:"api_key"`
-		ModelID                      string `json:"model_id"`
-		ContextWindow                uint64 `json:"context_window"`
-		ExplicitContextWindow        *bool  `json:"explicit_context_window"`
-		SupportedEfforts             any    `json:"supported_efforts"`
-		Concurrency                  uint64 `json:"concurrency"`
-		ProbedSlots                  uint64 `json:"probed_slots"`
-		Engine                       string `json:"engine"`
-		ThinkingControl              string `json:"thinking_control"`
-		NativeJSONSchema             string `json:"native_json_schema"`
-		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
-		ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported"`
-		StreamingLowSupported        bool   `json:"streaming_low_supported"`
+		Schema                       string     `json:"schema"`
+		Protocol                     string     `json:"protocol"`
+		BaseURL                      string     `json:"base_url"`
+		UpstreamURL                  string     `json:"upstream_url"`
+		Path                         string     `json:"path"`
+		Endpoint                     string     `json:"endpoint"`
+		APIKey                       string     `json:"api_key"`
+		ModelID                      string     `json:"model_id"`
+		ContextWindow                uint64     `json:"context_window"`
+		ExplicitContextWindow        *bool      `json:"explicit_context_window"`
+		SupportedEfforts             any        `json:"supported_efforts"`
+		Vision                       ByokVision `json:"vision"`
+		Concurrency                  uint64     `json:"concurrency"`
+		ProbedSlots                  uint64     `json:"probed_slots"`
+		Engine                       string     `json:"engine"`
+		ThinkingControl              string     `json:"thinking_control"`
+		NativeJSONSchema             string     `json:"native_json_schema"`
+		NativeJSONSchemaProbeVersion int        `json:"native_json_schema_probe_version"`
+		ReasoningBudgetSupported     bool       `json:"reasoning_budget_supported"`
+		StreamingLowSupported        bool       `json:"streaming_low_supported"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -959,6 +980,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	concurrency := min(doc.Concurrency, maxByokConcurrency)
 	probedSlots := min(doc.ProbedSlots, maxByokConcurrency)
 	creds := &ByokCredentials{
+		Vision:                       doc.Vision,
 		Schema:                       byokCredentialsSchema,
 		Protocol:                     doc.Protocol,
 		BaseURL:                      baseURL,
@@ -989,6 +1011,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
 			cached := *creds
 			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
+			cached.Vision.Owner = cloneBoolPtr(creds.Vision.Owner)
 			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
 		}
 	}
@@ -1014,21 +1037,95 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 	return nil
 }
 
+const (
+	// ByokUnconfiguredConfigRevision is the opaque revision token reported when
+	// byok.json is cleanly absent (not corrupt or unreadable) so first-time
+	// keyless setups cannot race with another tab saving credentials.
+	ByokUnconfiguredConfigRevision = "unconfigured"
+	// ByokAppliedRevisionPrefix marks an opaque post-Apply confirmation token
+	// that binds both the saved config revision and its effective vision flag.
+	ByokAppliedRevisionPrefix = "applied:"
+)
+
+// ByokAppliedRevision returns an opaque confirmation token binding a saved
+// BYOK config revision to its effective supports_vision state.
+func ByokAppliedRevision(configRevision string, supportsVision bool) string {
+	if configRevision == "" || configRevision == ByokUnconfiguredConfigRevision {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(configRevision + "\x00vision=" + strconv.FormatBool(supportsVision)))
+	return ByokAppliedRevisionPrefix + hex.EncodeToString(sum[:])
+}
+
+// ByokConfigRevision returns an opaque SHA-256 fingerprint of the saved BYOK
+// endpoint, model, limits, and credential material (excluding Vision so
+// retrying the same capability-only edit stays idempotent while key rotation
+// or endpoint/model changes immediately invalidate stale tabs).
+func ByokConfigRevision(creds *ByokCredentials) string {
+	if creds == nil {
+		return ""
+	}
+	payload, err := json.Marshal(struct {
+		Protocol              string `json:"protocol"`
+		BaseURL               string `json:"base_url"`
+		Path                  string `json:"path"`
+		Endpoint              string `json:"endpoint"`
+		ModelID               string `json:"model_id"`
+		ContextWindow         uint64 `json:"context_window"`
+		ExplicitContextWindow bool   `json:"explicit_context_window"`
+		Concurrency           uint64 `json:"concurrency"`
+		KeySaved              bool   `json:"key_saved"`
+		APIKey                string `json:"api_key"`
+	}{
+		Protocol:              creds.Protocol,
+		BaseURL:               creds.BaseURL,
+		Path:                  creds.Path,
+		Endpoint:              creds.Endpoint,
+		ModelID:               creds.ModelID,
+		ContextWindow:         creds.ContextWindow,
+		ExplicitContextWindow: creds.ExplicitContextWindow,
+		Concurrency:           creds.Concurrency,
+		KeySaved:              creds.KeySaved,
+		APIKey:                creds.APIKey,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+// ByokSummaryFromLoad returns redacted BYOK metadata for a LoadByokCredentials
+// result, advertising ByokUnconfiguredConfigRevision only when byok.json is
+// cleanly absent (loadErr == nil && creds == nil).
+func ByokSummaryFromLoad(creds *ByokCredentials, loadErr error) wire.ByokSummary {
+	if creds == nil {
+		summary := wire.ByokSummary{SupportsVision: new(false)}
+		if loadErr == nil {
+			summary.ConfigRevision = ByokUnconfiguredConfigRevision
+		}
+		return summary
+	}
+	return ByokSummaryFrom(creds)
+}
+
 // ByokSummaryFrom returns redacted BYOK metadata safe to expose across RPC and UI boundaries.
 func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 	if creds == nil {
-		return wire.ByokSummary{Configured: false, KeySaved: false}
+		return wire.ByokSummary{SupportsVision: new(false)}
 	}
 	window := creds.ContextWindow
 	summary := wire.ByokSummary{
-		Configured:    true,
-		Protocol:      creds.Protocol,
-		BaseURL:       creds.BaseURL,
-		Path:          creds.Path,
-		Endpoint:      creds.Endpoint,
-		ModelID:       creds.ModelID,
-		ContextWindow: &window,
-		KeySaved:      creds.KeySaved,
+		SupportsVision: new(creds.Vision.enabled()),
+		ConfigRevision: ByokConfigRevision(creds),
+		Configured:     true,
+		Protocol:       creds.Protocol,
+		BaseURL:        creds.BaseURL,
+		Path:           creds.Path,
+		Endpoint:       creds.Endpoint,
+		ModelID:        creds.ModelID,
+		ContextWindow:  &window,
+		KeySaved:       creds.KeySaved,
 	}
 	if creds.Concurrency >= minByokConcurrency && creds.Concurrency <= maxByokConcurrency {
 		c := creds.Concurrency
@@ -1044,6 +1141,7 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 	}
 	return ByokEndpoint{
 		BaseURL:               c.BaseURL,
+		Vision:                c.Vision,
 		Path:                  c.Path,
 		Endpoint:              c.Endpoint,
 		Protocol:              c.Protocol,
@@ -1107,9 +1205,18 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	}
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
+		target.Vision = saved.Vision
+		// Settings sends a vision-only edit without the manual resource fields.
+		if input.SupportsVision != nil && input.ContextWindow == nil && input.Concurrency == nil {
+			target.ExplicitContextWindow = saved.ExplicitContextWindow
+			target.Concurrency = saved.Concurrency
+		}
 		if saved.ThinkingControl != piThinkingControlQwenChatTemplate {
 			target.SupportedEfforts = saved.SupportedEfforts
 		}
+	}
+	if input.SupportsVision != nil {
+		target.Vision.Owner = cloneBoolPtr(input.SupportsVision)
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
@@ -1118,8 +1225,6 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 		target.ContextWindow = *input.ContextWindow
 		target.ExplicitContextWindow = true
 	}
-	// Omitting concurrency on an explicit BYOK input resets to automatic
-	// concurrency (0) rather than inheriting a previously saved manual limit.
 	if input.Concurrency != nil {
 		if *input.Concurrency < minByokConcurrency || *input.Concurrency > maxByokConcurrency {
 			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Concurrency must be an integer between 1 and 32."}
@@ -1499,6 +1604,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ModelID:                      endpoint.ModelID,
 		ContextWindow:                window,
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
+		Vision:                       endpoint.Vision,
 		SupportedEfforts:             endpoint.SupportedEfforts,
 		Concurrency:                  endpoint.Concurrency,
 		ProbedSlots:                  probedSlots,

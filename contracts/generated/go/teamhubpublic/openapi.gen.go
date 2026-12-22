@@ -4283,6 +4283,7 @@ const (
 	ModelSourceErrorCodeModelSourceFailed             ModelSourceErrorCode = "MODEL_SOURCE_FAILED"
 	ModelSourceErrorCodeModelSourceForbidden          ModelSourceErrorCode = "MODEL_SOURCE_FORBIDDEN"
 	ModelSourceErrorCodeModelSourceServiceUnavailable ModelSourceErrorCode = "MODEL_SOURCE_SERVICE_UNAVAILABLE"
+	ModelSourceErrorCodeModelSourceStale              ModelSourceErrorCode = "MODEL_SOURCE_STALE"
 	ModelSourceErrorCodeModelSourceUnavailable        ModelSourceErrorCode = "MODEL_SOURCE_UNAVAILABLE"
 	ModelSourceErrorCodeModelSourceUnconfirmed        ModelSourceErrorCode = "MODEL_SOURCE_UNCONFIRMED"
 	ModelSourceErrorCodeRuntimeNotEnabled             ModelSourceErrorCode = "RUNTIME_NOT_ENABLED"
@@ -4316,6 +4317,8 @@ func (e ModelSourceErrorCode) Valid() bool {
 	case ModelSourceErrorCodeModelSourceForbidden:
 		return true
 	case ModelSourceErrorCodeModelSourceServiceUnavailable:
+		return true
+	case ModelSourceErrorCodeModelSourceStale:
 		return true
 	case ModelSourceErrorCodeModelSourceUnavailable:
 		return true
@@ -6742,6 +6745,9 @@ type AgentModel struct {
 	// IsDefault The model the Runtime runs when none is selected.
 	IsDefault *bool  `json:"is_default,omitempty"`
 	Label     string `json:"label"`
+
+	// SupportsVision Whether the Runtime accepts image input for this model. Absent when unknown.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // AgentNoticeFieldChange defines model for AgentNoticeFieldChange.
@@ -7303,6 +7309,9 @@ type ByokInput struct {
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol      ByokProtocol `json:"protocol"`
 	ReuseSavedKey *bool        `json:"reuse_saved_key,omitempty"`
+
+	// SupportsVision The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokModel A model a BYOK endpoint lists.
@@ -7327,9 +7336,12 @@ type ByokProtocol string
 
 // ByokSummary Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
 type ByokSummary struct {
-	BaseUrl       *string `json:"base_url,omitempty"`
-	Configured    bool    `json:"configured"`
-	ContextWindow *int    `json:"context_window,omitempty"`
+	BaseUrl *string `json:"base_url,omitempty"`
+
+	// ConfigRevision Opaque revision token for the saved BYOK endpoint, model, limits, and credential material (excluding supports_vision), or "unconfigured" when byok.json is cleanly absent. Omitted when saved credentials are corrupt or unreadable, or when the Computer or service does not negotiate model_vision.
+	ConfigRevision *string `json:"config_revision,omitempty"`
+	Configured     bool    `json:"configured"`
+	ContextWindow  *int    `json:"context_window,omitempty"`
 
 	// Endpoint A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Endpoint *ByokUrlPath `json:"endpoint,omitempty"`
@@ -7341,6 +7353,9 @@ type ByokSummary struct {
 
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol *ByokProtocol `json:"protocol,omitempty"`
+
+	// SupportsVision Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 }
 
 // ByokTestRequest A BYOK endpoint to verify with one request from the Computer.
@@ -10822,7 +10837,10 @@ type MobileRelayNodeList struct {
 
 // ModelSourceError The common error body with error.code narrowed to ModelSourceErrorCode.
 type ModelSourceError struct {
-	// Code error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504).
+	// AppliedConfigRevision Opaque confirmation token binding the written BYOK config_revision and effective supports_vision state when AGENT_HAS_ACTIVE_RUNS is returned post-Apply; clients echo it verbatim in expected_config_revision on confirmed force_terminate retry. Omitted on pre-Apply refusals and non-BYOK switches.
+	AppliedConfigRevision *string `json:"applied_config_revision,omitempty"`
+
+	// Code error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. When returned after the Computer already applied a BYOK switch, applied_config_revision carries an opaque confirmation token binding the written BYOK config_revision and effective supports_vision state so a confirmed force_terminate retry echoes it verbatim in expected_config_revision while still rejecting later configuration, credential, or capability changes. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504). MODEL_SOURCE_STALE: a capability_only edit targeted a model source or BYOK configuration that changed in another session (409).
 	Code    ModelSourceErrorCode `json:"code"`
 	Details *[]ErrorDetail       `json:"details,omitempty"`
 
@@ -10831,7 +10849,7 @@ type ModelSourceError struct {
 	RequestId string `json:"request_id"`
 }
 
-// ModelSourceErrorCode error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504).
+// ModelSourceErrorCode error.code of a refused model-source request (403, 409, 502, 503, 504); 400, 401, and 404 use the common codes. LOCAL_COMPUTER_OFFLINE: the Computer is not connected. MODEL_SOURCE_FORBIDDEN: the viewer is not the Computer owner. MODEL_SOURCE_UNAVAILABLE: the Computer has no localmodels tool or cannot switch model sources. AGENT_HAS_ACTIVE_RUNS: Agents on the Computer have running work and force_terminate was false; details carries one entry per such Agent, with field "agent" and the Agent's display name as reason. When returned after the Computer already applied a BYOK switch, applied_config_revision carries an opaque confirmation token binding the written BYOK config_revision and effective supports_vision state so a confirmed force_terminate retry echoes it verbatim in expected_config_revision while still rejecting later configuration, credential, or capability changes. RUNTIME_NOT_ENABLED, LOCAL_MODEL_NO_ROOM, LOCAL_MODEL_UNKNOWN, and the BYOK endpoint refusals (BYOK_INVALID_CONFIG, BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE, BYOK_UPSTREAM_REJECTED) are the Computer's refusals (409); for BYOK_AUTH_FAILED, BYOK_NOT_FOUND, BYOK_UNREACHABLE and BYOK_UPSTREAM_REJECTED, message is the Computer's own and names the address it sent to and the endpoint's HTTP status. BYOK_GATEWAY_FAILED: the Computer could not start, stop, or configure its local BYOK gateway (502); when the Computer reported a diagnostic message, message carries it and details carries one entry with field "gateway" and that diagnostic as reason. MODEL_SOURCE_FAILED: the Computer failed with an error that has no code of its own here (502). MODEL_SOURCE_SERVICE_UNAVAILABLE: Agent Service could not be reached (503). MODEL_SOURCE_UNCONFIRMED: the Computer had not answered by the deadline; it may still switch (504). MODEL_SOURCE_STALE: a capability_only edit targeted a model source or BYOK configuration that changed in another session (409).
 type ModelSourceErrorCode string
 
 // ModelSourceErrorResponse defines model for ModelSourceErrorResponse.
@@ -10870,6 +10888,12 @@ type ModelSourceStatus struct {
 type ModelSourceSwitchRequest struct {
 	// Byok Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
 	Byok *ByokInput `json:"byok,omitempty"`
+
+	// CapabilityOnly True when the owner edited only the BYOK image-input capability on an already-active direct-Pi Computer. TeamHub rejects the request with 409 MODEL_SOURCE_STALE before applying if the live source or saved BYOK configuration changed.
+	CapabilityOnly *bool `json:"capability_only,omitempty"`
+
+	// ExpectedConfigRevision Opaque BYOK config_revision (including "unconfigured") or post-Apply applied_config_revision confirmation token observed by the client. Rejected with 409 MODEL_SOURCE_STALE if the live BYOK configuration, API key, or (for applied_config_revision) effective supports_vision state changed.
+	ExpectedConfigRevision *string `json:"expected_config_revision,omitempty"`
 
 	// ForceTerminate True ends running work on the Computer's Agents; absent means false.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`

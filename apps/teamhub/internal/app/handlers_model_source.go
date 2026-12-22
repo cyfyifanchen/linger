@@ -1,11 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,12 +34,45 @@ const modelSourceRunStopLifetime = 10 * time.Second
 // while TeamHub Agents remain stuck on the old Runtime model.
 const modelSourceApplyLifetime = 190 * time.Second
 
+const (
+	byokUnconfiguredConfigRevision = "unconfigured"
+	byokAppliedRevisionPrefix      = "applied:"
+)
+
+func byokAppliedRevision(configRevision string, supportsVision bool) string {
+	if configRevision == "" || configRevision == byokUnconfiguredConfigRevision {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(configRevision + "\x00vision=" + strconv.FormatBool(supportsVision)))
+	return byokAppliedRevisionPrefix + hex.EncodeToString(sum[:])
+}
+
+func expectedByokRevisionMatches(expected string, status nodeservicesinternal.ModelSourceStatus) bool {
+	liveRevision := ""
+	if status.Byok.ConfigRevision != nil {
+		liveRevision = *status.Byok.ConfigRevision
+	}
+	if expected == byokUnconfiguredConfigRevision {
+		return !status.Byok.Configured && liveRevision == byokUnconfiguredConfigRevision
+	}
+	if strings.HasPrefix(expected, byokAppliedRevisionPrefix) {
+		if !status.Byok.Configured || liveRevision == "" || liveRevision == byokUnconfiguredConfigRevision || status.Byok.SupportsVision == nil {
+			return false
+		}
+		applied := byokAppliedRevision(liveRevision, *status.Byok.SupportsVision)
+		return applied != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(applied)) == 1
+	}
+	return liveRevision != "" && liveRevision != byokUnconfiguredConfigRevision &&
+		subtle.ConstantTimeCompare([]byte(expected), []byte(liveRevision)) == 1
+}
+
 // modelSourceRefusalCodes maps the Computer's and Agent Service's refusals a
 // Human can act on to their public code; any other is MODEL_SOURCE_FAILED.
 var modelSourceRefusalCodes = map[string]httpapi.ModelSourceErrorCode{
 	"TOOL_NOT_INSTALLED":       httpapi.ModelSourceErrorCodeModelSourceUnavailable,
 	"MODEL_SOURCE_UNAVAILABLE": httpapi.ModelSourceErrorCodeModelSourceUnavailable,
 	"MODEL_SOURCE_UNSUPPORTED": httpapi.ModelSourceErrorCodeModelSourceUnavailable,
+	"MODEL_SOURCE_STALE":       httpapi.ModelSourceErrorCodeModelSourceStale,
 	"RUNTIME_NOT_ENABLED":      httpapi.ModelSourceErrorCodeRuntimeNotEnabled,
 	"LOAD_NO_ROOM":             httpapi.ModelSourceErrorCodeLocalModelNoRoom,
 	"MEMORY_INSUFFICIENT":      httpapi.ModelSourceErrorCodeLocalModelNoRoom,
@@ -53,6 +92,7 @@ var modelSourceErrorMessages = map[httpapi.ModelSourceErrorCode]string{
 	httpapi.ModelSourceErrorCodeLocalComputerOffline:          "Local Computer is offline",
 	httpapi.ModelSourceErrorCodeModelSourceForbidden:          "Only the Computer's owner can change its model source",
 	httpapi.ModelSourceErrorCodeModelSourceUnavailable:        "This Computer cannot switch model sources",
+	httpapi.ModelSourceErrorCodeModelSourceStale:              "The Computer's model source changed; refresh and try again",
 	httpapi.ModelSourceErrorCodeAgentHasActiveRuns:            "Agents on this Computer are working on tasks",
 	httpapi.ModelSourceErrorCodeRuntimeNotEnabled:             "The selected AI runtime is not enabled on this Computer",
 	httpapi.ModelSourceErrorCodeLocalModelNoRoom:              "There is not enough free memory on the Computer to load this model",
@@ -143,7 +183,7 @@ func (a *App) getLocalComputerModelSource(c *gin.Context) {
 // and the owner is asked about it again.
 func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	var request httpapi.ModelSourceSwitchRequest
-	if err := decodeJSON(c, &request); err != nil || !validModelSourceSwitch(request) {
+	if !decodeModelSourceRequest(c, &request) || !validModelSourceSwitch(request) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Model source switch is invalid")
 		return
 	}
@@ -155,33 +195,84 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	if !ok {
 		return
 	}
+	terminate := request.ForceTerminate != nil && *request.ForceTerminate
+	capabilityOnlyRequested := request.CapabilityOnly != nil && *request.CapabilityOnly
+	capabilityOnlyExplicitFalse := request.CapabilityOnly != nil && !*request.CapabilityOnly
+	if capabilityOnlyRequested && (request.Mode != httpapi.ModelSourceModeByok || terminate) {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "capability_only is only valid for a non-forced BYOK capability edit")
+		return
+	}
+	if request.ExpectedConfigRevision != nil && (request.Mode != httpapi.ModelSourceModeByok || strings.TrimSpace(*request.ExpectedConfigRevision) == "") {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "expected_config_revision requires BYOK mode and a non-empty revision")
+		return
+	}
 	directPi := false
+	visionOnlyEdit := false
+	liveRevision := ""
+	var currentStatus nodeservicesinternal.ModelSourceStatus
 	if request.Mode == httpapi.ModelSourceModeByok || request.Mode == httpapi.ModelSourceModeLocal {
-		currentStatus, err := management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
+		var err error
+		currentStatus, err = management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
 		if err != nil {
 			a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
 			return
 		}
+		// A Computer may have reconnected to an older service since Settings opened.
+		if request.Byok != nil && request.Byok.SupportsVision != nil && currentStatus.Byok.SupportsVision == nil {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceUnavailable)
+			return
+		}
 		directPi = currentStatus.DirectPi != nil && *currentStatus.DirectPi
+		if currentStatus.Byok.ConfigRevision != nil {
+			liveRevision = *currentStatus.Byok.ConfigRevision
+		}
+		// Infer legacy capability-only intent only when capability_only is absent;
+		// explicit capability_only: false always requests a full switch.
+		if !capabilityOnlyExplicitFalse {
+			visionOnlyEdit = isByokVisionOnlyEdit(currentStatus, request)
+		}
+		if capabilityOnlyRequested {
+			revisionMismatch := (request.ExpectedConfigRevision != nil && (*request.ExpectedConfigRevision == byokUnconfiguredConfigRevision || *request.ExpectedConfigRevision != liveRevision)) ||
+				(liveRevision != "" && request.ExpectedConfigRevision == nil)
+			if !visionOnlyEdit || revisionMismatch {
+				a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceStale)
+				return
+			}
+		} else if request.ExpectedConfigRevision != nil && !expectedByokRevisionMatches(*request.ExpectedConfigRevision, currentStatus) {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceStale)
+			return
+		}
 	}
 	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)
-	terminate := request.ForceTerminate != nil && *request.ForceTerminate
 	tenantID := computer.Owner.TenantID
-	if !terminate {
+	if !terminate && !visionOnlyEdit && !capabilityOnlyRequested {
 		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime)
 		if err != nil {
 			a.internalError(c, "read busy Agents on a Local Computer", err)
 			return
 		}
 		if len(busy) > 0 {
-			a.writeAgentsBusy(c, busy)
+			a.writeAgentsBusy(c, busy, "")
 			return
 		}
 	}
 	commandRuntime := modelSourceCommandRuntime(request, directPi)
-	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](httpapi.ModelSourceSwitchRequest{
+	applyPayload := httpapi.ModelSourceSwitchRequest{
 		Mode: request.Mode, Runtime: commandRuntime, LocalModelId: request.LocalModelId, Byok: request.Byok,
-	})
+	}
+	// Never drop an explicit caller-supplied expected_config_revision. Forward
+	// atomic capability_only and the live revision only when the Computer and
+	// Agent Service advertise config_revision, keeping older parsers compatible.
+	if request.ExpectedConfigRevision != nil {
+		applyPayload.ExpectedConfigRevision = request.ExpectedConfigRevision
+	}
+	if liveRevision != "" && (capabilityOnlyRequested || visionOnlyEdit) {
+		applyPayload.CapabilityOnly = new(true)
+		if applyPayload.ExpectedConfigRevision == nil {
+			applyPayload.ExpectedConfigRevision = currentStatus.Byok.ConfigRevision
+		}
+	}
+	command, err := reencodeJSON[nodeservicesinternal.ModelSourceApplyCommand](applyPayload)
 	if err != nil {
 		a.internalError(c, "encode model source switch", err)
 		return
@@ -197,6 +288,30 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	if err != nil || status.RuntimeModel == "" || public.Mode != request.Mode {
 		a.logger.Warn("model_source.status_invalid", "computer_id", computer.ComputerID, "requested_mode", request.Mode, "returned_mode", public.Mode, "runtime", status.Runtime)
 		a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceFailed)
+		return
+	}
+	// A capability-only save must never switch Agents or terminate Runs.
+	if capabilityOnlyRequested {
+		if status.Runtime != currentStatus.Runtime || status.RuntimeModel != currentStatus.RuntimeModel {
+			a.writeModelSourceError(c, httpapi.ModelSourceErrorCodeModelSourceStale)
+			return
+		}
+		updated, terminated := 0, 0
+		c.JSON(http.StatusOK, httpapi.ModelSourceView{
+			ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public,
+			UpdatedAgentCount: &updated, TerminatedRunCount: &terminated,
+		})
+		return
+	}
+	// Saving only the BYOK image-input capability from an older client that
+	// omits capability_only updates Pi's BYOK profile without switching Agents
+	// assigned to local library models back to BYOK.
+	if visionOnlyEdit && status.Runtime == currentStatus.Runtime && status.RuntimeModel == currentStatus.RuntimeModel {
+		updated, terminated := 0, 0
+		c.JSON(http.StatusOK, httpapi.ModelSourceView{
+			ComputerId: computer.ComputerID, ViewerIsOwner: true, Online: true, Status: &public,
+			UpdatedAgentCount: &updated, TerminatedRunCount: &terminated,
+		})
 		return
 	}
 	effort := ""
@@ -218,7 +333,15 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	if len(result.BusyAgents) > 0 {
 		// Work started after the first check. The Computer has switched and
 		// the idle Agents moved; a retry that ends that work moves the rest.
-		a.writeAgentsBusy(c, result.BusyAgents)
+		appliedRevision := ""
+		if request.Mode == httpapi.ModelSourceModeByok && status.Byok.ConfigRevision != nil && *status.Byok.ConfigRevision != "" {
+			if status.Byok.SupportsVision != nil {
+				appliedRevision = byokAppliedRevision(*status.Byok.ConfigRevision, *status.Byok.SupportsVision)
+			} else {
+				appliedRevision = *status.Byok.ConfigRevision
+			}
+		}
+		a.writeAgentsBusy(c, result.BusyAgents, appliedRevision)
 		return
 	}
 	updated, terminated := result.UpdatedAgents, len(result.TerminatedRuns)
@@ -232,7 +355,7 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 // Computer without saving it anywhere.
 func (a *App) testLocalComputerModelSource(c *gin.Context) {
 	var request httpapi.ByokTestRequest
-	if err := decodeJSON(c, &request); err != nil || !validByokInput(request.Byok) {
+	if !decodeModelSourceRequest(c, &request) || !validByokInput(request.Byok) {
 		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "BYOK configuration is invalid")
 		return
 	}
@@ -244,6 +367,8 @@ func (a *App) testLocalComputerModelSource(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// The text probe checks connectivity even when the Computer has downgraded.
+	request.Byok.SupportsVision = nil
 	input, err := reencodeJSON[nodeservicesinternal.ByokTestRequest](request)
 	if err != nil {
 		a.internalError(c, "encode BYOK test", err)
@@ -373,11 +498,23 @@ func (a *App) stopTerminatedRuns(ctx context.Context, runs []agentruntimestate.T
 	}
 }
 
-func (a *App) writeAgentsBusy(c *gin.Context, agents []agentregistry.BusyComputerAgent) {
+func (a *App) writeAgentsBusy(c *gin.Context, agents []agentregistry.BusyComputerAgent, appliedConfigRevision string) {
 	code := string(httpapi.ModelSourceErrorCodeAgentHasActiveRuns)
 	details := make([]httpapi.ErrorDetail, len(agents))
 	for index, agent := range agents {
 		details[index] = httpapi.ErrorDetail{Code: &code, Field: "agent", Reason: agent.Name}
+	}
+	if appliedConfigRevision != "" {
+		requestID, _ := c.Get("request_id")
+		rev := appliedConfigRevision
+		c.JSON(http.StatusConflict, httpapi.ModelSourceErrorResponse{Error: httpapi.ModelSourceError{
+			Code:                  httpapi.ModelSourceErrorCodeAgentHasActiveRuns,
+			Message:               modelSourceErrorMessages[httpapi.ModelSourceErrorCodeAgentHasActiveRuns],
+			RequestId:             requestID.(string),
+			Details:               &details,
+			AppliedConfigRevision: &rev,
+		}})
+		return
 	}
 	a.writeErrorWithDetails(c, http.StatusConflict, code, modelSourceErrorMessages[httpapi.ModelSourceErrorCodeAgentHasActiveRuns], details)
 }
@@ -493,6 +630,69 @@ func modelSourceSwitchOnlyRuntime(mode httpapi.ModelSourceMode, directPi bool) s
 	}
 }
 
+// isByokVisionOnlyEdit reports whether request is a non-forced edit updating
+// only the saved BYOK image-input capability (including an idempotent retry of
+// the same value) on an already-active direct-Pi Computer without changing
+// endpoint, model, key, or context window.
+func isByokVisionOnlyEdit(current nodeservicesinternal.ModelSourceStatus, request httpapi.ModelSourceSwitchRequest) bool {
+	if request.ForceTerminate != nil && *request.ForceTerminate {
+		return false
+	}
+	if request.Mode != httpapi.ModelSourceModeByok || current.Mode != nodeservicesinternal.ModelSourceModeByok ||
+		current.DirectPi == nil || !*current.DirectPi || !current.Byok.Configured ||
+		request.Byok == nil || request.Byok.SupportsVision == nil || current.Byok.SupportsVision == nil {
+		return false
+	}
+	if request.Byok.ApiKey != nil {
+		return false
+	}
+	if current.Byok.KeySaved && (request.Byok.ReuseSavedKey == nil || !*request.Byok.ReuseSavedKey) {
+		return false
+	}
+	if request.Byok.ContextWindow != nil && (current.Byok.ContextWindow == nil || *request.Byok.ContextWindow != *current.Byok.ContextWindow) {
+		return false
+	}
+	if current.Byok.BaseUrl == nil || current.Byok.Protocol == nil || current.Byok.ModelId == nil {
+		return false
+	}
+	savedModelID := strings.TrimSpace(*current.Byok.ModelId)
+	if current.Runtime != nodeservicesinternal.ModelSourceRuntimePi ||
+		current.RuntimeModel != "localmodels-byok/"+savedModelID {
+		return false
+	}
+	savedBase := normalizeByokBaseURL(*current.Byok.BaseUrl)
+	reqBase := normalizeByokBaseURL(request.Byok.BaseUrl)
+	if savedBase == "" || savedBase != reqBase {
+		return false
+	}
+	savedPath, savedEndpoint := "", ""
+	if current.Byok.Path != nil {
+		savedPath = *current.Byok.Path
+	}
+	if current.Byok.Endpoint != nil {
+		savedEndpoint = *current.Byok.Endpoint
+	}
+	return request.Byok.Path == savedPath &&
+		request.Byok.Endpoint == savedEndpoint &&
+		string(request.Byok.Protocol) == string(*current.Byok.Protocol) &&
+		strings.TrimSpace(request.Byok.ModelId) == savedModelID
+}
+
+func normalizeByokBaseURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return trimmed
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed.String()
+}
+
 func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directPi bool) *httpapi.ModelSourceRuntime {
 	if directPi && (request.Mode == httpapi.ModelSourceModeByok || request.Mode == httpapi.ModelSourceModeLocal) {
 		pi := httpapi.ModelSourceRuntimePi
@@ -511,6 +711,57 @@ func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directP
 		return &legacy
 	}
 	return request.Runtime
+}
+
+// The struct decoder folds key case, accepts duplicate keys, and treats
+// null as an omitted optional boolean. Check both flat objects before any
+// owner declaration can be lost or overwritten during typed decoding.
+func decodeModelSourceRequest(c *gin.Context, target any) bool {
+	var raw json.RawMessage
+	if err := decodeJSON(c, &raw); err != nil {
+		return false
+	}
+	return validModelSourceFields(json.NewDecoder(bytes.NewReader(raw)), true) &&
+		decodeStrictJSONBytes(raw, target) == nil
+}
+
+var modelSourceFieldName = regexp.MustCompile(`^[a-z_]+$`)
+
+func validModelSourceFields(decoder *json.Decoder, allowByok bool) bool {
+	if tok, err := decoder.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		tok, err := decoder.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok || !modelSourceFieldName.MatchString(name) || seen[name] {
+			return false
+		}
+		seen[name] = true
+		if name == "byok" {
+			if !allowByok || !validModelSourceFields(decoder, false) {
+				return false
+			}
+			continue
+		}
+		value, err := decoder.Token()
+		if _, nested := value.(json.Delim); err != nil || nested {
+			return false
+		}
+		switch name {
+		case "supports_vision", "reuse_saved_key", "force_terminate", "capability_only":
+			if _, ok := value.(bool); !ok {
+				return false
+			}
+		case "expected_config_revision":
+			if _, ok := value.(string); !ok {
+				return false
+			}
+		}
+	}
+	tok, err := decoder.Token()
+	return err == nil && tok == json.Delim('}')
 }
 
 func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {

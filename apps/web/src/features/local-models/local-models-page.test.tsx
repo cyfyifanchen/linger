@@ -2095,6 +2095,149 @@ describe("Model source", () => {
     return { listings, switches, tests };
   }
 
+  it.each([false, true])(
+    "keeps the saved custom Responses route and resets vision on a route edit (%s)",
+    async (edit) => {
+      const fixture = setup([labView()]);
+      const status = {
+        ...byokStatus,
+        mode: "local",
+        direct_pi: true,
+        runtime: "pi",
+        byok: {
+          ...byokStatus.byok,
+          endpoint: "/custom",
+          protocol: "openai-responses",
+          model_id: "demo",
+          supports_vision: true,
+        },
+      };
+      const { switches } = withSource(fixture, status);
+      fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: "computer-lab",
+          online: true,
+          status: { ...status, mode: "byok" },
+          viewer_is_owner: true,
+        });
+      });
+      await renderPage(fixture);
+      fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
+      const toggle = await screen.findByRole("switch", {
+        name: "This model supports images",
+      });
+      expect(toggle).toBeChecked();
+      if (edit) {
+        fireEvent.change(screen.getByLabelText("API URL"), {
+          target: { value: "https://api.example.com/v1/chat/completions" },
+        });
+        expect(toggle).not.toBeChecked();
+      }
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: edit ? "Save & Switch to BYOK" : "Switch",
+        }),
+      );
+      await waitFor(() => expect(switches).toHaveLength(1));
+      expect(switches[0]).toEqual({
+        mode: "byok",
+        runtime: "pi",
+        capability_only: false,
+        byok: {
+          base_url: "https://api.example.com",
+          path: "/v1",
+          endpoint: edit ? "/chat/completions" : "/custom",
+          protocol: edit ? "openai-chat" : "openai-responses",
+          model_id: "demo",
+          reuse_saved_key: true,
+          supports_vision: !edit,
+        },
+      });
+    },
+  );
+
+  it("keeps connection tests independent of the image declaration", async () => {
+    const fixture = setup([labView()]);
+    const { tests } = withSource(fixture, {
+      ...byokStatus,
+      byok: { ...byokStatus.byok, supports_vision: true },
+    });
+    await renderPage(fixture);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    expect(await screen.findByText("Connected")).toBeVisible();
+    expect(tests).toHaveLength(1);
+    expect(tests[0]).not.toHaveProperty("byok.supports_vision");
+    fireEvent.click(
+      screen.getByRole("switch", { name: "This model supports images" }),
+    );
+    expect(screen.getByText("Connected")).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "saves a vision-only edit from supports_vision=%s and resets it on identity changes",
+    async (saved) => {
+      const fixture = setup([labView()]);
+      const status = {
+        ...byokStatus,
+        direct_pi: true,
+        runtime: "pi",
+        byok: { ...byokStatus.byok, supports_vision: saved },
+      };
+      const { switches } = withSource(fixture, status);
+      fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: "computer-lab",
+          online: true,
+          status: {
+            ...status,
+            byok: { ...status.byok, supports_vision: !saved },
+          },
+          viewer_is_owner: true,
+        });
+      });
+      await renderPage(fixture);
+      const toggle = await screen.findByRole("switch", {
+        name: "This model supports images",
+      });
+      expect(toggle).toHaveAccessibleDescription(/text only by default/);
+      expect(toggle).toHaveProperty("checked", saved);
+      if (!saved) fireEvent.click(toggle);
+      fireEvent.change(screen.getByLabelText("Model"), {
+        target: { value: "another" },
+      });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      fireEvent.change(screen.getByLabelText("API URL"), {
+        target: { value: "https://api.example.com/v2/responses" },
+      });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(toggle).toHaveProperty("checked", saved);
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(switches).toEqual([
+          {
+            mode: "byok",
+            runtime: "pi",
+            capability_only: true,
+            byok: {
+              base_url: "https://api.example.com",
+              endpoint: "/chat/completions",
+              model_id: "vendor/model",
+              path: "/v1",
+              protocol: "openai-chat",
+              reuse_saved_key: true,
+              supports_vision: !saved,
+            },
+          },
+        ]),
+      );
+    },
+  );
+
   it("opens on the source in use, shows a clean saved BYOK card, and explains BYOK on hover", async () => {
     const fixture = setup([labView()]);
     withSource(fixture, byokStatus);
@@ -2107,6 +2250,9 @@ describe("Model source", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(
       "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
     );
+    expect(
+      screen.queryByRole("switch", { name: "This model supports images" }),
+    ).toBeNull();
     // Configured BYOK opens on its saved settings, editable in place.
     const byokForm = screen.getByRole("form", { name: "BYOK" });
     expect(within(byokForm).getByLabelText("Model")).toHaveValue(
@@ -2481,6 +2627,7 @@ describe("Model source", () => {
       endpoint: "/chat/completions",
       path: "/api/paas/v4",
       protocol: "openai-chat",
+      reuse_saved_key: false,
     });
 
     fireEvent.change(screen.getByLabelText("Model"), {
@@ -2495,6 +2642,7 @@ describe("Model source", () => {
         model_id: "glm-5",
         path: "/api/paas/v4",
         protocol: "openai-chat",
+        reuse_saved_key: false,
       },
     });
 
@@ -3218,6 +3366,7 @@ describe("Model source", () => {
         model_id: "custom/alias",
         path: "/v1",
         protocol: "openai-chat",
+        reuse_saved_key: false,
       },
     });
 

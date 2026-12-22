@@ -199,6 +199,7 @@ type RuntimeModel struct {
 	ContextWindow          *uint64  `json:"context_window,omitempty"`
 	Link                   string   `json:"link,omitempty"`
 	IsDefault              *bool    `json:"is_default,omitempty"`
+	SupportsVision         *bool    `json:"supports_vision,omitempty"`
 	Concurrency            *uint64  `json:"concurrency,omitempty"`
 }
 
@@ -935,15 +936,16 @@ func (CapabilityBrowserFailed) RequiredFields() []string {
 
 // ByokConfigInput mirrors the ByokConfigInput schema shape.
 type ByokConfigInput struct {
-	BaseURL       string  `json:"base_url"`
-	Path          string  `json:"path"`
-	Endpoint      string  `json:"endpoint"`
-	Protocol      string  `json:"protocol"`
-	APIKey        string  `json:"api_key,omitempty"`
-	ModelID       string  `json:"model_id,omitempty"`
-	ContextWindow *uint64 `json:"context_window,omitempty"`
-	Concurrency   *uint64 `json:"concurrency,omitempty"`
-	ReuseSavedKey *bool   `json:"reuse_saved_key,omitempty"`
+	BaseURL        string  `json:"base_url"`
+	Path           string  `json:"path"`
+	Endpoint       string  `json:"endpoint"`
+	Protocol       string  `json:"protocol"`
+	APIKey         string  `json:"api_key,omitempty"`
+	ModelID        string  `json:"model_id,omitempty"`
+	ContextWindow  *uint64 `json:"context_window,omitempty"`
+	SupportsVision *bool   `json:"supports_vision,omitempty"`
+	Concurrency    *uint64 `json:"concurrency,omitempty"`
+	ReuseSavedKey  *bool   `json:"reuse_saved_key,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ByokConfigInput.
@@ -956,15 +958,17 @@ func (ByokConfigInput) RequiredFields() []string {
 
 // ByokSummary mirrors the ByokSummary schema shape.
 type ByokSummary struct {
-	Configured    bool    `json:"configured"`
-	Protocol      string  `json:"protocol,omitempty"`
-	BaseURL       string  `json:"base_url,omitempty"`
-	Path          string  `json:"path,omitempty"`
-	Endpoint      string  `json:"endpoint,omitempty"`
-	ModelID       string  `json:"model_id,omitempty"`
-	ContextWindow *uint64 `json:"context_window,omitempty"`
-	Concurrency   *uint64 `json:"concurrency,omitempty"`
-	KeySaved      bool    `json:"key_saved"`
+	Configured     bool    `json:"configured"`
+	Protocol       string  `json:"protocol,omitempty"`
+	BaseURL        string  `json:"base_url,omitempty"`
+	Path           string  `json:"path,omitempty"`
+	Endpoint       string  `json:"endpoint,omitempty"`
+	ModelID        string  `json:"model_id,omitempty"`
+	ContextWindow  *uint64 `json:"context_window,omitempty"`
+	SupportsVision *bool   `json:"supports_vision,omitempty"`
+	ConfigRevision string  `json:"config_revision,omitempty"`
+	Concurrency    *uint64 `json:"concurrency,omitempty"`
+	KeySaved       bool    `json:"key_saved"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ByokSummary.
@@ -1036,20 +1040,22 @@ func (ByokTestResult) RequiredFields() []string {
 
 // CapabilityModelSource mirrors the CapabilityModelSource schema shape.
 type CapabilityModelSource struct {
-	ProtocolVersion string           `json:"protocol_version"`
-	CommandID       string           `json:"command_id"`
-	RunnerID        string           `json:"runner_id"`
-	TenantID        string           `json:"tenant_id"`
-	OwnerActorID    string           `json:"owner_actor_id"`
-	ConnectionEpoch uint64           `json:"connection_epoch"`
-	ExpiresAt       string           `json:"expires_at"`
-	Type            string           `json:"type"`
-	Kind            string           `json:"kind"`
-	Action          string           `json:"action"`
-	Mode            string           `json:"mode,omitempty"`
-	Runtime         string           `json:"runtime,omitempty"`
-	LocalModelID    string           `json:"local_model_id,omitempty"`
-	Byok            *ByokConfigInput `json:"byok,omitempty"`
+	ProtocolVersion        string           `json:"protocol_version"`
+	CommandID              string           `json:"command_id"`
+	RunnerID               string           `json:"runner_id"`
+	TenantID               string           `json:"tenant_id"`
+	OwnerActorID           string           `json:"owner_actor_id"`
+	ConnectionEpoch        uint64           `json:"connection_epoch"`
+	ExpiresAt              string           `json:"expires_at"`
+	Type                   string           `json:"type"`
+	Kind                   string           `json:"kind"`
+	Action                 string           `json:"action"`
+	Mode                   string           `json:"mode,omitempty"`
+	Runtime                string           `json:"runtime,omitempty"`
+	LocalModelID           string           `json:"local_model_id,omitempty"`
+	Byok                   *ByokConfigInput `json:"byok,omitempty"`
+	CapabilityOnly         *bool            `json:"capability_only,omitempty"`
+	ExpectedConfigRevision string           `json:"expected_config_revision,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a CapabilityModelSource.
