@@ -171,6 +171,19 @@ export class RoomDocumentSaveTracker {
     this.#refresh();
   }
 
+  /**
+   * Marks that local persistence (IndexedDB) recorded unpersisted local edits
+   * from an earlier session, keeping the session locked across a cold start
+   * even before the first durability ACK arrives.
+   */
+  markRestoredUnsavedLocalChanges(): void {
+    if (this.#readOnly) {
+      return;
+    }
+    this.#unacknowledgedLocalChanges = true;
+    this.#refresh();
+  }
+
   markRemoteHydrated(): void {
     this.#remoteHydrated = true;
     this.#remoteSynced = true;

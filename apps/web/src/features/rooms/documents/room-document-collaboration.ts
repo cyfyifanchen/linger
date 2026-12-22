@@ -15,6 +15,8 @@ import {
   type RoomDocumentSaveSnapshot,
 } from "./room-document-save-tracker";
 
+const UNSAVED_LOCAL_CHANGES_KEY = "linger:unsaved_local_changes";
+
 export interface RoomDocumentCollaborationUser {
   actorId: string;
   color: string;
@@ -68,9 +70,12 @@ export async function openRoomDocumentSession(input: {
   const persistence = input.readOnly
     ? undefined
     : new IndexeddbPersistence(roomDocumentLocalCopyName(input), document);
+  let restoredUnsavedLocalChanges = false;
   if (persistence !== undefined) {
     try {
       await persistence.whenSynced;
+      restoredUnsavedLocalChanges =
+        (await persistence.get(UNSAVED_LOCAL_CHANGES_KEY)) === "1";
       if (document.getXmlFragment("prosemirror").length > 0) {
         const { recoverRoomDocumentPastedMedia } =
           await import("./room-document-markdown-paste");
@@ -85,6 +90,9 @@ export async function openRoomDocumentSession(input: {
       document.destroy();
       throw error;
     }
+  }
+  if (restoredUnsavedLocalChanges) {
+    tracker.markRestoredUnsavedLocalChanges();
   }
   tracker.markLocalHydrated();
 
@@ -145,21 +153,63 @@ export async function openRoomDocumentSession(input: {
   provider.attach();
   // A preconnected socket does not replay its status event on attachment.
   if (websocketProvider.status === "connected") tracker.setConnected(true);
+  let destroyed = false;
+  let persistedUnsavedMarker = restoredUnsavedLocalChanges;
+  let markerWriteChain: Promise<void> = Promise.resolve();
+  const syncUnsavedMarker = (hasUnsaved: boolean) => {
+    if (persistence === undefined || persistedUnsavedMarker === hasUnsaved) {
+      return;
+    }
+    persistedUnsavedMarker = hasUnsaved;
+    markerWriteChain = markerWriteChain
+      .then(async () => {
+        if (hasUnsaved) {
+          await persistence.set(UNSAVED_LOCAL_CHANGES_KEY, "1");
+        } else {
+          await persistence.del(UNSAVED_LOCAL_CHANGES_KEY);
+        }
+      })
+      .catch(() => {
+        if (!destroyed && persistedUnsavedMarker === hasUnsaved) {
+          persistedUnsavedMarker = !hasUnsaved;
+        }
+      });
+  };
+  if (tracker.hasUnsavedLocalChanges()) {
+    syncUnsavedMarker(true);
+  }
+  const markLocalEditInIndexedDb = (transaction: Y.Transaction) => {
+    if (transaction.local && transaction.changedParentTypes.size > 0) {
+      syncUnsavedMarker(true);
+    }
+  };
+  if (!input.readOnly) {
+    document.on("afterTransaction", markLocalEditInIndexedDb);
+  }
   const reportSaveState = () => {
     const snap = tracker.getSnapshot();
+    const hasUnsavedChanges = tracker.hasUnsavedLocalChanges();
+    const saved = snap.status === "Saved" && snap.protocolError === undefined;
+    if (hasUnsavedChanges) {
+      syncUnsavedMarker(true);
+    } else if (saved) {
+      syncUnsavedMarker(false);
+    }
     reportOpenDocumentSaveState(input.documentId, {
       durableSequence: snap.durableSequence,
-      hasUnsavedChanges: tracker.hasUnsavedLocalChanges(),
-      saved: snap.status === "Saved" && snap.protocolError === undefined,
+      hasUnsavedChanges,
+      saved,
     });
   };
-  let destroyed = false;
   let unsubscribePersistence: (() => void) | undefined;
   const destroyWithReason = async (deletedLocalCopies: boolean) => {
     if (destroyed) {
       return;
     }
     destroyed = true;
+    if (!input.readOnly) {
+      document.off("afterTransaction", markLocalEditInIndexedDb);
+    }
     const closedWithUnsavedChanges =
       !input.readOnly &&
       !deletedLocalCopies &&
@@ -174,6 +224,7 @@ export async function openRoomDocumentSession(input: {
     provider.destroy();
     websocketProvider.destroy();
     tracker.destroy();
+    await markerWriteChain;
     await persistence?.destroy();
     document.destroy();
   };

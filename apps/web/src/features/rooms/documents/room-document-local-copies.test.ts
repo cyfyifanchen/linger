@@ -7,6 +7,7 @@ import * as Y from "yjs";
 import { openRoomDocumentSession } from "./room-document-collaboration";
 import {
   deleteRoomDocumentLocalCopies,
+  getDocumentPersistenceSnapshot,
   hasUnsavedRoomDocumentChanges,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
@@ -40,13 +41,49 @@ describe("Room Document local copies", () => {
 
     const reopened = await openSession({ actorId: "actor-a" });
     expect(reopened.document.getText("draft").toJSON()).toBe("unsaved");
+    expect(hasUnsavedRoomDocumentChanges()).toBe(true);
     await reopened.destroy();
+    expect(
+      getDocumentPersistenceSnapshot("document-1").closedWithUnsavedChanges,
+    ).toBe(true);
     const reader = await openSession({ actorId: "actor-b", readOnly: true });
     reader.document.getText("draft").insert(0, "not kept");
     expect(hasUnsavedRoomDocumentChanges()).toBe(false);
     await reader.destroy();
 
     expect(await copyNames()).toEqual([copyName("actor-a", "document-1")]);
+  });
+
+  it("persists the unsaved marker in real IndexedDB across reopen and wipes it on local copy deletion", async () => {
+    const editor = await openSession({
+      actorId: "actor-a",
+      documentId: "document-cold-idb",
+    });
+    editor.document.getText("draft").insert(0, "offline change");
+    await editor.destroy();
+
+    const reopened = await openSession({
+      actorId: "actor-a",
+      documentId: "document-cold-idb",
+    });
+    expect(reopened.document.getText("draft").toJSON()).toBe("offline change");
+    expect(hasUnsavedRoomDocumentChanges()).toBe(true);
+    await reopened.destroy();
+
+    await deleteRoomDocumentLocalCopies({
+      actorIds: ["actor-a"],
+      documentId: "document-cold-idb",
+    });
+    const recreated = await openSession({
+      actorId: "actor-a",
+      documentId: "document-cold-idb",
+    });
+    expect(hasUnsavedRoomDocumentChanges()).toBe(false);
+    await recreated.destroy();
+    expect(
+      getDocumentPersistenceSnapshot("document-cold-idb")
+        .closedWithUnsavedChanges,
+    ).toBe(false);
   });
 
   it("deletes one Document's copies and keeps other Documents and actors", async () => {

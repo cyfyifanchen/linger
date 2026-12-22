@@ -18,6 +18,7 @@ import {
 } from "./room-document-local-copies";
 
 const fakes = vi.hoisted(() => ({
+  persistenceCustomStore: new Map<string, Map<string, unknown>>(),
   persistenceDestroy: vi.fn(async () => undefined),
   persistenceInputs: [] as Array<{ document: Y.Doc; name: string }>,
   providerConfigurations: [] as Array<Record<string, unknown>>,
@@ -36,6 +37,7 @@ const fakes = vi.hoisted(() => ({
 
 vi.mock("y-indexeddb", () => ({
   IndexeddbPersistence: class IndexeddbPersistenceFake {
+    readonly #name: string;
     destroy = fakes.persistenceDestroy;
     whenSynced = new Promise<void>((resolve, reject) => {
       fakes.rejectPersistence = reject;
@@ -43,7 +45,26 @@ vi.mock("y-indexeddb", () => ({
     });
 
     constructor(name: string, document: Y.Doc) {
+      this.#name = name;
       fakes.persistenceInputs.push({ document, name });
+    }
+
+    async get(key: string) {
+      return fakes.persistenceCustomStore.get(this.#name)?.get(key);
+    }
+
+    async set(key: string, value: unknown) {
+      let store = fakes.persistenceCustomStore.get(this.#name);
+      if (!store) {
+        store = new Map();
+        fakes.persistenceCustomStore.set(this.#name, store);
+      }
+      store.set(key, value);
+      return value;
+    }
+
+    async del(key: string) {
+      fakes.persistenceCustomStore.get(this.#name)?.delete(key);
     }
   },
 }));
@@ -126,6 +147,7 @@ class BlackHoleWebSocket {
 
 describe("Room Document collaboration", () => {
   beforeEach(() => {
+    fakes.persistenceCustomStore.clear();
     fakes.persistenceDestroy.mockClear();
     fakes.persistenceInputs.length = 0;
     fakes.providerConfigurations.length = 0;
@@ -859,6 +881,227 @@ describe("Room Document collaboration", () => {
       }
     },
   );
+
+  it("keeps offline edits locked across a cold restart when closed before the first ACK arrives", async () => {
+    fakes.webSocketPolyfill = BlackHoleWebSocket;
+    const documentId = "document/cold-start-unsaved-before-ack";
+    const baseInput = {
+      actorId: "actor/one",
+      collaborationCredential: "credential-one",
+      documentId,
+      readOnly: false,
+      runtimeUrl: "wss://documents.example.test/collaboration",
+      schemaVersion: 1,
+      stateHashVersion: 1,
+      user: { actorId: "actor/one", color: "#0f766e", name: "Human One" },
+    };
+
+    // 1) Session 1 syncs, disconnects, writes an offline edit into IndexedDB,
+    // and exits.
+    const opening1 = openRoomDocumentSession(baseInput);
+    fakes.resolvePersistence?.();
+    const session1 = await opening1;
+    let offlineSnapshot: Uint8Array;
+    let oldAck: ReturnType<typeof envelope>;
+    try {
+      const provider = fakes.realProviders[0]!;
+      const websocket = fakes.realWebsockets[0]!;
+      await vi.waitFor(() =>
+        expect(BlackHoleWebSocket.instances).toHaveLength(1),
+      );
+      BlackHoleWebSocket.instances[0]!.open();
+      await answerSyncStepOne(provider);
+      oldAck = envelope(session1.document, 1, documentId);
+      provider.receiveStateless(JSON.stringify(oldAck));
+      expect(session1.getSaveSnapshot().status).toBe("Saved");
+
+      websocket.onClose({ event: { code: 4408, reason: "offline" } });
+      session1.document.getText("content").insert(0, "offline before restart");
+      offlineSnapshot = Y.encodeStateAsUpdate(session1.document);
+    } finally {
+      await session1.destroy();
+    }
+
+    // 2) Cold start: wipe in-memory module state (persistenceRecords empty)
+    // while IndexedDB custom store + stored updates survive.
+    vi.resetModules();
+    fakes.persistenceInputs.length = 0;
+    fakes.realProviders.length = 0;
+    fakes.realWebsockets.length = 0;
+    BlackHoleWebSocket.instances.length = 0;
+
+    const freshCollab = await import("./room-document-collaboration");
+    const freshLocalCopies = await import("./room-document-local-copies");
+    const freshMail = await import("./canvas/canvas-mail-send");
+
+    const opening2 = freshCollab.openRoomDocumentSession(baseInput);
+    const restoredDoc = fakes.persistenceInputs[0]!.document;
+    Y.transact(
+      restoredDoc,
+      () => Y.applyUpdate(restoredDoc, offlineSnapshot),
+      "indexeddb",
+      false,
+    );
+    fakes.resolvePersistence?.();
+    const session2 = await opening2;
+    try {
+      const provider = fakes.realProviders[0]!;
+      await vi.waitFor(() =>
+        expect(BlackHoleWebSocket.instances).toHaveLength(1),
+      );
+      BlackHoleWebSocket.instances[0]!.open();
+      await vi.waitFor(() => expect(provider.hasUnsyncedChanges).toBe(true));
+
+      // Closed BEFORE SyncStep2 or any durability_ack arrives.
+      expect(freshLocalCopies.hasUnsavedRoomDocumentChanges()).toBe(true);
+      expect(freshMail.getMailCanvasPersistenceStatus(documentId)).toBe(
+        "saving",
+      );
+    } finally {
+      await session2.destroy();
+    }
+
+    expect(
+      freshLocalCopies.getDocumentPersistenceSnapshot(documentId),
+    ).toMatchObject({
+      closedWithUnsavedChanges: true,
+      hasOpenUnsavedChanges: false,
+    });
+    expect(freshMail.getMailCanvasPersistenceStatus(documentId)).toBe(
+      "unsaved_closed",
+    );
+
+    // 3) Reopen: old ACK must not unlock; only a matching newer ACK clears the
+    // IndexedDB unsaved marker and unlocks Send.
+    fakes.persistenceInputs.length = 0;
+    fakes.realProviders.length = 0;
+    BlackHoleWebSocket.instances.length = 0;
+    const opening3 = freshCollab.openRoomDocumentSession(baseInput);
+    const reopenedDoc = fakes.persistenceInputs[0]!.document;
+    Y.transact(
+      reopenedDoc,
+      () => Y.applyUpdate(reopenedDoc, offlineSnapshot),
+      "indexeddb",
+      false,
+    );
+    fakes.resolvePersistence?.();
+    const session3 = await opening3;
+    try {
+      const provider = fakes.realProviders[0]!;
+      await vi.waitFor(() =>
+        expect(BlackHoleWebSocket.instances).toHaveLength(1),
+      );
+      BlackHoleWebSocket.instances[0]!.open();
+      await answerSyncStepOne(provider);
+      provider.receiveStateless(JSON.stringify(oldAck));
+      expect(session3.getSaveSnapshot().status).toBe("Local pending");
+      expect(freshLocalCopies.hasUnsavedRoomDocumentChanges()).toBe(true);
+
+      provider.receiveStateless(
+        JSON.stringify(envelope(reopenedDoc, 2, documentId)),
+      );
+      expect(session3.getSaveSnapshot().status).toBe("Saved");
+      expect(freshLocalCopies.hasUnsavedRoomDocumentChanges()).toBe(false);
+    } finally {
+      await session3.destroy();
+    }
+
+    expect(
+      freshLocalCopies.getDocumentPersistenceSnapshot(documentId),
+    ).toMatchObject({
+      closedWithUnsavedChanges: false,
+      hasOpenUnsavedChanges: false,
+    });
+  });
+
+  it("does not lock a draft with saved history after a cold restart when closed before the first ACK arrives", async () => {
+    fakes.webSocketPolyfill = BlackHoleWebSocket;
+    const documentId = "document/cold-start-clean-history-before-ack";
+    const baseInput = {
+      actorId: "actor/one",
+      collaborationCredential: "credential-one",
+      documentId,
+      readOnly: false,
+      runtimeUrl: "wss://documents.example.test/collaboration",
+      schemaVersion: 1,
+      stateHashVersion: 1,
+      user: { actorId: "actor/one", color: "#0f766e", name: "Human One" },
+    };
+
+    // 1) Session 1 edits and durably saves so IndexedDB holds history and the
+    // unsaved marker is cleared before exit.
+    const opening1 = openRoomDocumentSession(baseInput);
+    fakes.resolvePersistence?.();
+    const session1 = await opening1;
+    let savedSnapshot: Uint8Array;
+    try {
+      const provider = fakes.realProviders[0]!;
+      await vi.waitFor(() =>
+        expect(BlackHoleWebSocket.instances).toHaveLength(1),
+      );
+      BlackHoleWebSocket.instances[0]!.open();
+      await answerSyncStepOne(provider);
+      provider.receiveStateless(
+        JSON.stringify(envelope(session1.document, 1, documentId)),
+      );
+      session1.document.getText("content").insert(0, "saved history");
+      provider.receiveStateless(
+        JSON.stringify(envelope(session1.document, 2, documentId)),
+      );
+      expect(session1.getSaveSnapshot().status).toBe("Saved");
+      savedSnapshot = Y.encodeStateAsUpdate(session1.document);
+    } finally {
+      await session1.destroy();
+    }
+
+    // 2) Cold start with empty in-memory state, restoring saved IndexedDB
+    // history, and closing during SyncStep1 before the first ACK arrives.
+    vi.resetModules();
+    fakes.persistenceInputs.length = 0;
+    fakes.realProviders.length = 0;
+    fakes.realWebsockets.length = 0;
+    BlackHoleWebSocket.instances.length = 0;
+
+    const freshCollab = await import("./room-document-collaboration");
+    const freshLocalCopies = await import("./room-document-local-copies");
+    const freshMail = await import("./canvas/canvas-mail-send");
+
+    const opening2 = freshCollab.openRoomDocumentSession(baseInput);
+    const restoredDoc = fakes.persistenceInputs[0]!.document;
+    Y.transact(
+      restoredDoc,
+      () => Y.applyUpdate(restoredDoc, savedSnapshot),
+      "indexeddb",
+      false,
+    );
+    fakes.resolvePersistence?.();
+    const session2 = await opening2;
+    try {
+      const provider = fakes.realProviders[0]!;
+      await vi.waitFor(() =>
+        expect(BlackHoleWebSocket.instances).toHaveLength(1),
+      );
+      BlackHoleWebSocket.instances[0]!.open();
+      await vi.waitFor(() => expect(provider.hasUnsyncedChanges).toBe(true));
+
+      expect(session2.getSaveSnapshot().status).toBe("Connecting");
+      expect(freshLocalCopies.hasUnsavedRoomDocumentChanges()).toBe(false);
+      expect(freshMail.getMailCanvasPersistenceStatus(documentId)).toBe(
+        "saved",
+      );
+    } finally {
+      await session2.destroy();
+    }
+
+    expect(
+      freshLocalCopies.getDocumentPersistenceSnapshot(documentId),
+    ).toMatchObject({
+      closedWithUnsavedChanges: false,
+      dirtyGeneration: 0,
+      hasOpenUnsavedChanges: false,
+    });
+    expect(freshMail.getMailCanvasPersistenceStatus(documentId)).toBe("saved");
+  });
 });
 
 // Plays the Runtime's replies to the SyncStep1 the provider sends on open:
