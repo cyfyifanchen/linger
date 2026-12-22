@@ -215,8 +215,9 @@ type Library struct {
 	// piInstances keeps a stable identity for each continuous model load.
 	piInstances map[string]*PiModelInstance
 	// cacheGate serializes the reader's pipe without holding mu across I/O.
-	cacheGate   chan struct{}
-	cacheReader *cacheReader
+	cacheGate        chan struct{}
+	cacheReader      *cacheReader
+	cacheSyncPending bool // guarded by mu
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -250,6 +251,7 @@ type Library struct {
 	lastRefreshAt      time.Time
 	installerLockWait  time.Duration
 	installerLockRetry time.Duration
+	kitSetupRunning    bool
 	// bgRefreshRunning and bgRefreshPending (guarded by mu) coalesce async
 	// background Refresh calls triggered by zero-Python fast paths while
 	// ensuring any invalidation arriving mid-refresh triggers one trailing
@@ -1895,6 +1897,40 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 	return cloneSnapshot(published)
 }
 
+// A signed install can outlive the gateway request. Acknowledge scheduling
+// once and let the updater publish progress and the verified library snapshot.
+func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ctx.Err() != nil || !time.Now().Before(deadline) {
+		return nil, false
+	}
+	if l.closed {
+		return &closedRefusal, true
+	}
+	if l.stoppingCount > 0 {
+		return &stoppingRefusal, true
+	}
+	if !l.kitSetupRunning {
+		l.kitSetupRunning = true
+		l.wg.Go(func() {
+			defer func() {
+				l.mu.Lock()
+				l.kitSetupRunning = false
+				l.mu.Unlock()
+			}()
+			if err := l.toolHandle.activate(l.ctx, true); err != nil && l.ctx.Err() == nil {
+				l.refreshMu.Lock()
+				defer l.refreshMu.Unlock()
+				if l.currentTool() == nil {
+					l.commit(unavailable(CodeToolFailed, "Could not prepare the LocalModels Kit.", l.now()), false)
+				}
+			}
+		})
+	}
+	return nil, true
+}
+
 // Act starts one action and returns the tool's answer: accepted (nil) or
 // its refusal. deadline is when the requester stops waiting. When it passes
 // before the tool has decided, answered is false: the Daemon does not guess
@@ -1902,7 +1938,12 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
-	if err := l.toolHandle.activate(ctx, action.Name == ActionRefresh); err != nil {
+	if action.Name == ActionRefresh && l.currentTool() == nil && l.toolHandle != nil {
+		if u := l.toolHandle.updater; u != nil && !u.disabled {
+			return l.startKitSetup(ctx, deadline)
+		}
+	}
+	if err := l.toolHandle.activate(ctx, false); err != nil {
 		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
 	}
 	tool := l.currentTool()

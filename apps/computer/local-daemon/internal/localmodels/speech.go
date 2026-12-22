@@ -1489,6 +1489,9 @@ func applySpeechProgressWithTracker(snapshot *wire.LocalSpeechSnapshot, actionNa
 // Transcribe sends a 16 kHz mono WAV buffer to the local loopback speech sidecar
 // (`/v1/audio/transcriptions`), auto-starting the sidecar in standby if needed.
 func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
+	if err := s.toolHandle.activate(ctx, false); err != nil {
+		return SpeechTranscribeResult{}, &SpeechTranscribeError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
+	}
 	if s.currentTool() == nil {
 		return SpeechTranscribeResult{}, &SpeechTranscribeError{
 			Code:    CodeToolNotInstalled,

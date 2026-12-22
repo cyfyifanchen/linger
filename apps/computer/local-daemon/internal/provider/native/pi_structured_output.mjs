@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const { schema, extra_body: options } = JSON.parse(
+const schema = JSON.parse(
   readFileSync(new URL("./structured.json", import.meta.url), "utf8"),
 );
 
@@ -11,7 +11,6 @@ export default function registerStructuredOutputExtension(pi) {
     }
     return {
       ...event.payload,
-      ...options,
       response_format: {
         type: "json_schema",
         json_schema: {

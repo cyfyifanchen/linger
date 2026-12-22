@@ -62,7 +62,8 @@ func TestCacheReaderLifecycle(t *testing.T) {
 	if err := os.MkdirAll(module, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code := `import json, sys, time
+	code := `import json, os, sys, time
+open(os.path.join(os.environ["LOCALMODELS_STATE"], "reader-ready"), "w").close()
 for line in sys.stdin:
     model = line.strip()
     if model == "exit":
@@ -97,6 +98,12 @@ for line in sys.stdin:
 	if first == nil {
 		t.Fatal("model discovery did not start the reader")
 	}
+	// Discovery starts Python asynchronously. Exercise the warm pipe without
+	// charging interpreter startup to every concurrent lookup on slow hosts.
+	waitFor(t, "cache reader startup", func() bool {
+		_, err := os.Stat(filepath.Join(fake.state, "reader-ready"))
+		return err == nil
+	})
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() { lookup("hit", true) })
@@ -117,12 +124,22 @@ for line in sys.stdin:
 		lookup(id, false)
 		lookup("hit", true)
 	}
+	lib.cacheGate <- struct{}{}
 	lib.markModelsUnloaded(map[string]struct{}{testModel: {}})
+	<-lib.cacheGate
 	lib.wg.Wait()
 	if lib.cacheReader != nil {
 		t.Fatal("idle library kept the reader")
 	}
 	lookup("hit", true)
+	reader := lib.cacheReader
+	lib.resetStateAfterStop(fake.state)
+	lib.wg.Wait()
+	select {
+	case <-reader.done:
+	default:
+		t.Fatal("stop retained the cache reader")
+	}
 	lib.Close()
 	lookup("miss", false)
 }

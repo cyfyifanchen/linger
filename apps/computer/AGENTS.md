@@ -826,7 +826,12 @@ To bump a pinned runtime version (e.g., Codex, Claude Code, or Antigravity):
    `maxBytes`) and publish a new `localmodels` release kit (updates `stack-release` manifest).
 2. In `linger`, update the pinned `localmodels` kit commit/checksum (`runtimeBaselines`
    if the minimum compatible floor also changed) and `internal/provider/native/version.go`
-   (`MinimumVersions`) when raising the minimum version floor.
+   (`MinimumVersions`) when raising the minimum version floor. Copy both
+   `versions` and `artifacts` from that release's `localmodels/runtime-lock.json`
+   into `apps/computer/local-daemon/internal/localmodels/subscription-lock.json`.
+   Run `node scripts/ci/localmodels-pin-resolve.mjs --check` to compare versions
+   against the launcher and `TestSubscriptionLockMatchesKit` with
+   `-kit-checkout` to verify the complete artifact pins.
 3. Users with a compatible newer binary already on `PATH` automatically use it without
    waiting for a Linger kit bump; users without one receive the new pinned binary on
    their next install or update.

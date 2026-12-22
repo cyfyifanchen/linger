@@ -1349,6 +1349,30 @@ describe("LocalModelsPage", () => {
     },
   );
 
+  it("keeps setup pending until the Computer reports the result", async () => {
+    const unavailable = labView({
+      available: false,
+      models: [],
+      pools: [],
+      reason: { code: "TOOL_NOT_INSTALLED" },
+    });
+    const fixture = setup([unavailable]);
+    await renderPage(fixture);
+    const button = await screen.findByRole("button", {
+      name: "Set up local models",
+    });
+    fireEvent.click(button);
+    await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
+    publishSnapshot(fixture, unavailable);
+    await waitFor(() => expect(button).toBeDisabled());
+    publishSnapshot(
+      fixture,
+      labView({ observed_at: "2026-11-13T10:00:05.000Z" }),
+    );
+    await findModels();
+    expect(button).not.toBeInTheDocument();
+  });
+
   it("sends a Tenant without Computers to Computers", async () => {
     await renderPage(setup([], []));
 

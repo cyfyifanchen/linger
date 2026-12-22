@@ -14,6 +14,7 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func signedBootstrapOptions(t *testing.T) (KitUpdaterOptions, *atomic.Int32) {
@@ -220,6 +221,8 @@ func TestInstalledKitUpgradeOnLocalAction(t *testing.T) {
 	opts.DisableAutoCheck = true
 	opts.Library = New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
 	defer opts.Library.Close()
+	blocked := errors.New("config busy")
+	opts.UpdateComputerConfig = func(string, string) error { return blocked }
 	u := NewKitUpdater(opts)
 	defer u.Close()
 	state := opts.StateDirectory
@@ -242,6 +245,10 @@ func TestInstalledKitUpgradeOnLocalAction(t *testing.T) {
 			t.Fatalf("%s startup upgraded or activated the Kit for an idle model", source.Mode)
 		}
 	}
+	if err := opts.ToolHandle.activate(t.Context(), false); !errors.Is(err, blocked) || opts.ToolHandle.Current() != nil {
+		t.Fatalf("expected rollback to the parked Kit: %v", err)
+	}
+	blocked = nil
 	if err := opts.ToolHandle.activate(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -306,40 +313,158 @@ func TestInstalledKitRestoresIndependentWorkload(t *testing.T) {
 	waitFor(t, "independent model restoration", func() bool { return h.Current() != nil })
 }
 
+func TestVoiceRequestsActivateDeferredKit(t *testing.T) {
+	python, module := kitfixture.Paths(t)
+	t.Cleanup(kitpolicy.Snapshot().Activate)
+	for _, name := range []string{"transcribe", "synthesize", "stream"} {
+		t.Run(name, func(t *testing.T) {
+			h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: t.TempDir(), BaseDirectory: t.TempDir()})
+			h.DeferInference()
+			speech := NewSpeech(SpeechOptions{ToolHandle: h, JobDirectory: t.TempDir()})
+			defer speech.Close()
+			tts := NewTts(TtsOptions{ToolHandle: h, JobDirectory: t.TempDir()})
+			defer tts.Close()
+			// Empty requests exercise activation and validation without starting a model.
+			var err error
+			switch name {
+			case "transcribe":
+				_, err = speech.Transcribe(t.Context(), SpeechTranscribeRequest{})
+			case "synthesize":
+				_, err = tts.Synthesize(t.Context(), TtsSynthesizeRequest{})
+			case "stream":
+				_, err = tts.SynthesizeStream(t.Context(), TtsSynthesizeRequest{}, nil)
+			}
+			if h.Current() == nil || err == nil {
+				t.Fatalf("request did not reach validation: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeferredKitRefreshesAllLibraries(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	python, module := kitfixture.Paths(t)
+	t.Cleanup(kitpolicy.Snapshot().Activate)
+	h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: opts.StateDirectory, BaseDirectory: opts.BaseDirectory})
+	h.DeferInference()
+	opts.ToolHandle = h
+	opts.DisableAutoCheck = true
+	var models, speech, tts atomic.Bool
+	opts.Library = New(Options{ToolHandle: h, JobDirectory: t.TempDir(), Publish: func(s wire.LocalModelsSnapshot) {
+		models.Store(s.Reason == nil || s.Reason.Code != CodeToolNotInstalled)
+	}})
+	defer opts.Library.Close()
+	opts.Speech = NewSpeech(SpeechOptions{ToolHandle: h, JobDirectory: t.TempDir(), Publish: func(s wire.LocalSpeechSnapshot) {
+		speech.Store(s.Reason == nil || s.Reason.Code != CodeToolNotInstalled)
+	}})
+	defer opts.Speech.Close()
+	opts.Tts = NewTts(TtsOptions{ToolHandle: h, JobDirectory: t.TempDir(), Publish: func(s wire.LocalTtsSnapshot) { tts.Store(s.Reason == nil || s.Reason.Code != CodeToolNotInstalled) }})
+	defer opts.Tts.Close()
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	opts.Speech.Refresh(t.Context())
+	opts.Tts.Refresh(t.Context())
+	if speech.Load() || tts.Load() || h.Current() != nil {
+		t.Fatal("passive discovery activated the Kit")
+	}
+	if err := h.activate(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "all library snapshots after activation", func() bool { return models.Load() && speech.Load() && tts.Load() })
+	if requests.Load() != 0 {
+		t.Fatal("compatible Kit triggered a download")
+	}
+}
+
 func TestFirstLocalRefreshInstallsSignedKitOnce(t *testing.T) {
 	opts, requests := signedBootstrapOptions(t)
 	opts.DisableAutoCheck = true
 	opts.ToolHandle = NewToolHandle(nil)
 	opts.Library = New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
 	defer opts.Library.Close()
-	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
-		return kitpolicy.Snapshot(), nil
+	ready := make(chan struct{})
+	opts.PrepareInference = func(ctx context.Context, _ string, _ string) (*kitpolicy.Prepared, error) {
+		select {
+		case <-ready:
+			return kitpolicy.Snapshot(), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	var saved int
+	var saved atomic.Int32
 	opts.UpdateComputerConfig = func(python, module string) error {
 		if python == "" || module == "" {
-			t.Fatal("missing first installation paths")
+			return errors.New("missing first installation paths")
 		}
-		saved++
+		saved.Add(1)
 		return nil
 	}
 	updater := NewKitUpdater(opts)
 	defer updater.Close()
 	opts.Library.Refresh(t.Context())
-	if err := opts.ToolHandle.activate(t.Context(), false); err != nil || requests.Load() != 0 || saved != 0 {
+	if err := opts.ToolHandle.activate(t.Context(), false); err != nil || requests.Load() != 0 || saved.Load() != 0 {
 		t.Fatalf("passive discovery triggered setup: %v", err)
 	}
-	refresh := func() {
-		t.Helper()
-		refusal, answered := opts.Library.Act(t.Context(), Action{Name: ActionRefresh}, time.Now().Add(time.Minute))
-		if !answered || refusal != nil || opts.ToolHandle.Current() == nil || saved != 1 {
-			t.Fatalf("first local action failed: %+v, saved=%d", refusal, saved)
+	action := Action{Name: ActionRefresh}
+	if _, answered := opts.Library.Act(t.Context(), action, time.Now().Add(-time.Second)); answered || requests.Load() != 0 {
+		t.Fatal("accepted an expired setup request")
+	}
+	for range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		refusal, answered := opts.Library.Act(ctx, action, time.Now().Add(time.Minute))
+		cancel()
+		if !answered || refusal != nil || saved.Load() != 0 {
+			t.Fatalf("setup must be accepted before verification completes: %+v", refusal)
 		}
 	}
-	refresh()
+	close(ready)
+	waitFor(t, "signed setup after disconnect", func() bool {
+		opts.Library.mu.Lock()
+		defer opts.Library.mu.Unlock()
+		return !opts.Library.kitSetupRunning
+	})
 	n := requests.Load()
-	refresh()
-	if n == 0 || requests.Load() != n {
-		t.Fatal("expected exactly one signed installation")
+	refusal, answered := opts.Library.Act(t.Context(), action, time.Now().Add(time.Minute))
+	if !answered || refusal != nil || opts.ToolHandle.Current() == nil || n == 0 || requests.Load() != n || saved.Load() != 1 {
+		t.Fatalf("expected one signed installation: %+v, saved=%d", refusal, saved.Load())
+	}
+}
+
+func TestFirstLocalRefreshReportsFailureAndAllowsRetry(t *testing.T) {
+	opts, _ := signedBootstrapOptions(t)
+	opts.DisableAutoCheck = true
+	opts.ToolHandle = NewToolHandle(nil)
+	lib := New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
+	defer lib.Close()
+	opts.Library = lib
+	var attempts atomic.Int32
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
+		if attempts.Add(1) == 1 {
+			return nil, errors.New("verification failed")
+		}
+		return kitpolicy.Snapshot(), nil
+	}
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	for attempt := 1; attempt <= 2; attempt++ {
+		if refusal, answered := lib.Act(t.Context(), Action{Name: ActionRefresh}, time.Now().Add(time.Minute)); !answered || refusal != nil {
+			t.Fatalf("setup request %d refused: %+v", attempt, refusal)
+		}
+		waitFor(t, "setup result", func() bool {
+			lib.mu.Lock()
+			defer lib.mu.Unlock()
+			return !lib.kitSetupRunning
+		})
+		if attempt == 1 {
+			lib.mu.Lock()
+			snapshot := lib.currentSnapshotLocked()
+			lib.mu.Unlock()
+			if snapshot.Reason == nil || snapshot.Reason.Code != CodeToolFailed || opts.ToolHandle.Current() != nil {
+				t.Fatalf("unexpected failed setup snapshot: %+v", snapshot.Reason)
+			}
+		}
+	}
+	if opts.ToolHandle.Current() == nil {
+		t.Fatal("retry did not activate the verified Kit")
 	}
 }

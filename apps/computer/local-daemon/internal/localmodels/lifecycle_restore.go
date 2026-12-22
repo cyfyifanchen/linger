@@ -121,9 +121,6 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			return RestoreResult{}, err
 		}
 		tool = l.currentTool()
-		if tool != nil {
-			defer l.RefreshAsync()
-		}
 	}
 	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
 		return RestoreResult{}, nil

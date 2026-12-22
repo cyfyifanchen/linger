@@ -72,7 +72,7 @@ func validatePolicy(p *Policy) error {
 	if p.RoomWarmupEngines == nil || p.PrefetchExclusions == nil {
 		return errors.New("missing Kit engine capabilities")
 	}
-	if p.Schema != "localmodels.inference-policy/v1" || !budgetName.MatchString(p.VoiceBudgetField) || !token.MatchString(p.EffortField) || len(p.Levels) == 0 || len(p.Levels) > 8 || p.Profiles[""].Views == nil {
+	if p.Schema != "localmodels.inference-policy/v1" || len(p.Levels) == 0 || len(p.Levels) > 8 || p.Profiles[""].Views == nil {
 		return errors.New("invalid Kit inference policy")
 	}
 	if !p.Catalog.valid() {

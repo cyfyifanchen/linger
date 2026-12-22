@@ -64,7 +64,7 @@ func TestAdapterBoundaries(t *testing.T) {
 }
 
 func TestKitProfiles(t *testing.T) {
-	if len(Current().Profiles) == 0 || len(Current().Levels) == 0 || !budgetName.MatchString(Current().VoiceBudgetField) {
+	if len(Current().Profiles) == 0 || len(Current().Levels) == 0 {
 		t.Fatal("incomplete native contract")
 	}
 	for control, profile := range Current().Profiles {

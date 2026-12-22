@@ -617,7 +617,7 @@ func TestInvokePiModelWithExtensionInjectsManagedNodePath(t *testing.T) {
 	mcpExt := filepath.Join(toolsRoot, "tools", "pi-mcp.mjs")
 	wantNodeModules := filepath.Join(toolsRoot, "node_modules")
 	scratch := t.TempDir()
-	extFile, err := WritePiStructuredOutputExtension(scratch, json.RawMessage(`{"type":"object"}`), 0)
+	extFile, err := WritePiStructuredOutputExtension(scratch, json.RawMessage(`{"type":"object"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

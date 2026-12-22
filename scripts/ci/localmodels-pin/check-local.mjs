@@ -16,7 +16,7 @@ import {
   expectedKitMirrors,
   expectedRuntimeMirrors,
 } from "./url.mjs";
-import { pep440ToNpmVersion } from "./version.mjs";
+import { pep440ToNpmVersion, recordsEqual } from "./version.mjs";
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -96,6 +96,18 @@ export function checkLocalConsistency({
   );
   const sh = parseStackSh(stackShBytes.toString("utf8"), STACK_SH_PATH);
   const ps1 = parseStackPs1(stackPs1Bytes.toString("utf8"), STACK_PS1_PATH);
+
+  // Pi ships separately. All other pinned runtimes are installed by the Daemon.
+  const lockPath =
+    "apps/computer/local-daemon/internal/localmodels/subscription-lock.json";
+  const lock = JSON.parse(readFileSync(path.join(root, lockPath), "utf8"));
+  const subscriptions = { ...sh.runtimeVersions };
+  delete subscriptions.pi;
+  if (!recordsEqual(lock.versions ?? {}, subscriptions)) {
+    mismatches.push(
+      `${lockPath}: refresh versions and artifacts from the Kit runtime-lock.json to match ${STACK_SH_PATH}`,
+    );
+  }
 
   const expectedNpm = pep440ToNpmVersion(sh.version);
   if (!COMMIT_SHA_PATTERN.test(sh.sourceCommit))

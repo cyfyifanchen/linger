@@ -9,32 +9,24 @@ import (
 	"maps"
 	"path/filepath"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 )
 
 //go:embed pi_structured_output.mjs
 var piStructuredOutputExtensionSource []byte
 
-// WritePiStructuredOutputExtension writes the request options and the embedded minimal
+// WritePiStructuredOutputExtension writes the schema and the embedded minimal
 // before_provider_request extension into scratchDir and returns the extension
 // path to pass to `pi --extension`.
-func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage, reasoningBudget int) (string, error) {
+func WritePiStructuredOutputExtension(scratchDir string, schema json.RawMessage) (string, error) {
 	if err := privatefs.EnsureDir(scratchDir); err != nil {
 		return "", err
 	}
-	var extra map[string]int
-	if reasoningBudget > 0 {
-		extra = map[string]int{kitpolicy.Current().VoiceBudgetField: reasoningBudget}
-	}
-	options, err := json.Marshal(struct {
-		Schema json.RawMessage `json:"schema"`
-		Extra  map[string]int  `json:"extra_body,omitempty"`
-	}{schema, extra})
+	data, err := json.Marshal(schema)
 	if err != nil {
 		return "", err
 	}
-	if err := privatefs.WriteFile(filepath.Join(scratchDir, "structured.json"), options, true); err != nil {
+	if err := privatefs.WriteFile(filepath.Join(scratchDir, "structured.json"), data, true); err != nil {
 		return "", err
 	}
 	extPath := filepath.Join(scratchDir, "pi_structured_output.mjs")

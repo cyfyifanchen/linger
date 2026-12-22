@@ -67,8 +67,6 @@ type Policy struct {
 	Levels                    []string            `json:"levels"`
 	Profiles                  map[string]preset   `json:"profiles"`
 	EngineNames               map[string]string   `json:"engine_names"`
-	VoiceBudgetField          string              `json:"voice_budget_field"`
-	EffortField               string              `json:"effort_field"`
 }
 
 var (

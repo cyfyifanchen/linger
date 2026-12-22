@@ -55,7 +55,7 @@ func invokePiModel(
 	prompt := request.Input
 	if request.Mode == ModelInvokeStructured {
 		if request.PiNativeJSONSchema {
-			extensionFile, err = native.WritePiStructuredOutputExtension(scratch, request.OutputSchema, request.PiReasoningBudgetTokens)
+			extensionFile, err = native.WritePiStructuredOutputExtension(scratch, request.OutputSchema)
 			if err != nil {
 				return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Could not prepare Pi structured output extension"}
 			}

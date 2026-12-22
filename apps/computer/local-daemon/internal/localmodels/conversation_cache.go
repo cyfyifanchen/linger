@@ -105,25 +105,20 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 
 const cacheReplyLimit = 4096
 
-// Start the interpreter during discovery, without scanning or waiting under mu.
-// An in-flight lookup owns its reader until it finishes.
+// Coalesce changes while a lookup owns the pipe. Read the latest load
+// state after acquiring the gate so a stop or swap cannot be dropped.
 func (l *Library) syncCacheReaderLocked() {
-	if l.closed {
+	if l.closed || l.cacheSyncPending || l.cacheGate == nil {
 		return
 	}
-	select {
-	case l.cacheGate <- struct{}{}:
-	default:
-		return
-	}
-	loaded := len(l.piInstances) > 0
-	if (!loaded && l.cacheReader == nil) ||
-		(loaded && l.cacheReader != nil && l.cacheReader.generation == l.toolHandle.Generation()) {
-		<-l.cacheGate
-		return
-	}
+	l.cacheSyncPending = true
 	l.wg.Go(func() {
+		l.cacheGate <- struct{}{}
 		defer func() { <-l.cacheGate }()
+		l.mu.Lock()
+		l.cacheSyncPending = false
+		loaded := !l.closed && len(l.piInstances) > 0
+		l.mu.Unlock()
 		if loaded {
 			l.prepareCacheReader(l.toolHandle.Snapshot())
 		} else {

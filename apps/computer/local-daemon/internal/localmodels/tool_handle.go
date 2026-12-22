@@ -162,7 +162,9 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 	h.activation.Lock()
 	defer h.activation.Unlock()
 	candidate := h.pending
-	if h.Current() != nil || (candidate != nil && h.Generation() != candidate.generation+1) {
+	// A failed live swap advances the generation even when it rolls back to
+	// nil. Only an active replacement supersedes the parked installation.
+	if h.Current() != nil {
 		h.pending = nil
 		return nil
 	}
@@ -201,6 +203,10 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 	h.pending = nil
 	if u != nil {
 		u.Start(u.ctx)
+		u.refreshVoiceLibrariesAsync()
+		if u.library != nil {
+			u.library.RefreshAsync()
+		}
 	}
 	return nil
 }

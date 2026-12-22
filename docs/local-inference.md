@@ -4,11 +4,9 @@
 
 ![Agents, runtimes, gateway, models and assets: the whole stack on one machine](../assets/feature-local-stack.jpg)
 
-Claude Code, Codex and Pi run as they always do, while a local gateway points
-them at models on your own machine, with Gemini CLI, OpenCode and Hermes coming
-next. Your wiki, memory, sessions and files stay on your disk, and a remote
-model or the subscription you already pay for joins only when you ask. One
-install sets up a language model, and it stays quick even on a fanless laptop.
+Pi can use a model managed on this computer or connect to your own API
+endpoint. You can also use a subscription through the provider's runtime.
+Your wiki, memory, sessions and files stay on your disk.
 
 Antigravity uses the provider configured in its own CLI through ACP.
 See [Antigravity setup](../apps/computer/README.md#antigravity).
@@ -18,34 +16,33 @@ How agents, approvals and background work share a model is in
 
 ## Model source
 
-Each computer serves all of its agents from one source at a time. Setup asks
-for it, and **Settings › Models** switches it later to Local model or BYOK; it
-does not offer a switch to Subscription. Choosing BYOK or Subscription in setup
-downloads no local model and does not wait for the check of this computer; add
-a local model later from **Settings › Models**.
+Choose a model source in Desktop setup. Selecting **Local model** starts
+the device check. The other two options work without installing Python
+or the LocalModels Kit.
 
-| Source       | Runtime                  | Where the model runs                                                                       |
-| ------------ | ------------------------ | ------------------------------------------------------------------------------------------ |
-| Local model  | Pi                       | A model loaded on this computer, through the local gateway                                 |
-| Subscription | Claude Code or Codex     | The plan the runtime is signed in to, with its own settings                                |
-| BYOK         | Claude Code, Codex or Pi | Your own OpenAI-compatible or Anthropic endpoint, key and model, through the local gateway |
+![Desktop setup with Subscription selected](local-inference/desktop-setup.png)
 
-For BYOK you enter the base URL and key, and optionally a path and an
-endpoint. Requests go to base URL + path + endpoint: the path defaults to
-`/v1` and the endpoint to the runtime's own (`/messages` for Claude Code,
-`/responses` for Codex, `/chat/completions` for Pi), and `-` leaves either one
-out, so a provider under `/api/paas/v4` or a full request address pasted into
-the base URL works too. The full address's ending sets the request format
-(OpenAI Chat Completions, OpenAI Responses or Anthropic Messages); an address
-that ends otherwise uses the runtime's own format. Nothing is probed: the refresh
-button lists models at base URL + path + `/models`, with their names and
-context windows, and **Test** sends one request to the full address. You type
-the model ID when the endpoint lists none. BYOK needs a Computer at 0.56.0 or
-later. The key stays on the computer in an owner-only file; the server never
-stores or shows it. A switch moves every agent on the computer to the new runtime and
-model, and leaving Local model unloads the local models to free memory. When an
-agent is still working, the switch asks first and ends that work only if you
-confirm.
+| Source       | Runtime                           | Where the model runs                               |
+| ------------ | --------------------------------- | -------------------------------------------------- |
+| Local model  | Pi                                | This computer, managed by the LocalModels Kit      |
+| Subscription | Claude Code, Codex or Antigravity | Your signed-in provider's service                  |
+| BYOK         | Pi                                | A provider or a model server you run at an API URL |
+
+The computer owner can add a local model later in **Settings › Models › Local
+model**. Choose **Set up local models** to activate an installed Kit or download
+the signed tools. Setup continues on the computer if the web app reconnects.
+Opening this page alone never starts the download.
+
+![The owner can start local model setup from Settings](local-inference/web-models.png)
+
+Settings lets you switch to Local model or BYOK. If an agent is working,
+confirm before ending that work. Saving a BYOK endpoint leaves loaded local
+models available. Switching to a local model keeps your saved endpoint.
+
+For BYOK, enter the API URL and key. Linger supports OpenAI Chat Completions,
+OpenAI Responses and Anthropic Messages. Refresh to list models or type the
+model ID. Choose **Test** to check the endpoint. The computer stores your
+key in a private file.
 
 ### Reuse a running local model server
 
@@ -76,9 +73,8 @@ saved endpoint. Choose **Save & Switch to BYOK** to use the endpoint, or
 
 On Subscription, Claude Code and Codex keep their own web search, and agents
 are told to use it first and `teamhub web search` and `teamhub web open` when it
-fails. On Local model and BYOK the gateway cannot run that provider-hosted
-search, so the computer turns it off and agents search and read pages only with
-`teamhub web search` and `teamhub web open`, as Pi always does. A Claude Code
+fails. On Local model and BYOK, Pi uses `teamhub web search` and
+`teamhub web open` for search and page access. A Claude Code
 or Codex that reaches its model through an API endpoint set up in its own
 configuration keeps its web tools, but agents are told to use the `teamhub web`
 commands instead, since those tools may not work through that API. The

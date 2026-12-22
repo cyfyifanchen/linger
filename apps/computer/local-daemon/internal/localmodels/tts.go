@@ -1497,20 +1497,24 @@ func applyTtsProgressWithTracker(snapshot *wire.LocalTtsSnapshot, actionName, fa
 	return false, false
 }
 
+func (t *TtsLibrary) prepareSynthesis(ctx context.Context, req TtsSynthesizeRequest) error {
+	if err := t.toolHandle.activate(ctx, false); err != nil {
+		return &TtsSynthesizeError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
+	}
+	if t.currentTool() == nil {
+		return &TtsSynthesizeError{Code: CodeToolNotInstalled, Message: "localmodels tool is not installed"}
+	}
+	if strings.TrimSpace(req.Input) == "" {
+		return &TtsSynthesizeError{Code: "INVALID_INPUT", Message: "input text is required"}
+	}
+	return nil
+}
+
 // Synthesize calls the local loopback TTS sidecar (`POST /v1/audio/speech`),
 // auto-starting the sidecar in standby if needed.
 func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (TtsSynthesizeResult, error) {
-	if t.currentTool() == nil {
-		return TtsSynthesizeResult{}, &TtsSynthesizeError{
-			Code:    CodeToolNotInstalled,
-			Message: "localmodels tool is not installed",
-		}
-	}
-	if strings.TrimSpace(req.Input) == "" {
-		return TtsSynthesizeResult{}, &TtsSynthesizeError{
-			Code:    "INVALID_INPUT",
-			Message: "input text is required",
-		}
+	if err := t.prepareSynthesis(ctx, req); err != nil {
+		return TtsSynthesizeResult{}, err
 	}
 	result, err := t.synthesizeOnSidecar(ctx, req)
 	if err != nil {
@@ -1558,17 +1562,8 @@ func (t *TtsLibrary) SynthesizeStream(
 	req TtsSynthesizeRequest,
 	onChunk func(meta TtsStreamMeta, pcm []byte) error,
 ) (TtsStreamResult, error) {
-	if t.currentTool() == nil {
-		return TtsStreamResult{}, &TtsSynthesizeError{
-			Code:    CodeToolNotInstalled,
-			Message: "localmodels tool is not installed",
-		}
-	}
-	if strings.TrimSpace(req.Input) == "" {
-		return TtsStreamResult{}, &TtsSynthesizeError{
-			Code:    "INVALID_INPUT",
-			Message: "input text is required",
-		}
+	if err := t.prepareSynthesis(ctx, req); err != nil {
+		return TtsStreamResult{}, err
 	}
 	if onChunk == nil {
 		return TtsStreamResult{}, &TtsSynthesizeError{

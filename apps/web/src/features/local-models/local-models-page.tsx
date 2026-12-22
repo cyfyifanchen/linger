@@ -572,7 +572,7 @@ function ComputerModels({
   const refresh = useMutation<
     LocalModelsRefreshAccepted,
     Error,
-    { automatic?: boolean; reconnected?: boolean } | undefined
+    { automatic?: boolean; reconnected?: boolean; setupAt?: string } | undefined
   >({
     mutationFn: () => refreshLocalComputerModels(client, tenantId, computerId),
     mutationKey: localModelsRefreshMutationKey(tenantId, computerId),
@@ -610,8 +610,20 @@ function ComputerModels({
   const { mutate: triggerRefresh } = refresh;
   function recheckMemory() {
     if (refresh.isPending) return;
-    triggerRefresh(undefined);
+    triggerRefresh(
+      view?.reason?.code === "TOOL_NOT_INSTALLED"
+        ? { setupAt: view.observed_at }
+        : undefined,
+    );
   }
+  // Setup is acknowledged before download. Keep the action busy until the
+  // Computer reports a new snapshot, even if an immediate refetch is stale.
+  const settingUp =
+    refresh.isSuccess &&
+    refresh.variables?.setupAt !== undefined &&
+    refresh.variables.setupAt === view?.observed_at &&
+    view.reason?.code === "TOOL_NOT_INSTALLED" &&
+    !offline;
   const canRecheck = Boolean(
     view?.available && view.viewer_is_owner && !offline,
   );
@@ -883,7 +895,7 @@ function ComputerModels({
                 triggerPiPrewarm("local");
                 switcher.request({ local_model_id: modelId, mode: "local" });
               }}
-              rechecking={refresh.isPending}
+              rechecking={refresh.isPending || settingUp}
               setDialog={setDialog}
               status={status}
               switching={switching}

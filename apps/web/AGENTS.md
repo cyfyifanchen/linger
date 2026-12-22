@@ -162,8 +162,8 @@ tool completions and the next call, until a narrative beat or Run stop.
   after the owner confirms. The Local model
   tab is one Computer's model library as TeamHub last stored it. On
   `TOOL_NOT_INSTALLED`, an explicit owner refresh activates a dormant Kit
-  or requests the first signed installation. Page loads and reconnections
-  only refresh available libraries. The Computer
+  or requests the first signed installation. Keep setup busy after acceptance
+  until the next reported snapshot. The Computer
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
@@ -291,7 +291,7 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
-  fresh `POST .../local-models` memory snapshot for the owner, while
+  fresh `POST .../local-models` memory snapshot for an available owner library.
   `LOCAL_COMPUTER_OFFLINE` disables BYOK edits immediately. A Computer's detail
   on the Computers page links here, reads `model-source` for its active runtime
   pill, and reads no local model library state itself.

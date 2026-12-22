@@ -348,7 +348,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   a loaded model. A resume can start it on demand. Requests share the
   interpreter and serialize within the 500 ms budget, including queue time.
   The library discards a failed reader and fences replies across Kit swaps.
-  The reader stops on library close or idle discovery with no loaded models.
+  The reader stops on library close, StopAll or the last unload, even when
+  a lookup is in flight.
   Kits without the reader use the single-call `library conversation-cache`
   command. Only the Kit interprets model-wide
   cache files and excludes static prefix pins. The result is valid for
@@ -643,10 +644,14 @@ a Run the Daemon can load the downloaded model that the Agent names.
   speech or TTS workloads still qualify for startup restoration. When no Kit
   is installed, only an explicit local selection or
   owner-requested library refresh can start the first signed install. Passive
-  inventory never installs a Kit. Desktop shares the instance's existing
+  inventory never installs a Kit. The daemon acknowledges setup before the
+  download, coalesces repeated clicks and continues across gateway reconnects.
+  A failed swap keeps the parked Kit eligible for retry. Desktop shares the instance's existing
   tools directory, state and model data across restarts.
   An explicit local library, speech or TTS action activates an installed Kit or
-  requests a signed upgrade. Preserve startup restoration for independent
+  requests a signed upgrade. Transcription and both TTS playback paths wake
+  an installed Kit on demand. Activation refreshes model, speech and TTS
+  snapshots together. Preserve startup restoration for independent
   local deployments regardless of the selected chat source. A saved local
   plan still works when no model source has been recorded.
 - `internal/kitpolicy` loads `localmodels.inference/v1` from the selected Kit.
