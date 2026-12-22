@@ -72,7 +72,6 @@ export function RuntimePermissionDecision(props: RoomMessageCardProps) {
             />
           }
           iconVariant="system"
-          subtitle={permission.rationale?.trim() || undefined}
           title={decisionCardHeading(card, t)}
         />
       }

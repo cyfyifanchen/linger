@@ -90,9 +90,13 @@ export function cardNoticeLines(
 
   if (card.kind === "question") {
     if (card.status !== "answered") {
+      const first = card.question?.questions?.[0];
+      const prompt = first
+        ? displayAgentOpeningQuestion(card, first, t).prompt.trim()
+        : "";
       return [
         line(cardsMessages.noticeUnanswered, {
-          title: decisionCardHeading(card, t),
+          title: decisionCardHeading(card, t).trim() || prompt,
         }),
       ];
     }

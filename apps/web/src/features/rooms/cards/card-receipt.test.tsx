@@ -153,6 +153,62 @@ describe("SettledCardReceipt", () => {
       ).toBeVisible(),
     );
   });
+
+  it("includes the first question prompt in expired, withdrawn, and stopped question receipts when title is blank", () => {
+    const expiredQuestion: DecisionMessageCard = {
+      card_type: "personal_notice",
+      decision_id: "q-exp",
+      decision_owner: owner,
+      intent: "decision_requested",
+      kind: "question",
+      question: {
+        questions: [
+          {
+            id: "release",
+            input: "radio",
+            options: [{ id: "now", label: "Ship now" }],
+            prompt: "When should we cut the release?",
+          },
+        ],
+      },
+      requester: agent,
+      status: "expired",
+      title: "",
+      version: 2,
+    };
+
+    const { rerender } = render(
+      <SettledCardReceipt
+        card={expiredQuestion}
+        currentActorId="alice"
+        messageId="msg-q-exp"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /Expired When should we cut the release\?/,
+      }),
+    ).toHaveClass("card-receipt");
+
+    rerender(
+      <SettledCardReceipt
+        card={{ ...expiredQuestion, outcome_code: "withdrawn_by_agent" }}
+        currentActorId="alice"
+        messageId="msg-q-exp"
+        onDecision={vi.fn()}
+        roomId="room-1"
+        tenantId="tenant-1"
+      />,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: /Withdrawn When should we cut the release\?/,
+      }),
+    ).toHaveClass("card-receipt");
+  });
 });
 
 describe("WeChatConnectionBar", () => {

@@ -1535,6 +1535,65 @@ describe("Room Message timeline cards", () => {
     expect(screen.queryByText("Only Bob can decide.")).toBeNull();
   });
 
+  it("auto-collapses a pending card into a 40px receipt when its local deadline expires", async () => {
+    const message = roomCreationCardMessage();
+    message.card = {
+      card_type: "personal_notice",
+      decision_id: "q-local-expiry",
+      decision_owner: { display_name: "Alice", id: "human-1", kind: "human" },
+      expires_at: new Date(Date.now() + 900).toISOString(),
+      intent: "decision_requested",
+      kind: "question",
+      question: {
+        questions: [
+          {
+            id: "q1",
+            input: "radio",
+            options: [
+              { id: "a", label: "Option A" },
+              { id: "b", label: "Option B" },
+            ],
+            prompt: "Should we proceed?",
+          },
+        ],
+      },
+      requester: { display_name: "Codex", id: "agent-1", kind: "agent" },
+      status: "pending",
+      title: "",
+      version: 1,
+    };
+
+    renderTimeline(message);
+    expect(
+      await screen.findByRole("button", { name: "Option A" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Expired Should we proceed\?/ }),
+    ).toBeNull();
+
+    const receipt = await screen.findByRole(
+      "button",
+      {
+        name: /Expired Should we proceed\?/,
+      },
+      { timeout: 3_000 },
+    );
+    expect(receipt).toHaveClass("card-receipt");
+    expect(receipt).toHaveAttribute("data-card-receipt", "collapsed");
+
+    fireEvent.click(receipt);
+    expect(await screen.findByText("Expired")).toBeVisible();
+    const collapse = screen.getByRole("button", { name: "Collapse" });
+    expect(collapse).toBeVisible();
+
+    fireEvent.click(collapse);
+    expect(
+      await screen.findByRole("button", {
+        name: /Expired Should we proceed\?/,
+      }),
+    ).toHaveAttribute("data-card-receipt", "collapsed");
+  });
+
   it("routes View activity from the compact status to the Room sidebar", () => {
     const onViewActivity = vi.fn();
     const initialEvents = [

@@ -492,10 +492,16 @@ describe("Runtime permission decisions", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps the review's rationale in view under the summary row", () => {
-    renderCard(permissionCard());
+  it("keeps the header minimalist without rendering rationale boilerplate", () => {
+    renderCard(
+      permissionCard({
+        ...patchDetail,
+        rationale:
+          "The automatic permission review is unavailable. Review this exact action before approving it; it has not run.",
+      }),
+    );
     expect(
-      screen.getByText(permissionCard().runtime_permission!.rationale),
-    ).toBeVisible();
+      screen.queryByText(/automatic permission review is unavailable/i),
+    ).not.toBeInTheDocument();
   });
 });
