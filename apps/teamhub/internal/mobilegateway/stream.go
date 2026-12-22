@@ -75,6 +75,18 @@ func (st *stream) finishInput() {
 	st.mu.Unlock()
 }
 
+// stopInput wakes a blocked next() caller and stops accepting further inbound
+// frames without cancelling st.ctx or purging queued outbound frames. Used when
+// a socket bridge ends normally so final outbound messages and End still drain.
+func (st *stream) stopInput(cause error) {
+	st.mu.Lock()
+	if st.err == nil {
+		st.err = cause
+	}
+	st.cond.Broadcast()
+	st.mu.Unlock()
+}
+
 func (st *stream) abort(cause error) {
 	st.mu.Lock()
 	if st.err == nil {

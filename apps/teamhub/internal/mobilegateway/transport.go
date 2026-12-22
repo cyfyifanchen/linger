@@ -30,6 +30,8 @@ const relayMaxMessage = 70000
 // megabytes of buffered bulk download data, and backpressure surfaces early.
 const tcpNotSentLowatBytes = 128 * 1024
 
+var errPongClosed = errors.New("wsWire closed before writing pong")
+
 // wsWire adapts a gorilla WebSocket to wire. WebSocket pings are coalesced and
 // answered on a dedicated connection-scoped goroutine so slow Pong writes can
 // never block ReadMessage, control handling, or session shutdown.
@@ -117,6 +119,9 @@ func (w *wsWire) pongLoop() {
 		w.pongPending = false
 		w.pongMu.Unlock()
 		if err := w.writePong(data); err != nil {
+			if errors.Is(err, errPongClosed) {
+				return
+			}
 			w.pongMu.Lock()
 			w.pongFailed = true
 			select {
@@ -140,7 +145,7 @@ func (w *wsWire) pongLoop() {
 func (w *wsWire) writePong(data []byte) error {
 	select {
 	case <-w.closed:
-		return net.ErrClosed
+		return errPongClosed
 	default:
 	}
 	netConn := w.conn.NetConn()

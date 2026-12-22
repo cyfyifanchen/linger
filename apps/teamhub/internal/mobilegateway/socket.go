@@ -48,40 +48,45 @@ func (s *session) dispatchSocket(st *stream, raw []byte) {
 
 	ctx, cancel := context.WithCancel(st.ctx)
 	defer cancel()
-	// Bridge to phone.
+
+	bridgeDone := make(chan struct{})
+	// Bridge to phone: forward every message until the bridge closes or the
+	// stream is explicitly reset/aborted. The single exit path below emits
+	// frameEnd once after this reader finishes.
 	go func() {
+		defer close(bridgeDone)
 		defer cancel()
 		for {
 			kind, message, err := conn.ReadMessage()
 			if err != nil {
-				if ctx.Err() == nil {
-					_ = s.emitUrgent(s.ctx, frameEnd, st.id, nil)
-				}
 				return
 			}
 			frameKind := frameData
 			if kind == websocket.TextMessage {
 				frameKind = frameText
 			}
-			if err := s.emitUrgent(ctx, frameKind, st.id, message); err != nil {
+			if err := s.emitUrgent(st.ctx, frameKind, st.id, message); err != nil {
 				return
 			}
 		}
 	}()
-	// Phone to bridge.
+
+	// Stop the bridge and wake st.next() on normal exit without calling
+	// st.abort (which cancels st.ctx and purges queued outbound frames).
+	closeDone := make(chan struct{})
 	go func() {
+		defer close(closeDone)
 		<-ctx.Done()
-		// The loop below may be waiting for the phone; wake it so the stream
-		// is released when the bridge ends first.
-		st.abort(context.Canceled)
+		st.stopInput(context.Canceled)
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline(writeTimeout))
 		_ = conn.Close()
 	}()
+
+	// Phone to bridge.
 	for {
 		item, err := st.next()
 		if err != nil {
-			cancel()
-			return
+			break
 		}
 		kind := websocket.BinaryMessage
 		if item.kind == frameText {
@@ -89,8 +94,19 @@ func (s *session) dispatchSocket(st *stream, raw []byte) {
 		}
 		_ = conn.SetWriteDeadline(deadline(writeTimeout))
 		if err := conn.WriteMessage(kind, item.data); err != nil {
-			cancel()
-			return
+			break
 		}
+	}
+
+	cancel()
+	<-closeDone
+	<-bridgeDone
+
+	// Single exit path: emit exactly one frameEnd unless the stream was
+	// explicitly reset or the session shut down (st.ctx cancelled). Waiting on
+	// a full urgent queue observes st.ctx so a reset aborts immediately without
+	// enqueuing a stale End after purgeStream.
+	if st.ctx.Err() == nil {
+		_ = s.emitUrgent(st.ctx, frameEnd, st.id, nil)
 	}
 }

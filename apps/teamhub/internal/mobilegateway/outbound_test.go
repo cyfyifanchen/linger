@@ -1183,6 +1183,46 @@ func TestOutboundQueueBoundsFinishedHTTPResponsesAndReclaimsBudget(t *testing.T)
 		t.Fatal("producer blocked on session budget did not wake after purgeStream")
 	}
 	q.close()
+
+	// Verify byte budget (maxStreamQueuedBytes) caps large frames BEFORE the
+	// frame count cap is hit, and purgeStream reclaims bytes and wakes blocked producers.
+	bCtx, bCancel := context.WithCancel(context.Background())
+	defer bCancel()
+	bq := newOutboundQueue(bCtx)
+	bigPayload := make([]byte, 512*1024)
+	chunksToFillBytes := maxStreamQueuedBytes / len(bigPayload) // 16 frames << 256 frame cap
+	for i := range chunksToFillBytes {
+		streamID := uint32(1 + (i/interactiveStreamQueueDepth)*2)
+		if err := bq.enqueueStream(bCtx, streamID, bigPayload, len(bigPayload), streamInteractive); err != nil {
+			t.Fatalf("fill byte budget %d: %v", i, err)
+		}
+	}
+	bq.mu.Lock()
+	gotFrames, gotBytes := bq.streamFrames, bq.streamBytes
+	bq.mu.Unlock()
+	if gotFrames != chunksToFillBytes || gotBytes != maxStreamQueuedBytes {
+		t.Fatalf("byte-saturated queue = (%d frames, %d bytes), want (%d, %d)", gotFrames, gotBytes, chunksToFillBytes, maxStreamQueuedBytes)
+	}
+	byteBlocked := make(chan error, 1)
+	go func() {
+		byteBlocked <- bq.enqueueStream(bCtx, 999, bigPayload, len(bigPayload), streamInteractive)
+	}()
+	// Confirm producer stays blocked while byte budget is full, then wakes on purgeStream.
+	select {
+	case err := <-byteBlocked:
+		t.Fatalf("producer exceeded byte budget before purge: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	bq.purgeStream(1)
+	select {
+	case err := <-byteBlocked:
+		if err != nil {
+			t.Fatalf("byte-blocked producer failed after purge: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("byte-blocked producer did not wake after purgeStream")
+	}
+	bq.close()
 	q.mu.Lock()
 	closedFrames, closedBytes := q.streamFrames, q.streamBytes
 	q.mu.Unlock()
@@ -1290,7 +1330,6 @@ func TestWSWireNonBlockingPongUnderBackpressureAndShutdown(t *testing.T) {
 			return
 		}
 		serverConns <- conn
-		select {}
 	}))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
@@ -1656,4 +1695,224 @@ func handshakePair(t *testing.T) (*noise.CipherState, *noise.CipherState, error)
 	}
 	_, _, recv, send, err := r.readThird(msg3)
 	return recv, send, err
+}
+
+func TestVoiceBridgeNormalCloseAndResetOrdering(t *testing.T) {
+	openVoiceSession := func(t *testing.T, onBridge func(conn *websocket.Conn)) (*session, *testPhone, *gatedWire) {
+		t.Helper()
+		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				onBridge(conn)
+			}()
+		}))
+		t.Cleanup(bridgeSrv.Close)
+
+		g := newTestGateway(t, http.NewServeMux(), &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+		g.voiceBridgeURL = "ws" + strings.TrimPrefix(bridgeSrv.URL, "http")
+		gw, phoneEnd := newGatedPipe()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go g.serve(ctx, gw, "lan")
+		phone := dialPhone(t, phoneEnd, g.PublicKey(), phoneKey(t), helloPayload{Type: "pair", Invite: "i"})
+		sess := onlySession(t, g)
+
+		head, _ := json.Marshal(socketHead{Path: voiceBridgePath})
+		phone.write(frameSocket, 1, head)
+		resp := phone.next()
+		if resp.stream != 1 || resp.kind != frameResponse {
+			t.Fatalf("expected 101 frameResponse for voice socket, got stream=%d kind=%v", resp.stream, resp.kind)
+		}
+		return sess, phone, gw
+	}
+
+	t.Run("bridge sends final error then closes while downlink paused", func(t *testing.T) {
+		bridgeReady := make(chan struct{})
+		sendAndClose := make(chan struct{})
+		sess, phone, gw := openVoiceSession(t, func(conn *websocket.Conn) {
+			close(bridgeReady)
+			<-sendAndClose
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","code":"VOICE_FATAL"}`))
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done"), time.Now().Add(time.Second))
+		})
+		<-bridgeReady
+
+		// Pause downlink before the bridge sends its terminal error and closes.
+		gw.setGated(true)
+		close(sendAndClose)
+
+		// Wait until dispatchSocket finishes completely (including st.finish) while
+		// downlink is still paused, proving normal exit does NOT purge urgent frames.
+		waitCondition(t, 3*time.Second, "voice stream finished while downlink paused", func() bool {
+			sess.mu.Lock()
+			defer sess.mu.Unlock()
+			return len(sess.streams) == 0
+		})
+
+		// Resume downlink and verify the phone receives the final error message
+		// followed by exactly one End frame.
+		gw.setGated(false)
+		gw.allowOne <- struct{}{}
+
+		first := phone.next()
+		if first.stream != 1 || first.kind != frameText || string(first.payload) != `{"type":"error","code":"VOICE_FATAL"}` {
+			t.Fatalf("first frame after resume = (stream=%d kind=%v payload=%q), want final error text", first.stream, first.kind, first.payload)
+		}
+		second := phone.next()
+		if second.stream != 1 || second.kind != frameEnd {
+			t.Fatalf("second frame after resume = (stream=%d kind=%v), want frameEnd", second.stream, second.kind)
+		}
+		select {
+		case extra := <-phone.frames:
+			t.Fatalf("unexpected extra frame after voice End: stream=%d kind=%v payload=%q", extra.stream, extra.kind, extra.payload)
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("phone sends stop and End first and receives unique End to release socket", func(t *testing.T) {
+		gotStop := make(chan string, 1)
+		sess, phone, _ := openVoiceSession(t, func(conn *websocket.Conn) {
+			for {
+				kind, msg, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				if kind == websocket.TextMessage {
+					select {
+					case gotStop <- string(msg):
+					default:
+					}
+				}
+			}
+		})
+
+		phone.write(frameText, 1, []byte(`{"type":"stop"}`))
+		phone.write(frameEnd, 1, nil)
+
+		select {
+		case msg := <-gotStop:
+			if msg != `{"type":"stop"}` {
+				t.Fatalf("bridge received %q, want stop message", msg)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("bridge did not receive phone stop message")
+		}
+
+		// Ignore any upload-window credit returned for the stop frame itself; the
+		// gateway must emit a unique frameEnd on stream 1.
+		var endFrame frame
+		for {
+			f := phone.next()
+			if f.stream == 1 && f.kind == frameWindow {
+				continue
+			}
+			endFrame = f
+			break
+		}
+		if endFrame.stream != 1 || endFrame.kind != frameEnd {
+			t.Fatalf("expected unique frameEnd on stream 1, got stream=%d kind=%v", endFrame.stream, endFrame.kind)
+		}
+		waitCondition(t, 2*time.Second, "voice stream released after normal phone stop", func() bool {
+			sess.mu.Lock()
+			defer sess.mu.Unlock()
+			return len(sess.streams) == 0
+		})
+		select {
+		case extra := <-phone.frames:
+			t.Fatalf("unexpected extra frame after phone-initiated stop: stream=%d kind=%v", extra.stream, extra.kind)
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("phone reset while End waits on full urgent queue drops stale frames without affecting other streams", func(t *testing.T) {
+		bridgeReady := make(chan struct{})
+		fillAndClose := make(chan struct{})
+		sess, phone, gw := openVoiceSession(t, func(conn *websocket.Conn) {
+			close(bridgeReady)
+			<-fillAndClose
+			// Fill the remaining urgentQueueDepth-1 slots with stream 1 messages,
+			// then close so dispatchSocket blocks trying to enqueue frameEnd.
+			for i := range urgentQueueDepth - 1 {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprintf("msg-%d", i))); err != nil {
+					return
+				}
+			}
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "done"), time.Now().Add(time.Second))
+		})
+		<-bridgeReady
+
+		// Pause downlink and seed two urgent frames for another stream (99):
+		// the first is popped by writeLoop onto the gated wire, the second stays
+		// inside sess.outbound.urgent to verify purgeStream(1) preserves it.
+		gw.setGated(true)
+		if err := sess.emitUrgent(sess.ctx, frameText, 99, []byte("other-inflight")); err != nil {
+			t.Fatalf("emit other stream inflight frame: %v", err)
+		}
+		if err := sess.emitUrgent(sess.ctx, frameText, 99, []byte("other-queued")); err != nil {
+			t.Fatalf("emit other stream queued frame: %v", err)
+		}
+		// Ensure writeLoop popped the first frame so the second occupies 1 urgent slot.
+		waitCondition(t, 2*time.Second, "other stream frame occupies 1 urgent slot", func() bool {
+			sess.outbound.mu.Lock()
+			defer sess.outbound.mu.Unlock()
+			return len(sess.outbound.urgent) == 1
+		})
+
+		close(fillAndClose)
+
+		// Wait deterministically until urgent is full and dispatchSocket's final
+		// frameEnd is blocked waiting for urgent queue space.
+		waitCondition(t, 3*time.Second, "frameEnd blocked waiting on full urgent queue", func() bool {
+			sess.outbound.mu.Lock()
+			defer sess.outbound.mu.Unlock()
+			return len(sess.outbound.urgent) == urgentQueueDepth && sess.outbound.urgentWaiters == 1
+		})
+
+		// Phone explicitly resets stream 1 while End is waiting.
+		phone.write(frameReset, 1, nil)
+
+		waitCondition(t, 3*time.Second, "reset stream released and urgent waiter unwound", func() bool {
+			sess.mu.Lock()
+			openStreams := len(sess.streams)
+			sess.mu.Unlock()
+			sess.outbound.mu.Lock()
+			waiters := sess.outbound.urgentWaiters
+			sess.outbound.mu.Unlock()
+			return openStreams == 0 && waiters == 0
+		})
+
+		// Only stream 99's queued frame may remain; zero stream 1 frames or End.
+		sess.outbound.mu.Lock()
+		remaining := append([]outboundFrame(nil), sess.outbound.urgent...)
+		sess.outbound.mu.Unlock()
+		if len(remaining) != 1 || remaining[0].streamID != 99 {
+			t.Fatalf("remaining urgent frames after reset = %d (first stream=%d), want 1 frame for stream 99", len(remaining), func() uint32 {
+				if len(remaining) > 0 {
+					return remaining[0].streamID
+				}
+				return 0
+			}())
+		}
+
+		// Resume downlink: stream 99 receives both frames; stream 1 receives nothing.
+		gw.setGated(false)
+		gw.allowOne <- struct{}{}
+
+		f1 := phone.next()
+		f2 := phone.next()
+		if f1.stream != 99 || string(f1.payload) != "other-inflight" || f2.stream != 99 || string(f2.payload) != "other-queued" {
+			t.Fatalf("other stream frames = (%d:%q, %d:%q), want stream 99 markers", f1.stream, f1.payload, f2.stream, f2.payload)
+		}
+		select {
+		case extra := <-phone.frames:
+			t.Fatalf("unexpected stale frame after reset: stream=%d kind=%v payload=%q", extra.stream, extra.kind, extra.payload)
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
 }

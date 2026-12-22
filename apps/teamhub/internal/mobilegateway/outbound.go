@@ -76,6 +76,7 @@ type outboundQueue struct {
 	streamFrames     int
 	streamBytes      int
 	streamSpace      chan struct{}
+	urgentWaiters    int
 	interactiveRing  []*streamOutQueue
 	bulkRing         []*streamOutQueue
 	beforeStreamLock func()                // test-only barrier before acquiring q.mu in enqueueStream
@@ -152,16 +153,29 @@ func (q *outboundQueue) enqueueBounded(ctx context.Context, queue *[]outboundFra
 			return nil
 		}
 		waitCh := *space
+		isUrgent := queue == &q.urgent
+		if isUrgent {
+			q.urgentWaiters++
+		}
 		q.mu.Unlock()
+		var waitErr error
 		select {
 		case <-waitCh:
 			if q.afterBoundedWake != nil {
 				q.afterBoundedWake(ctx)
 			}
 		case <-ctx.Done():
-			return context.Cause(ctx)
+			waitErr = context.Cause(ctx)
 		case <-q.sessionCtx.Done():
-			return context.Cause(q.sessionCtx)
+			waitErr = context.Cause(q.sessionCtx)
+		}
+		if isUrgent {
+			q.mu.Lock()
+			q.urgentWaiters--
+			q.mu.Unlock()
+		}
+		if waitErr != nil {
+			return waitErr
 		}
 	}
 }
