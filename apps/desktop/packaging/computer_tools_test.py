@@ -259,6 +259,8 @@ class MacSigningTest(unittest.TestCase):
         raw_helper = os.path.join(app, "raw-skydive")
         with open(raw_helper, "wb") as out:
             out.write(MACHO)
+        with open(os.path.join(app, self.mac.SKYDIVE_NOTICES), "wb") as out:
+            out.write(b"synthetic notices\n")
         skydive_dir = os.path.join(app, "Contents", "Resources", "skydive")
         os.makedirs(skydive_dir, exist_ok=True)
         bundle = self.mac.stage_skydive_bundle(skydive_dir, raw_helper, "1.2.3")
@@ -267,6 +269,8 @@ class MacSigningTest(unittest.TestCase):
         executable = os.path.join(bundle, "Contents", "MacOS", "linger-skydive")
         plist_path = os.path.join(bundle, "Contents", "Info.plist")
         icon_path = os.path.join(bundle, "Contents", "Resources", "linger-skydive.icns")
+        with open(os.path.join(bundle, "Contents", "Resources", self.mac.SKYDIVE_NOTICES), "rb") as notices:
+            self.assertEqual(notices.read(), b"synthetic notices\n")
         self.assertTrue(os.path.isfile(executable))
         self.assertTrue(os.path.isfile(icon_path))
         with open(plist_path, "rb") as source:

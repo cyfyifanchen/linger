@@ -1,7 +1,10 @@
+import hashlib
 import os
+from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 from mac import package as mac_package
 
@@ -18,6 +21,71 @@ def _fat_macho(*cpu_types: int) -> bytes:
         out += struct.pack(">IIIII", cpu, 0, offset, 64, 12)
         offset += 4096
     return bytes(out)
+
+
+def _skydive_macho(cpu, symbol_type=0x0F):
+    # Minimal LC_SYMTAB fixture. An undefined import has the same name as a definition.
+    strings = b"\0"
+    symbols = b""
+    for name in ("create", "destroy", "render", "capture", "stats"):
+        symbols += struct.pack("<IBBHQ", len(strings), symbol_type, 1, 0, 0x100000100)
+        strings += b"_skydive_aec3_" + name.encode() + b"\0"
+    header = struct.pack("<8I", 0xfeedfacf, cpu, 0, 2, 1, 24, 0, 0)
+    return header + struct.pack("<6I", 2, 24, 56, 5, 56 + len(symbols), len(strings)) + symbols + strings
+
+
+class SkydiveAec3Test(unittest.TestCase):
+    def test_prebuilt_and_local_bundle_preserve_the_same_notices(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            notices = root / "SkydiveAEC3-NOTICES.txt"
+            notices.write_bytes(b"synthetic notices\n")
+            with mock.patch.object(mac_package, "SKYDIVE_NOTICES_SHA256", hashlib.sha256(notices.read_bytes()).hexdigest()):
+                for arch, cpu in (("arm64", 0x0100000C), ("x64", 0x01000007)):
+                    helper = root / ("linger-skydive" if arch == "arm64" else "linger-skydive-x64")
+                    helper.write_bytes(_skydive_macho(cpu))
+                    mac_package.check_skydive_helper(arch, path=str(helper))
+                    first = Path(mac_package.stage_skydive_bundle(root / arch, helper, "1.0.0"))
+                    local = first / "Contents/MacOS/linger-skydive"
+                    mac_package.check_skydive_helper(arch, path=str(local))
+                    second = Path(mac_package.stage_skydive_bundle(root / "rebuilt" / arch, local, "1.0.0"))
+                    copied = second / "Contents/Resources" / notices.name
+                    self.assertEqual(copied.read_bytes(), notices.read_bytes())
+                    self.assertEqual(copied.stat().st_mode & 0o777, 0o644)
+
+    def test_fails_closed_on_missing_or_mismatched_notices_and_wrong_implementation(self):
+        with tempfile.TemporaryDirectory() as raw:
+            helper = Path(raw) / "linger-skydive"
+            notices = helper.with_name("SkydiveAEC3-NOTICES.txt")
+            arm = _skydive_macho(0x0100000C)
+            helper.write_bytes(arm)
+            for contents in (None, b"", b"partial"):
+                if contents is not None:
+                    notices.write_bytes(contents)
+                with self.assertRaisesRegex(SystemExit, "NOTICES"):
+                    mac_package.check_skydive_helper("arm64", path=str(helper))
+            with mock.patch.object(mac_package, "SKYDIVE_NOTICES_SHA256", hashlib.sha256(notices.read_bytes()).hexdigest()):
+                for bad in (_thin_macho(0x0100000C), _skydive_macho(0x01000007),
+                            _skydive_macho(0x0100000C, symbol_type=1), arm[:-1],
+                            arm.replace(b"skydive_aec3_capture", b"skydive_aec3_missing")):
+                    helper.write_bytes(bad)
+                    with self.assertRaises(SystemExit):
+                        mac_package.check_skydive_helper("arm64", path=str(helper))
+
+    def test_universal_requires_the_linked_symbols_in_the_requested_slice(self):
+        with tempfile.TemporaryDirectory() as raw:
+            helper = Path(raw) / "linger-skydive"
+            arm = _skydive_macho(0x0100000C)
+            intel = _thin_macho(0x01000007)
+            fat = struct.pack(">12I", 0xcafebabe, 2, 0x0100000C, 0, 4096, len(arm), 12,
+                              0x01000007, 0, 8192, len(intel), 12)
+            helper.write_bytes((fat.ljust(4096, b"\0") + arm).ljust(8192, b"\0") + intel)
+            notices = helper.with_name("SkydiveAEC3-NOTICES.txt")
+            notices.write_bytes(b"synthetic notices\n")
+            with mock.patch.object(mac_package, "SKYDIVE_NOTICES_SHA256", hashlib.sha256(notices.read_bytes()).hexdigest()):
+                mac_package.check_skydive_helper("arm64", path=str(helper))
+                with self.assertRaisesRegex(SystemExit, "AEC3"):
+                    mac_package.check_skydive_helper("x64", path=str(helper))
 
 
 class MacPackageC1ATest(unittest.TestCase):
@@ -235,12 +303,17 @@ class MacPackageC3BDualArchGateTest(unittest.TestCase):
                 )
                 staged_skydive_src = os.path.join(tmp, f"skydive-{arch_name}-bin")
                 shutil.copy2(skydive_exec, staged_skydive_src)
+                (Path(tmp) / mac_package.SKYDIVE_NOTICES).write_bytes(b"synthetic notices\n")
                 staged_winshare_src = os.path.join(tmp, f"winshare-{arch_name}-bin")
                 shutil.copy2(winshare_exec, staged_winshare_src)
                 mac_package.stage_skydive_bundle(
                     os.path.join(app, "Contents", "Resources", "skydive"),
                     staged_skydive_src,
                     "0.2.7",
+                )
+                self.assertEqual(
+                    (Path(skydive_bundle) / "Contents/Resources" / mac_package.SKYDIVE_NOTICES).read_bytes(),
+                    b"synthetic notices\n",
                 )
                 mac_package.stage_window_share_bundle(
                     os.path.join(app, "Contents", "Resources", "computer"),

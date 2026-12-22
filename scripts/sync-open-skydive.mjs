@@ -509,6 +509,30 @@ export async function collectDesiredSyncFiles(
     provenance.set(targetRel, "generated:scripts/sync-open-skydive.mjs");
   }
 
+  // Only the pinned native source and adapter are mirrored. Never copy
+  // downloaded archives, compiler caches, local binaries or unlisted tools.
+  const aecDir = path.join(sourceDir, "native/macos/AEC3");
+  const aec = lstatSync(aecDir, { throwIfNoEntry: false });
+  if (aec && (!aec.isDirectory() || aec.isSymbolicLink())) {
+    throw new Error("Invalid native AEC3 source path");
+  }
+  if (aec) {
+    const entries = new Set(listFilesRelativeNoSymlinks(aecDir));
+    for (const name of [
+      "build-aec3.py",
+      "SkydiveAEC3.cpp",
+      "SkydiveAEC3.h",
+      "module.modulemap",
+    ]) {
+      if (!entries.has(name)) throw new Error("Missing AEC3 source: " + name);
+      const target = "apps/desktop/packaging/mac/skydive/AEC3/" + name;
+      desired.set(target, readFileSync(path.join(aecDir, name)));
+      provenance.set(target, "native/macos/AEC3/" + name);
+    }
+  } else if (existsSync(path.join(swiftKitDir, "WebRTCEchoCanceller.swift"))) {
+    throw new Error("Missing native AEC3 sources");
+  }
+
   for (const rel of listFilesRelativeNoSymlinks(swiftKitDir)) {
     if (!rel.endsWith(".swift")) continue;
     const targetRel = `apps/desktop/packaging/mac/skydive/${rel}`;

@@ -22,6 +22,12 @@ DMG and the nested app work offline (`syspolicy_check distribution`, no
 CloudKit lookup dependency). Key and password files are only passed to
 rcodesign.
 
+Each Mac target requires a Skydive helper linked with the pinned WebRTC AEC3
+build and its SkydiveAEC3-NOTICES.txt. For a prebuilt binary place the notices
+next to it. For an app bundle keep them in Contents/Resources. To verify only:
+
+    python3 packaging/mac/package.py --arch arm64 --verify-skydive PATH
+
 The Go daemon goes to Contents/Resources/computer/ and is signed with the
 app like every other Mach-O file. The browser and computer-control tools it
 loads go to Contents/Resources/cli/ and runtime/ (../computer_tools.py); their
@@ -100,6 +106,10 @@ WINDOW_SHARE_APP_REL = f"Contents/Resources/computer/{WINDOW_SHARE_APP}"
 SKYDIVE_APP = "LingerSkydive.app"
 SKYDIVE_BUNDLE_ID = "com.heylinger.skydive"
 SKYDIVE_EXECUTABLE = "linger-skydive"
+SKYDIVE_NOTICES = "SkydiveAEC3-NOTICES.txt"
+# Deterministic concatenation of WebRTC 2.1, Abseil and third-party notices
+# from skydive/AEC3/build-aec3.py. Update only with the pinned source revision.
+SKYDIVE_NOTICES_SHA256 = "ba0889afa4655f72ad86a7dec684aaa12222070ef532d06e045db3423d133182"
 SKYDIVE_APP_REL = f"Contents/Resources/skydive/{SKYDIVE_APP}"
 SKYDIVE_APP_EXEC = f"Contents/Resources/skydive/{SKYDIVE_APP}/Contents/MacOS/{SKYDIVE_EXECUTABLE}"
 
@@ -244,9 +254,8 @@ def stage_app(arch, version, electron_version, workdir, cache):
     helper = window_share_binary(arch)
     if os.path.isfile(helper):
         stage_window_share_bundle(computer, helper, version)
-    skydive_bin = skydive_binary(arch)
-    if os.path.isfile(skydive_bin):
-        stage_skydive_bundle(os.path.join(resources, "skydive"), skydive_bin, version)
+    stage_skydive_bundle(os.path.join(resources, "skydive"), skydive_binary(arch), version)
+    check_skydive_helper(arch, path=os.path.join(app, SKYDIVE_APP_EXEC))
     computer_tools.copy(resources, target)
     write_icon(resources)
 
@@ -376,6 +385,13 @@ def skydive_binary(arch):
     return bundled
 
 
+def skydive_notices(helper_binary):
+    directory = os.path.dirname(helper_binary)
+    if os.path.basename(directory) == "MacOS" and os.path.basename(os.path.dirname(directory)) == "Contents":
+        directory = os.path.join(os.path.dirname(directory), "Resources")
+    return os.path.join(directory, SKYDIVE_NOTICES)
+
+
 def stage_skydive_bundle(skydive_dir, helper_binary, version):
     """Packages linger-skydive inside LingerSkydive.app with mic + screen capture Info.plist."""
     bundle_contents = os.path.join(skydive_dir, SKYDIVE_APP, "Contents")
@@ -387,6 +403,9 @@ def stage_skydive_bundle(skydive_dir, helper_binary, version):
     shutil.copy2(helper_binary, dest)
     os.chmod(dest, 0o755)
     shutil.copy2(os.path.join(DESKTOP, "resources", "linger-skydive.icns"), os.path.join(resources_dir, "linger-skydive.icns"))
+    notices = os.path.join(resources_dir, SKYDIVE_NOTICES)
+    shutil.copyfile(skydive_notices(helper_binary), notices)
+    os.chmod(notices, 0o644)
     info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": "Linger Skydive",
@@ -410,17 +429,60 @@ def stage_skydive_bundle(skydive_dir, helper_binary, version):
     return os.path.join(skydive_dir, SKYDIVE_APP)
 
 
-def check_skydive_helper(arch, required=False):
-    path = skydive_binary(arch)
+def check_skydive_helper(arch, path=None):
+    path = skydive_binary(arch) if path is None else path
     if not os.path.isfile(path):
-        if required:
-            sys.exit(
-                f"dist/ is missing {SKYDIVE_APP} for darwin-{arch}; compile "
-                "packaging/mac/skydive on macOS or set LINGER_MACOS_SKYDIVE_BIN"
-            )
-        return
-    if not macho_contains_arch(path, arch):
-        sys.exit(f"{path} is not a Mach-O executable matching darwin-{arch}")
+        sys.exit(f"Missing {SKYDIVE_APP} for darwin-{arch}; build it on macOS or set LINGER_MACOS_SKYDIVE_BIN")
+    notices = skydive_notices(path)
+    if os.path.islink(notices) or not os.path.isfile(notices) or sha256(notices) != SKYDIVE_NOTICES_SHA256:
+        sys.exit(f"Missing or invalid {SKYDIVE_NOTICES} for darwin-{arch}: {notices}")
+    with open(path, "rb") as source:
+        if not skydive_has_aec3(source.read(), arch):
+            sys.exit(f"{path} must be a darwin-{arch} Mach-O executable with linked Skydive AEC3 symbols")
+
+
+def skydive_has_aec3(image, arch):
+    """Inspect the target slice on Linux too. Names in strings or undefined imports do not count."""
+    cpu = MACHO_CPU_TYPES[arch]
+    if image[:4] == FAT_MAGIC:
+        count = _be32(image, 4)
+        if 8 + 20 * count > len(image):
+            return False
+        matches = [at for at in range(8, 8 + 20 * count, 20) if _be32(image, at) == cpu]
+        if len(matches) != 1:
+            return False
+        start, size = _be32(image, matches[0] + 8), _be32(image, matches[0] + 12)
+        if start < 8 + 20 * count or start + size > len(image):
+            return False
+        image = image[start:start + size]
+    if (len(image) < 32 or image[:4] != b"\xcf\xfa\xed\xfe" or
+            _le32(image, 4) != cpu or _le32(image, 12) != 2):  # MH_EXECUTE
+        return False
+    end = 32 + _le32(image, 20)
+    cursor = 32
+    if end > len(image):
+        return False
+    for _ in range(_le32(image, 16)):
+        size = _le32(image, cursor + 4)
+        if size < 8 or cursor + size > end:
+            return False
+        if _le32(image, cursor) == 2 and size == 24:  # LC_SYMTAB
+            symbols, count, strings, length = (_le32(image, cursor + n) for n in (8, 12, 16, 20))
+            if symbols < end or symbols + 16 * count > strings or strings + length > len(image):
+                return False
+            required = {b"_skydive_aec3_" + suffix for suffix in (b"create", b"destroy", b"render", b"capture", b"stats")}
+            for at in range(symbols, symbols + 16 * count, 16):  # nlist_64
+                if image[at + 4] & 0xEE != 0x0E or not image[at + 5]:  # N_SECT, non-debug
+                    continue
+                name = strings + _le32(image, at)
+                if not image.startswith(b"_skydive_aec3_", name, strings + length):
+                    continue
+                stop = image.find(b"\0", name, strings + length)
+                if stop != -1:
+                    required.discard(image[name:stop])
+            return not required
+        cursor += size
+    return False
 
 
 def bundled_node(path):
@@ -854,6 +916,7 @@ def emit_outputs(stage, app, workdir, out_dir, version, arch, signing, include_u
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--arch", action="append", choices=["arm64", "x64"])
+    parser.add_argument("--verify-skydive", metavar="PATH", help="check only the target helper and AEC3 notices")
     parser.add_argument("--rcodesign", default=shutil.which("rcodesign") or "rcodesign")
     parser.add_argument("--out", default=os.path.join(DESKTOP, "out"))
     parser.add_argument("--cache", default=os.path.expanduser("~/.cache/linger-desktop"))
@@ -863,6 +926,11 @@ def main():
     parser.add_argument("--developer-id-password", help="file holding the .p12 password")
     parser.add_argument("--notary-key", help="App Store Connect API key (JSON) for notarization")
     args = parser.parse_args()
+    if args.verify_skydive is not None:
+        if len(args.arch or []) != 1:
+            parser.error("--verify-skydive requires exactly one --arch")
+        check_skydive_helper(args.arch[0], path=args.verify_skydive)
+        return
     signing = Signing(args.rcodesign, args.developer_id, args.developer_id_password, args.notary_key)
     with open(os.path.join(DESKTOP, "package.json")) as source:
         package = json.load(source)
@@ -876,19 +944,12 @@ def main():
         or os.environ.get("LINGER_MACOS_WINDOW_SHARE_ARM64_BIN", "").strip()
         or os.environ.get("LINGER_MACOS_WINDOW_SHARE_X64_BIN", "").strip()
     )
-    require_skydive = bool(
-        args.developer_id
-        or args.notary_key
-        or os.environ.get("LINGER_MACOS_SKYDIVE_BIN", "").strip()
-        or os.environ.get("LINGER_MACOS_SKYDIVE_ARM64_BIN", "").strip()
-        or os.environ.get("LINGER_MACOS_SKYDIVE_X64_BIN", "").strip()
-    )
     for arch in arches:
         if not os.path.exists(daemon_binary(arch)):
             sys.exit(f"dist/ is missing the daemon for darwin-{arch}; run "
                      "`LINGER_DESKTOP_DAEMON_TARGETS=darwin-arm64,darwin-x64 node build.mjs` first")
         check_window_share_helper(arch, required=require_window_share)
-        check_skydive_helper(arch, required=require_skydive)
+        check_skydive_helper(arch)
     for arch in arches:
         if f"darwin-{arch}" in NATIVE_TARGETS:
             check_teamhub(f"darwin-{arch}")

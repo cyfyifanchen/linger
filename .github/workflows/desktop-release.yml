@@ -306,7 +306,8 @@ jobs:
     name: build-helper (darwin-arm64)
     needs: prepare
     runs-on: macos-15
-    timeout-minutes: 10
+    # Both native WebRTC libraries are built serially on a fresh runner.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Compile macOS ScreenCaptureKit window-share helpers (arm64 & x64)
@@ -337,28 +338,19 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
-      - name: Compile macOS Skydive companion helpers (arm64 & x64)
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/skydive"
-          swiftc -O -package-name OpenSkydiveMacOS -target arm64-apple-macos14.0 \
-            apps/desktop/packaging/mac/skydive/*.swift \
-            -o "$RUNNER_TEMP/skydive/linger-skydive"
-          swiftc -O -package-name OpenSkydiveMacOS -target x86_64-apple-macos14.0 \
-            apps/desktop/packaging/mac/skydive/*.swift \
-            -o "$RUNNER_TEMP/skydive/linger-skydive-x64"
-          chmod 0755 "$RUNNER_TEMP/skydive/linger-skydive" "$RUNNER_TEMP/skydive/linger-skydive-x64"
-          file "$RUNNER_TEMP/skydive/linger-skydive" "$RUNNER_TEMP/skydive/linger-skydive-x64"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Compile and verify Skydive with WebRTC AEC3 (arm64 & x64)
+        run: node apps/desktop/scripts/build-daemon.mjs --skydive-prebuilt "$RUNNER_TEMP/skydive"
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ runner.temp }}/skydive/linger-skydive
-          archive: false
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/skydive/linger-skydive-x64
-          archive: false
+          name: linger-skydive-helpers
+          path: |
+            ${{ runner.temp }}/skydive/linger-skydive
+            ${{ runner.temp }}/skydive/linger-skydive-x64
+            ${{ runner.temp }}/skydive/SkydiveAEC3-NOTICES.txt
           if-no-files-found: error
           retention-days: 1
 
@@ -438,15 +430,8 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.target == 'darwin-arm64'
         with:
-          name: linger-skydive
+          name: linger-skydive-helpers
           path: ${{ runner.temp }}/skydive
-          skip-decompress: true
-      - uses: actions/download-artifact@v8
-        if: matrix.target == 'darwin-arm64'
-        with:
-          name: linger-skydive-x64
-          path: ${{ runner.temp }}/skydive
-          skip-decompress: true
       - name: Mark macOS helpers executable
         if: matrix.target == 'darwin-arm64'
         run: |

@@ -3,6 +3,7 @@
 // release of apps/computer, which the Runner Gateway checks.
 //
 //   node scripts/build-daemon.mjs [--target darwin-arm64 ...] [--all]
+//   node scripts/build-daemon.mjs --skydive-prebuilt OUTPUT_DIR
 //
 // Without a target it builds for this machine.
 import { spawn } from "node:child_process";
@@ -39,6 +40,7 @@ const skydiveEntitlements = path.join(
 );
 const SKYDIVE_APP_NAME = "LingerSkydive.app";
 const SKYDIVE_EXECUTABLE = "linger-skydive";
+const SKYDIVE_NOTICES = "SkydiveAEC3-NOTICES.txt";
 
 // Node platform-arch -> Go GOOS/GOARCH.
 export const DAEMON_TARGETS = {
@@ -246,8 +248,89 @@ async function stageWindowShareHelper(target, go, version) {
   await copyFile(windowShareIcon, path.join(resourcesDir, "linger.icns"));
 }
 
+// The macOS runner and local builds must link the same pinned static library.
+async function prepareSkydiveHelper(target, output, resourcesDir, prebuilt) {
+  const go = DAEMON_TARGETS[target];
+  const notices = path.join(resourcesDir, SKYDIVE_NOTICES);
+  await mkdir(path.dirname(output), { recursive: true });
+  await mkdir(resourcesDir, { recursive: true });
+  if (prebuilt) {
+    const dir = path.dirname(prebuilt);
+    const source =
+      path.basename(dir) === "MacOS" &&
+      path.basename(path.dirname(dir)) === "Contents"
+        ? path.join(dir, "../Resources")
+        : dir;
+    await copyFile(prebuilt, output);
+    await copyFile(path.join(source, SKYDIVE_NOTICES), notices);
+  } else {
+    const entries = await readdir(skydiveSourceDir);
+    const swiftSources = entries
+      .filter((name) => name.endsWith(".swift"))
+      .sort()
+      .map((name) => path.join(skydiveSourceDir, name));
+    if (!swiftSources.length) throw new Error("Missing Skydive Swift sources");
+    const arch = go.swiftTarget.split("-")[0];
+    const root = path.join(desktop, "node_modules/.cache/skydive-aec3-2.1");
+    const aec = path.join(root, arch);
+    await run("/usr/bin/python3", [
+      "-I",
+      path.join(skydiveSourceDir, "AEC3/build-aec3.py"),
+      "--arch",
+      arch,
+      "--output",
+      aec,
+      "--cache",
+      path.join(root, "sources"),
+    ]);
+    await copyFile(path.join(aec, SKYDIVE_NOTICES), notices);
+    await run("swiftc", [
+      "-O",
+      "-target",
+      go.swiftTarget,
+      "-DSKYDIVE_REQUIRE_AEC3",
+      "-I",
+      aec,
+      "-Xlinker",
+      path.join(aec, "libSkydiveAEC3.a"),
+      "-Xlinker",
+      "-lc++",
+      "-package-name",
+      "OpenSkydiveMacOS",
+      ...swiftSources,
+      "-o",
+      output,
+    ]);
+  }
+  await chmod(output, 0o755);
+  await chmod(notices, 0o644);
+  await run(process.platform === "darwin" ? "/usr/bin/python3" : "python3", [
+    "-IB",
+    path.join(desktop, "packaging/mac/package.py"),
+    "--arch",
+    target.slice("darwin-".length),
+    "--verify-skydive",
+    output,
+  ]);
+}
+
+async function buildSkydivePrebuilt(directory) {
+  if (process.platform !== "darwin" || !directory) {
+    throw new Error(
+      "--skydive-prebuilt requires macOS and an output directory",
+    );
+  }
+  const root = path.resolve(directory);
+  for (const arch of ["arm64", "x64"]) {
+    const binary = arch === "arm64" ? SKYDIVE_EXECUTABLE : "linger-skydive-x64";
+    await prepareSkydiveHelper("darwin-" + arch, path.join(root, binary), root);
+  }
+}
+
 async function stageSkydiveHelper(target, go) {
   if (go.goos !== "darwin") return;
+  const prebuilt = resolvePrebuiltDarwinHelper(target, "LINGER_MACOS_SKYDIVE");
+  if (!prebuilt && process.platform !== "darwin") return;
   const bundleDir = path.join(
     desktop,
     "dist/skydive",
@@ -255,38 +338,9 @@ async function stageSkydiveHelper(target, go) {
     SKYDIVE_APP_NAME,
   );
   const bundleContents = path.join(bundleDir, "Contents");
-  const macosDir = path.join(bundleContents, "MacOS");
   const resourcesDir = path.join(bundleContents, "Resources");
-  const output = path.join(macosDir, SKYDIVE_EXECUTABLE);
-  const prebuilt = resolvePrebuiltDarwinHelper(target, "LINGER_MACOS_SKYDIVE");
-
-  if (prebuilt) {
-    await mkdir(macosDir, { recursive: true });
-    await mkdir(resourcesDir, { recursive: true });
-    await copyFile(prebuilt, output);
-    await chmod(output, 0o755);
-  } else {
-    if (process.platform !== "darwin" || !go.swiftTarget) return;
-    const entries = await readdir(skydiveSourceDir);
-    const swiftSources = entries
-      .filter((name) => name.endsWith(".swift"))
-      .sort()
-      .map((name) => path.join(skydiveSourceDir, name));
-    if (swiftSources.length === 0) return;
-    await mkdir(macosDir, { recursive: true });
-    await mkdir(resourcesDir, { recursive: true });
-    await run("swiftc", [
-      "-O",
-      "-target",
-      go.swiftTarget,
-      "-package-name",
-      "OpenSkydiveMacOS",
-      ...swiftSources,
-      "-o",
-      output,
-    ]);
-    await chmod(output, 0o755);
-  }
+  const output = path.join(bundleContents, "MacOS", SKYDIVE_EXECUTABLE);
+  await prepareSkydiveHelper(target, output, resourcesDir, prebuilt);
 
   await copyFile(
     path.join(skydiveSourceDir, "Info.plist"),
@@ -340,12 +394,16 @@ export async function buildTeamhubLauncher(target, outputPath) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const targets = args.includes("--all")
-    ? ALL_TARGETS
-    : args.flatMap((arg, index) =>
-        args[index - 1] === "--target" ? [arg] : [],
-      );
-  await buildDaemon(
-    targets.length > 0 ? targets : [`${process.platform}-${process.arch}`],
-  );
+  if (args[0] === "--skydive-prebuilt") {
+    await buildSkydivePrebuilt(args[1]);
+  } else {
+    const targets = args.includes("--all")
+      ? ALL_TARGETS
+      : args.flatMap((arg, index) =>
+          args[index - 1] === "--target" ? [arg] : [],
+        );
+    await buildDaemon(
+      targets.length > 0 ? targets : [`${process.platform}-${process.arch}`],
+    );
+  }
 }

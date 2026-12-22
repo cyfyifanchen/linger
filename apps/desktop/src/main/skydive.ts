@@ -706,6 +706,7 @@ export class SkydiveModule implements Module {
 
     const engine = new SkydiveEngine({
       enabled,
+      allowHardwareVerifiedSpeakerFullDuplex: true,
       awaitCommandResults: true,
       // Preserve action receipts even outside a persisted account profile.
       ...(storagePath ? { storagePath } : { dbPath: ":memory:" }),
