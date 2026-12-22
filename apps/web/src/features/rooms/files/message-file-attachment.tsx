@@ -152,8 +152,8 @@ export function MessageFileAttachment({
     <div
       className={
         isOnlineDocument
-          ? "w-(--chat-card-width) max-w-full"
-          : "w-(--chat-card-compact-width) max-w-full"
+          ? "w-(--chat-card-width) max-w-full min-w-0"
+          : "w-(--chat-card-file-width) max-w-full min-w-0"
       }
     >
       <MessageFileItem

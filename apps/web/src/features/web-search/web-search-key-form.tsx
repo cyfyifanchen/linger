@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { fieldControlClassName } from "@/components/ui/field";
@@ -23,23 +23,14 @@ export interface WebSearchKeyTarget {
 /**
  * One backend's key field with its Save button on the same line. TeamHub
  * checks the key before keeping it and never returns it, so the field
- * clears once it is saved. A key added from a search key card names the
- * card, and TeamHub checks it by running the card's request.
+ * clears once it is saved.
  */
 export function WebSearchKeyForm({
   backend,
-  decisionId,
-  onSaved,
-  renderActions,
-  renderProvider,
   submitLabel,
   submitClassName,
 }: {
   backend: WebSearchKeyTarget;
-  decisionId?: string;
-  onSaved?: () => void;
-  renderProvider?: (saving: boolean) => ReactNode;
-  renderActions?: (submit: ReactNode, saving: boolean) => ReactNode;
   submitLabel?: string;
   submitClassName?: string;
 }) {
@@ -53,15 +44,12 @@ export function WebSearchKeyForm({
       teamHubData(
         client.api.PUT("/v0/web-search/backends/{backend}/key", {
           params: { path: { backend: backend.id } },
-          body: decisionId
-            ? { api_key: key, decision_id: decisionId }
-            : { api_key: key },
+          body: { api_key: key },
         }),
       ),
     onSuccess: async () => {
       setApiKey("");
       await queryClient.invalidateQueries({ queryKey: webSearchQueryKey });
-      onSaved?.();
     },
   });
   const label = t(m.apiKey, { backend: backend.name });
@@ -75,19 +63,6 @@ export function WebSearchKeyForm({
     [hasHint && hintId, error && errorId].filter(Boolean).join(" ") ||
     undefined;
 
-  const submit = (
-    <Button
-      disabled={!apiKey.trim()}
-      loading={mutation.isPending}
-      size="large"
-      className={submitClassName}
-      tone="primary"
-      type="submit"
-    >
-      {mutation.isPending ? t(m.checkingKey) : (submitLabel ?? t(m.saveKey))}
-    </Button>
-  );
-
   return (
     <form
       className="flex min-w-0 flex-col gap-1.5"
@@ -97,7 +72,6 @@ export function WebSearchKeyForm({
           mutation.mutate(apiKey.trim());
       }}
     >
-      {renderProvider?.(mutation.isPending)}
       <label className="text-xs font-medium text-app-body" htmlFor={inputId}>
         {label}
       </label>
@@ -117,7 +91,18 @@ export function WebSearchKeyForm({
           type="password"
           value={apiKey}
         />
-        {renderActions ? null : submit}
+        <Button
+          disabled={!apiKey.trim()}
+          loading={mutation.isPending}
+          size="large"
+          className={submitClassName}
+          tone="primary"
+          type="submit"
+        >
+          {mutation.isPending
+            ? t(m.checkingKey)
+            : (submitLabel ?? t(m.saveKey))}
+        </Button>
       </div>
       {error ? (
         <p
@@ -148,7 +133,6 @@ export function WebSearchKeyForm({
           />
         </p>
       ) : null}
-      {renderActions?.(submit, mutation.isPending)}
     </form>
   );
 }

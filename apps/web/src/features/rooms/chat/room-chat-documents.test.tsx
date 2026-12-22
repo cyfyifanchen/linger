@@ -6,9 +6,11 @@ import {
   seedRoomUpload,
 } from "@/test/document-scenarios";
 import { teamHubErrorResponse } from "@/test/teamhub-test-server";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -17,6 +19,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
+import { MailCanvasSaveSync } from "../documents/canvas/canvas-mail-send";
+import type { RoomDocumentCollaborationSession } from "../documents/room-document-collaboration";
+import type { RoomDocumentSaveSnapshot } from "../documents/room-document-save-tracker";
 import { writeRoomComposerDraft } from "../room-drafts";
 import * as documentRoutePreload from "../documents/document-route-preload";
 import { roomMessageSender } from "./room-message-sender";
@@ -310,7 +315,22 @@ describe("Room Chat", () => {
     expect(
       await within(email).findByRole("combobox", { name: "Send from" }),
     ).toHaveTextContent("jenny@linger.test");
-    fireEvent.click(screen.getByRole("button", { name: "Open in side panel" }));
+    expect(
+      within(email).queryByRole("button", { name: /expand|collapse/i }),
+    ).toBeNull();
+    expect(
+      within(email).queryByRole("button", { name: "Open in side panel" }),
+    ).toBeNull();
+    fireEvent.click(within(email).getByRole("button", { name: "Edit draft" }));
+    await waitFor(() =>
+      expect(openPanelTab).toHaveBeenCalledWith(
+        expect.objectContaining({ documentId: document.id, kind: "file" }),
+      ),
+    );
+    openPanelTab.mockClear();
+    fireEvent.click(
+      within(email).getByRole("button", { name: "Updated invitation" }),
+    );
     await waitFor(() =>
       expect(openPanelTab).toHaveBeenCalledWith(
         expect.objectContaining({ documentId: document.id, kind: "file" }),
@@ -385,6 +405,110 @@ describe("Room Chat", () => {
         within(email).queryByRole("button", { name: "Don't send" }),
       ).toBeNull(),
     );
+  });
+
+  it("holds Send while a side-panel edit is saving and refreshes the mail summary once durable", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(runtime, "room-chat-mail-sidebar-sync");
+    const firstDigest = `sha256:${"a".repeat(64)}`;
+    const secondDigest = `sha256:${"b".repeat(64)}`;
+    let mailState = {
+      can_edit: true,
+      source_digest: firstDigest,
+      status: "draft" as const,
+      subject: "Draft v1",
+      to: "alice@acme.com",
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/documents/{documentId}/mail",
+      () => mailState,
+    );
+    let posted: { source_digest?: string } | undefined;
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", ({ body }) => {
+      posted = body as { source_digest?: string };
+      return { ...mailState, status: "sent" as const };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-sync", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    let snapshot: RoomDocumentSaveSnapshot = {
+      canEdit: true,
+      durableSequence: 1,
+      status: "Saved",
+    };
+    const listeners = new Set<() => void>();
+    const session = {
+      getSaveSnapshot: () => snapshot,
+      readOnly: false,
+      subscribeSaveState: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    } as unknown as RoomDocumentCollaborationSession;
+    const emit = (next: RoomDocumentSaveSnapshot) => {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    };
+
+    const sidebar = render(
+      <QueryClientProvider client={queryClient}>
+        <MailCanvasSaveSync documentId={document.id} session={session} />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      emit({
+        canEdit: true,
+        durableSequence: 1,
+        status: "Local pending",
+      });
+    });
+    await waitFor(() => expect(send).toBeDisabled());
+    expect(within(email).getByRole("status")).toHaveTextContent("Saving");
+
+    mailState = {
+      can_edit: true,
+      source_digest: secondDigest,
+      status: "draft" as const,
+      subject: "Draft v2",
+      to: "bob@acme.com",
+    };
+    act(() => {
+      emit({
+        canEdit: true,
+        durableSequence: 2,
+        status: "Saved",
+      });
+    });
+
+    await waitFor(() => {
+      expect(email).toHaveTextContent("Draft v2");
+      expect(email).toHaveTextContent("To bob@acme.com");
+      expect(send).toBeEnabled();
+    });
+
+    fireEvent.click(send);
+    expect(await within(email).findByText("Sent")).toBeVisible();
+    expect(posted?.source_digest).toBe(secondDigest);
+    sidebar.unmount();
   });
 
   it("warms only the Document surface chunk once a Document card is shown", async () => {

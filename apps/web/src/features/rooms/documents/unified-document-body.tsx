@@ -34,6 +34,7 @@ import type {
 } from "./room-document-blocknote-editor";
 import type { RoomDocumentCollaborationSession } from "./room-document-collaboration";
 import type { UnifiedDocumentPageModel } from "./use-unified-document-page-model";
+import { MailCanvasSaveSync } from "./canvas/canvas-mail-send";
 import { isMailCanvasTarget } from "./canvas/canvas-targets";
 
 interface UnifiedDocumentBodyProps {
@@ -195,6 +196,9 @@ function UnifiedDocumentEditorLayout({
       >
         <RoomDocumentRecoveryButton name={document.title} session={session} />
       </div>
+      {mailCanvas && isEditing ? (
+        <MailCanvasSaveSync documentId={document.id} session={session} />
+      ) : null}
       <ActiveRoomDocumentEditor
         canComment={!isWikiPage && document.capabilities.comment}
         client={client}

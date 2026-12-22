@@ -6831,6 +6831,7 @@ input:focus-visible + .select-pill {
 
 .folder-deck-rail-wrap {
   position: relative;
+  min-width: 0;
   margin: 0 var(--folder-rail-margin, -2px);
 }
 

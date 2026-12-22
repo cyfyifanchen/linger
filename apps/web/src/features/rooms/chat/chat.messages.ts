@@ -179,8 +179,6 @@ export const chatMessages = defineMessages("chat", {
   email: "Email",
   emailNoSubject: "No subject",
   openInSidePanel: "Open in side panel",
-  collapseEmail: "Collapse email",
-  expandEmail: "Expand email",
   emailTo: "To {recipients}",
   emailNoRecipients: "No recipients",
   emailSent: "Sent",
