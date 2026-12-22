@@ -209,11 +209,7 @@ export function ByokPanel({
     : null;
   const trimmedModelId = modelId.trim();
   const input: ByokInput | null = address
-    ? {
-        ...address,
-        model_id: trimmedModelId,
-        ...(canSetVision ? { supports_vision: supportsVision } : {}),
-      }
+    ? { ...address, model_id: trimmedModelId }
     : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
@@ -331,7 +327,9 @@ export function ByokPanel({
             ? "codex"
             : "pi";
     switcher.request({
-      byok: input,
+      byok: canSetVision
+        ? { ...input, supports_vision: supportsVision }
+        : input,
       mode: "byok",
       runtime: directPi ? "pi" : legacyRuntime,
     });
@@ -513,7 +511,6 @@ export function ByokPanel({
                   type: "setVision",
                   value: event.target.checked,
                 });
-                resetTest();
               }}
               role="switch"
               type="checkbox"

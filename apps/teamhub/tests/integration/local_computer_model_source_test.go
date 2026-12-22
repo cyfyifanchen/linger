@@ -247,6 +247,12 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		!containsJSONText(body, `"url":"https://api.example.com/api/v3/messages"`) || containsJSONText(body, modelSourceTestAPIKey) {
 		t.Fatalf("BYOK test: %d %s", status, body)
 	}
+	computers.mu.Lock()
+	tested := len(computers.tested) == 1 && computers.tested[0].Byok.SupportsVision == nil
+	computers.mu.Unlock()
+	if !tested {
+		t.Fatal("the connection test must omit the image declaration")
+	}
 	status, _, body = env.request(alice, http.MethodPost, base+"/test", byokSwitch["byok"], "")
 	if status != http.StatusBadRequest {
 		t.Fatalf("BYOK test without its envelope: %d %s", status, body)

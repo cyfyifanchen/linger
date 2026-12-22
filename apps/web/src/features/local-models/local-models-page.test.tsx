@@ -2095,6 +2095,23 @@ describe("Model source", () => {
     return { listings, switches, tests };
   }
 
+  it("keeps connection tests independent of the image declaration", async () => {
+    const fixture = setup([labView()]);
+    const { tests } = withSource(fixture, {
+      ...byokStatus,
+      byok: { ...byokStatus.byok, supports_vision: true },
+    });
+    await renderPage(fixture);
+    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    expect(await screen.findByText("Connected")).toBeVisible();
+    expect(tests).toHaveLength(1);
+    expect(tests[0]).not.toHaveProperty("byok.supports_vision");
+    fireEvent.click(
+      screen.getByRole("switch", { name: "This model supports images" }),
+    );
+    expect(screen.getByText("Connected")).toBeVisible();
+  });
+
   it.each([false, true])(
     "saves a vision-only edit from supports_vision=%s and resets it on identity changes",
     async (saved) => {

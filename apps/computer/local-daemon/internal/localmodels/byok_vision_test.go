@@ -44,9 +44,7 @@ func TestByokVisionPersistence(t *testing.T) {
 		vision bool
 	}{
 		{ByokVision{}, false},
-		{ByokVision{Probed: &yes}, true},
-		{ByokVision{Probed: &yes, Owner: &no}, false},
-		{ByokVision{Probed: &no, Owner: &yes}, true},
+		{ByokVision{Owner: &yes}, true},
 		{ByokVision{Owner: &no}, false},
 	} {
 		creds.Vision = tc.state
@@ -55,7 +53,7 @@ func TestByokVisionPersistence(t *testing.T) {
 		}
 		input := &wire.ByokConfigInput{Protocol: creds.Protocol, BaseURL: creds.BaseURL, Path: creds.Path, Endpoint: creds.Endpoint, ModelID: creds.ModelID, APIKey: creds.APIKey}
 		endpoint, err := ResolveByokEndpoint(dir, input, true, true)
-		if err != nil || endpoint.Vision.enabled() != tc.vision || (endpoint.Vision.Owner == nil) != (tc.state.Owner == nil) || (endpoint.Vision.Probed == nil) != (tc.state.Probed == nil) {
+		if err != nil || endpoint.Vision.enabled() != tc.vision || (endpoint.Vision.Owner == nil) != (tc.state.Owner == nil) {
 			t.Fatalf("failed to restore saved capability, vision=%v error=%v", tc.vision, err)
 		}
 		for _, change := range []func(*wire.ByokConfigInput){

@@ -116,11 +116,15 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 		return diagnostics
 	}
 	var library []provider.RuntimeModel
+	loaded := make(map[string]*wire.LocalModel)
 	if snapshot != nil && snapshot.Available {
 		remembered := c.remember(pi.Models, snapshot.Models)
-		for _, row := range snapshot.Models {
+		for i, row := range snapshot.Models {
 			if !InPiCatalog(row) {
 				continue
+			}
+			if row.State == "loaded" {
+				loaded[NormalizeLocalPiModel(row.PiModel)] = &snapshot.Models[i]
 			}
 			entry, ok := remembered[row.PiModel]
 			if !ok {
@@ -152,31 +156,23 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlaySt
 	}
 	models := slices.Clone(pi.Models)
 	updatedModels := false
-	if snapshot != nil && snapshot.Available {
-		loaded := make(map[string]*wire.LocalModel)
-		for i := range snapshot.Models {
-			row := &snapshot.Models[i]
-			if InPiCatalog(*row) && row.State == "loaded" {
-				loaded[NormalizeLocalPiModel(row.PiModel)] = row
+	// Pi can still list a stale profile before the first library snapshot.
+	for i, model := range models {
+		row := loaded[NormalizeLocalPiModel(model.ID)]
+		if row == nil {
+			if IsLocalRuntimeModel(model.ID) && model.SupportsVision != nil {
+				models[i].SupportsVision = nil
+				updatedModels = true
 			}
+			continue
 		}
-		for i, model := range models {
-			row := loaded[NormalizeLocalPiModel(model.ID)]
-			if row == nil {
-				if IsLocalRuntimeModel(model.ID) && model.SupportsVision != nil {
-					models[i].SupportsVision = nil
-					updatedModels = true
-				}
-				continue
-			}
-			if model.SupportsVision != nil && *model.SupportsVision && !row.Vision {
-				models[i].SupportsVision = new(false)
-				updatedModels = true
-			}
-			if cw := loadedEffectiveContextWindow(*row); cw > 0 && model.ContextWindow != cw {
-				models[i].ContextWindow = cw
-				updatedModels = true
-			}
+		if model.SupportsVision != nil && *model.SupportsVision && !row.Vision {
+			models[i].SupportsVision = new(false)
+			updatedModels = true
+		}
+		if cw := loadedEffectiveContextWindow(*row); cw > 0 && model.ContextWindow != cw {
+			models[i].ContextWindow = cw
+			updatedModels = true
 		}
 	}
 	dropped := 0
