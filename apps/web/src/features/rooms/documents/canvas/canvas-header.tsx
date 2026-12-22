@@ -322,10 +322,11 @@ function CanvasField({
   return (
     <input
       className={cn(
-        "h-11 w-full border-0 bg-transparent text-app-ink outline-none shadow-none focus:outline-none focus:ring-0 placeholder:text-app-placeholder",
+        "h-11 w-full min-w-0 truncate border-0 bg-transparent text-app-ink outline-none shadow-none focus:text-clip focus:outline-none focus:ring-0 placeholder:text-app-placeholder",
         className,
       )}
       id={id}
+      title={draft || undefined}
       onBlur={() => {
         focused.current = false;
         composing.current = false;

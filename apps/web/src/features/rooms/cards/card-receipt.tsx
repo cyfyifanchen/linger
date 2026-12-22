@@ -323,6 +323,19 @@ function buildCardReceiptSummary(
 }
 
 function receiptSubject(card: DecisionMessageCard, t: Translate): string {
+  if (card.kind === "question") {
+    const first = card.question?.questions?.[0];
+    const prompt = first
+      ? displayAgentOpeningQuestion(card, first, t).prompt.trim()
+      : "";
+    return prompt || decisionCardHeading(card, t).trim();
+  }
+  if (card.kind === "runtime_permission") {
+    return (
+      card.runtime_permission?.title?.trim() ||
+      decisionCardHeading(card, t).trim()
+    );
+  }
   if (card.kind === "connection_auth") {
     return connectedAppDisplayName(card.connection_auth?.app_key);
   }
