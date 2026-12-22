@@ -701,6 +701,8 @@ describe("16K minimal instruction tier", () => {
       "- Wrong: calling a tool whose name is teamhub or teamhub message send.",
       '- Right: your shell tool with the command teamhub message send --content "Doing well, you?"',
       "## How a turn works",
+      "1. Reply first: if quick, send the answer right away with teamhub message send; otherwise",
+      "For greetings, small talk, and opinions, reply in one standalone teamhub message send call (no files, browsing, or Skills); use a Skill only when the task matches.",
       "## Who you answer to",
       "teamhub docs list [--shared]",
       "teamhub docs get <id>",

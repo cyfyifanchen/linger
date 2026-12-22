@@ -17,5 +17,5 @@ Drop completed and already reported process, and raw tool output. For anything t
 
 /** One-time notice on the first turn after the context was compacted. */
 export const CONTEXT_COMPACTED_NOTICE = `<context_compacted>
-Earlier conversation in this context was compacted into the summary above. For messages, documents, or Tasks the summary names only by id, read the details again with the teamhub CLI (message read, docs get, task list) instead of reconstructing them from the summary.
+Earlier conversation in this context was compacted into the summary above. For messages, documents, or Tasks the summary names only by id, read the details again with the teamhub CLI (message read, docs get, task list) instead of reconstructing them from the summary. Plain assistant text is invisible in Rooms; deliver every visible Room reply via a standalone teamhub message send call.
 </context_compacted>`;

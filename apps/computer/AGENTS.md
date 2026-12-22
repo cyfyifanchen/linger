@@ -696,8 +696,9 @@
   `"-pip,-think_gears"`), or set `"off"` to restore legacy pre-overhaul
   behavior across Daemon, QuickJS runtime, and Pi
   extension (note: `micro_prefix` reverts the Daemon's local Pi skill-index
-  cutoff from 32K to 16K; Agent Service's server-side 32K minimal tier remains a
-  static cross-service baseline).
+  cutoff from 32K (64K for managed local and BYOK models) to 16K; Agent
+  Service's server-side minimal tier — 32K general, 64K for managed local and
+  BYOK models — remains a static cross-service baseline).
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

@@ -13,15 +13,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// piMinimalSkillsMaxContextWindow matches MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW
-// in apps/node-services/src/agent/prompt/instruction-tier.ts: models at or below
-// this window omit Pi's full-description --skill expansion and read a compact
-// inline skill index instead. Keep both constants equal.
-// Note: disabling micro_prefix on the Local Computer Daemon reverts only this
-// local Pi skill-index cutoff to 16K; Agent Service's server-side 32K minimal
-// prompt tier remains a static cross-service baseline.
-const piMinimalSkillsMaxContextWindow = 32 * 1024
-const piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
+// piMinimalSkillsMaxContextWindow and piLocalMinimalSkillsMaxContextWindow
+// match MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW and
+// LOCAL_MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW in
+// apps/node-services/src/agent/prompt/instruction-tier.ts: models at or below
+// their threshold omit Pi's full-description --skill expansion and read a
+// compact inline skill index instead. Keep both pairs of constants equal.
+// Note: disabling micro_prefix on the Local Computer Daemon reverts this
+// local Pi skill-index cutoff to 16K for every model; Agent Service's
+// server-side minimal prompt tier remains a static cross-service baseline.
+const (
+	piMinimalSkillsMaxContextWindow       = 32 * 1024
+	piLocalMinimalSkillsMaxContextWindow  = 64 * 1024
+	piLegacyMinimalSkillsMaxContextWindow = 16 * 1024
+)
 
 const (
 	piSkillFrontmatterReadLimit = 16 * 1024
@@ -30,6 +35,31 @@ const (
 	piSkillIndexMaxTokens       = 375 // Cost of a full ASCII index.
 )
 
+// IsManagedLocalPiModel reports whether model identifies a Linger-managed Pi
+// local or BYOK model, including the legacy bare "localmodels-byok" selector.
+func IsManagedLocalPiModel(model string) bool {
+	return piIsManagedLocalModelName(model, "")
+}
+
+func piIsManagedLocalModelName(model, defaultModel string) bool {
+	resolved := strings.TrimSpace(model)
+	if resolved == "" || resolved == piDefaultModel {
+		resolved = strings.TrimSpace(defaultModel)
+	}
+	return resolved == "localmodels-byok" || IsManagedPiModel(resolved)
+}
+
+func piIsManagedLocalModel(spec RunSpec) bool {
+	return piIsManagedLocalModelName(spec.Model, spec.DefaultModel)
+}
+
+func piMinimalSkillsThreshold(spec RunSpec) int {
+	if piIsManagedLocalModel(spec) {
+		return piLocalMinimalSkillsMaxContextWindow
+	}
+	return piMinimalSkillsMaxContextWindow
+}
+
 // UsesMinimalSkillIndex reports whether spec uses the compact inline skill
 // index instead of passing --skill to Pi.
 func UsesMinimalSkillIndex(spec RunSpec) bool {
@@ -37,7 +67,7 @@ func UsesMinimalSkillIndex(spec RunSpec) bool {
 }
 
 func usesMinimalSkillIndex(spec RunSpec) bool {
-	limit := piMinimalSkillsMaxContextWindow
+	limit := piMinimalSkillsThreshold(spec)
 	if spec.DisableMicroPrefix {
 		limit = piLegacyMinimalSkillsMaxContextWindow
 	}

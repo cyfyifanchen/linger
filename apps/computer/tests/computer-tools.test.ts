@@ -10678,3 +10678,117 @@ it("parses and forwards opt-in PolyStrata prefill progress without breaking Open
     await rm(tmpRoot, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("blocks POSIX file read calls on non-seekable stdin paths ahead of reviewToolCall", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const mod = (await import(entry)) as {
+    refuseNonSeekableStdinRead: (
+      event: unknown,
+      opts?: { platform?: string; cwd?: string },
+    ) => { block: boolean; reason: string } | undefined;
+    default: (
+      pi: {
+        on: (event: string, handler: (...args: unknown[]) => unknown) => void;
+        registerTool: (tool: Record<string, unknown>) => void;
+      },
+      opts?: { platform?: string },
+    ) => Promise<void>;
+  };
+
+  for (const [stdinPath, cwd] of [
+    ["/dev/stdin", "/work"],
+    ["/dev/stdin/", "/work"],
+    ["  /dev/stdin///  ", "/work"],
+    ["\u00A0/dev/stdin\u3000", "/work"],
+    ["@/dev/stdin", "/work"],
+    ["//dev/stdin", "/work"],
+    ["/dev/./stdin", "/work"],
+    ["/tmp/../dev/stdin", "/work"],
+    ["file:///dev/stdin", "/work"],
+    ["FILE:///dev/./stdin/", "/work"],
+    ["@file:///dev/stdin", "/work"],
+    ["/dev/fd/0", "/work"],
+    ["/dev/fd/0/", "/work"],
+    ["/proc/self/fd/0", "/work"],
+    [" /proc/self/fd/0/ ", "/work"],
+    ["/proc/thread-self/fd/0", "/work"],
+    ["stdin", "/dev"],
+    ["./fd/0/", "/dev"],
+  ] as const) {
+    const blocked = mod.refuseNonSeekableStdinRead(
+      { toolName: "read", input: { path: stdinPath } },
+      { platform: "linux", cwd },
+    );
+    expect(blocked, `${stdinPath} (cwd=${cwd})`).toMatchObject({ block: true });
+    expect(blocked?.reason, stdinPath).toContain("ESPIPE");
+    expect(blocked?.reason, stdinPath).toContain(
+      'teamhub message send --content "<your reply>"',
+    );
+    expect(blocked?.reason, stdinPath).toContain(
+      "teamhub message send --file <path>",
+    );
+    expect(blocked?.reason, stdinPath).toContain(
+      "teamhub message send --file - <<'EOF'",
+    );
+  }
+
+  // Windows passes through without blocking.
+  expect(
+    mod.refuseNonSeekableStdinRead(
+      { toolName: "read", input: { path: "/dev/stdin" } },
+      { platform: "win32" },
+    ),
+  ).toBeUndefined();
+
+  // Normal files and non-read tools pass through untouched.
+  for (const event of [
+    { toolName: "read", input: { path: "/tmp/notes.md" } },
+    { toolName: "read", input: { path: "@/tmp/notes.md" } },
+    { toolName: "read", input: { path: "file:///tmp/notes.md" } },
+    { toolName: "read", input: { path: "file://bad host/dev/stdin" } },
+    { toolName: "read", input: { path: "./playground/reply.txt" } },
+    { toolName: "read", input: { path: "/dev/stdin/extra" } },
+    { toolName: "read", input: { path: "" } },
+    { toolName: "read", input: { path: "@" } },
+    { toolName: "read", input: {} },
+    { toolName: "bash", input: { command: "cat /dev/stdin" } },
+    { toolName: "write", input: { path: "/dev/stdin", content: "hi" } },
+  ]) {
+    expect(
+      mod.refuseNonSeekableStdinRead(event, {
+        platform: "darwin",
+        cwd: "/work",
+      }),
+    ).toBeUndefined();
+  }
+
+  // Wired inside managedExtension's tool_call hook ahead of reviewToolCall,
+  // honoring ctx.cwd for relative paths.
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  await mod.default(
+    {
+      on(event, handler) {
+        handlers.set(event, handler);
+      },
+      registerTool() {},
+    },
+    { platform: "darwin" },
+  );
+  const toolCall = handlers.get("tool_call");
+  expect(toolCall).toBeTypeOf("function");
+  let reviewCalled = false;
+  const result = await toolCall!(
+    { toolName: "read", input: { path: "stdin" } },
+    {
+      cwd: "/dev",
+      ui: {
+        input: async () => {
+          reviewCalled = true;
+          return JSON.stringify({ allow: true });
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({ block: true });
+  expect(reviewCalled).toBe(false);
+});

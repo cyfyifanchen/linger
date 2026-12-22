@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, lstatSync } from "node:fs";
-import { isAbsolute, win32 } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildUiObservationMaskStub,
   extractUiExecObservationMeta,
@@ -3740,6 +3741,65 @@ export function registerThinkingBudgetGears(pi, opts = {}) {
   });
 }
 
+const NON_SEEKABLE_STDIN_PATHS = new Set([
+  "/dev/stdin",
+  "/dev/fd/0",
+  "/proc/self/fd/0",
+  "/proc/thread-self/fd/0",
+]);
+
+const UNICODE_SPACES_PATTERN = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
+
+/**
+ * Refuses POSIX file `read` calls targeting non-seekable stdin device paths
+ * (`/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`)
+ * before execution so models do not hit ESPIPE or stall on stdin, guiding them
+ * to standalone `teamhub message send`. Mirrors Pi's `read` path normalization
+ * (Unicode spaces, leading `@`, `file://` URLs, `.`/`..`, redundant slashes,
+ * and relative resolution against `cwd`).
+ */
+export function refuseNonSeekableStdinRead(
+  event,
+  { platform = process.platform, cwd = process.cwd() } = {},
+) {
+  if (platform === "win32" || event?.toolName !== "read") {
+    return undefined;
+  }
+  const rawPath = event?.input?.path;
+  if (typeof rawPath !== "string") {
+    return undefined;
+  }
+  let candidate = rawPath.replace(UNICODE_SPACES_PATTERN, " ").trim();
+  if (candidate.startsWith("@")) {
+    candidate = candidate.slice(1);
+  }
+  if (!candidate) {
+    return undefined;
+  }
+  if (/^file:\/\//iu.test(candidate)) {
+    try {
+      candidate = fileURLToPath(candidate, { windows: false });
+    } catch {
+      return undefined;
+    }
+  }
+  const effectiveCwd =
+    typeof cwd === "string" && cwd.startsWith("/") ? cwd : "/";
+  const normalized = posix
+    .resolve(effectiveCwd, candidate)
+    .replace(/\/+$/u, "");
+  if (!NON_SEEKABLE_STDIN_PATHS.has(normalized)) {
+    return undefined;
+  }
+  return {
+    block: true,
+    reason:
+      `Cannot read "${normalized}" with the file \`read\` tool because stdin is a non-seekable pipe (ESPIPE). ` +
+      'To deliver a visible Room reply, run a standalone shell command such as `teamhub message send --content "<your reply>"`, ' +
+      "write a UTF-8 file and pass `teamhub message send --file <path>`, or pipe a quoted heredoc via `teamhub message send --file - <<'EOF'`.",
+  };
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -3784,6 +3844,10 @@ export default async function managedExtension(
       return { block: true, reason: "prefix warmup does not execute tools" };
     }
     const blocked =
+      refuseNonSeekableStdinRead(event, {
+        platform,
+        cwd: ctx?.cwd ?? process.cwd(),
+      }) ??
       (await refuseRewrittenShellText(event, shellTextHook, {
         isPowerShell51,
         platform,

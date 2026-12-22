@@ -387,6 +387,121 @@ func TestPrefixWarmupRunnerSelectsMinimalVariantWithCompactFallback(t *testing.T
 	}
 }
 
+func TestPrefixWarmupRunnerSelectsLocalMinimalThresholdWithFallback(t *testing.T) {
+	includeLocalThreshold := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/conn/static-prefixes/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		payload := map[string]any{
+			"version":                    1,
+			"marker":                     lingercontext.StaticPrefixEndMarker,
+			"minimal_max_context_tokens": 32 * 1024,
+			"compact_max_context_tokens": 128 * 1024,
+			"prefixes": map[string]any{
+				"meta":      map[string]any{"full": "META-FULL", "compact": "META-COMPACT", "minimal": "META-MINIMAL"},
+				"alter_ego": map[string]any{"full": "ALTER-FULL", "compact": "ALTER-COMPACT", "minimal": "ALTER-MINIMAL"},
+			},
+		}
+		if includeLocalThreshold {
+			payload["local_minimal_max_context_tokens"] = 64 * 1024
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer server.Close()
+
+	var instructions []string
+	runner := &PrefixWarmupRunner{
+		ContentURL: func() string { return server.URL + "/conn" },
+		PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+			return lingercontext.ProviderInstallation{ExecutablePath: "/usr/local/bin/pi"}, true
+		},
+		ManagedMCPExtension: "/opt/tools/pi-mcp.mjs",
+		ToolGuide:           "ToolGuide",
+		TeamHubCLI:          true,
+		HTTPClient:          server.Client(),
+		RunWarmup: func(_ context.Context, _ native.Profile, _ string, instructionsFile, _, _ string, _ native.StrataPinSpec, _ json.RawMessage) error {
+			data, err := os.ReadFile(instructionsFile)
+			if err != nil {
+				return err
+			}
+			instructions = append(instructions, string(data))
+			return nil
+		},
+	}
+
+	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true, false)
+	wantMinimal := []string{
+		lingercontext.AssembleWarmupSystemPrompt("META-MINIMAL", guides),
+		lingercontext.AssembleWarmupSystemPrompt("ALTER-MINIMAL", guides),
+	}
+	wantCompact := []string{
+		lingercontext.AssembleWarmupSystemPrompt("META-COMPACT", guides),
+		lingercontext.AssembleWarmupSystemPrompt("ALTER-COMPACT", guides),
+	}
+
+	// Managed local/BYOK model at 64K uses minimal when local_minimal_max_context_tokens is present.
+	instructions = nil
+	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "qwen4",
+		PiModel:       "localmodels-lib-qwen4/qwen4",
+		Engine:        "polystrata",
+		ContextTokens: 64 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantMinimal[0] || instructions[1] != wantMinimal[1] {
+		t.Fatalf("64K managed local Warmup = (%t, %v, %#v), want minimal", done, err, instructions)
+	}
+
+	// Managed local/BYOK model at 128K uses compact.
+	instructions = nil
+	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "qwen4",
+		PiModel:       "localmodels-lib-qwen4/qwen4",
+		Engine:        "polystrata",
+		ContextTokens: 128 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
+		t.Fatalf("128K managed local Warmup = (%t, %v, %#v), want compact", done, err, instructions)
+	}
+
+	// Non-managed model at 64K stays on the 32K minimal threshold -> selects compact.
+	instructions = nil
+	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "claude",
+		PiModel:       "anthropic/claude-sonnet-4",
+		Engine:        "polystrata",
+		ContextTokens: 64 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
+		t.Fatalf("64K non-managed Warmup = (%t, %v, %#v), want compact", done, err, instructions)
+	}
+
+	// Older Agent Service omitting local_minimal_max_context_tokens falls back to minimal_max_context_tokens (32K).
+	includeLocalThreshold = false
+	instructions = nil
+	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "qwen4",
+		PiModel:       "localmodels-lib-qwen4/qwen4",
+		Engine:        "polystrata",
+		ContextTokens: 64 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantCompact[0] || instructions[1] != wantCompact[1] {
+		t.Fatalf("64K older-bundle fallback Warmup = (%t, %v, %#v), want compact", done, err, instructions)
+	}
+	instructions = nil
+	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "qwen4",
+		PiModel:       "localmodels-lib-qwen4/qwen4",
+		Engine:        "polystrata",
+		ContextTokens: 32 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 || instructions[0] != wantMinimal[0] || instructions[1] != wantMinimal[1] {
+		t.Fatalf("32K older-bundle fallback Warmup = (%t, %v, %#v), want minimal", done, err, instructions)
+	}
+}
+
 func TestPrefixWarmupRunnerOpensAndClosesMCPServersOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/conn/static-prefixes/v1" {

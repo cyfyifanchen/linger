@@ -182,6 +182,21 @@ describe("room-reply-guard feature", () => {
       decision: { action: "block", reason: ROOM_REPLY_REMINDER },
       blockedBy: ROOM_REPLY_GUARD_FEATURE_ID,
     });
+    expect(ROOM_REPLY_REMINDER).toContain(
+      'teamhub message send --content "<your reply>"',
+    );
+    expect(ROOM_REPLY_REMINDER).toContain("teamhub message send --file <path>");
+    expect(ROOM_REPLY_REMINDER).toContain("`read`");
+    expect(ROOM_REPLY_REMINDER).toContain("/dev/stdin");
+    for (const command of [
+      "teamhub message card",
+      "teamhub message ask-user",
+      "teamhub message sequence",
+      "teamhub message emoji",
+      "--continuing",
+    ]) {
+      expect(ROOM_REPLY_REMINDER).toContain(command);
+    }
 
     const second = await composed.evaluateRunBeforeStop(
       { ...input, attempt: 1, stopHookActive: false },

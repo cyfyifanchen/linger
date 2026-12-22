@@ -71,6 +71,34 @@ export function managedPiModelSource(
   return undefined;
 }
 
+/**
+ * Reports whether `modelId` identifies a Daemon-managed local or BYOK Pi model
+ * (`localmodels/<id>`, `localmodels-library/<id>`, `localmodels-llm/<id>`,
+ * `localmodels-lib-<slug>/<id>`, `localmodels-byok`, `localmodels-byok/<id>`,
+ * `localmodels-byok-<slug>/<id>`). Kept aligned with `IsManagedLocalPiModel` in
+ * `apps/computer/local-daemon/internal/provider/native/pi_skills.go`.
+ */
+export function isManagedLocalOrByokPiModel(
+  modelId: string | null | undefined,
+): boolean {
+  const trimmed = typeof modelId === "string" ? modelId.trim() : "";
+  if (!trimmed) return false;
+  if (trimmed === LEGACY_BYOK_PI_PROVIDER) return true;
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) return false;
+  const provider = trimmed.slice(0, slash).trim();
+  const rest = trimmed.slice(slash + 1).trim();
+  if (!provider || !rest) return false;
+  return (
+    provider === "localmodels" ||
+    provider === "localmodels-library" ||
+    provider === "localmodels-llm" ||
+    provider.startsWith(LOCAL_PI_PROVIDER_PREFIX) ||
+    provider === LEGACY_BYOK_PI_PROVIDER ||
+    provider.startsWith("localmodels-byok-")
+  );
+}
+
 function pickPreferred<T extends LocalPiRuntimeModelCandidate>(
   models: readonly T[],
 ): T | undefined {

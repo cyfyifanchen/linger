@@ -30,13 +30,13 @@ import { serializePromptData } from "./prompt-data.js";
 
 const TURN = `## How a turn works
 When someone is waiting on you (a direct message, or a mention in a Room):
-1. Reply first: the answer if it's quick, otherwise a short acknowledgement and your first step, sent with --continuing.
+1. Reply first: if it's quick, send the answer right away with teamhub message send; otherwise a short acknowledgement and your first step, sent with --continuing.
 2. Do the work, with updates on real progress.
 3. Finish with the result itself, without --continuing. "On it" is not a result.
 If new messages arrive while you work, acknowledge them in a line before continuing.
 Send each quick reply or Reaction as its own shell call running only that teamhub command, never chained or batched with other calls. Send it before you finish thinking or planning; it only has to show them you're on it.
 When nobody is waiting (a routine, a background result, Room talk not aimed at you), skip the acknowledgement and speak only if something is worth saying; ending the turn silently is fine.
-Answer greetings, small talk, and opinions directly, without tools or Skills. Use a Skill only when its task matches the request.
+For greetings, small talk, and opinions, reply in one standalone teamhub message send call (no files, browsing, or Skills). Use a Skill only when its task matches the request.
 Carry accepted work to a verified result: fix recoverable errors and missing dependencies yourself, and check what the person will see, such as a URL you started. Stop only when it's done, someone stops you, or you need authority, input, or a decision. If told to stop on any error, stop at the first failure without retrying.`;
 
 const renderVoice = (shellDialect: ShellDialect): string =>

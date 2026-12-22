@@ -42,7 +42,7 @@ installation core.
 - `src/local-pi-model.ts`: isomorphic Pi local/BYOK model selector
   normalization, equality, source classification, and catalog matching
   (`normalizeLocalPiModel`, `sameLocalPiModel`, `managedPiModelSource`,
-  `findRuntimeModelMatch`),
+  `isManagedLocalOrByokPiModel`, `findRuntimeModelMatch`),
   exported as `@linger/service-kit/local-pi-model` for Web, Node services, and
   `@linger/local-installation`.
 - `src/messages.ts`: isomorphic message formatting (`defineMessages`,

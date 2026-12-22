@@ -215,8 +215,10 @@ describe("context-restart feature", () => {
     expect(composed.prepareInput(steered).rawMessage).toBe("steer");
 
     const next = { ...makeTestMessage("next"), messageId: "m-2" };
-    expect(composed.prepareInput(next).rawMessage).toContain(
-      CONTEXT_COMPACTED_NOTICE,
+    const nextMessage = composed.prepareInput(next).rawMessage;
+    expect(nextMessage).toContain(CONTEXT_COMPACTED_NOTICE);
+    expect(nextMessage).toContain(
+      "Plain assistant text is invisible in Rooms; deliver every visible Room reply via a standalone teamhub message send call.",
     );
     // A replay of the same input renders the same text.
     expect(composed.prepareInput(next).rawMessage).toContain(

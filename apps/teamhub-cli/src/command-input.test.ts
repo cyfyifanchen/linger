@@ -225,6 +225,87 @@ describe("CLI input sources", () => {
     await expect(reader.text("-")).rejects.toThrow(/stdin/i);
     expect(readInput).toHaveBeenCalledTimes(1);
   });
+  it.skipIf(process.platform === "win32")(
+    "treats POSIX stdin device paths as stdin aliases for file flags while preserving literal --content",
+    async () => {
+      const aliases = [
+        "/dev/stdin",
+        "/dev/fd/0",
+        "/proc/self/fd/0",
+        "/proc/thread-self/fd/0",
+      ];
+      for (const alias of aliases) {
+        const readInput = vi.fn(async () => "piped body");
+        const reader = createInputReader({ cwd: "/work", readInput });
+        expect(
+          await bodySource(parseArguments(["--file", alias], flags), reader),
+        ).toBe("piped body");
+        expect(readInput).toHaveBeenCalledTimes(1);
+        expect(readInput).toHaveBeenCalledWith("-");
+        await expect(reader.text("-")).rejects.toThrow(/stdin/i);
+      }
+
+      const oversizedReader = createInputReader({
+        cwd: "/work",
+        readInput: async () => "a".repeat(5 * 1024 * 1024 + 1),
+      });
+      await expect(oversizedReader.text("/dev/stdin")).rejects.toMatchObject({
+        code: "invalid_input",
+        details: {
+          issues: [
+            {
+              path: "--file",
+              code: "unreadable",
+              message: "stdin: larger than 5 MiB.",
+            },
+          ],
+        },
+      });
+
+      expect(() =>
+        parseArguments(["--file", "/dev/stdin", "--output-file", "-"], flags),
+      ).toThrow(/stdin/i);
+      expect(() =>
+        parseArguments(
+          ["--file", "/dev/fd/0", "--output-file", "/dev/stdin"],
+          flags,
+        ),
+      ).toThrow(/stdin/i);
+      expect(() =>
+        parseArguments(
+          ["--file", "/proc/self/fd/0", "--output-file", "-"],
+          flags,
+        ),
+      ).toThrow(/stdin/i);
+      expect(() =>
+        parseArguments(
+          [
+            "--file",
+            "/proc/thread-self/fd/0",
+            "--output-file",
+            "/proc/self/fd/0",
+          ],
+          flags,
+        ),
+      ).toThrow(/stdin/i);
+
+      // Literal --content values stay literal text instead of tripping the inline "-" guard.
+      const literalRead = vi.fn(async () => "unexpected");
+      const literalReader = createInputReader({
+        cwd: "/work",
+        readInput: literalRead,
+      });
+      for (const alias of aliases) {
+        expect(
+          await bodySource(
+            parseArguments(["--content", alias], flags),
+            literalReader,
+          ),
+        ).toBe(alias);
+      }
+      expect(literalRead).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     '{"key":1,"key":2}',
     '{"nested":{"a":1,"\\u0061":2}}',

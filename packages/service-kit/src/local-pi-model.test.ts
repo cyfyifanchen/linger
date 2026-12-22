@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   findRuntimeModelMatch,
+  isManagedLocalOrByokPiModel,
   managedPiModelSource,
   normalizeLocalPiModel,
   sameLocalPiModel,
@@ -128,5 +129,33 @@ describe("findRuntimeModelMatch", () => {
     expect(managedPiModelSource("localmodels/localmodels-byok")).toBe("byok");
     expect(managedPiModelSource("localmodels-byok/gpt-5")).toBe("byok");
     expect(managedPiModelSource("anthropic/claude-sonnet-4")).toBeUndefined();
+  });
+});
+
+describe("isManagedLocalOrByokPiModel", () => {
+  it.each([
+    ["localmodels/qwen4", true],
+    ["localmodels-library/qwen3-4b", true],
+    ["localmodels-llm/qwen4", true],
+    ["localmodels-lib-qwen4/Qwen4", true],
+    ["localmodels-byok", true],
+    ["  localmodels-byok  ", true],
+    ["localmodels-byok/Qwen4-35B-A3B", true],
+    ["localmodels-byok-custom/Qwen4", true],
+    ["localmodels/", false],
+    ["localmodels/   ", false],
+    ["/qwen4", false],
+    ["localmodels", false],
+    ["localmodels-lib-", false],
+    ["localmodels-lib-/qwen", true],
+    ["anthropic/claude-sonnet-4", false],
+    ["openai/gpt-5", false],
+    ["claude-sonnet-4", false],
+    ["", false],
+    ["   ", false],
+    [undefined, false],
+    [null, false],
+  ] as const)("classifies %j -> %s", (modelId, expected) => {
+    expect(isManagedLocalOrByokPiModel(modelId)).toBe(expected);
   });
 });

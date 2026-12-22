@@ -253,6 +253,16 @@ describe("RunLoop + room-reply-guard stop hook", () => {
       { action: "block", reason: ROOM_REPLY_REMINDER },
       { action: "allow" },
     ]);
+    expect(decisions[0]).toEqual({
+      action: "block",
+      reason: expect.stringContaining(
+        'teamhub message send --content "<your reply>"',
+      ),
+    });
+    expect(decisions[0]).toEqual({
+      action: "block",
+      reason: expect.stringContaining("/dev/stdin"),
+    });
     expect(state.getLocalRun(runId)?.status).toBe("succeeded");
     expect(
       entries.some((entry) => entry.event === "local_run.stop_hook_blocked"),

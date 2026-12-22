@@ -40,11 +40,12 @@ type staticPrefixVariants struct {
 }
 
 type staticPrefixBundle struct {
-	Version                 int    `json:"version"`
-	Marker                  string `json:"marker"`
-	MinimalMaxContextTokens int    `json:"minimal_max_context_tokens,omitempty"`
-	CompactMaxContextTokens int    `json:"compact_max_context_tokens"`
-	Prefixes                struct {
+	Version                      int    `json:"version"`
+	Marker                       string `json:"marker"`
+	MinimalMaxContextTokens      int    `json:"minimal_max_context_tokens,omitempty"`
+	LocalMinimalMaxContextTokens int    `json:"local_minimal_max_context_tokens,omitempty"`
+	CompactMaxContextTokens      int    `json:"compact_max_context_tokens"`
+	Prefixes                     struct {
 		Meta     staticPrefixVariants `json:"meta"`
 		AlterEgo staticPrefixVariants `json:"alter_ego"`
 	} `json:"prefixes"`
@@ -136,8 +137,12 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 	}
 	ramEffort, diskEfforts := resolvePrefixWarmupEfforts(target, effortMeta)
 
-	useMinimal := bundle.MinimalMaxContextTokens > 0 && target.ContextTokens > 0 &&
-		target.ContextTokens <= uint64(bundle.MinimalMaxContextTokens) &&
+	minimalLimit := bundle.MinimalMaxContextTokens
+	if native.IsManagedLocalPiModel(target.PiModel) && bundle.LocalMinimalMaxContextTokens > 0 {
+		minimalLimit = bundle.LocalMinimalMaxContextTokens
+	}
+	useMinimal := minimalLimit > 0 && target.ContextTokens > 0 &&
+		target.ContextTokens <= uint64(minimalLimit) &&
 		strings.TrimSpace(bundle.Prefixes.Meta.Minimal) != "" &&
 		strings.TrimSpace(bundle.Prefixes.AlterEgo.Minimal) != ""
 	useCompact := target.ContextTokens > 0 && target.ContextTokens <= uint64(bundle.CompactMaxContextTokens)
