@@ -161,12 +161,11 @@ func (d *Daemon) executeSessionCompact(ctx context.Context, runtimeType, instruc
 	if runtimeType == "pi" {
 		prepare = func(prepareCtx context.Context, modelID string) error {
 			_, err := d.ensureModelGateway(prepareCtx, "pi", modelID, false)
-			if err == nil && modelID != "" {
+			if err == nil {
 				if releaseLocalModel != nil {
 					releaseLocalModel()
 				}
-				releaseLocalModel = d.acquireLocalModelUse("pi", modelID)
-				_, err = d.ensureLocalModel(prepareCtx, "pi", modelID)
+				releaseLocalModel, _, err = d.ensureLocalModelUse(prepareCtx, "pi", piLeaseSelector(modelID))
 			}
 			return err
 		}

@@ -554,8 +554,12 @@ func (t *TtsLibrary) refreshLocked(ctx context.Context) wire.LocalTtsSnapshot {
 		t.mu.Unlock()
 
 		runCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "tts", "status", "--base-dir", tool.BaseDirectory, "--json"}
-		stdout, stderr, err := t.runToolWith(runCtx, tool, args)
+		stdout, stderr, usedTool, usedGen, err := t.runToolSnapshot(runCtx, func(cur *Tool) []string {
+			return []string{"-P", "-s", "-m", "localmodels", "tts", "status", "--base-dir", cur.BaseDirectory, "--json"}
+		})
+		if usedTool != nil {
+			tool, toolGen = usedTool, usedGen
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				cancel()
@@ -868,6 +872,11 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	if t.currentTool() == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == TtsActionRefresh {
 		t.Refresh(ctx)
 		return nil, true
@@ -928,12 +937,12 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	tool, toolGen := t.currentToolSnapshot()
-	if tool == nil {
+	if t.currentTool() == nil {
 		return &wire.LocalTtsActionRefusal{Code: CodeToolNotInstalled}, true
 	}
-	args := ttsActionArgsForBaseDir(tool.BaseDirectory, action)
-	stdout, stderr, err := t.runToolWith(runCtx, tool, args)
+	stdout, stderr, _, toolGen, err := t.runToolSnapshot(runCtx, func(cur *Tool) []string {
+		return ttsActionArgsForBaseDir(cur.BaseDirectory, action)
+	})
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !deadline.After(t.now()) {
 		return nil, false
 	}
@@ -953,6 +962,7 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	t.setTtsSupport(toolGen, speechSupportYes, "")
 	if action.Name == TtsActionUnload {
 		t.mu.Lock()
+		t.mutationSeq++
 		t.sidecarBaseURL = ""
 		t.sidecarKeyFile = ""
 		t.lastLoadedModel = ""
@@ -1129,7 +1139,9 @@ func (t *TtsLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, s
 		t.mu.Unlock()
 		return nil, true
 	}
-	stdout, stderr, err := t.runTool(unloadCtx, t.ttsActionArgs(TtsAction{Name: TtsActionUnload}))
+	stdout, stderr, _, _, err := t.runToolSnapshot(unloadCtx, func(cur *Tool) []string {
+		return ttsActionArgsForBaseDir(cur.BaseDirectory, TtsAction{Name: TtsActionUnload})
+	})
 	if err != nil {
 		slog.Warn("local_tts.unload_before_switch_failed", "previous_model", previous, "target_model", targetModel, "error", err)
 		t.refreshInBackground()
@@ -1146,6 +1158,7 @@ func (t *TtsLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, s
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	t.mu.Lock()
+	t.mutationSeq++
 	t.sidecarBaseURL = ""
 	t.sidecarKeyFile = ""
 	t.lastLoadedModel = ""
@@ -1212,6 +1225,11 @@ func ttsActionArgsForBaseDir(baseDir string, action TtsAction) []string {
 }
 
 func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
+	release, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer release()
 	jobDir := t.jobDirectory
 	if jobDir == "" {
 		jobDir = os.TempDir()
@@ -1271,7 +1289,11 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 		t.activeLoad = trackedLoad
 		t.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	t.toolHandle.voice.retainChild()
 	go func() {
+		defer t.toolHandle.voice.release(true)
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			t.mu.Lock()
@@ -1503,6 +1525,11 @@ func (t *TtsLibrary) Synthesize(ctx context.Context, req TtsSynthesizeRequest) (
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return TtsSynthesizeResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsSynthesizeResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
@@ -1561,6 +1588,11 @@ func (t *TtsLibrary) SynthesizeStream(
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := t.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return TtsStreamResult{}, err
+	}
+	defer releaseVoice()
 	if strings.TrimSpace(req.Input) == "" {
 		return TtsStreamResult{}, &TtsSynthesizeError{
 			Code:    "INVALID_INPUT",
@@ -1734,8 +1766,12 @@ func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (base
 
 	startCtx, cancel := context.WithTimeout(ctx, t.actionTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "tts", "start", "--base-dir", tool.BaseDirectory, "--standby", "--json"}
-	stdout, stderr, runErr := t.runToolWith(startCtx, tool, args)
+	stdout, stderr, _, usedGen, runErr := t.runToolSnapshot(startCtx, func(cur *Tool) []string {
+		return []string{"-P", "-s", "-m", "localmodels", "tts", "start", "--base-dir", cur.BaseDirectory, "--standby", "--json"}
+	})
+	if usedGen != 0 {
+		toolGen = usedGen
+	}
 	if runErr != nil {
 		if detail, unsupported := t.checkTtsUnsupported(startCtx); unsupported {
 			return "", "", &TtsSynthesizeError{
@@ -1925,7 +1961,9 @@ func (t *TtsLibrary) ShutdownSidecar(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, t.actionTimeout)
 	defer cancel()
-	_, stderr, err := t.runToolWith(runCtx, tool, []string{"-P", "-s", "-m", "localmodels", "tts", "stop", "--base-dir", tool.BaseDirectory, "--json"})
+	_, stderr, _, _, err := t.runToolSnapshot(runCtx, func(cur *Tool) []string {
+		return []string{"-P", "-s", "-m", "localmodels", "tts", "stop", "--base-dir", cur.BaseDirectory, "--json"}
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2560,14 +2598,17 @@ func wavSampleRate(wav []byte) (uint64, bool) {
 	return rate, true
 }
 
-func (t *TtsLibrary) runTool(ctx context.Context, args []string) (stdout, stderr string, err error) {
-	return t.runToolWith(ctx, t.currentTool(), args)
-}
-
-func (t *TtsLibrary) runToolWith(ctx context.Context, tool *Tool, args []string) (stdout, stderr string, err error) {
-	if tool == nil {
-		return "", "", errors.New("localmodels tool is not installed")
+func (t *TtsLibrary) runToolSnapshot(ctx context.Context, buildArgs func(*Tool) []string) (stdout, stderr string, usedTool *Tool, usedGen uint64, err error) {
+	release, err := t.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return "", "", nil, 0, err
 	}
+	defer release()
+	tool, toolGen := t.currentToolSnapshot()
+	if tool == nil {
+		return "", "", nil, 0, errors.New("localmodels tool is not installed")
+	}
+	args := buildArgs(tool)
 	var customize func(*exec.Cmd)
 	if sub := localmodelsSubcommand(args); len(sub) > 0 && sub[0] == "tts" {
 		customize = t.prepareTtsCommand
@@ -2583,12 +2624,12 @@ func (t *TtsLibrary) runToolWith(ctx context.Context, tool *Tool, args []string)
 		customize,
 	)
 	if runErr != nil {
-		return string(outBytes), string(errBytes), runErr
+		return string(outBytes), string(errBytes), tool, toolGen, runErr
 	}
 	if code != 0 {
-		return string(outBytes), string(errBytes), fmt.Errorf("localmodels exited with code %d", code)
+		return string(outBytes), string(errBytes), tool, toolGen, fmt.Errorf("localmodels exited with code %d", code)
 	}
-	return string(outBytes), string(errBytes), nil
+	return string(outBytes), string(errBytes), tool, toolGen, nil
 }
 
 type ttsStatusModel struct {
@@ -2777,8 +2818,9 @@ func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, tool
 			return
 		}
 		voicesCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "tts", "voices", "--base-dir", tool.BaseDirectory, "--model", modelID, "--json"}
-		stdout, _, err := t.runToolWith(voicesCtx, tool, args)
+		stdout, _, _, usedGen, err := t.runToolSnapshot(voicesCtx, func(cur *Tool) []string {
+			return []string{"-P", "-s", "-m", "localmodels", "tts", "voices", "--base-dir", cur.BaseDirectory, "--model", modelID, "--json"}
+		})
 		cancel()
 		if err != nil {
 			continue
@@ -2788,7 +2830,7 @@ func (t *TtsLibrary) populateCatalogVoices(ctx context.Context, tool *Tool, tool
 			continue
 		}
 		t.mu.Lock()
-		if isCurrentGen() {
+		if usedGen == toolGen && isCurrentGen() {
 			t.voicesCache[modelID] = slices.Clone(voices)
 		}
 		t.mu.Unlock()
@@ -3168,7 +3210,15 @@ func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 		t.setTtsSupport(toolGen, speechSupportYes, toolVersion)
 		return "", false
 	}
-	_, _, helpErr := t.runToolWith(probeCtx, tool, []string{"-P", "-s", "-m", "localmodels", "tts", "--help"})
+	_, _, usedTool, usedGen, helpErr := t.runToolSnapshot(probeCtx, func(*Tool) []string {
+		return []string{"-P", "-s", "-m", "localmodels", "tts", "--help"}
+	})
+	if usedTool != nil && usedGen != toolGen {
+		toolGen = usedGen
+		if v, ok := usedTool.Version(probeCtx, t.environment, t.jobDirectory); ok {
+			toolVersion = v
+		}
+	}
 	if helpErr != nil {
 		t.setTtsSupport(toolGen, speechSupportNo, toolVersion)
 		if toolGen != t.toolHandle.Generation() {

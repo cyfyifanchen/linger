@@ -232,6 +232,70 @@ describe("TeamHubRuntimeStateClient retries", () => {
     expect(JSON.parse(init?.body as string)).toEqual(body);
   });
 
+  it("retries a model snapshot without the new field for older TeamHub", async () => {
+    const fetchRequest = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: "INVALID_REQUEST" } }, 400),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const body = {
+      computer_id: "runner-local",
+      snapshot: {
+        available: true,
+        observed_at: "2026-11-13T10:00:00.000Z",
+        pools: [],
+        models: [],
+        engine_auto_update_enabled: true,
+      },
+    };
+    await runtimeStateClient(fetchRequest).recordLocalModels(body);
+    expect(fetchRequest).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchRequest.mock.calls[0]![1]!.body as string)).toEqual(
+      body,
+    );
+    const retry = JSON.parse(fetchRequest.mock.calls[1]![1]!.body as string);
+    expect(retry.snapshot).not.toHaveProperty("engine_auto_update_enabled");
+    expect(retry.snapshot.available).toBe(true);
+  });
+
+  it("does not retry invalid model snapshot errors when engine_auto_update_enabled is absent", async () => {
+    const fetchRequest = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ error: { code: "INVALID_REQUEST" } }, 400),
+    );
+    await expect(
+      runtimeStateClient(fetchRequest).recordLocalModels({
+        computer_id: "runner-local",
+        snapshot: {
+          available: true,
+          observed_at: "2026-11-13T10:00:00.000Z",
+          pools: [],
+          models: [],
+        },
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "INVALID_REQUEST" });
+    expect(fetchRequest).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry unrelated model snapshot errors", async () => {
+    const fetchRequest = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ error: { code: "FORBIDDEN" } }, 403),
+    );
+    await expect(
+      runtimeStateClient(fetchRequest).recordLocalModels({
+        computer_id: "runner-local",
+        snapshot: {
+          available: true,
+          observed_at: "2026-11-13T10:00:00.000Z",
+          pools: [],
+          models: [],
+          engine_auto_update_enabled: true,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(fetchRequest).toHaveBeenCalledOnce();
+  });
+
   it("posts a bounded Context reconciliation page", async () => {
     const fetchRequest = vi.fn().mockResolvedValue(
       jsonResponse({

@@ -995,3 +995,30 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
 	}
 }
+
+func TestLocalModelsEngineAutoUpdateNegotiation(t *testing.T) {
+	enabled := true
+	snapshot := wire.LocalModelsSnapshot{Available: true, ObservedAt: "2026-12-06T00:00:00Z", EngineAutoUpdateEnabled: &enabled}
+	for _, supports := range []bool{false, true} {
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsEngineAutoUpdate.Store(supports)
+		d.PublishLocalModels(snapshot)
+		if len(stream.events) != 1 {
+			t.Fatalf("got %d events", len(stream.events))
+		}
+		var frame struct {
+			LocalModels map[string]any `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		value, present := frame.LocalModels["engine_auto_update_enabled"]
+		if present != supports || present && value != true {
+			t.Fatalf("supports=%v: field=%v present=%v", supports, value, present)
+		}
+		if snapshot.EngineAutoUpdateEnabled == nil {
+			t.Fatal("caller snapshot was mutated")
+		}
+	}
+}

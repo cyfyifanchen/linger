@@ -647,6 +647,7 @@ func (u *KitUpdater) restoreAvailableAfterAutoOptOut(cand *verifiedKitCandidate,
 }
 
 func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
+	defer u.requestEngineStaging()
 	if u == nil {
 		return
 	}
@@ -807,4 +808,44 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		"version", appliedStatus.CurrentVersion,
 		"previous_version", appliedStatus.PreviousVersion,
 	)
+}
+
+func engineAutoUpdateEnabled(environment map[string]string) bool {
+	raw, ok := lookupEnvCaseInsensitive(environment, "LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE")
+	if !ok {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+// EngineAutoUpdateEnabledFromEnv resolves the engine maintenance preference.
+func EngineAutoUpdateEnabledFromEnv(environment map[string]string) bool {
+	return engineAutoUpdateEnabled(environment)
+}
+
+func (u *KitUpdater) beginStartupEngineApply(ctx context.Context) (context.Context, func()) {
+	if !u.canMaintainEngine(ctx) || !u.library.EngineAutoUpdateEnabled() {
+		return nil, nil
+	}
+	u.mu.Lock()
+	if !u.started || !u.engineAutoEnabled || u.closed || u.startupEngineRunning {
+		u.mu.Unlock()
+		return nil, nil
+	}
+	opCtx, cancel := u.bindOperationContext(ctx)
+	u.startupEngineRunning = true
+	u.wg.Add(1)
+	u.mu.Unlock()
+	return opCtx, func() {
+		u.mu.Lock()
+		u.startupEngineRunning = false
+		u.mu.Unlock()
+		cancel()
+		u.wg.Done()
+	}
 }

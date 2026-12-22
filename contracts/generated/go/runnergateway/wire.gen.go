@@ -1845,14 +1845,15 @@ func (LocalModelsUnavailableReason) RequiredFields() []string { return []string{
 
 // LocalModelsSnapshot mirrors the LocalModelsSnapshot schema shape.
 type LocalModelsSnapshot struct {
-	Available   bool                          `json:"available"`
-	Reason      *LocalModelsUnavailableReason `json:"reason,omitempty"`
-	ObservedAt  string                        `json:"observed_at"`
-	ToolVersion string                        `json:"tool_version,omitempty"`
-	Host        *LocalModelHost               `json:"host,omitempty"`
-	Pools       []LocalModelPool              `json:"pools"`
-	Models      []LocalModel                  `json:"models"`
-	Debug       *LocalModelsDebugInfo         `json:"debug,omitempty"`
+	Available               bool                          `json:"available"`
+	Reason                  *LocalModelsUnavailableReason `json:"reason,omitempty"`
+	ObservedAt              string                        `json:"observed_at"`
+	ToolVersion             string                        `json:"tool_version,omitempty"`
+	EngineAutoUpdateEnabled *bool                         `json:"engine_auto_update_enabled,omitempty"`
+	Host                    *LocalModelHost               `json:"host,omitempty"`
+	Pools                   []LocalModelPool              `json:"pools"`
+	Models                  []LocalModel                  `json:"models"`
+	Debug                   *LocalModelsDebugInfo         `json:"debug,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a LocalModelsSnapshot.

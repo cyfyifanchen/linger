@@ -21,6 +21,9 @@ type ownership struct {
 	started  bool
 }
 
+// ErrCleanupUnconfirmed indicates that owned descendants could not be confirmed stopped.
+var ErrCleanupUnconfirmed = errors.New("owned command cleanup could not be confirmed")
+
 // Keys represent launches, not reusable operating-system process numbers.
 var launches sync.Map // *exec.Cmd -> *ownership
 
@@ -170,7 +173,7 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pipeBudget time.Duration, opti
 	}
 	stopErr := Signal(cmd, syscall.SIGKILL)
 	if !WaitEmpty(cmd, 5*time.Second) {
-		return errors.Join(result, stopErr, errors.New("owned command cleanup could not be confirmed"))
+		return errors.Join(result, stopErr, ErrCleanupUnconfirmed)
 	}
 	return result
 }

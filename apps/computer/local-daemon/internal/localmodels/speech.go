@@ -538,8 +538,12 @@ func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnaps
 		s.mu.Unlock()
 
 		runCtx, cancel := context.WithTimeout(ctx, s.statusTimeout)
-		args := []string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", tool.BaseDirectory, "--json"}
-		stdout, stderr, err := s.runToolWith(runCtx, tool, args)
+		stdout, stderr, usedTool, usedGen, err := s.runToolSnapshot(runCtx, func(cur *Tool) []string {
+			return []string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", cur.BaseDirectory, "--json"}
+		})
+		if usedTool != nil {
+			tool, toolGen = usedTool, usedGen
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				cancel()
@@ -856,6 +860,11 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
 	}
+	releaseVoice, err := s.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer releaseVoice()
 	if action.Name == SpeechActionRefresh {
 		s.Refresh(ctx)
 		return nil, true
@@ -916,12 +925,12 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	tool, toolGen := s.currentToolSnapshot()
-	if tool == nil {
+	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
 	}
-	args := speechActionArgsForBaseDir(tool.BaseDirectory, action)
-	stdout, stderr, err := s.runToolWith(runCtx, tool, args)
+	stdout, stderr, _, toolGen, err := s.runToolSnapshot(runCtx, func(cur *Tool) []string {
+		return speechActionArgsForBaseDir(cur.BaseDirectory, action)
+	})
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !deadline.After(s.now()) {
 		return nil, false
 	}
@@ -941,6 +950,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	s.setSpeechSupport(toolGen, speechSupportYes, "")
 	if action.Name == SpeechActionUnload {
 		s.mu.Lock()
+		s.mutationSeq++
 		s.sidecarBaseURL = ""
 		s.sidecarKeyFile = ""
 		s.lastLoadedModel = ""
@@ -1123,7 +1133,9 @@ func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel
 		s.mu.Unlock()
 		return nil, true
 	}
-	stdout, stderr, err := s.runTool(unloadCtx, s.speechActionArgs(SpeechAction{Name: SpeechActionUnload}))
+	stdout, stderr, _, _, err := s.runToolSnapshot(unloadCtx, func(cur *Tool) []string {
+		return speechActionArgsForBaseDir(cur.BaseDirectory, SpeechAction{Name: SpeechActionUnload})
+	})
 	if err != nil {
 		slog.Warn("local_speech.unload_before_switch_failed", "previous_model", previous, "target_model", targetModel, "error", err)
 		s.refreshInBackground()
@@ -1140,6 +1152,7 @@ func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	s.mu.Lock()
+	s.mutationSeq++
 	s.sidecarBaseURL = ""
 	s.sidecarKeyFile = ""
 	s.lastLoadedModel = ""
@@ -1197,6 +1210,11 @@ func speechActionArgsForBaseDir(baseDir string, action SpeechAction) []string {
 }
 
 func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechAction, deadline time.Time) (*wire.LocalSpeechActionRefusal, bool) {
+	release, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return nil, false
+	}
+	defer release()
 	jobDir := s.jobDirectory
 	if jobDir == "" {
 		jobDir = os.TempDir()
@@ -1256,7 +1274,11 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		s.activeLoad = trackedLoad
 		s.mu.Unlock()
 	}
+	// The process may outlive the action reply or its context.
+	s.toolHandle.voice.retainChild()
 	go func() {
+		defer s.toolHandle.voice.release(true)
+
 		err := cmd.Wait()
 		if trackedLoad != nil {
 			s.mu.Lock()
@@ -1492,6 +1514,11 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 			Message: "localmodels tool is not installed",
 		}
 	}
+	releaseVoice, err := s.toolHandle.reserveVoiceRequest(ctx)
+	if err != nil {
+		return SpeechTranscribeResult{}, err
+	}
+	defer releaseVoice()
 	audioBytes, err := base64.StdEncoding.DecodeString(req.AudioWavBase64)
 	if err != nil || len(audioBytes) == 0 {
 		return SpeechTranscribeResult{}, &SpeechTranscribeError{
@@ -1661,8 +1688,12 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 
 	startCtx, cancel := context.WithTimeout(ctx, s.actionTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "speech", "start", "--base-dir", tool.BaseDirectory, "--standby", "--json"}
-	stdout, stderr, runErr := s.runToolWith(startCtx, tool, args)
+	stdout, stderr, _, usedGen, runErr := s.runToolSnapshot(startCtx, func(cur *Tool) []string {
+		return []string{"-P", "-s", "-m", "localmodels", "speech", "start", "--base-dir", cur.BaseDirectory, "--standby", "--json"}
+	})
+	if usedGen != 0 {
+		toolGen = usedGen
+	}
 	if runErr != nil {
 		if detail, unsupported := s.checkSpeechUnsupported(startCtx); unsupported {
 			return "", "", &SpeechTranscribeError{
@@ -1843,7 +1874,9 @@ func (s *SpeechLibrary) ShutdownSidecar(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.actionTimeout)
 	defer cancel()
-	_, stderr, err := s.runToolWith(runCtx, tool, []string{"-P", "-s", "-m", "localmodels", "speech", "stop", "--base-dir", tool.BaseDirectory, "--json"})
+	_, stderr, _, _, err := s.runToolSnapshot(runCtx, func(cur *Tool) []string {
+		return []string{"-P", "-s", "-m", "localmodels", "speech", "stop", "--base-dir", cur.BaseDirectory, "--json"}
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2163,14 +2196,17 @@ func (s *SpeechLibrary) postTranscription(
 	}, nil
 }
 
-func (s *SpeechLibrary) runTool(ctx context.Context, args []string) (stdout, stderr string, err error) {
-	return s.runToolWith(ctx, s.currentTool(), args)
-}
-
-func (s *SpeechLibrary) runToolWith(ctx context.Context, tool *Tool, args []string) (stdout, stderr string, err error) {
-	if tool == nil {
-		return "", "", errors.New("localmodels tool is not installed")
+func (s *SpeechLibrary) runToolSnapshot(ctx context.Context, buildArgs func(*Tool) []string) (stdout, stderr string, usedTool *Tool, usedGen uint64, err error) {
+	release, err := s.toolHandle.reserveVoice(ctx)
+	if err != nil {
+		return "", "", nil, 0, err
 	}
+	defer release()
+	tool, toolGen := s.currentToolSnapshot()
+	if tool == nil {
+		return "", "", nil, 0, errors.New("localmodels tool is not installed")
+	}
+	args := buildArgs(tool)
 	var customize func(*exec.Cmd)
 	if sub := localmodelsSubcommand(args); len(sub) > 0 && sub[0] == "speech" {
 		customize = s.prepareSpeechCommand
@@ -2186,12 +2222,12 @@ func (s *SpeechLibrary) runToolWith(ctx context.Context, tool *Tool, args []stri
 		customize,
 	)
 	if runErr != nil {
-		return string(outBytes), string(errBytes), runErr
+		return string(outBytes), string(errBytes), tool, toolGen, runErr
 	}
 	if code != 0 {
-		return string(outBytes), string(errBytes), fmt.Errorf("localmodels exited with code %d", code)
+		return string(outBytes), string(errBytes), tool, toolGen, fmt.Errorf("localmodels exited with code %d", code)
 	}
-	return string(outBytes), string(errBytes), nil
+	return string(outBytes), string(errBytes), tool, toolGen, nil
 }
 
 type speechStatusModel struct {

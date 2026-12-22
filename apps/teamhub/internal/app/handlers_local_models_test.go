@@ -1169,3 +1169,34 @@ func TestActOnLocalComputerModelUpgradeEngineFlow(t *testing.T) {
 		}
 	})
 }
+
+func TestLocalModelsEngineAutoUpdateSnapshotRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		want        *bool
+	}{
+		{name: "enabled", field: `,"engine_auto_update_enabled":true`, want: ptr(true)},
+		{name: "disabled", field: `,"engine_auto_update_enabled":false`, want: ptr(false)},
+		{name: "legacy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(storedLocalModelsSnapshotJSON, `"available":true`, `"available":true`+tc.field, 1)
+			var snapshot teamhubinternal.LocalModelsSnapshot
+			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			sanitizeLocalModelsSnapshot(&snapshot)
+			encoded, err := json.Marshal(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := localModelsView(agentruntimestate.LocalModelsRecord{Snapshot: encoded}, "", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (view.EngineAutoUpdateEnabled == nil) != (tc.want == nil) || tc.want != nil && *view.EngineAutoUpdateEnabled != *tc.want {
+				t.Fatalf("engine auto update = %v, want %v", view.EngineAutoUpdateEnabled, tc.want)
+			}
+		})
+	}
+}

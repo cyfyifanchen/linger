@@ -145,6 +145,11 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 // extensible display/diagnostic enums degrade forward-compatibly so a newer
 // localmodels catalog or diagnostic release never bricks the entire library.
 func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	return mapStatusWithStaging(encoded, now, nil)
+}
+
+// Staging flags are local CLI facts and never enter a Gateway snapshot.
+func mapStatusWithStaging(encoded []byte, now time.Time, staged map[engineTarget]bool) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
 	var status libraryStatus
 	if err := json.Unmarshal(encoded, &status); err != nil {
 		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library status: %w", err)
@@ -251,7 +256,8 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 			}
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
-		model.EngineUpdate = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
+		var stagedReady *bool
+		model.EngineUpdate, stagedReady = sanitizeEngineUpdate(entry.InstalledEngine, entry.TargetEngine, entry.EngineUpdate, model.State)
 		applyCatalogMeta(&model, entry)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
@@ -263,6 +269,9 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 			continue
 		}
 		seenModels[model.ID] = struct{}{}
+		if staged != nil && stagedReady != nil {
+			staged[engineTarget{model.ID, model.EngineUpdate.TargetVersion}] = *stagedReady
+		}
 		model.Description = clip(model.Description, 2000)
 		// Only a loaded model answers at an endpoint; Agents reach it through
 		// Pi by pi_model.
@@ -757,13 +766,13 @@ func signedCounter(value *float64) *int64 {
 	return &result
 }
 
-func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, state string) *wire.LocalModelEngineUpdate {
+func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, state string) (*wire.LocalModelEngineUpdate, *bool) {
 	if state == "absent" || len(updateRaw) == 0 {
-		return nil
+		return nil, nil
 	}
 	trimmed := bytes.TrimSpace(updateRaw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
-		return nil
+		return nil, nil
 	}
 	type engineDescriptor struct {
 		Version string `json:"version"`
@@ -778,6 +787,7 @@ func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, st
 		_ = json.Unmarshal(targetRaw, &target)
 	}
 	var parsed struct {
+		StagedReady      *bool    `json:"staged_ready,omitempty"`
 		Available        bool     `json:"available"`
 		Upgradeable      bool     `json:"upgradeable"`
 		InstalledVersion string   `json:"installed_version"`
@@ -792,7 +802,7 @@ func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, st
 		ReleaseNotes     string   `json:"release_notes"`
 	}
 	if err := json.Unmarshal(trimmed, &parsed); err != nil {
-		return nil
+		return nil, nil
 	}
 	firstNonEmpty := func(values ...string) string {
 		for _, v := range values {
@@ -801,6 +811,14 @@ func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, st
 			}
 		}
 		return ""
+	}
+	// Zero cost can authorize an offline legacy upgrade. Clamping a negative
+	// download or truncating a fractional byte count would create false evidence.
+	if parsed.DownloadBytes != nil && (*parsed.DownloadBytes < 0 || math.Trunc(*parsed.DownloadBytes) != *parsed.DownloadBytes) {
+		parsed.DownloadBytes = nil
+	}
+	if parsed.DiskDeltaBytes != nil && math.Trunc(*parsed.DiskDeltaBytes) != *parsed.DiskDeltaBytes {
+		parsed.DiskDeltaBytes = nil
 	}
 	update := &wire.LocalModelEngineUpdate{
 		Available:        parsed.Available,
@@ -818,7 +836,7 @@ func sanitizeEngineUpdate(installedRaw, targetRaw, updateRaw json.RawMessage, st
 	if reason := strings.ToLower(strings.TrimSpace(parsed.BlockedReason)); reason != "" && blockedReasonPattern.MatchString(reason) {
 		update.BlockedReason = reason
 	}
-	return update
+	return update, parsed.StagedReady
 }
 
 // upgradeEvent is one localmodels.library-upgrade-event/v1 NDJSON line emitted
@@ -839,6 +857,7 @@ type upgradeEvent struct {
 	Source         string   `json:"source"`
 	OK             *bool    `json:"ok"`
 	WasLoaded      *bool    `json:"was_loaded"`
+	Status         string   `json:"status"`
 	RolledBack     bool     `json:"rolled_back"`
 	RollbackOK     *bool    `json:"rollback_ok"`
 	Code           string   `json:"code"`
@@ -850,7 +869,12 @@ type upgradeEvent struct {
 	Upgraded       []string `json:"upgraded"`
 	Failed         []string `json:"failed"`
 	Skipped        []string `json:"skipped"`
-	RolledBackIDs  []string `json:"-"`
+	Details        []struct {
+		ModelID string `json:"model_id"`
+		Status  string `json:"status"`
+		Reason  string `json:"reason"`
+	} `json:"details"`
+	RolledBackIDs []string `json:"-"`
 }
 
 func parseUpgradeEvent(line []byte) (upgradeEvent, bool) {
@@ -877,6 +901,9 @@ func parseUpgradeEvent(line []byte) (upgradeEvent, bool) {
 				event.RolledBack = len(ids) > 0
 			}
 		}
+	}
+	if event.Status == "rolled_back" {
+		event.RolledBack = true
 	}
 	if event.Schema == eventSchema {
 		if event.Event == "error" {

@@ -280,6 +280,8 @@ func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
 					ExecutionContextKey: "context-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
 				},
 			}}
+			streamOpen := make(chan struct{})
+			stream.wait = streamOpen
 			library := &fakeLocalModels{
 				standby:   map[string]bool{localRunModel: tc.standby},
 				ensureErr: &localmodels.LocalModelLoadError{Code: "LOAD_NO_ROOM", ModelID: "qwen3-4b:Q4_K_M"},
@@ -298,10 +300,15 @@ func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
 				t.Fatal(err)
 			}
 			daemon.daemonID = device.DaemonID
-			if err := daemon.runConnection(context.Background(), device); !errors.Is(err, io.EOF) {
-				t.Fatalf("runConnection error = %v, want EOF", err)
-			}
-			var foundLoadingEvent bool
+			connectionDone := make(chan error, 1)
+			go func() { connectionDone <- daemon.runConnection(context.Background(), device) }()
+			defer func() {
+				close(streamOpen)
+				if err := <-connectionDone; !errors.Is(err, io.EOF) {
+					t.Errorf("runConnection error = %v, want EOF", err)
+				}
+			}()
+			var foundLoadingEvent, foundTerminal bool
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
 				events := stream.snapshotEvents()
@@ -321,9 +328,13 @@ func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
 					}
 				}
 				if terminal {
+					foundTerminal = true
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
+			}
+			if !foundTerminal {
+				t.Fatal("operation did not finish")
 			}
 			if foundLoadingEvent != tc.wantPreStart {
 				t.Fatalf("foundLoadingEvent = %v, want %v", foundLoadingEvent, tc.wantPreStart)

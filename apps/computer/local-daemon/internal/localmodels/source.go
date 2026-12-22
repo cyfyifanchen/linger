@@ -1074,7 +1074,11 @@ func (m *ModelSource) WithPiSettingsSync(fn func()) {
 	}
 	if !m.settingsSyncMu.TryRLock() {
 		m.settingsSyncMissed.Store(true)
-		return
+		// Pair with the writer's post-unlock check. If it already finished
+		// draining, this caller owns the update.
+		if !m.settingsSyncMu.TryRLock() {
+			return
+		}
 	}
 	defer m.settingsSyncMu.RUnlock()
 	fn()
@@ -1192,17 +1196,61 @@ func (m *ModelSource) SupportsByokThinkingDisable(piModel string) bool {
 func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceStatus, error)) (wire.ModelSourceStatus, error) {
 	m.settingsSyncMu.Lock()
 	defer func() {
-		if m.settingsSyncMissed.Swap(false) && m.library != nil {
-			_, _, _ = SyncLocalPiProfile(m.stateDir, m.library.Specs(), "")
-		}
 		m.settingsSyncMu.Unlock()
+		if m.library != nil && m.settingsSyncMissed.Load() {
+			m.settingsSyncMu.RLock()
+			defer m.settingsSyncMu.RUnlock()
+			_, _, _ = m.syncCurrentPiProfile("", allowByokPiDefault(m.stateDir))
+		}
 	}()
 	return fn()
+}
+
+// The caller holds settingsSyncMu. A health check can outlive a catalog
+// replacement or a disk registration, so take the provider snapshot only
+// after entering profile serialization.
+func (m *ModelSource) syncCurrentPiProfile(preferred string, allowByok bool) (string, string, error) {
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	l := m.library
+	l.mu.Lock()
+	specs := slices.Clone(l.specs)
+	catalog, registrations := l.specGen, l.diskRegGen
+	l.mu.Unlock()
+
+	dir, selected, err := syncLocalPiProfileLocked(m.stateDir, specs, preferred, allowByok, true, nil)
+	var failedUnpublished map[string]struct{}
+	l.mu.Lock()
+	m.settingsSyncMissed.Store(err != nil || catalog != l.specGen || registrations != l.diskRegGen)
+	if len(l.engines.unpublished) != 0 {
+		if err == nil && dir != "" && l.current != nil && l.current.Available {
+			if l.resolveRestartedModelsLocked(*l.current, catalog) {
+				l.signalLocked()
+			}
+		} else if err != nil {
+			failedUnpublished = make(map[string]struct{}, len(l.engines.unpublished))
+			for id, entry := range l.engines.unpublished {
+				if entry.committedSpecGen != 0 && catalog >= entry.committedSpecGen {
+					failedUnpublished[id] = struct{}{}
+				}
+			}
+		}
+	}
+	l.mu.Unlock()
+	if len(failedUnpublished) != 0 {
+		l.markModelsUnloaded(failedUnpublished)
+		l.reconcile(unavailable(CodeToolFailed, "", l.now()))
+	}
+	return dir, selected, err
 }
 
 // Apply switches the Computer's active model source and runs synchronous
 // Runtime discovery when OnApplied is configured.
 func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.ModelSourceStatus, error) {
+	return m.apply(ctx, apply, m.onApplied)
+}
+
+func (m *ModelSource) apply(ctx context.Context, apply ModelSourceApply, onApplied func(context.Context) map[string][]RuntimeModelOption) (wire.ModelSourceStatus, error) {
 	if m.stateDir == "" {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    CodeToolNotInstalled,
@@ -1244,7 +1292,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		applyDeadline = ctxDeadline
 	}
 	workDeadline := applyDeadline
-	if m.onApplied != nil && time.Until(applyDeadline) > 2*defaultOnAppliedReserve {
+	if onApplied != nil && time.Until(applyDeadline) > 2*defaultOnAppliedReserve {
 		workDeadline = applyDeadline.Add(-defaultOnAppliedReserve)
 	}
 	runCtx, cancel := context.WithDeadline(ctx, workDeadline)
@@ -1258,6 +1306,20 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		case "byok":
 			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
 		case "local":
+			// Restart publication needs the settings read lock. Finish
+			// admission first and keep the selection leased through the write.
+			if m.library != nil {
+				release, err := m.library.acquireSelectionUse(runCtx, apply.LocalModelID)
+				if err != nil {
+					return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+				}
+				defer release()
+				if apply.LocalModelID != "" {
+					if err := m.library.EnsureLoadedByID(runCtx, apply.LocalModelID); err != nil {
+						return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+					}
+				}
+			}
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 			})
@@ -1273,13 +1335,13 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	}
 
 	var catalogs map[string][]RuntimeModelOption
-	if m.onApplied != nil {
+	if onApplied != nil {
 		if remaining := time.Until(applyDeadline); remaining > 0 {
 			// model-source.json is already updated on disk; run Runtime
 			// discovery within the remaining Apply budget without inheriting cancel.
 			refreshBudget := min(m.statusTimeout, defaultOnAppliedMax, remaining)
 			refreshCtx, refreshCancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
-			catalogs = m.onApplied(refreshCtx)
+			catalogs = onApplied(refreshCtx)
 			refreshCancel()
 		}
 	}
@@ -1389,16 +1451,11 @@ func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName s
 		}
 	}
 	m.unloadLocalModelsLocked(ctx)
-	// Apply holds settingsSyncMu.Lock(), so Library.Refresh inside
-	// unloadLocalModelsLocked skips its TryRLock sync and marks
-	// settingsSyncMissed; clear the flag before reading Specs() so we avoid a
-	// redundant write on unlock while still draining any subsequent refresh.
-	m.settingsSyncMissed.Store(false)
-	var remainingSpecs []DirectPiModelSpec
 	if m.library != nil {
-		remainingSpecs = m.library.Specs()
+		_, _, _ = m.syncCurrentPiProfile("", false)
+	} else {
+		_, _, _ = syncLocalPiProfileWithMode(m.stateDir, nil, "", false)
 	}
-	_, _, _ = syncLocalPiProfileWithMode(m.stateDir, remainingSpecs, "", false)
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
 		Mode:         "subscription",
@@ -1520,24 +1577,13 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	var specs []DirectPiModelSpec
 	preferredPiModel := ""
 	if m.library != nil {
-		if localModelID != "" {
-			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
-				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
-			}
-		}
 		var fastOK bool
-		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
+		_, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
 		if !fastOK {
 			snapshot = m.library.Refresh(ctx)
 			if !snapshot.Available {
 				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
 			}
-			// Clear any missed-sync marker set by our own Refresh above before
-			// snapshotting Specs() so unlock does not rewrite models.json twice.
-			m.settingsSyncMissed.Store(false)
-			specs = m.library.Specs()
-		} else {
-			m.settingsSyncMissed.Store(false)
 		}
 	} else {
 		var readErr error
@@ -1570,7 +1616,13 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			_, _, _ = SyncByokProviderOnly(m.stateDir, *creds, piBaseURL, piAPI)
 		}
 	}
-	piDir, activePiModel, err := syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
+	var piDir, activePiModel string
+	var err error
+	if m.library != nil {
+		piDir, activePiModel, err = m.syncCurrentPiProfile(preferredPiModel, false)
+	} else {
+		piDir, activePiModel, err = syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
+	}
 	if err != nil {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:      CodeToolFailed,

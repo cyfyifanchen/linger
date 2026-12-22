@@ -357,6 +357,19 @@ func runFakeTtsTool(state string, args []string) int {
 			return exit
 		}
 	}
+	if verb == "status" {
+		waitGate := filepath.Join(state, "tts-status-wait")
+		if _, err := os.Stat(waitGate); err == nil {
+			data, readErr := readFileRetrying(filepath.Join(state, "tts-status.json"))
+			_ = os.WriteFile(filepath.Join(state, "tts-status-entered"), []byte("1"), 0o600)
+			waitForGateRemoval(waitGate, 30*time.Second)
+			if readErr != nil {
+				return 1
+			}
+			_, _ = os.Stdout.Write(data)
+			return 0
+		}
+	}
 	if encoded, err := readFileRetrying(filepath.Join(state, "tts-"+verb+"-script.json")); err == nil {
 		return runFakeSidecarScript(state, "tts-status.json", encoded)
 	}

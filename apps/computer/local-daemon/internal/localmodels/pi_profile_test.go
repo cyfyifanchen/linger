@@ -708,7 +708,7 @@ func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *
 	go func() {
 		defer close(done)
 		_, gen := lib.stopState()
-		lib.ensureDiskPiProfileSynced(nil, specA, gen)
+		lib.ensureDiskPiProfileSynced(t.Context(), nil, specA, gen)
 	}()
 
 	<-enteredSync
@@ -908,7 +908,7 @@ func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
 	go func() {
 		defer close(done)
 		_, gen := lib.stopState()
-		lib.ensureDiskPiProfileSynced(nil, specOldPort, gen)
+		lib.ensureDiskPiProfileSynced(t.Context(), nil, specOldPort, gen)
 	}()
 
 	<-enteredSync
@@ -1113,7 +1113,7 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 		{ID: "model-b:Q4_K_M", State: "loaded", PiModel: specB.PiModel, ServedModel: "model-b", BaseURL: specB.BaseURL, ContextTokens: 24576, PiSpec: &specB},
 	}
 	_, gen := lib.stopState()
-	lib.ensureDiskPiProfileSynced(staleRecords, specA, gen)
+	lib.ensureDiskPiProfileSynced(t.Context(), staleRecords, specA, gen)
 	close(releaseRefresh)
 	<-refreshDone
 

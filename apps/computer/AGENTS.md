@@ -289,6 +289,17 @@
     `model.State = "loaded"` with `upgrade_state = "rolled_back"` on automatic
     rollback (clearing stale notices whenever `engine_update` is absent or no
     longer available).
+  - Automatic engine maintenance runs independently of kit delivery on Desktop
+    and headless daemons. It stages drifted engines in the background, applies
+    known staged engines before startup reload, and switches idle engines after
+    a five-minute cooldown with inference and voice safeguards. Set
+    `LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE=0` to disable this maintenance;
+    `engine_auto_update_enabled` in the library snapshot reports `true` when
+    active on a versioned-staging runtime (`engineUpgrade >= 1.1`), explicit
+    `false` when opted out, stopped, or fenced on a `>= 1.1` runtime, and is
+    omitted on legacy `< 1.1` runtimes. If staging subprocess
+    cleanup cannot be confirmed, model mutations and idle switches stay fenced
+    for that Daemon session.
   - Stateless `linger-computer-daemon localmodels setup-inspect`,
     `setup-check`, and `prepare` serve pre-enrollment setup. `setup-inspect`
     prefers one `setup inspect --include-models` fork and falls back to

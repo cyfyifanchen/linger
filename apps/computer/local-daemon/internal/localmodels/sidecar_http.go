@@ -191,28 +191,8 @@ func discoverSidecarEndpoint(stateDir, kind string) (sidecarEndpoint, error) {
 		}
 	}
 
-	runtimePath := filepath.Join(filepath.Clean(stateDir), kind, "runtime.json")
-	info, err := os.Lstat(runtimePath)
-	if err != nil || !info.Mode().IsRegular() {
-		return sidecarEndpoint{}, errSidecarNotFound
-	}
-	raw, err := readBounded(runtimePath, maxSidecarRuntimeBytes)
-	if err != nil {
-		return sidecarEndpoint{}, errSidecarNotFound
-	}
-	var doc struct {
-		Running *bool  `json:"running"`
-		State   string `json:"state"`
-		BaseURL string `json:"base_url"`
-		KeyFile string `json:"key_file"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return sidecarEndpoint{}, errSidecarNotFound
-	}
-	if (doc.Running != nil && !*doc.Running) || strings.TrimSpace(doc.State) == "stopped" {
-		return sidecarEndpoint{}, errSidecarNotFound
-	}
-	if strings.TrimSpace(doc.BaseURL) == "" {
+	doc, err := readVoiceRuntimeRecord(stateDir, kind)
+	if err != nil || doc.offline() || strings.TrimSpace(doc.BaseURL) == "" {
 		return sidecarEndpoint{}, errSidecarNotFound
 	}
 	return validateSidecarEndpoint(
@@ -223,6 +203,78 @@ func discoverSidecarEndpoint(stateDir, kind string) (sidecarEndpoint, error) {
 		defaultKey,
 		statusPath,
 	)
+}
+
+type voiceRuntimeRecord struct {
+	PID     int    `json:"pid"`
+	Running *bool  `json:"running"`
+	State   string `json:"state"`
+	BaseURL string `json:"base_url"`
+	KeyFile string `json:"key_file"`
+}
+
+func (r voiceRuntimeRecord) offline() bool {
+	return r.Running != nil && !*r.Running || strings.TrimSpace(r.State) == "stopped"
+}
+
+// A sidecar may still be starting when it reports running=false. A
+// terminal record is safe for maintenance only after its process exits.
+func (r voiceRuntimeRecord) confirmedStopped() bool {
+	if r.Running == nil || *r.Running || strings.TrimSpace(r.State) != "stopped" {
+		return false
+	}
+	if r.PID == 0 {
+		return true
+	}
+	if r.PID <= 1 {
+		return false
+	}
+	process, known := inspectOSProcessIdentity(r.PID)
+	return known && process == nil
+}
+
+func readVoiceRuntimeRecord(stateDir, kind string) (voiceRuntimeRecord, error) {
+	var record voiceRuntimeRecord
+	path := filepath.Join(filepath.Clean(stateDir), kind, "runtime.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return record, err
+	}
+	if !info.Mode().IsRegular() {
+		return record, errors.New("invalid voice runtime record")
+	}
+	raw, err := readBounded(path, maxSidecarRuntimeBytes)
+	if err != nil {
+		return record, err
+	}
+	err = json.Unmarshal(raw, &record)
+	return record, err
+}
+
+// The runtime may have started during the activity probe. A sidecar can
+// be loading before it has an endpoint or an entry in the shared index.
+func voiceRuntimePresent(stateDir string) bool {
+	idx, ok := readRuntimeIndex(stateDir)
+	if !ok || idx.hadParseErrors || idx.speech != nil || idx.tts != nil {
+		return true
+	}
+	return detachedVoiceActive(stateDir)
+}
+
+func detachedVoiceActive(stateDir string) bool {
+	if stateDir == "" {
+		return false
+	}
+	for _, kind := range []string{sidecarKindSpeech, sidecarKindTts} {
+		record, err := readVoiceRuntimeRecord(stateDir, kind)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !record.confirmedStopped() {
+			return true
+		}
+	}
+	return false
 }
 
 func readSidecarAPIKey(path string) (string, error) {

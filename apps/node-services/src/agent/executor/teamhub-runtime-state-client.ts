@@ -485,8 +485,27 @@ export const createTeamHubRuntimeStateClient = (
         raw.removeLocalComputer(body, signal),
         signal,
       ),
-    recordLocalModels: (body, signal) =>
-      request<void>(raw.recordLocalModels(body, signal), signal),
+    recordLocalModels: async (body, signal) => {
+      try {
+        await request<void>(raw.recordLocalModels(body, signal), signal);
+      } catch (error) {
+        if (
+          error instanceof TeamHubRuntimeStateError &&
+          error.status === 400 &&
+          error.code === "INVALID_REQUEST" &&
+          body.snapshot.engine_auto_update_enabled !== undefined
+        ) {
+          const { engine_auto_update_enabled: _ignored, ...snapshot } =
+            body.snapshot;
+          await request<void>(
+            raw.recordLocalModels({ ...body, snapshot }, signal),
+            signal,
+          );
+          return;
+        }
+        throw error;
+      }
+    },
     recordLocalModelsKit: (body, signal) =>
       request<void>(raw.recordLocalModelsKit(body, signal), signal),
     recordLocalSpeech: (body, signal) =>

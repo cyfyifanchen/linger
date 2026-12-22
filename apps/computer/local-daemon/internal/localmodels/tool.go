@@ -141,13 +141,17 @@ type Tool struct {
 // refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
 // ForceTerminate, and StageOnly are only for upgrade_engine.
 type Action struct {
-	Name           string
-	Model          string
-	UnloadFirst    []string
-	Force          bool
-	DeferUntilIdle bool
-	ForceTerminate bool
-	StageOnly      bool
+	Name                string
+	Model               string
+	UnloadFirst         []string
+	Force               bool
+	DeferUntilIdle      bool
+	ForceTerminate      bool
+	StageOnly           bool
+	applyStaged         bool
+	onlyUnloaded        bool
+	preserveVoice       bool
+	engineTargetVersion string
 }
 
 // Action names, as the Runner Gateway sends them.
@@ -183,6 +187,13 @@ func (t Tool) arguments(action Action) []string {
 		args = append(args, "upgrade", "--model", action.Model)
 		if action.StageOnly {
 			args = append(args, "--stage-only")
+		} else if action.applyStaged {
+			args = append(args, "--apply-staged")
+			if action.onlyUnloaded {
+				args = append(args, "--only-unloaded", "--cached-facts")
+			} else if action.preserveVoice {
+				args = append(args, "--preserve-voice")
+			}
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
 	default:

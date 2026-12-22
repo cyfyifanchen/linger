@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -66,7 +65,7 @@ func (u *KitUpdater) activeInferenceCount() int {
 }
 
 func (u *KitUpdater) activeUnifiedBusyCount() int {
-	return u.activeJobCount() + u.activeInferenceCount()
+	return u.activeKitSwitchWorkCount() + u.activeInferenceCount()
 }
 
 // ApplyUnified stages, verifies, smoke-tests, drains active inference and CLI
@@ -101,13 +100,16 @@ func (u *KitUpdater) ApplyUnified(ctx context.Context, req ApplyUnifiedKitReques
 			ErrorMessage: err.Error(),
 		}
 	}
+	defer u.requestEngineStaging()
 	defer u.releaseOp()
 
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
 	if u.library != nil {
-		u.library.CancelBackgroundEnginePrefetch()
+		if err := u.library.CancelBackgroundEnginePrefetch(opCtx); err != nil {
+			return ApplyUnifiedKitResult{OK: false, ErrorCode: "engine_prefetch_busy", ErrorMessage: err.Error()}
+		}
 	}
 
 	target := strings.TrimSpace(req.Target)
@@ -339,10 +341,27 @@ func (u *KitUpdater) activateUnifiedKit(
 			continue
 		}
 
+		releaseFence, fenceErr := u.beginKitSwitchLocked(ctx, true)
+		if fenceErr != nil {
+			if u.library != nil {
+				u.library.lifecycleMu.Unlock()
+			}
+			if errorCodeFor(fenceErr, "library_busy") == "library_busy" && u.now().Before(deadline) {
+				if waitErr := u.waitKitSwitchPoll(ctx, deadline); waitErr == nil {
+					continue
+				} else {
+					curVer, curOrig, _, _ := u.inspectCurrentKit()
+					return u.failStatus(errorCodeFor(waitErr, "jobs_busy_timeout"), waitErr.Error(), curVer, curOrig), waitErr
+				}
+			}
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(fenceErr, "library_busy"), fenceErr.Error(), curVer, curOrig), fenceErr
+		}
 		// Pass autoUpdate=false so legacy independent KitUpdater opt-out flags
 		// do not cancel 3+1 unified applies, while recordSilentAudit=true
 		// preserves #1518's restart-surviving LastAutoUpdate audit record.
 		status, err := u.commitActivationLocked(ctx, cand, staged, false, false, true)
+		releaseFence()
 		if u.library != nil {
 			u.library.lifecycleMu.Unlock()
 		}
@@ -383,31 +402,7 @@ func (u *KitUpdater) waitForUnifiedIdle(ctx context.Context, deadline time.Time)
 }
 
 func (u *KitUpdater) triggerBackgroundEnginePrefetch() {
-	if u == nil || u.disableBackgroundPrefetch || u.library == nil {
-		return
-	}
-	u.mu.Lock()
-	if u.closed {
-		u.mu.Unlock()
-		return
-	}
-	u.wg.Add(1)
-	u.mu.Unlock()
-
-	go func() {
-		defer u.wg.Done()
-		report := u.library.StageDriftedEnginesBackground(u.ctx, runtime.GOOS, func() bool {
-			return u.activeInferenceCount() > 0
-		})
-		if len(report.Staged) > 0 || len(report.Failed) > 0 || len(report.Skipped) > 0 {
-			u.logger.Info("localmodels.kit_update.engine_prefetch_completed",
-				"staged", len(report.Staged),
-				"skipped", len(report.Skipped),
-				"failed", len(report.Failed),
-				"preempted", report.Preempted,
-			)
-		}
-	}()
+	u.requestEngineStaging()
 }
 
 func verifyLocalArchiveDigest(archivePath string, expectedBytes int64, expectedSHA256 string) error {

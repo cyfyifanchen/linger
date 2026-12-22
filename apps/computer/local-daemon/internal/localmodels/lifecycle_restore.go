@@ -20,6 +20,8 @@ type RestoreOptions struct {
 	// ModelSource optionally reconciles legacy model-source.json entries when a
 	// local model is active in local mode without restarting the Daemon.
 	ModelSource *ModelSource
+	// KitUpdater controls optional staged-engine application before restore.
+	KitUpdater *KitUpdater
 }
 
 // RestoreResult summarizes one startup restore pass.
@@ -75,9 +77,8 @@ func (l *Library) registerRestoreContext(parent context.Context, replaceExisting
 // under Library's lifecycle tracking so Gateway startup is never blocked while
 // stopped models reload, and StopAll or Close preempts it cleanly.
 func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) {
-	tool := l.currentTool()
-	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
-		return
+	if ctx == nil {
+		ctx = l.ctx
 	}
 	if !l.track(1) {
 		return
@@ -88,7 +89,7 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 		return
 	}
 	stopAfter := func() bool { return false }
-	if ctx != nil && ctx != l.ctx {
+	if ctx != l.ctx {
 		stopAfter = context.AfterFunc(ctx, cleanupRestore)
 	}
 
@@ -96,6 +97,9 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 		defer l.wg.Done()
 		defer stopAfter()
 		defer cleanupRestore()
+		if err := l.awaitSettled(restoreCtx); err != nil {
+			return
+		}
 		res, err := l.RestoreOnStartup(restoreCtx, opts)
 		if err != nil && restoreCtx.Err() == nil {
 			slog.Warn("local_models.startup_restore_failed", "error", err)
@@ -133,15 +137,31 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			return RestoreResult{}, err
 		}
 	}
+	// Runtime discovery can block on the Gateway writer. Run it after
+	// both lifecycle locks are released, with the restored source on disk.
+	var migrated *ModelSource
+	defer func() {
+		if migrated != nil && migrated.onApplied != nil && ctx.Err() == nil {
+			refreshCtx, cancel := context.WithTimeout(ctx, min(migrated.statusTimeout, defaultOnAppliedMax))
+			defer cancel()
+			migrated.onApplied(refreshCtx)
+		}
+	}()
 	l.lifecycleMu.Lock()
 	defer l.lifecycleMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	stopPrefetch, err := l.beginUserPrefetchPreemption(ctx)
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	defer stopPrefetch()
+	if err := l.waitForKitSwitch(ctx); err != nil {
 		return RestoreResult{}, err
 	}
 	if l.ctx.Err() != nil {
 		return RestoreResult{}, errLibraryClosed
 	}
 
+	tool = l.currentTool()
 	stateDir := tool.StateDirectory
 	unlockFile, lockErr := AcquireOfflineLifecycleLock(ctx, stateDir)
 	if lockErr != nil {
@@ -402,6 +422,10 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			}
 		}
 
+		if applyCtx, finish := opts.KitUpdater.beginStartupEngineApply(ctx); finish != nil {
+			l.applyStagedBeforeLoad(applyCtx, modelID)
+			finish()
+		}
 		loadErr := l.EnsureLoadedByID(ctx, modelID)
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -446,12 +470,14 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			}
 		}
 		applyCtx, applyCancel := context.WithTimeout(ctx, 30*time.Second)
-		if _, err := opts.ModelSource.Apply(applyCtx, ModelSourceApply{
+		if _, err := opts.ModelSource.apply(applyCtx, ModelSourceApply{
 			Mode:         "local",
 			Runtime:      "pi",
 			LocalModelID: primaryID,
-		}); err != nil {
+		}, nil); err != nil {
 			slog.Warn("local_models.startup_restore_source_apply_failed", "model", primaryID, "error", err)
+		} else {
+			migrated = opts.ModelSource
 		}
 		applyCancel()
 	}
