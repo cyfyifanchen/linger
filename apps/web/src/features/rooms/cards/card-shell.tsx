@@ -62,8 +62,8 @@ export function CardBox({
 }
 
 /**
- * Unified Hero Row: 38x38 r=10 icon tile + title/subtitle + optional trailing
- * business badge (read-only, step count, edit draft, close).
+ * Unified Hero Row: 38x38 r=10 icon tile + top title row (title paired with
+ * optional trailing business badge) + full-width subtitle beneath.
  */
 export function CardHeader({
   badge,
@@ -96,11 +96,16 @@ export function CardHeader({
         {icon}
       </span>
       <div className="card-hero-text">
-        {typeof title === "string" ? (
-          <h3 className="card-title [overflow-wrap:anywhere]">{title}</h3>
-        ) : (
-          title
-        )}
+        <div className="card-hero-title-row">
+          <div className="card-hero-title-slot">
+            {typeof title === "string" ? (
+              <h3 className="card-title [overflow-wrap:anywhere]">{title}</h3>
+            ) : (
+              title
+            )}
+          </div>
+          {badge ? <div className="card-hero-trailing">{badge}</div> : null}
+        </div>
         {subtitle ? (
           typeof subtitle === "string" ? (
             <p className="card-subtitle line-clamp-2 [overflow-wrap:anywhere]">
@@ -111,7 +116,6 @@ export function CardHeader({
           )
         ) : null}
       </div>
-      {badge ? <div className="card-hero-trailing">{badge}</div> : null}
     </div>
   );
 }
