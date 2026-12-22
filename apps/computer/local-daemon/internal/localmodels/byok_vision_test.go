@@ -259,6 +259,80 @@ func TestByokVisionStartupRepair(t *testing.T) {
 	}
 }
 
+func TestByokVisionAliasRepair(t *testing.T) {
+	const alias = "localmodels-byok-vendor"
+	for _, tc := range []struct {
+		name  string
+		saved bool
+		owner *bool
+	}{
+		{"subscription", true, nil},
+		{"orphan", false, nil},
+		{"canonical opt-in", true, new(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			piDir := ManagedPiDir(dir)
+			creds := byokVisionCredentials()
+			creds.Vision.Owner = tc.owner
+			mode, runtime, model := "byok", "pi", alias+"/demo"
+			if tc.saved {
+				mode, runtime, model = "subscription", "codex", ""
+				if err := SaveByokCredentials(dir, creds); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeModelSourceJSON(t, dir, map[string]any{
+				"schema": modelSourceSchema, "mode": mode, "runtime": runtime,
+				"runtime_model": model, "environment": map[string]string{},
+			})
+			base, api, _ := DirectPiByokTarget(creds)
+			stale := buildByokProviderEntry(creds, base, api)
+			stale.Models[0].Input = piInput(true)
+			stale.ModelOverrides = map[string]json.RawMessage{"demo": json.RawMessage(`{"input":["text","image"]}`)}
+			overrideOnly := buildByokProviderEntry(creds, base, api)
+			overrideOnly.Models[0].Input = piInput(false)
+			overrideOnly.ModelOverrides = stale.ModelOverrides
+			write := func(providers map[string]piProviderEntry) {
+				t.Helper()
+				providers[alias] = stale
+				providers["localmodels-byok-other"] = overrideOnly
+				providers["remote"] = stale
+				if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{Providers: providers}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func() {
+				t.Helper()
+				for _, id := range []string{alias, "localmodels-byok-other"} {
+					assertPiInput(t, dir, id, piInput(false))
+					if readManagedPiModels(piDir)[id].hasInputOverride("demo") {
+						t.Fatalf("%s kept its image override", id)
+					}
+				}
+				assertPiInput(t, dir, "remote", piInput(true))
+				if tc.saved {
+					assertPiInput(t, dir, byokPiProviderID, piInput(creds.Vision.enabled()))
+				}
+			}
+
+			// Startup sees only aliases, with no canonical provider to trigger repair.
+			write(make(map[string]piProviderEntry))
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
+			defer ms.Close()
+			ms.ReconcileOnStartup(t.Context())
+			check()
+
+			// At launch the canonical provider may already be a warm match.
+			write(readManagedPiModels(piDir))
+			if err := ms.EnsureGatewayForModel(t.Context(), "pi", alias+"/demo"); err != nil {
+				t.Fatal(err)
+			}
+			check()
+		})
+	}
+}
+
 func TestByokVisionRetainsManualResources(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

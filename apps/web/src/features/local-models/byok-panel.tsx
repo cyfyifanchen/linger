@@ -176,7 +176,8 @@ export function ByokPanel({
   const canSetVision = saved.supports_vision !== undefined;
 
   function dispatchDraft(action: ByokDraftAction) {
-    onDraftChange({ ...byokDraftReducer(currentDraft, action), editing: true });
+    const next = { ...byokDraftReducer(currentDraft, action), editing: true };
+    onDraftChange(isByokDraftDirty(next, status) ? next : null);
   }
 
   const [apiKeyVisible, setApiKeyVisible] = useState(false);

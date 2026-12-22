@@ -641,7 +641,7 @@ func readStrictPiModelsDoc(modelsPath string) (*strictPiModelsDoc, error) {
 				return nil, fmt.Errorf("invalid JSON in provider %q: %w", id, err)
 			}
 			out.rawProviders[id] = entryRaw
-			if isManagedLocalPiProvider(id) || id == byokPiProviderID {
+			if isManagedLocalPiProvider(id) || native.IsByokPiProvider(id) {
 				var typed piProviderEntry
 				if err := json.Unmarshal(entryRaw, &typed); err != nil {
 					return nil, fmt.Errorf("invalid managed Pi provider %q: %w", id, err)
@@ -1063,6 +1063,11 @@ func writeByokPiProfileLocked(stateDir string, creds ByokCredentials, piBaseURL,
 			delete(doc.rawProviders, id)
 		}
 	}
+	for _, id := range unboundByokInputRepairs(doc.typedProviders, byokPiProviderID) {
+		if err := doc.setByokTextOnly(id); err != nil {
+			return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not repair image input in the managed Pi profile."}
+		}
+	}
 	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI)
 	if existingByok, ok := doc.typedProviders[byokPiProviderID]; ok && len(byokEntry.Models) == 1 {
 		existingModel := findExistingPiModel(existingByok, creds.ModelID)
@@ -1438,14 +1443,36 @@ func repairOrphanByokInput(stateDir string) error {
 	if err != nil {
 		return err
 	}
-	if !needsByokInputRepair(doc.typedProviders[byokPiProviderID]) {
+	ids := unboundByokInputRepairs(doc.typedProviders, "")
+	if len(ids) == 0 {
 		return nil
 	}
 	if creds, err := LoadByokCredentials(stateDir); err != nil || creds != nil {
 		return err
 	}
+	for _, id := range ids {
+		if err := doc.setByokTextOnly(id); err != nil {
+			return err
+		}
+	}
+	return writeStrictPiModelsDoc(modelsPath, doc)
+}
+
+// The owner's declaration binds only the canonical provider. Pi can still
+// select other managed providers with the same model ID from models.json.
+func unboundByokInputRepairs(providers map[string]piProviderEntry, boundProvider string) []string {
+	var ids []string
+	for id, entry := range providers {
+		if id != boundProvider && native.IsByokPiProvider(id) && needsByokInputRepair(entry) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func (doc *strictPiModelsDoc) setByokTextOnly(providerID string) error {
 	var provider map[string]any
-	if err := decodeJSONUseNumber(doc.rawProviders[byokPiProviderID], &provider); err != nil {
+	if err := decodeJSONUseNumber(doc.rawProviders[providerID], &provider); err != nil {
 		return err
 	}
 	models, _ := provider["models"].([]any)
@@ -1456,11 +1483,12 @@ func repairOrphanByokInput(stateDir string) error {
 			clearManagedPiOverrides(provider, id, false)
 		}
 	}
-	doc.rawProviders[byokPiProviderID], err = json.Marshal(provider)
+	raw, err := json.Marshal(provider)
 	if err != nil {
 		return err
 	}
-	return writeStrictPiModelsDoc(modelsPath, doc)
+	doc.rawProviders[providerID] = raw
+	return nil
 }
 
 func needsByokInputRepair(entry piProviderEntry) bool {
@@ -1473,7 +1501,7 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	piDir := ManagedPiDir(stateDir)
 	providers := readManagedPiModels(piDir)
 	entry, ok := providers[byokPiProviderID]
-	if !ok {
+	if !ok || len(unboundByokInputRepairs(providers, byokPiProviderID)) != 0 {
 		return false
 	}
 	expected := buildByokProviderEntry(creds, piBaseURL, piAPI)

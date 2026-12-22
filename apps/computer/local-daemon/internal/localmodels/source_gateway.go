@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -80,8 +81,11 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 	// An existing BYOK profile is visible to Pi even under a subscription.
 	// Repair it without selecting it as the primary provider.
 	model := ""
-	if _, ok := readManagedPiModels(ManagedPiDir(m.stateDir))[byokPiProviderID]; ok {
-		model = byokPiProviderID
+	for id := range readManagedPiModels(ManagedPiDir(m.stateDir)) {
+		if native.IsByokPiProvider(id) {
+			model = id
+			break
+		}
 	}
 	if err := m.EnsureGatewayForModel(ctx, "pi", model); err != nil {
 		slog.Warn("model_source.startup_reconcile_failed", "error", err)
@@ -401,7 +405,7 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	}
 	piDir := ManagedPiDir(m.stateDir)
 	if creds == nil {
-		if (!isByokMode && !explicitByok) || !needsByokInputRepair(readManagedPiModels(piDir)[byokPiProviderID]) {
+		if (!isByokMode && !explicitByok) || len(unboundByokInputRepairs(readManagedPiModels(piDir), "")) == 0 {
 			return nil
 		}
 	} else {
