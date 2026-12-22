@@ -38,6 +38,10 @@ export type SessionRecoveryReason = "session_not_found" | "context_too_long";
 export interface ClaimedLocalRun {
   /** The Context received input before this Run's first input. */
   readonly continuesContext?: boolean;
+  /** Present on reclaimed Runs reporting whether the Run serves a human chat, including a steer already in the native session. */
+  readonly servesChat?: boolean;
+  /** Present on reclaimed Runs reporting whether all inputs remain exclusively background wakes (routine or proactive). */
+  readonly backgroundOnly?: boolean;
   /** Bounded recent product messages preceding this Run when starting a fresh session. */
   readonly recentMessages?: RecentContextMessages;
   /** Process-local only; absent for Runs queued before this process. */
@@ -585,6 +589,12 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     return {
       runId: result.run.run_id,
       continuesContext: result.run.continues_context,
+      ...(result.run.serves_chat !== undefined
+        ? { servesChat: result.run.serves_chat }
+        : {}),
+      ...(result.run.background_only !== undefined
+        ? { backgroundOnly: result.run.background_only }
+        : {}),
       ...(result.run.recent_messages
         ? {
             recentMessages: {

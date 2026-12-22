@@ -225,12 +225,19 @@ func claimedRunResult(ctx context.Context, queries *store.Queries, owner context
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
-	continues, err := continuesContext(ctx, queries, owner.ContextKey, initial)
+	first := initial[0].Sequence
+	for _, input := range initial[1:] {
+		first = min(first, input.Sequence)
+	}
+	claimContext, err := queries.AgentLocalRunClaimContext(ctx, store.AgentLocalRunClaimContextParams{
+		ContextKey: owner.ContextKey, InputSequence: first,
+		Reclaimed: run.AttemptCount > 1, RunID: run.RunID,
+	})
 	if err != nil {
 		return ClaimLocalRunResult{}, err
 	}
 	var recentMessages *RecentMessages
-	if continues || run.AttemptCount > 1 {
+	if claimContext.ContinuesContext || run.AttemptCount > 1 {
 		if !freshSessionChecked {
 			freshSession, err = runtimeSessionStartsFresh(ctx, queries, owner.ContextKey)
 			if err != nil {
@@ -246,25 +253,12 @@ func claimedRunResult(ctx context.Context, queries *store.Queries, owner context
 	}
 	return ClaimLocalRunResult{Run: &ClaimedLocalRun{
 		RunID: run.RunID, AttemptCount: int(run.AttemptCount), Inputs: claimedInputs,
-		CancellationRequested: run.CancellationRequested, ContinuesContext: continues,
-		RecentMessages: recentMessages,
+		CancellationRequested: run.CancellationRequested,
+		ContinuesContext:      claimContext.ContinuesContext,
+		ServesChat:            claimContext.ServesChat,
+		BackgroundOnly:        claimContext.BackgroundOnly,
+		RecentMessages:        recentMessages,
 	}}, nil
-}
-
-// continuesContext reports whether the Context received input before this
-// Run's first input, so a fresh Runtime Session is told it continues earlier
-// work.
-func continuesContext(ctx context.Context, queries *store.Queries, contextKey string, inputs []StoredRuntimeInput) (bool, error) {
-	if len(inputs) == 0 {
-		return false, nil
-	}
-	first := inputs[0].Sequence
-	for _, input := range inputs[1:] {
-		first = min(first, input.Sequence)
-	}
-	return queries.AgentContextHasInputBefore(ctx, store.AgentContextHasInputBeforeParams{
-		ContextKey: contextKey, InputSequence: first,
-	})
 }
 
 // RequeueLocalRun returns a running Run to the queue for its next claim. Its

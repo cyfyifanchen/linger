@@ -194,6 +194,7 @@ type AgentLocalRun struct {
 	VisibilityKind             pgtype.Text        `json:"visibility_kind"`
 	QueueAhead                 pgtype.Int4        `json:"queue_ahead"`
 	VisibilityTitle            pgtype.Text        `json:"visibility_title"`
+	ClaimNotBefore             pgtype.Timestamptz `json:"claim_not_before"`
 }
 
 type AgentLocalRunInput struct {

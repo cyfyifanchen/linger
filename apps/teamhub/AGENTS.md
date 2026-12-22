@@ -336,6 +336,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
 - The waiting-Run scan uses the same Document comment eligibility check as
   claim. Keep eligible Runs discoverable even when the Context is already
   active so a failed executor bind can recover without another revision.
+- Requeuing an exclusively background Meta wake
+  (`agent_local_run_is_background_only`, derived from `agent_local_run_inputs`
+  rather than mutable `visibility_kind`) sets durable exponential
+  `claim_not_before` backoff (30s-300s) unless cancellation is requested. Claim,
+  work-state (`has_queued_runs` / `has_pending_work`), epoch-start, and
+  waiting-Run queries all honor `claim_not_before` so backed-off wakes stay
+  hidden until due and wake through the existing waiting-Run scan;
+  `place_agent_inbox_input` only coalesces new Inbox messages into unattempted
+  queued Runs (`attempt_count = 0`). Reclaimed Run claims (`attempt_count > 1`)
+  emit `serves_chat` and `background_only` with `CASE WHEN` short-circuiting so
+  attempt 1 adds no extra query work.
 - Never import another app's source or log Runtime secrets.
 - Before opening or updating a long-lived branch with SQL migrations, fetch
   the current target branch, sync its migrations, and run

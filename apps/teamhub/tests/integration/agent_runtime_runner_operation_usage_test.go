@@ -173,4 +173,46 @@ func TestAgentRuntimeLateOperationUsageAfterRequeueLandsOnce(t *testing.T) {
 	if err := env.pool.QueryRow(t.Context(), `SELECT input_tokens FROM agent_usage_totals WHERE provider='pi' AND model='requeue-late-model'`).Scan(&durableTotal); err != nil || durableTotal != 42 {
 		t.Fatalf("durable total=%d err=%v, want 42", durableTotal, err)
 	}
+
+	// Late turn and usage writes on a requeued Routine Run must not alter claim_not_before.
+	if _, err := env.service.CancelLocalRun(t.Context(), agentruntimestate.CancelLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: submitted.RunID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	useAllActionableRuntimeAgent(t, env)
+	routine := queueRuntimeRoutineMessage(t, env, "requeue-usage-routine", "1")
+	claimedRoutine, err := env.service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID: "requeue-usage-routine-claim", ContextKey: env.contextKey, Epoch: env.epoch,
+	})
+	if err != nil || claimedRoutine.Run == nil || claimedRoutine.Run.RunID != routine.RunID {
+		t.Fatalf("claim routine: %+v %v", claimedRoutine, err)
+	}
+	if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+		OperationID: "operation-routine-before-requeue", RuntimeType: "pi",
+	}); err != nil {
+		t.Fatalf("record routine operation start: %v", err)
+	}
+	if err := env.service.RequeueLocalRun(t.Context(), agentruntimestate.RequeueLocalRunInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+	}); err != nil {
+		t.Fatalf("requeue routine run: %v", err)
+	}
+	beforeNotBefore, _ := readRunClaimNotBefore(t, env, routine.RunID)
+	if beforeNotBefore == nil {
+		t.Fatalf("requeued routine run missing claim_not_before")
+	}
+	const routineLateUsage = `[{"provider":"pi","model":"requeue-routine-late-model","input":7,"cache_read":0,"cache_write":0,"output":3}]`
+	if err := env.service.RecordRunOperation(t.Context(), agentruntimestate.RecordRunOperationInput{
+		ContextKey: env.contextKey, Epoch: env.epoch, RunID: routine.RunID,
+		OperationID: "operation-routine-before-requeue", RuntimeType: "pi",
+		TurnID: "turn-late-routine", Usage: json.RawMessage(routineLateUsage),
+	}); err != nil {
+		t.Fatalf("record late turn and usage on requeued routine run: %v", err)
+	}
+	afterNotBefore, _ := readRunClaimNotBefore(t, env, routine.RunID)
+	if afterNotBefore == nil || !afterNotBefore.Equal(*beforeNotBefore) {
+		t.Fatalf("late turn/usage write changed claim_not_before from %v to %v", *beforeNotBefore, afterNotBefore)
+	}
 }

@@ -209,6 +209,12 @@ type ClaimedLocalRun struct {
 	// ContinuesContext reports that the Context received input before this
 	// Run's first input.
 	ContinuesContext bool `json:"continues_context"`
+	// ServesChat reports that a reclaimed Run serves a human chat, including a
+	// steer already in the native session.
+	ServesChat bool `json:"serves_chat,omitempty"`
+	// BackgroundOnly reports that every input on a reclaimed Run remains
+	// exclusively a background wake (routine or proactive).
+	BackgroundOnly bool `json:"background_only,omitempty"`
 	// RecentMessages carries up to five recent product messages preceding this
 	// Run's first input when the Context has no persisted Runtime Session.
 	RecentMessages *RecentMessages `json:"recent_messages,omitempty"`

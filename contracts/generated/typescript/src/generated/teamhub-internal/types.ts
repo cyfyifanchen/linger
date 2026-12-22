@@ -2501,6 +2501,10 @@ export interface components {
       profile_update?: components["schemas"]["AgentProfileUpdate"];
       /** @description The Context received input before this Run's first input. */
       continues_context: boolean;
+      /** @description Present on reclaimed Runs (attempt_count > 1) reporting whether the Run serves a human chat, including a steer already in the native session; omitted on first claims. */
+      serves_chat?: boolean;
+      /** @description Present on reclaimed Runs (attempt_count > 1) reporting whether all inputs on the Run remain exclusively background wakes (routine or proactive); omitted on first claims. */
+      background_only?: boolean;
       recent_messages?: components["schemas"]["AgentLocalRunRecentMessages"];
     };
     ClaimAgentLocalRunResult: {

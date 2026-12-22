@@ -824,6 +824,12 @@ components:
         continues_context:
           type: boolean
           description: The Context received input before this Run's first input.
+        serves_chat:
+          type: boolean
+          description: Present on reclaimed Runs (attempt_count > 1) reporting whether the Run serves a human chat, including a steer already in the native session; omitted on first claims.
+        background_only:
+          type: boolean
+          description: Present on reclaimed Runs (attempt_count > 1) reporting whether all inputs on the Run remain exclusively background wakes (routine or proactive); omitted on first claims.
         recent_messages:
           $ref: "#/components/schemas/AgentLocalRunRecentMessages"
     AgentLocalRunRecentMessage:

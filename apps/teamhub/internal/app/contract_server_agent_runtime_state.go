@@ -309,6 +309,12 @@ func (a *App) claimAgentLocalRun(c *gin.Context) {
 			CancellationRequested: &result.Run.CancellationRequested,
 			ContinuesContext:      result.Run.ContinuesContext,
 		}
+		if result.Run.AttemptCount > 1 {
+			servesChat := result.Run.ServesChat
+			backgroundOnly := result.Run.BackgroundOnly
+			response.Run.ServesChat = &servesChat
+			response.Run.BackgroundOnly = &backgroundOnly
+		}
 		if update := result.Run.ProfileUpdate; update != nil {
 			response.Run.ProfileUpdate = &teamhubinternal.AgentProfileUpdate{
 				ConfigurationRevision: update.ConfigurationRevision, Name: update.Name, Instructions: update.Instructions,
@@ -537,6 +543,9 @@ func (a *App) getAgentRuntimeWorkState(c *gin.Context) {
 		return
 	}
 	queued := preview != nil
+	if queued {
+		pending = true
+	}
 	var nextQueuedRun *teamhubinternal.AgentRuntimeQueuedRunPreview
 	if preview != nil {
 		nextQueuedRun = &teamhubinternal.AgentRuntimeQueuedRunPreview{

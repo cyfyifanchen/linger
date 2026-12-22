@@ -96,6 +96,15 @@ request. The Live route must not retry it again, with or without tools.
   TeamHub claims the chat first. Do not add a second
   scheduler, execution store, or Runtime executor beside it, and do not
   restore TeamHub Run admission.
+- `RunLoop` bounds exclusively background Meta wakes (`routine` / `proactive`
+  with no non-background steer or prior input) to five attempts across
+  resumable restarts, chat preemptions, and single-claim `scheduler_yield`
+  loops (at most two in-place yields per attempt before persisting the session
+  and requeuing or terminating as `failed / interrupted`). On reclaimed Runs,
+  `servesChat` governs `"chat"` priority while `backgroundOnly` governs
+  retry/yield exemption; when an older TeamHub omits `backgroundOnly`, `RunLoop`
+  falls back to `getLocalRun(runId).steerMessageIds` inside a `try/catch` that
+  exempts conservatively on error.
 - A trusted turn commits the queued Run and active residency together. A ready
   executor can claim that work directly. Cache its acknowledged revision
   without waking the same executor again for an unchanged residency.

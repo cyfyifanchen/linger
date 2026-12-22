@@ -1805,6 +1805,53 @@ describe("TeamHub Context Runtime state", () => {
     expect(coldWakeGetWorkState).toHaveBeenCalledTimes(2);
     await coldWakeState.close();
   });
+
+  it("preserves tri-state serves_chat and background_only from TeamHub claims", async () => {
+    let servesChat: boolean | undefined = true;
+    let backgroundOnly: boolean | undefined = false;
+    const fixture = await terminalFixture({
+      claimRun: async () => ({
+        claimed: true,
+        run: {
+          run_id: "run-reclaimed-chat",
+          attempt_count: 2,
+          continues_context: false,
+          ...(servesChat !== undefined ? { serves_chat: servesChat } : {}),
+          ...(backgroundOnly !== undefined
+            ? { background_only: backgroundOnly }
+            : {}),
+          inputs: [
+            {
+              input_id: "input-1",
+              sequence: "1",
+              source_kind: "inbox" as const,
+              status: "handled" as const,
+              payload: message("input-1") as unknown as Record<string, unknown>,
+            },
+          ],
+        },
+      }),
+    });
+    try {
+      const reclaimed = await fixture.state.claimLocalRun();
+      expect(reclaimed?.servesChat).toBe(true);
+      expect(reclaimed?.backgroundOnly).toBe(false);
+
+      servesChat = false;
+      backgroundOnly = true;
+      const nonChat = await fixture.state.claimLocalRun();
+      expect(nonChat?.servesChat).toBe(false);
+      expect(nonChat?.backgroundOnly).toBe(true);
+
+      servesChat = undefined;
+      backgroundOnly = undefined;
+      const omitted = await fixture.state.claimLocalRun();
+      expect(omitted?.servesChat).toBeUndefined();
+      expect(omitted?.backgroundOnly).toBeUndefined();
+    } finally {
+      await fixture.state.close();
+    }
+  });
 });
 
 const context = (targetResidency: "active" | "suspended"): RuntimeContext => ({

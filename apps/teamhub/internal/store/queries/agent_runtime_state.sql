@@ -518,11 +518,19 @@ SET next_input_sequence=greatest(next_input_sequence,coalesce((
     state_revision=state_revision+1,updated_at=clock_timestamp()
 WHERE context_key=sqlc.arg(context_key)::text;
 
--- name: AgentContextHasInputBefore :one
+-- name: AgentLocalRunClaimContext :one
 SELECT EXISTS(
     SELECT 1 FROM agent_runtime_inputs
     WHERE context_key=sqlc.arg(context_key)::text AND input_sequence<sqlc.arg(input_sequence)::bigint
-)::boolean;
+)::boolean AS continues_context,
+    CASE
+        WHEN sqlc.arg(reclaimed)::boolean THEN agent_local_run_serves_chat(sqlc.arg(run_id)::text)
+        ELSE false
+    END::boolean AS serves_chat,
+    CASE
+        WHEN sqlc.arg(reclaimed)::boolean THEN agent_local_run_is_background_only(sqlc.arg(run_id)::text)
+        ELSE false
+    END::boolean AS background_only;
 
 -- name: BumpAgentExecutionContextStateRevision :one
 UPDATE agent_execution_contexts
@@ -964,6 +972,7 @@ ORDER BY relation.relation,relation.ordinal;
 SELECT run.*
 FROM agent_local_runs run
 WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
+  AND (run.claim_not_before IS NULL OR run.claim_not_before<=clock_timestamp())
   AND agent_document_run_claimable(run.run_id,run.context_key)
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1
@@ -974,6 +983,7 @@ FOR UPDATE;
 SELECT run.run_id
 FROM agent_local_runs run
 WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
+  AND (run.claim_not_before IS NULL OR run.claim_not_before<=clock_timestamp())
   AND agent_document_run_claimable(run.run_id,run.context_key)
 ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1;
@@ -999,6 +1009,7 @@ LIMIT 1;
 SELECT EXISTS (
     SELECT 1 FROM agent_local_runs run
     WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
+      AND (run.claim_not_before IS NULL OR run.claim_not_before<=clock_timestamp())
       AND agent_document_run_claimable(run.run_id,run.context_key)
 )::boolean;
 
@@ -1007,10 +1018,12 @@ UPDATE agent_local_runs
 SET status='running',epoch=sqlc.arg(epoch)::text,claim_id=sqlc.arg(claim_id)::text,
     claim_configuration_revision=sqlc.arg(claim_configuration_revision)::bigint,
     attempt_count=attempt_count+1,
+    claim_not_before=NULL,
     started_at=clock_timestamp(),updated_at=clock_timestamp()
 WHERE run_id=sqlc.arg(run_id)::text
   AND context_key=sqlc.arg(context_key)::text
   AND status='queued'
+  AND (claim_not_before IS NULL OR claim_not_before<=clock_timestamp())
   AND agent_document_run_claimable(agent_local_runs.run_id,agent_local_runs.context_key)
 RETURNING *;
 
@@ -1020,6 +1033,15 @@ SET status='queued',epoch=NULL,claim_id=NULL,claim_configuration_revision=NULL,
     started_at=NULL,
     visibility_kind=CASE WHEN visibility_kind='foreground' THEN 'starting' ELSE visibility_kind END,
     queue_ahead=NULL,
+    claim_not_before=CASE
+        WHEN NOT cancellation_requested
+         AND attempt_count>0
+         AND agent_local_run_is_background_only(run_id)
+        THEN clock_timestamp() + make_interval(
+            secs => LEAST(300.0, 30.0 * power(2.0, LEAST(attempt_count - 1, 10)))
+        )
+        ELSE NULL
+    END,
     updated_at=clock_timestamp()
 WHERE run_id=sqlc.arg(run_id)::text
   AND context_key=sqlc.arg(context_key)::text
@@ -1042,6 +1064,7 @@ SELECT EXISTS(
     UNION ALL
     SELECT 1 FROM agent_local_runs
     WHERE context_key=sqlc.arg(context_key)::text AND status IN ('queued','running')
+      AND (status='running' OR claim_not_before IS NULL OR claim_not_before<=clock_timestamp())
 )::boolean;
 
 -- name: GetAgentRuntimeSession :one
@@ -1539,11 +1562,13 @@ WHERE context_key=sqlc.arg(context_key)::text AND status='running'
 ORDER BY run_id;
 
 -- name: ListAgentContextsWithQueuedWork :many
--- Contexts a newly started process takes up at once: queued Runs and Message
--- steers, however recent.
+-- Contexts a newly started process takes up at once: claimable queued Runs and
+-- Message steers, however recent.
 SELECT DISTINCT waiting.context_key::text AS context_key
 FROM (
-    SELECT run.context_key FROM agent_local_runs run WHERE run.status='queued'
+    SELECT run.context_key FROM agent_local_runs run
+    WHERE run.status='queued'
+      AND (run.claim_not_before IS NULL OR run.claim_not_before<=clock_timestamp())
     UNION ALL
     SELECT input.context_key FROM agent_runtime_inputs input
     WHERE input.status='steering'

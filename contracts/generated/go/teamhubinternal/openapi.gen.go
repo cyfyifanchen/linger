@@ -4072,6 +4072,9 @@ type ClaimAgentLocalRunResult struct {
 type ClaimedAgentLocalRun struct {
 	AttemptCount int `json:"attempt_count"`
 
+	// BackgroundOnly Present on reclaimed Runs (attempt_count > 1) reporting whether all inputs on the Run remain exclusively background wakes (routine or proactive); omitted on first claims.
+	BackgroundOnly *bool `json:"background_only,omitempty"`
+
 	// CancellationRequested Current cancellation flag returned atomically with the Run claim. The production authority always returns this field.
 	CancellationRequested *bool `json:"cancellation_requested,omitempty"`
 
@@ -4085,6 +4088,9 @@ type ClaimedAgentLocalRun struct {
 	// RecentMessages Bounded slice of recent product messages preceding a Run's first input, returned only when the Context currently has no persisted Runtime Session and continues earlier work.
 	RecentMessages *AgentLocalRunRecentMessages `json:"recent_messages,omitempty"`
 	RunId          string                       `json:"run_id"`
+
+	// ServesChat Present on reclaimed Runs (attempt_count > 1) reporting whether the Run serves a human chat, including a steer already in the native session; omitted on first claims.
+	ServesChat *bool `json:"serves_chat,omitempty"`
 }
 
 // ClearAgentRuntimeSessionRequest defines model for ClearAgentRuntimeSessionRequest.
