@@ -165,6 +165,7 @@ tool completions and the next call, until a narrative beat or Run stop.
   or requests the first signed installation. Keep setup busy after acceptance
   until the next reported snapshot. Voice links missing local speech or TTS tools
   to this tab with `?computer=<id>&tab=local` without switching the active source.
+  Missing or unknown reason codes use the same setup message and destination.
   The Computer
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including

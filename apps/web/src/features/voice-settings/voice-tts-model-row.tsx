@@ -21,7 +21,10 @@ import {
   voiceModelCapabilityLabels,
   voiceModelSummary,
 } from "./voice-model-choice";
-import { VoiceSettingsLink } from "./voice-settings-layout";
+import {
+  VoiceSettingsLink,
+  VoiceUnavailableMessage,
+} from "./voice-settings-layout";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   formatDownloadLiveAnnouncement,
@@ -29,7 +32,7 @@ import {
   formatSpeechSize,
   useSteadyModelDownload,
 } from "./voice-speech-copy";
-import { ttsUnavailableMessage } from "./voice-tts-copy";
+import { ttsUnavailableMessages } from "./voice-tts-copy";
 
 export interface VoiceTtsModelRowProps {
   canAct: boolean;
@@ -183,20 +186,11 @@ export function VoiceTtsModelRow({
         }
         title={title}
       >
-        <RichMessage
-          message={ttsUnavailableMessage(code)}
-          tags={{
-            link: (text: ReactNode) => (
-              <VoiceSettingsLink
-                tenantId={tenantId}
-                setupComputerId={
-                  code === "TOOL_NOT_INSTALLED" ? computerId : undefined
-                }
-              >
-                {text}
-              </VoiceSettingsLink>
-            ),
-          }}
+        <VoiceUnavailableMessage
+          code={code}
+          computerId={computerId}
+          messages={ttsUnavailableMessages}
+          tenantId={tenantId}
         />
       </TtsUnavailableRow>
     );

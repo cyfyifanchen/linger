@@ -580,6 +580,7 @@ export interface LocalServerOptions {
   // checked without it.
   readonly macosVersion?: () => string | undefined;
   readonly fetch?: typeof fetch;
+  readonly isOnline?: () => boolean;
   readonly pollMs?: number;
   // The free space a picked folder needs; LOCATION_FREE_BYTES by default.
   readonly freeBytes?: number;
@@ -819,6 +820,8 @@ export class LocalServerModule implements Module {
     | { home: string; controller: AbortController; promise: Promise<void> }
     | undefined;
   #runtimeToolVerifiedByInstaller = false;
+  // Retirement can remove both installation pointers before LocalServer starts.
+  #pendingKitRepairHome: string | undefined;
   #abortedStaging = new WeakSet<Promise<void>>();
   #prestage: PrestageTask | undefined;
   readonly #prestageSettling = new Map<string, Promise<unknown>>();
@@ -1439,10 +1442,13 @@ export class LocalServerModule implements Module {
     );
   }
 
-  // A remote chat source can coexist with a local library or speech. Only
-  // update planning needs to account for those independent installations.
+  // A remote chat source can coexist with a local library or speech.
   async maintainsLocalModels(home = this.home): Promise<boolean> {
-    if (await this.usesLocalModels(home)) return true;
+    return (await this.usesLocalModels(home)) || this.#hasInstalledKit(home);
+  }
+
+  async #hasInstalledKit(home: string): Promise<boolean> {
+    if (this.#pendingKitRepairHome === home) return true;
     const environment = this.#ctx?.config.get().runtimeEnvironment;
     const installed =
       environment && localmodelsToolFromEnvironment(environment);
@@ -6073,6 +6079,7 @@ export class LocalServerModule implements Module {
       await rm(this.#recordFile(), { force: true });
       this.#origin = undefined;
       this.#set("idle", "");
+      this.#pendingKitRepairHome = undefined;
       ctx.log.info("local_server.reset");
       await ctx.get<EnrollmentModule>("Enrollment").unenroll();
       ctx.config.update({ serverUrl: undefined, localServer: undefined });
@@ -6778,6 +6785,7 @@ export class LocalServerModule implements Module {
     delete nextEnvironment.LINGER_LOCALMODELS_PYTHON;
     delete nextEnvironment.LINGER_LOCALMODELS_MODULE_DIR;
     this.#runtimeToolVerifiedByInstaller = false;
+    this.#pendingKitRepairHome = targetHome;
     ctx.config.update({ runtimeEnvironment: nextEnvironment });
     ctx.log.info("local_server.runtime_tool_cleared_stale", {
       reason: effective.reason,
@@ -6842,8 +6850,18 @@ export class LocalServerModule implements Module {
     this.#backgroundTool = { home: normalizedHome, controller, promise };
   }
 
-  async #prepareInferenceKit(home: string, signal: AbortSignal) {
-    if (configuredDevTool()) return;
+  async #prepareInferenceKit(
+    home: string,
+    signal: AbortSignal,
+    required = true,
+  ) {
+    // An incomplete development override only matters for local inference.
+    try {
+      if (configuredDevTool()) return;
+    } catch (error) {
+      if (required) throw error;
+      return;
+    }
     const distributionFile = path.join(
       this.#options.installerDirectory,
       "distribution.json",
@@ -6936,8 +6954,15 @@ export class LocalServerModule implements Module {
     ) {
       return;
     }
-    if (!(await this.usesLocalModels(home)) || signal.aborted) return;
-    const prepared = await this.#prepareInferenceKit(home, signal);
+    const required = await this.usesLocalModels(home);
+    if (
+      !required &&
+      (this.#options.isOnline?.() === false ||
+        !(await this.#hasInstalledKit(home)))
+    )
+      return;
+    if (signal.aborted) return;
+    const prepared = await this.#prepareInferenceKit(home, signal, required);
     if (!prepared || signal.aborted) return;
     const { tool, effective, stateDirectory, baseDirectory, startedAt } =
       prepared;
@@ -6975,6 +7000,7 @@ export class LocalServerModule implements Module {
     );
     const repairedInPlace = sameEnvironment && tool.changed === true;
     this.#runtimeToolVerifiedByInstaller = true;
+    this.#pendingKitRepairHome = undefined;
     if (sameEnvironment && !repairedInPlace) {
       return;
     }

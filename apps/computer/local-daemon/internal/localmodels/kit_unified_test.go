@@ -494,6 +494,7 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	pub := priv.Public().(ed25519.PublicKey)
 
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+	env.handle.DeferInference()
 
 	rt := buildRunnableV2RuntimeArchive(t, "3.12.16", fakeKitPythonConfig{ToolVersion: "0.1.0.dev186"})
 	kitV1 := buildRunnableV2ThinKitArchive(t, "0.1.0.dev186", strings.Repeat("1", 40), rt, fakeKitPythonConfig{ToolVersion: "0.1.0.dev186"})
@@ -544,6 +545,10 @@ func TestKitUpdaterApplyUnifiedChainedSwapsAuditTrailAndRollback(t *testing.T) {
 	})
 	if !res1.OK || res1.Version != "0.1.0.dev186" {
 		t.Fatalf("first ApplyUnified failed: %+v", res1)
+	}
+
+	if baseline, _, err := ReadVerifiedBundledKit(env.toolsRoot, env.handle.Current()); err != nil || baseline == nil || baseline.Python != env.bundled.Python {
+		t.Fatalf("expected deferred bundled Kit to survive first unified swap, got %+v, err=%v", baseline, err)
 	}
 
 	res2 := updater.ApplyUnified(context.Background(), ApplyUnifiedKitRequest{

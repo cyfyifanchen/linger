@@ -2223,22 +2223,24 @@ describe("ComputerDaemonModule system proxy", () => {
     }
   });
 
-  it.each([
-    {
-      name: "active_channel_disallowed",
-      channel: "next" as const,
-      npmVersion: "0.2.8-rc.1",
-      minLingerVersion: "0.2.2",
-    },
-    {
-      name: "active_incompatible",
-      channel: "stable" as const,
-      npmVersion: "0.2.8",
-      minLingerVersion: "9.0.0",
-    },
-  ])(
-    "still clears stale kit paths on $name when retiring active.json fails with EBUSY (retiredStale=false)",
-    async ({ name, channel, npmVersion, minLingerVersion }) => {
+  it.each(
+    [
+      {
+        name: "active_channel_disallowed",
+        channel: "next" as const,
+        npmVersion: "0.2.8-rc.1",
+        minLingerVersion: "0.2.2",
+      },
+      {
+        name: "active_incompatible",
+        channel: "stable" as const,
+        npmVersion: "0.2.8",
+        minLingerVersion: "9.0.0",
+      },
+    ].flatMap((kit) => [false, true].map((locked) => ({ ...kit, locked }))),
+  )(
+    "clears $name paths and keeps the Kit eligible for repair (active.json locked: $locked)",
+    async ({ name, channel, npmVersion, minLingerVersion, locked }) => {
       const tempDir = mkdtempSync(
         path.join(os.tmpdir(), `linger-clear-locked-${name}-`),
       );
@@ -2302,22 +2304,23 @@ describe("ComputerDaemonModule system proxy", () => {
 
       const activePath = activeKitFilePath(toolsRoot);
       const originalRm = fsPromises.rm;
-      const rmSpy = vi
-        .spyOn(fsPromises, "rm")
-        .mockImplementation(async (target, opts) => {
-          if (String(target) === activePath) {
-            throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-          }
-          return originalRm(target, opts);
-        });
+      const rmSpy = locked
+        ? vi
+            .spyOn(fsPromises, "rm")
+            .mockImplementation(async (target, opts) => {
+              if (String(target) === activePath) {
+                throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+              }
+              return originalRm(target, opts);
+            })
+        : undefined;
 
       try {
         await expect(
           localServer.reconcileLocalmodelsRuntimeEnvironment({ ctx }),
         ).resolves.toBe(true);
-        // Simulate Windows file lock: active.json could not be removed (retiredStale=false),
-        // yet disallowed/incompatible kit paths were still cleared fail-closed.
-        expect(existsSync(activePath)).toBe(true);
+        expect(existsSync(activePath)).toBe(locked);
+        expect(await localServer.maintainsLocalModels(home)).toBe(true);
         expect(
           config.get().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
         ).toBeUndefined();
@@ -2328,11 +2331,11 @@ describe("ComputerDaemonModule system proxy", () => {
           "local_server.runtime_tool_cleared_stale",
           expect.objectContaining({
             reason: name,
-            retiredStale: false,
+            retiredStale: !locked,
           }),
         );
       } finally {
-        rmSpy.mockRestore();
+        rmSpy?.mockRestore();
         await localServer.stop("quit");
         rmSync(tempDir, { recursive: true, force: true });
       }

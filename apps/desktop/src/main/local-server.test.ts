@@ -8240,8 +8240,16 @@ describe("LocalServerModule after a restart", () => {
           sourceCommit: "a".repeat(40),
           manifestSha256: "c".repeat(64),
         };
-        const fetcher = (async () =>
-          new Response("not found", { status: 404 })) as typeof fetch;
+        const isOnline = vi.fn(() => false);
+        let downloads = 0;
+        const fetcher = (async (input: string | URL | Request) => {
+          if (
+            String(input instanceof Request ? input.url : input) ===
+            toolSource.url
+          )
+            downloads++;
+          return new Response("not found", { status: 404 });
+        }) as typeof fetch;
 
         let preservedPaths!: {
           LINGER_LOCALMODELS_PYTHON: string;
@@ -8251,7 +8259,12 @@ describe("LocalServerModule after a restart", () => {
         };
 
         const f = fixture(
-          { platform: process.platform, arch: process.arch, fetch: fetcher },
+          {
+            platform: process.platform,
+            arch: process.arch,
+            isOnline,
+            fetch: fetcher,
+          },
           enrolled,
           (home) => {
             const oldKitDir = path.join(home, "tools", "localmodels", oldSha);
@@ -8350,6 +8363,8 @@ describe("LocalServerModule after a restart", () => {
           await waitForInstaller(() =>
             expect(f.module.status().phase).toBe("ready"),
           );
+          await vi.waitFor(() => expect(isOnline).toHaveBeenCalled());
+          expect(downloads).toBe(0);
           expect(warn).not.toHaveBeenCalledWith(
             "local_server.background_tool_failed",
             expect.anything(),
@@ -8377,7 +8392,14 @@ describe("LocalServerModule after a restart", () => {
     },
   );
 
-  it("preserves the local kit across resume then stages and switches atomically to the newly pinned kit when online", async () => {
+  it.each(["local", "byok", "subscription"] as const)(
+    "preserves the installed Kit during %s resume and switches atomically to the new pin online",
+    checkOnlineKitUpgrade,
+  );
+
+  async function checkOnlineKitUpgrade(
+    mode: "local" | "byok" | "subscription",
+  ) {
     const info = vi.spyOn(silentLog, "info");
     try {
       const root = tempDirectory();
@@ -8510,7 +8532,7 @@ describe("LocalServerModule after a restart", () => {
       const runtimeEvents = vi.fn();
       const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
       try {
-        savedModelSource(f.home, "local");
+        savedModelSource(f.home, mode);
         await f.host.start();
         await waitForInstaller(() =>
           expect(f.module.status().phase).toBe("ready"),
@@ -8556,7 +8578,7 @@ describe("LocalServerModule after a restart", () => {
     } finally {
       info.mockRestore();
     }
-  });
+  }
 
   it("repairs an incomplete Kit before Ready when resume omits tool paths", async () => {
     const info = vi.spyOn(silentLog, "info");

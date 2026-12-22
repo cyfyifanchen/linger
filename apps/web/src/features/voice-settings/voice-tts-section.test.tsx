@@ -715,24 +715,29 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("links missing tools to explicit setup on this Computer", async () => {
-    renderPage(
-      setupTtsFixture({
-        view: {
-          available: false,
-          models: [],
-          reason: { code: "TOOL_NOT_INSTALLED", detail: "Missing" },
-          runtime: undefined,
-        },
-      }),
-    );
-    expect(
-      await screen.findByRole("link", { name: "Settings → Models" }),
-    ).toHaveAttribute(
-      "href",
-      `/t/${tenantId}/settings/models?computer=${computerId}&tab=local`,
-    );
-  });
+  it.each(["TOOL_NOT_INSTALLED", undefined, "FUTURE_REASON"] as const)(
+    "links the setup message to Models on this Computer for %s",
+    async (code) => {
+      renderPage(
+        setupTtsFixture({
+          view: {
+            available: false,
+            models: [],
+            reason: code
+              ? { code: code as "TOOL_NOT_INSTALLED", detail: "Missing" }
+              : undefined,
+            runtime: undefined,
+          },
+        }),
+      );
+      expect(
+        await screen.findByRole("link", { name: "Settings → Models" }),
+      ).toHaveAttribute(
+        "href",
+        `/t/${tenantId}/settings/models?computer=${computerId}&tab=local`,
+      );
+    },
+  );
 
   it("degrades gracefully for older localmodels kits without offering System speech", async () => {
     const fixture = setupTtsFixture({
@@ -754,6 +759,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     expect(
       await within(section).findByText("Local TTS requires a newer kit"),
     ).toBeInTheDocument();
+    expect(
+      within(section).getByRole("link", { name: "Settings → Computers" }),
+    ).toHaveAttribute("href", `/t/${tenantId}/settings/computers`);
     expect(
       within(section).queryByRole("radio", { name: "System speech" }),
     ).toBeNull();

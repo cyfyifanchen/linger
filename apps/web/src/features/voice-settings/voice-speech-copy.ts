@@ -56,7 +56,10 @@ const actionErrorMessages: Record<
 
 type UnavailableCode = NonNullable<TeamHubLocalSpeechView["reason"]>["code"];
 
-const unavailableMessages: Record<UnavailableCode, Message<string>> = {
+export const speechUnavailableMessages: Record<
+  UnavailableCode,
+  Message<string>
+> = {
   NOT_REPORTED: m.unavailableNotReported,
   SPEECH_UNSUPPORTED: m.unavailableSpeechUnsupported,
   TOOL_FAILED: m.unavailableToolFailed,
@@ -78,15 +81,6 @@ export function speechActionErrorCopy(
     return t(actionErrorMessages[code as TeamHubLocalSpeechErrorCode]);
   }
   return t(m.errorActionFailed);
-}
-
-export function speechUnavailableMessage(
-  code: UnavailableCode | undefined,
-): Message<string> {
-  if (code && Object.hasOwn(unavailableMessages, code)) {
-    return unavailableMessages[code];
-  }
-  return m.unavailableToolNotInstalled;
 }
 
 export function formatSpeechSize(bytes: number, t: Translate): string {

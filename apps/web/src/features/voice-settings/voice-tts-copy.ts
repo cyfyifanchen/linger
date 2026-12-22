@@ -37,7 +37,10 @@ const ttsActionErrorMessages: Record<KnownTtsErrorCode, Message<string>> = {
 
 type TtsUnavailableCode = NonNullable<TeamHubLocalTtsView["reason"]>["code"];
 
-const ttsUnavailableMessages: Record<TtsUnavailableCode, Message<string>> = {
+export const ttsUnavailableMessages: Record<
+  TtsUnavailableCode,
+  Message<string>
+> = {
   NOT_REPORTED: m.ttsUnavailableNotReported,
   TOOL_FAILED: m.ttsUnavailableToolFailed,
   TOOL_NOT_INSTALLED: m.ttsUnavailableToolNotInstalled,
@@ -62,15 +65,6 @@ export function ttsActionErrorCopy(
     return t(ttsActionErrorMessages[code as KnownTtsErrorCode]);
   }
   return t(m.ttsErrorActionFailed);
-}
-
-export function ttsUnavailableMessage(
-  code: TtsUnavailableCode | undefined,
-): Message<string> {
-  if (code && Object.hasOwn(ttsUnavailableMessages, code)) {
-    return ttsUnavailableMessages[code];
-  }
-  return m.ttsUnavailableToolNotInstalled;
 }
 
 const JAPANESE_VOICE_DISPLAY_NAMES: Readonly<Record<string, string>> = {

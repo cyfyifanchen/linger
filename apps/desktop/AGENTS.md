@@ -1567,8 +1567,10 @@ building a package.
   the original setup choice. Subscription and BYOK need no local Kit or Python
   for discovery, activation or resume. These sources never trigger a new Kit
   installation. Include an independently installed local library or speech Kit
-  in Desktop update planning, even when the active chat source is remote. Preserve existing local library paths even for an older Kit
-  during offline resume. Subscription repairs must use and retain the same
+  in Desktop update planning and online background repair, even when the active
+  chat source is remote. Keep a retired installation eligible for repair after
+  clearing its stale paths. Offline resume preserves working library paths
+  without downloading a replacement for a remote chat source. Subscription repairs must use and retain the same
   instance account profile as discovery. Local deployments require Kit
   `0.2.7rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
   validates both policies. Resolve an older pin through the signed Computer
@@ -1576,7 +1578,7 @@ building a package.
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly
   pinned kit is not yet staged, `#adoptRuntime` preserves existing verified
   `LINGER_LOCALMODELS_*` paths on disk instead of wiping them (avoiding an
-  intermediate disabled daemon restart and offline kit loss). For local models, once Ready (or
+  intermediate disabled daemon restart and offline kit loss). Once Ready (or
   post-fast-ready reconcile) completes without an installer-verified
   `LINGER_LOCALMODELS_*` tool (including when `#adoptRuntime` preserved paths
   from prior config across a missing or corrupted target kit),

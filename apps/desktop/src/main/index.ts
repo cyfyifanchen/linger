@@ -349,6 +349,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   };
   const localServer = new LocalServerModule({
     home,
+    isOnline: () => net.isOnline(),
     daemonDirectory,
     daemonExecutable: activeDaemonExecutable,
     effectiveAppVersion: activeAppVersion,

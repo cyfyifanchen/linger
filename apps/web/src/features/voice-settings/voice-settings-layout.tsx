@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
-import { useT } from "@/i18n/use-translation";
+import type { Message } from "@/i18n/messages";
+import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 
@@ -71,5 +72,37 @@ export function VoiceSettingsLink({
     >
       {children}
     </Link>
+  );
+}
+
+export function VoiceUnavailableMessage<Code extends string>({
+  code,
+  computerId,
+  messages,
+  tenantId,
+}: {
+  code: Code | "TOOL_NOT_INSTALLED" | undefined;
+  computerId: string;
+  messages: Record<Code | "TOOL_NOT_INSTALLED", Message<string>>;
+  tenantId: string;
+}) {
+  const reason =
+    code && Object.hasOwn(messages, code) ? code : "TOOL_NOT_INSTALLED";
+  return (
+    <RichMessage
+      message={messages[reason]}
+      tags={{
+        link: (text: ReactNode) => (
+          <VoiceSettingsLink
+            tenantId={tenantId}
+            setupComputerId={
+              reason === "TOOL_NOT_INSTALLED" ? computerId : undefined
+            }
+          >
+            {text}
+          </VoiceSettingsLink>
+        ),
+      }}
+    />
   );
 }

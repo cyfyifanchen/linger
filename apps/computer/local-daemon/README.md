@@ -639,9 +639,9 @@ a Run the Daemon can load the downloaded model that the Agent names.
   installation paths for signed updates. Standalone Computers can recover
   through the updater. Desktop requires a compatible Kit before marking a
   local deployment's shell update ready.
-- With a nonlocal source, downloaded but idle models do not activate or
-  upgrade an installed Kit on startup. Desktop still maintains an existing
-  Kit through its regular bundle updates. An optional Kit download failure
+- With a nonlocal source, downloaded but idle models do not trigger Daemon
+  activation or upgrade on startup. Desktop can maintain an existing Kit
+  through bundle updates and online background repair after resume. An optional Kit download failure
   does not block a Shell upgrade for BYOK or subscription users. Resume requests, loaded models and independent
   speech or TTS workloads still qualify for startup restoration. When no Kit
   is installed, only an explicit local selection or
@@ -650,6 +650,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   download, coalesces repeated clicks and continues across gateway reconnects.
   An activation waits for an in-flight update and uses the newly selected
   Kit on success. A failed swap keeps the parked Kit eligible for retry.
+  The first signed swap records the bundled Kit even while inference is
+  deferred so a rollback can recover it after a Daemon restart.
   Desktop shares the instance's tools, state and model data across restarts.
   An explicit local library, speech or TTS action activates an installed Kit or
   requests a signed upgrade. Transcription and both TTS playback paths wake

@@ -3,6 +3,7 @@ package localmodels
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/ed25519"
@@ -1630,9 +1631,12 @@ func (u *KitUpdater) commitActivationLocked(
 
 	// Persist the bundled baseline before the first bundled -> active swap
 	// overwrites computer.json so restart, rollback, retirement, and GC retain it.
-	if !hadPriorActive && prevOrigin == KitOriginBundled && prevTool != nil {
-		if prevRoot, _, ok := KitDirFromTool(prevTool); ok && samePathOrResolvedParent(prevRoot, u.toolsRoot) {
-			if err := WriteBundledKitRecord(u.toolsRoot, prevTool); err != nil {
+	if !hadPriorActive && prevOrigin == KitOriginBundled {
+		// Deferred inference leaves Current nil. Keep the baseline on disk
+		// without making it live if activation fails.
+		baseline := cmp.Or(prevTool, u.bundledTool)
+		if prevRoot, _, ok := KitDirFromTool(baseline); ok && samePathOrResolvedParent(prevRoot, u.toolsRoot) {
+			if err := WriteBundledKitRecord(u.toolsRoot, baseline); err != nil {
 				return u.failStatus("bundled_write_failed", err.Error(), prevVersion, prevOrigin), err
 			}
 		}

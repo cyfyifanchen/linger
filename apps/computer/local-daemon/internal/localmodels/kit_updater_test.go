@@ -1478,7 +1478,15 @@ func TestKitUpdaterDevOverrideDisabledAndDismiss(t *testing.T) {
 }
 
 func TestKitUpdaterRollbackAcrossRestartPreservesBundledBaseline(t *testing.T) {
+	t.Run("active", func(t *testing.T) { testBundledRollbackAcrossRestart(t, false) })
+	t.Run("deferred", func(t *testing.T) { testBundledRollbackAcrossRestart(t, true) })
+}
+
+func testBundledRollbackAcrossRestart(t *testing.T, deferred bool) {
 	env := setupKitUpdaterTestEnv(t, "0.1.0.dev111")
+	if deferred {
+		env.handle.DeferInference()
+	}
 	v2Arch := buildRunnableKitArchive(t, "0.1.0.dev120", strings.Repeat("2", 40), fakeKitPythonConfig{})
 	rawV2, sigV2 := signKitManifestForArchive(t, env.signer, KitChannelNext, 120, v2Arch, nil, nil)
 

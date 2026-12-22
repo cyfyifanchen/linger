@@ -38,7 +38,10 @@ import {
   voiceModelCapabilityLabels,
   voiceModelSummary,
 } from "./voice-model-choice";
-import { VoiceSettingsLink } from "./voice-settings-layout";
+import {
+  VoiceSettingsLink,
+  VoiceUnavailableMessage,
+} from "./voice-settings-layout";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -61,7 +64,7 @@ import {
   formatSpeechSize,
   resolveSelectedSpeechModel,
   speechActionErrorCopy,
-  speechUnavailableMessage,
+  speechUnavailableMessages,
   useSteadyModelDownload,
 } from "./voice-speech-copy";
 
@@ -593,7 +596,6 @@ export function VoiceLocalModelsSection({
   }
 
   if (view && !view.available) {
-    const message = speechUnavailableMessage(view.reason?.code);
     return (
       <div className="space-y-3">
         <UnavailableCard
@@ -613,22 +615,11 @@ export function VoiceLocalModelsSection({
           tenantId={tenantId}
           title={t(m.speechModelHeading)}
         >
-          <RichMessage
-            message={message}
-            tags={{
-              link: (text: ReactNode) => (
-                <VoiceSettingsLink
-                  tenantId={tenantId}
-                  setupComputerId={
-                    view.reason?.code === "TOOL_NOT_INSTALLED"
-                      ? computerId
-                      : undefined
-                  }
-                >
-                  {text}
-                </VoiceSettingsLink>
-              ),
-            }}
+          <VoiceUnavailableMessage
+            code={view.reason?.code}
+            computerId={computerId}
+            messages={speechUnavailableMessages}
+            tenantId={tenantId}
           />
         </UnavailableCard>
       </div>

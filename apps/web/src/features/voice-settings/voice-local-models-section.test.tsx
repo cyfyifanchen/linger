@@ -891,19 +891,24 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(licensedRow).getByRole("progressbar")).toBeInTheDocument();
   });
 
-  it("links missing tools to explicit setup on this Computer", async () => {
-    setup(senseVoice(), {
-      ...speechView(senseVoice(), "2026-11-28T10:00:00Z"),
-      available: false,
-      reason: { code: "TOOL_NOT_INSTALLED", detail: "Missing" },
-    });
-    expect(
-      await screen.findByRole("link", { name: "Settings → Models" }),
-    ).toHaveAttribute(
-      "href",
-      `/t/${tenantId}/settings/models?computer=${computerId}&tab=local`,
-    );
-  });
+  it.each(["TOOL_NOT_INSTALLED", undefined, "FUTURE_REASON"] as const)(
+    "links the setup message to Models on this Computer for %s",
+    async (code) => {
+      setup(senseVoice(), {
+        ...speechView(senseVoice(), "2026-11-28T10:00:00Z"),
+        available: false,
+        reason: code
+          ? { code: code as "TOOL_NOT_INSTALLED", detail: "Missing" }
+          : undefined,
+      });
+      expect(
+        await screen.findByRole("link", { name: "Settings → Models" }),
+      ).toHaveAttribute(
+        "href",
+        `/t/${tenantId}/settings/models?computer=${computerId}&tab=local`,
+      );
+    },
+  );
 
   it("tracks each Computer's Refresh loading indicator independently across switches", async () => {
     const laptopId = "comp-laptop";
