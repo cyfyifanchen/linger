@@ -91,6 +91,7 @@ import {
 import { applySearchTermHighlight } from "./search-term-highlight";
 import { settledCardNotice } from "../cards/card-notice";
 import { SettledCardReceipt } from "../cards/card-receipt";
+import { useDecisionExpired } from "../cards/use-decision-expired";
 import type { PendingMessageFailure } from "./pending-message-failure";
 import { ReplyContext } from "./reply-context";
 import { RoomNoticeRow } from "./room-notice-row";
@@ -246,6 +247,18 @@ function ConversationMessageRow({
     ? agentDisplayName(storedAuthorName, t)
     : storedAuthorName;
   const card = knownRoomMessageCard(message.card);
+  const locallyExpired = useDecisionExpired(
+    card &&
+      (card.status === "pending" ||
+        (card.kind === "connection_auth" && card.status === "authorizing"))
+      ? card.expires_at
+      : undefined,
+  );
+  const displayCard = useMemo(
+    () =>
+      card && locallyExpired ? { ...card, status: "expired" as const } : card,
+    [card, locallyExpired],
+  );
   // Only a card sent as the Personal Profile delivery (card_kind) links to
   // Wiki Profile; the body's wording never decides it.
   const profileDelivery =
@@ -781,11 +794,11 @@ function ConversationMessageRow({
             )}
 
             <AnimatePresence initial={false} mode="wait">
-              {card ? (
-                settledCardNotice(card, currentActorId) &&
+              {displayCard ? (
+                settledCardNotice(displayCard, currentActorId) &&
                 !(
-                  card.kind === "connection_auth" &&
-                  card.connection_auth?.app_key === "wechat"
+                  displayCard.kind === "connection_auth" &&
+                  displayCard.connection_auth?.app_key === "wechat"
                 ) ? (
                   <motion.div
                     animate={{ opacity: 1 }}
@@ -798,7 +811,7 @@ function ConversationMessageRow({
                   >
                     <SettledCardReceipt
                       actorDisplayNames={actorDisplayNames}
-                      card={card}
+                      card={displayCard}
                       currentActorId={currentActorId}
                       messageId={message.id}
                       onDecision={onCardDecision}
@@ -821,7 +834,7 @@ function ConversationMessageRow({
                   >
                     <RoomMessageCard
                       actorDisplayNames={actorDisplayNames}
-                      card={card}
+                      card={displayCard}
                       currentActorId={currentActorId}
                       messageId={message.id}
                       onDecision={onCardDecision}
