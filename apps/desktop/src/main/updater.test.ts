@@ -637,6 +637,18 @@ describe("UpdaterModule", () => {
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
   });
 
+  it("does not announce an update that would strand a local model installation", async () => {
+    const { RequiredKitUpdateError } = await import("./update-download.js");
+    const { updater, announced } = await setup(release("0.17.0"), {
+      prepareUpdate: async () => {
+        throw new RequiredKitUpdateError("missing verified Kit");
+      },
+    });
+    await updater.check();
+    expect(updater.state().kind).not.toBe("ready");
+    expect(announced).not.toContainEqual({ kind: "ready", version: "0.17.0" });
+  });
+
   it("still announces ready when prepareUpdate fails", async () => {
     const feed = release("0.17.0");
     const warnings: Array<{ event: string; fields?: unknown }> = [];

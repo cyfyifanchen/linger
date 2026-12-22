@@ -582,6 +582,9 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 		AutoCheckEnabled: u.autoCheckEnabled,
 	}
 	u.hydrateAutoUpdateState(curVer, curOrig, &u.status)
+	if curTool == nil {
+		handle.updater = u
+	}
 	return u
 }
 

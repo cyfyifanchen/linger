@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -18,10 +17,7 @@ const (
 	byokModelListTimeout = 5 * time.Second
 )
 
-// ProbeByokUpstream looks up the model's context window and reasoning efforts,
-// sends one small request in the endpoint's wire format, and probes
-// endpoint capabilities (server metadata and openai-chat json_schema enforcement) for
-// persisted BYOK credentials.
+// ProbeByokUpstream verifies the selected API and the advertised model metadata.
 func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint) (ByokCredentials, error) {
 	return probeByokUpstream(ctx, client, endpoint, true)
 }
@@ -29,9 +25,6 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEndpoint, probeCapabilities bool) (ByokCredentials, error) {
 	if !validByokProtocol(endpoint.Protocol) {
 		return ByokCredentials{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
-	}
-	if !kitpolicy.Available() {
-		return ByokCredentials{}, &ModelSourceError{Code: CodeToolFailed, Message: "The inference Kit is unavailable."}
 	}
 	window := endpoint.ContextWindow
 	if window == 0 {
@@ -63,15 +56,9 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		return ByokCredentials{}, err
 	}
 
-	var found byokMetadata
 	var nativeJSONSchema string
-	var schemaVersion int
-	var streaming byokStreamingSupport
-	if probeCapabilities {
-		found = discoverByokMetadata(ctx, client, endpoint, nil)
-		if endpoint.Protocol == "openai-chat" {
-			nativeJSONSchema, schemaVersion, streaming = probeByokSchemaWithStatus(ctx, client, endpoint, found.thinkingControl, found.schema)
-		}
+	if probeCapabilities && endpoint.Protocol == "openai-chat" {
+		nativeJSONSchema = probeByokSchema(ctx, client, endpoint, effort)
 	}
 
 	return ByokCredentials{
@@ -86,13 +73,8 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
 		SupportedEfforts:             endpoint.SupportedEfforts,
 		Concurrency:                  endpoint.Concurrency,
-		ProbedSlots:                  found.slots,
-		Engine:                       found.engine,
-		ThinkingControl:              found.thinkingControl,
 		NativeJSONSchema:             nativeJSONSchema,
-		NativeJSONSchemaProbeVersion: schemaVersion,
-		ReasoningBudgetSupported:     streaming.budget,
-		StreamingLowSupported:        streaming.low,
+		NativeJSONSchemaProbeVersion: byokSchemaVersion(nativeJSONSchema),
 		KeySaved:                     endpoint.APIKey != "",
 	}, nil
 }
@@ -113,7 +95,7 @@ func checkByokConnection(ctx context.Context, client *http.Client, endpoint Byok
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
 		body["stream"] = false
 		if effort != "" {
-			body[kitpolicy.Current().EffortField] = effort
+			body["reasoning_effort"] = effort
 		}
 	case "anthropic":
 		// Anthropic Messages requires max_tokens on every request.
@@ -163,10 +145,7 @@ func fetchByokListedModels(ctx context.Context, client *http.Client, endpoint By
 	if err != nil {
 		return nil, err
 	}
-	rows, err := extractListedModels(ctx, doc)
-	if err != nil {
-		return nil, &ModelSourceError{Code: CodeToolFailed, Message: "The inference Kit could not read the model list."}
-	}
+	rows := extractByokListedModels(doc)
 	if len(rows) == 0 {
 		return nil, &ModelSourceError{
 			Code:    "BYOK_UPSTREAM_REJECTED",
@@ -176,23 +155,73 @@ func fetchByokListedModels(ctx context.Context, client *http.Client, endpoint By
 	return rows, nil
 }
 
-func extractListedModels(ctx context.Context, doc map[string]any) ([]byokListedModel, error) {
-	var rows []byokListedModel
-	if err := kitpolicy.Inspect(ctx, map[string]any{"op": "models", "doc": doc, "limit": maxByokContextWindow}, nil, &rows); err != nil {
-		return nil, err
+func extractByokListedModels(doc map[string]any) []byokListedModel {
+	if doc == nil {
+		return nil
 	}
-	return rows, nil
+	rawRows, ok := doc["data"].([]any)
+	if !ok {
+		return nil
+	}
+	models := make([]byokListedModel, 0, len(rawRows))
+	for _, entry := range rawRows {
+		row, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := row["id"].(string)
+		if id == "" {
+			continue
+		}
+		item := wire.ByokModelListModelsItem{ID: id}
+		if name, ok := row["name"].(string); ok && name != "" && name != id {
+			item.Name = name
+		} else if displayName, ok := row["display_name"].(string); ok && displayName != "" && displayName != id {
+			item.Name = displayName
+		}
+		meta, _ := row["meta"].(map[string]any)
+		for _, raw := range []any{row["context_length"], row["context_window"], row["max_input_tokens"], row["max_model_len"], meta["n_ctx"]} {
+			if n, ok := raw.(float64); ok && n >= 1 && n <= float64(maxByokContextWindow) && n == float64(uint64(n)) {
+				value := uint64(n)
+				item.ContextWindow = &value
+				break
+			}
+		}
+		var efforts []string
+		var connection string
+		for _, key := range []string{"supported_reasoning_efforts", "reasoning_efforts", "reasoning_levels", "supported_reasoning_levels"} {
+			if efforts = sanitizeByokEfforts(row[key]); len(efforts) > 0 {
+				// A level list alone does not establish support for the effort parameter.
+				if !strings.HasSuffix(key, "_levels") {
+					connection = byokRequestEffort(efforts)
+				}
+				break
+			}
+		}
+		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts, ConnectionEffort: connection})
+	}
+	return models
+}
+
+var byokLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+func byokRequestEffort(efforts []string) string {
+	if slices.Contains(efforts, "none") {
+		return "none"
+	}
+	for _, level := range byokLevels {
+		if slices.Contains(efforts, level) {
+			return level
+		}
+	}
+	return ""
 }
 
 func sanitizeByokEfforts(raw any) []string {
-	return byokEffortsForPolicy(raw, kitpolicy.Current())
-}
-
-func byokEffortsForPolicy(raw any, policy *kitpolicy.Policy) []string {
 	var efforts []string
 	add := func(value string) {
 		effort := CanonicalReasoningEffort(value)
-		if (effort == "none" || slices.Contains(policy.Levels, effort)) && !slices.Contains(efforts, effort) {
+		if (effort == "none" || slices.Contains(byokLevels, effort)) && !slices.Contains(efforts, effort) {
 			efforts = append(efforts, effort)
 		}
 	}

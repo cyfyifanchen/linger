@@ -10,12 +10,10 @@ import { readPrivate } from "./instance.js";
 import {
   runDaemonModelSource,
   type DaemonModelSourceOptions,
+  type ModelSourceMode,
 } from "./daemon-model-source.js";
 import {
   ensureLocalmodelsTool,
-  configuredDevTool,
-  resolveInferenceToolSource,
-  pinnedToolSource,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
   type runLocalmodels,
@@ -67,7 +65,7 @@ export interface ByokModelListing {
 
 interface StoredModelSource {
   schema: "localmodels.model-source/v1";
-  mode: "local" | "subscription" | "byok";
+  mode: ModelSourceMode;
   runtime: NativeRuntime;
   runtime_model: string;
   model_label: string | null;
@@ -379,37 +377,6 @@ function parseToolJson(stdout: string): Record<string, unknown> | undefined {
   return lastJsonObject(stdout);
 }
 
-// One-shot commands run before the resident Computer can supply a Kit.
-// Resolve the same signed installation and pass paths, never credentials, in argv.
-async function inferenceToolArgs(
-  home: string,
-  signal: AbortSignal,
-  options: {
-    withState?: boolean;
-    onEvent?: (event: InstallerEvent) => void;
-  } = {},
-): Promise<string[]> {
-  const source = pinnedToolSource();
-  if (!source) return [];
-  if (!configuredDevTool())
-    await resolveInferenceToolSource(home, source, signal);
-  const tool = await ensureLocalmodelsTool(home, {
-    signal,
-    onEvent: options.onEvent,
-  });
-  return [
-    ...(options.withState
-      ? ["--state-dir", localmodelsStateDirectory(home)]
-      : []),
-    "--python",
-    tool.python,
-    "--module-dir",
-    tool.moduleDir,
-    "--base-dir",
-    localmodelsBaseDirectory(home),
-  ];
-}
-
 /** Sends one request to the endpoint's address from this computer. */
 export async function checkByokEndpoint(
   home: string,
@@ -430,7 +397,8 @@ export async function checkByokEndpoint(
       "check",
       "--config-stdin",
       "--json",
-      ...(await inferenceToolArgs(home, signal, { withState: true })),
+      "--state-dir",
+      localmodelsStateDirectory(home),
     ],
     {
       signal,
@@ -494,7 +462,8 @@ export async function listByokModels(
       "models",
       "--config-stdin",
       "--json",
-      ...(await inferenceToolArgs(home, signal, { withState: true })),
+      "--state-dir",
+      localmodelsStateDirectory(home),
     ],
     {
       signal,
@@ -550,7 +519,7 @@ const SOURCE_APPLY_IDLE_TIMEOUT_MS = 240_000;
 // runtime_paths filtering and persistence) with zero TypeScript post-write.
 async function applySource(
   home: string,
-  mode: "local" | "subscription" | "byok",
+  mode: ModelSourceMode,
   runtime: NativeRuntime,
   options: {
     signal: AbortSignal;
@@ -614,13 +583,7 @@ async function applySource(
   if (bundledPiExe) {
     runtimePathArgs.push("--bundled-pi-path", bundledPiExe);
   }
-  if (mode === "byok") {
-    baseDaemonArgs.push(
-      ...(await inferenceToolArgs(home, options.signal, {
-        onEvent: options.onEvent,
-      })),
-    );
-  } else if (mode === "local") {
+  if (mode === "local") {
     const tool = await ensureLocalmodelsTool(home, {
       signal: options.signal,
       onEvent: options.onEvent,
@@ -724,6 +687,7 @@ export async function prepareByokNativeRuntime(
     onEvent: (event: InstallerEvent) => void;
     env?: NodeJS.ProcessEnv;
     resolveEnv?: () => Promise<NodeJS.ProcessEnv>;
+    source?: "local" | "byok";
     reuseInstalled?: boolean;
     reuseInstalledIfCompatible?: boolean;
     onDescriptor?: (descriptor: RuntimeDescriptor) => void;
@@ -757,7 +721,7 @@ export async function prepareByokNativeRuntime(
       env: options.env,
       ...(options.resolveEnv ? { resolveEnv: options.resolveEnv } : {}),
       skipHarnessWhenBundledPiMatches: runtime === "pi",
-      managedHarness: true,
+      source: options.source ?? "byok",
       ...(options.reuseInstalled ? { reuseInstalled: true } : {}),
       ...(options.reuseInstalledIfCompatible
         ? { reuseInstalledIfCompatible: true }
@@ -937,7 +901,7 @@ export async function applyNativeSource(
 
 export async function readByokEnvironment(home: string): Promise<
   | {
-      mode: "local" | "subscription" | "byok";
+      mode: ModelSourceMode;
       runtime: NativeRuntime;
       runtimeModel: string;
       environment: Record<string, string>;

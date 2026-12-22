@@ -197,27 +197,16 @@ the Go `local-daemon` via `linger-computer-daemon probe-runtimes --json`
 (`daemon-runtime-probe.ts`, locating the binary through explicit
 `daemonExecutable`, `LINGER_COMPUTER_DAEMON`, or `PATH`), while `localmodels`
 owns hardware/memory evaluation, local-model stack admission/lifecycle, and
-managed harness installation and profile descriptors. When no daemon binary is
-available, those entrypoints fall back cleanly to `localmodels` `harness`
-status. When a runtime has no private Harness copy or profile under
-`<home>/runtime/harness` (`tools/<runtime>`, `runtime/<runtime>`, or
-`bin/<runtime>*` missing, as on fresh installs or when switching from another
-managed runtime), Codex and Claude Code are checked by the daemon alone
-(`inspectRuntimeWithDaemon`): `inspectRuntime` never starts the `localmodels`
-kit for them, and `prepareRuntime` reuses a runtime the daemon finds ready or
-awaiting sign-in instead of downloading a private copy. Only a runtime the
-daemon cannot find still installs through `localmodels harness apply` for now;
-BYOK passes `managedHarness: true` because it writes its model profile into
-that private copy. Runtimes that already have a private Harness under
-`<home>/runtime/harness` keep the `localmodels` plus daemon reconcile path. Byte
+local Pi installation when a bundled runtime is unavailable. BYOK binds
+bundled Pi or a compatible installed Pi. Subscription installs use the
+daemon's native installer. Neither workflow starts a Kit or downloads Python.
+Computer binding reads selected and linked executable paths and private
+profile hints from disk before the daemon is available. Byte
 progress carries `subject` (`bundled` for files copied from the package,
 `dependency`, `kit`, `harness` with `name`, `gateway`, `model`, `engine`) so
 callers word only real downloads as downloads. `managedRuntimeEnvironment`
-prefers `probeRuntimesWithDaemon` plus saved `model-source.json` profile
-directories and falls back to `inspectSelectedRuntimeDescriptors` (`localmodels
-harness status`) when the daemon probe is unavailable; `inspectRuntimeDescriptors`
-and `readManagedModel` still read `localmodels` descriptors only and never probe
-`local-daemon`. Cross-version updates pass `reuseInstalledIfCompatible: true`,
+uses the same bindings with daemon discovery when available.
+Cross-version updates pass `reuseInstalledIfCompatible: true`,
 reusing an already-installed runtime via daemon probe when its version meets
 the pinned `runtimeBaselines` (preserving saved profile directories and skipping
 `harness plan/apply`) while resolving `managedRuntimeEnvironment` lazily only
@@ -360,11 +349,9 @@ follow.
 
 Setup sets the Computer's model source exclusively through
 `linger-computer-daemon model-source apply` (`daemon-model-source.ts`,
-`byok-source.ts`). BYOK checks, listings and activation pass the selected
-Kit paths to the one-shot Daemon. A pin below the native adapter minimum
-requires a compatible verified active Kit or a synchronous signed update
-before probing. The Daemon receives credentials on stdin
-and invokes the Kit's credential-free inference adapter. Pi sends subsequent
+`byok-source.ts`). BYOK checks, listings and activation pass the state
+directory and credentials on stdin where needed. Only local deployment
+commands include Kit paths. Pi sends subsequent
 requests to the configured endpoint. Local model selection follows a
 `localmodels library` download and load. Subscription selection follows
 Runtime installation regardless of sign-in state.
@@ -424,6 +411,13 @@ Model ID validation across `localmodels-tool.ts`, `local-models.ts`,
 On cold resume, a saved `local` source preserves local
 mode and prepares its runtime instead of letting an older `setup-choice.json`
 overwrite `model-source.json` back to `subscription`.
+For native accounts, explicit environment bindings take precedence. Read
+owned profiles under `runtime/profiles/<runtime>` and accept complete legacy
+Kit profiles under `runtime/harness/runtime/<runtime>` read-only. An orphan
+configuration file must not redirect a host login. Verify API keys through
+the daemon before saving private credentials. Preserve unowned or edited
+files. Require a usable executable and a ready or authentication-required
+diagnostic before accepting managed Pi.
 `linked-runtimes.json` (`setup-selection.ts`) lists the subscription runtimes
 (`codex`, `claude`) a setup signed in beside its `codex` or `claude` choice; a
 job that names a choice rewrites it (none leaves only the choice), and
@@ -759,8 +753,8 @@ through `onRuntimeDescriptors` so callers avoid a second status probe. For BYOK 
 bundled Pi directly via its stable symlink (`ensureStableBundledPi` +
 `--version` check) whenever `findHigherPrecedencePi` finds no higher-precedence
 `pi` (`SIMPLEX_PI_PATH`, non-bundled `LINGER_PI_PATH`, or a strictly newer
-harness copy; user `PATH` installs are ignored), falling back to `harness plan`
-and `apply` otherwise. Within `release`, binary and native-runtime bundle checks run in
+harness copy). Otherwise the daemon verifies the installed Pi. Only local
+deployments may fall back to `harness plan` and `apply`. Within `release`, binary and native-runtime bundle checks run in
 parallel, and per-artifact locks under `tools/native/components/.locks/<key>`
 allow independent native tools to prepare without blocking each other;
 collaboration services (`teamhub`, `node-services`, and `web`) always start
@@ -806,8 +800,7 @@ already-installed verified kit via `installedPinnedTool` without downloading
 (treating an unverified kit as absent); installer `instanceRuntime` uses that
 non-blocking probe first and only downloads synchronously when the active mode
 is `local` (or legacy `setupChoice === "local-models"` with no `model-source.json`),
-leaving BYOK and subscription Desktop installs to warm-stage the kit in the
-background after Ready. `prepareLocalmodelsTool` supports both self-contained `npm-package-v1` kits
+preserving installed libraries without staging a Kit for other sources. `prepareLocalmodelsTool` supports both self-contained `npm-package-v1` kits
 (`tool.json` schemaVersion 1) and dual-layer `npm-package-v2` thin kits
 (`tool.json` schemaVersion 2 + content-addressed shared Python runtime under
 `<home>/tools/localmodels/python/<sha256>` verified via `runtime.json`), checks

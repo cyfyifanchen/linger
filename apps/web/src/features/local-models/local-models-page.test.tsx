@@ -1300,7 +1300,7 @@ describe("LocalModelsPage", () => {
     [
       "TOOL_NOT_INSTALLED",
       "Local models aren't set up on lab-118",
-      "Run Quick Install",
+      "set up local models here",
     ],
     [
       "TOOL_FAILED",
@@ -1315,19 +1315,27 @@ describe("LocalModelsPage", () => {
   ] as const)(
     "explains a Computer without a model library (%s)",
     async (code, title, body) => {
-      await renderPage(
-        setup([
-          labView({
-            available: false,
-            models: [],
-            pools: [],
-            reason: { code, detail: "raw tool output" },
-          }),
-        ]),
-      );
+      const fixture = setup([
+        labView({
+          available: false,
+          models: [],
+          pools: [],
+          reason: { code, detail: "raw tool output" },
+        }),
+      ]);
+      await renderPage(fixture);
 
       const empty = await screen.findByRole("region", { name: title });
       expect(empty).toHaveTextContent(body);
+      if (code === "TOOL_NOT_INSTALLED") {
+        expect(fixture.refreshes).toEqual([]);
+        fireEvent.click(
+          within(empty).getByRole("button", { name: "Set up local models" }),
+        );
+        await waitFor(() =>
+          expect(fixture.refreshes).toEqual(["computer-lab"]),
+        );
+      }
       expect(empty).not.toHaveTextContent("raw tool output");
       expect(
         screen.queryByRole("region", { name: "Models" }),

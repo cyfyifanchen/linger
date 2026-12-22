@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -244,9 +243,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	}
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
-		if saved.schemaThinking().Probe == "" {
-			target.SupportedEfforts = saved.SupportedEfforts
-		}
+		target.SupportedEfforts = saved.SupportedEfforts
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {
@@ -289,9 +286,4 @@ func resolveByokAPIKey(rawKey string, reuseSavedKey *bool, saved *ByokCredential
 		return "", nil
 	}
 	return "", &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "An API key is required for this endpoint."}
-}
-
-// isSupportedModelSourceMode reports whether mode is one of the valid modes.
-func isSupportedModelSourceMode(mode string) bool {
-	return slices.Contains([]string{"local", "subscription", "byok"}, mode)
 }

@@ -1503,7 +1503,10 @@ function Library({
     ? undefined
     : libraryUnavailableCopy(view.reason?.code, name, t);
   const canRetryUnavailable =
-    !offline && !readOnly && view.reason?.code === "TOOL_FAILED";
+    !offline &&
+    !readOnly &&
+    (view.reason?.code === "TOOL_FAILED" ||
+      view.reason?.code === "TOOL_NOT_INSTALLED");
   const pendingSwitchTarget = pendingSwitch
     ? find(pendingSwitch.modelId)
     : undefined;
@@ -1699,7 +1702,9 @@ function Library({
                 onClick={onRefresh}
                 size="compact"
               >
-                {t(commonMessages.tryAgain)}
+                {view.reason?.code === "TOOL_NOT_INSTALLED"
+                  ? t(m.librarySetup)
+                  : t(commonMessages.tryAgain)}
               </Button>
             ) : undefined
           }

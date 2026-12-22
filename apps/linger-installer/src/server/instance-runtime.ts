@@ -99,20 +99,19 @@ export async function instanceRuntime(
     if (byokResult.status === "rejected") throw byokResult.reason;
     if (managedEnvResult.status === "rejected") throw managedEnvResult.reason;
     if (modelsEnvResult.status === "rejected") throw modelsEnvResult.reason;
-    if (toolResult.status === "rejected") throw toolResult.reason;
     const setupChoice = setupChoiceResult.value;
     const byok = byokResult.value;
     const managedEnv = managedEnvResult.value;
     const modelsEnv = modelsEnvResult.value;
-    let tool = toolResult.value;
+    let tool = toolResult.status === "fulfilled" ? toolResult.value : undefined;
     // Only installations actively configured for local models block runtime
     // lookup to download or repair a missing localmodels kit; BYOK and
-    // subscription installs reuse an already-installed kit immediately and let
-    // Desktop stage a missing kit in the background after Ready.
+    // subscription never provision a Kit. Existing local libraries can coexist.
     const requiresLocalModelsTool = byok
       ? byok.mode === "local"
       : setupChoice === "local-models";
     if (!tool && requiresLocalModelsTool) {
+      if (toolResult.status === "rejected") throw toolResult.reason;
       tool = await timed("tool", () =>
         localmodelsComputerTool(home, pinnedToolSource()),
       );

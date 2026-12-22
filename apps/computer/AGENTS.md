@@ -112,30 +112,14 @@
     `model-source.json`, accepting `--claude-path`, `--codex-path`, `--pi-path`,
     `--antigravity-path`, and `--bundled-pi-path` to filter and persist
     non-harness `runtime_paths`.
-    Explicit BYOK `concurrency` (`1..32`) and private server
-    `probed_slots` (`1..32`) are persisted in `byok.json`, reported on
-    `ByokSummary` (manual `concurrency` only) and Pi `RuntimeModel`
-    (effective manual or probed slot count) when `runner.welcome`'s
-    `service_features` declares `byok_concurrency`, and stripped from
-    `runner.hello` and for older Agent Services that do not advertise the
-    feature.
-    BYOK saves record `supported_efforts` and `explicit_context_window` in
-    `byok.json`. At startup the Daemon refreshes the active private BYOK
-    model via `GET /models` and `GET /v1/status` in the background, with
-    `GET /props` for missing slots or thinking control. It updates Pi on changes.
-    Before each idle periodic full discovery the Daemon refreshes the active
-    automatic window, including `max_model_len`, with a five-second limit.
-    This lets a failed lookup recover without blocking a user turn. A positive
-    legacy window stays pinned. Pins still allow private startup refresh.
-    Discovery reads the resulting Pi profile without another model lookup.
-    Connection checks and Pi use off when allowed, otherwise the lowest
-    declared effort. Missing metadata can reuse the last known values only for
-    the same endpoint, model and key. When the reasoning parameters of a
-    schema probe change at startup and status cannot determine schema support,
-    discard stale results and schedule a fresh background probe. Defer low
-    effort while control discovery is pending. A listed choice of low and
-    none requires verification of low with a streaming native schema before
-    promoting a structured Live request.
+    BYOK retains explicit concurrency (1..32) for peers advertising
+    `byok_concurrency`, saved credentials, supported reasoning efforts and
+    manual context limits. Refresh automatic limits from the provider model
+    list off the user turn. Explicit limits and positive legacy pins win.
+    Match the full model ID and reuse metadata only for the same endpoint
+    and credentials. Verify OpenAI Chat structured output on save. Retry
+    missing legacy private results in the background with backoff. Never
+    infer an engine or probe private control paths based on an API URL.
   - For managed models the Kit owns engine classification, structured
     output support, thinking controls, prefill planning, and concurrency.
     Consume the loaded row's `localmodels.serving/v1` runtime only for the
@@ -167,23 +151,19 @@
     inconclusive attempt leaves capacity unknown for that load. Never
     discover managed capabilities through direct status, props, or chat
     requests. Deploy a Kit with the serving contract before this Daemon.
-  - Resolve a usable Kit before managed loads or explicit BYOK discovery.
-    Subscription and saved BYOK can resume offline using the Kit's exported
-    policy. Defer live probes until activation. Use the Kit's
-    `localmodels.inference/v1` exchange for BYOK metadata, model listings,
-    schema verification, telemetry, Room warm-up decisions and Pi policy.
-    The Kit supplies schema probe versions and per-profile reuse thresholds.
-    Key backfills by the active probe version. Keep catalog identities, display
-    names, recommendation reasons and legacy engine support in the Kit catalog
-    projection, separate from serving aliases.
-    The Daemon owns credentials, destination checks, HTTP and persistence.
-    Require a native inference Kit at or above `0.2.6rc1` for these operations.
-    Check both version and adapter before activation and rollback.
+  - Resolve a verified Kit for local deployments. BYOK uses provider APIs
+    directly. Subscription uses the native runtime. Neither requires Python.
+    Consume the optional `localmodels.model-runtime/v1` on a matching live
+    status row. Use its effective limits and treat its revision as opaque.
+    Missing or incompatible projections leave the existing serving contract
+    intact. Keep lifecycle operations, engine-specific adapters, telemetry
+    and warm-up decisions in the Kit. The Daemon owns credentials, destination
+    checks, HTTP and persistence. Require Kit `0.2.7rc1` or later for managed
+    inference and check both policies before activation or rollback.
     Native Go inference tests use the configured development Kit, a paired
     checkout or the verified Desktop pin. See the Daemon README for setup.
     The Pi extension reads stream field names from the Kit and consumes events
-    locally. Startup refresh preserves verified reasoning budgets and leaves
-    new streaming budgets for background verification.
+    locally.
   - Signed `localmodels` kit resolution and component updater
     (`internal/localmodels/kit_manifest.go`, `kit_active.go`, `tool_handle.go`,
     `kit_unpack.go`, `kit_smoke.go`, `kit_updater.go`): on startup (and in
@@ -525,10 +505,8 @@
   `response_format: json_schema` via `before_provider_request` for Kit-confirmed
   managed deployments and probed `openai-chat` BYOK endpoints that enforce it.
   Require streaming support for `stream_deltas: true` so buffered servers
-  keep low-TTFT token streaming. Streaming BYOK calls promote `none` to
-  `low` only where the profile and verified efforts allow it. Apply the Kit's
-  16-token voice option only on that promotion after a private endpoint
-  accepted the combination with a streaming native schema. Non-streaming
+  keep low-TTFT token streaming. Use only provider-declared reasoning
+  parameters for BYOK. Non-streaming
   structured calls can switch thinking off when the active profile permits
   it and Pi enforces the native schema, leaving cloud BYOK
   endpoints untouched, and falling back once to prompt-level schema instructions
@@ -774,11 +752,19 @@
   and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
   run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
   and `internal/localmodels` (`Tool.InstallHarness`, `ResolveRuntimePathsWithBundled`).
-- Managed installs use pinned binary packages via `localmodels harness plan/apply --jsonl`
-  (real byte progress, SHA integrity verification, mirror fallback, cross-process
-  `.install.lock`). Official vendor scripts (`runOfficialInstaller` / `agy update`)
-  remain only as a fallback for standalone CLI Computers without a `localmodels`
-  kit or during rolling upgrades with an older kit.
+- For subscription setup and updates the Daemon verifies and installs native
+  binaries under the instance's harness root. No Kit, Python or global
+  installer runs. Preserve byte progress, the installation lock, npm mirror
+  fallback and the previous installation on verification failure. Check the
+  staged binary's version before publishing a new version directory. Reuse
+  a matching owned runtime, including an existing Kit installation. Never
+  overwrite an existing version directory. An explicit
+  legacy Kit invocation can still request harness installation. Standalone
+  Computers without a managed root can use the official installer.
+  Refresh `internal/localmodels/subscription-lock.json` with the `versions`
+  and `artifacts` fields of the release's `localmodels/runtime-lock.json`.
+  Run `go test ./internal/localmodels -run TestSubscriptionLockMatchesKit -kit-checkout /path/to/simplex-localmodels`
+  from the daemon directory when updating pins.
 - Harness-installed binaries for all runtimes (`claude`, `codex`, `pi`,
   `antigravity`) live in the `ManagedPaths` discovery layer. Explicit
   `ConfiguredPaths` always win. Pi is strictly Linger-managed for Local Models
@@ -788,10 +774,9 @@
   `antigravity`), discovery compares compatible user `PATH`/app-bundle
   candidates against `ManagedPaths` and picks the higher semver (`PATH` wins
   ties), so user-upgraded newer `PATH` binaries automatically win and one-click
-  `update` actions (`Tool.UpdateHarness`, which forces `action: "install"` on
-  the locked version) immediately take effect without touching the user's global
+  `update` actions install the locked version without touching the user's global
   `PATH`.
-- When the installed `localmodels` kit's `runtime-lock.json` ships a version
+- When the embedded subscription lock ships a version
   strictly newer than an active subscription executable (`claude`, `codex`,
   `antigravity`) not pinned via `ConfiguredPaths`, discovery sets
   `available_version` on `RuntimeDiagnostic` (gated on `runner.welcome`'s

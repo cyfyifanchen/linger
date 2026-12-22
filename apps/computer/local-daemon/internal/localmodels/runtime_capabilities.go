@@ -19,9 +19,80 @@ var runtimeProbeKey = regexp.MustCompile("^[0-9a-f]{64}$")
 // A runtime observation belongs to the same loaded status row as its Pi selector.
 type runtimeObservation struct {
 	modelID, instanceID, piModel, baseURL string
+	revision                              string
 	engineFamily, probeKey, progress      string
 	jsonSchema, streamingJSONSchema       bool
+	cacheDisabled, roomWarmupDisabled     bool
 	warmup                                *PrefixWarmupPlan
+}
+
+// modelRuntime is the public projection of one load. The local-only serving
+// record still supplies validated Pi options and warmup instructions.
+type modelRuntime struct {
+	Schema     string `json:"schema"`
+	ModelID    string `json:"model_id"`
+	InstanceID string `json:"instance_id"`
+	Revision   string `json:"revision"`
+	State      string `json:"state"`
+	Resources  struct {
+		Window      uint64  `json:"effective_context_window"`
+		Concurrency *uint64 `json:"effective_concurrency"`
+		Degraded    *bool   `json:"degraded"`
+	} `json:"resources"`
+	Inference struct {
+		Protocol   string   `json:"protocol"`
+		JSONSchema string   `json:"json_schema"`
+		Vision     *bool    `json:"vision"`
+		Efforts    []string `json:"reasoning_efforts"`
+	} `json:"inference"`
+	Optimizations struct {
+		RoomWarmup        *bool `json:"room_warmup"`
+		ConversationCache *bool `json:"conversation_cache"`
+		PrefixWarmup      *bool `json:"prefix_warmup"`
+		PrefillProgress   *bool `json:"prefill_progress"`
+	} `json:"optimizations"`
+}
+
+var runtimeRevision = regexp.MustCompile("^[0-9a-f]{16}$")
+
+func (spec *DirectPiModelSpec) applyModelRuntime(row *wire.LocalModel, raw json.RawMessage) {
+	var r modelRuntime
+	if len(raw) == 0 || len(raw) > 8192 || json.Unmarshal(raw, &r) != nil ||
+		r.Schema != "localmodels.model-runtime/v1" || r.State != "loaded" || r.ModelID != row.ID ||
+		!spec.runtime.matches(*row) || r.InstanceID != spec.runtime.instanceID || !runtimeRevision.MatchString(r.Revision) {
+		return
+	}
+	limits, api, opts := r.Resources, r.Inference, r.Optimizations
+	if limits.Window < 1 || limits.Window > maxWireInteger || limits.Degraded == nil ||
+		(limits.Concurrency != nil && (*limits.Concurrency == 0 || *limits.Concurrency > maxLocalModelConcurrency)) ||
+		opts.PrefixWarmup == nil || opts.RoomWarmup == nil || opts.ConversationCache == nil || opts.PrefillProgress == nil ||
+		api.Protocol != "openai-chat" || spec.API != "openai-completions" || api.Vision == nil ||
+		api.Efforts == nil || !slices.Equal(api.Efforts, spec.Efforts) {
+		return
+	}
+	switch api.JSONSchema {
+	case piNativeJSONSchemaSupportedStreaming, piNativeJSONSchemaSupportedBuffered, piNativeJSONSchemaUnsupported:
+	default:
+		return
+	}
+	if limits.Concurrency != nil {
+		row.Concurrency = limits.Concurrency
+	}
+	if row.EffectivePosture != nil {
+		row.EffectivePosture.ContextTokens = limits.Window
+	}
+	spec.ContextTokens, spec.Vision = limits.Window, *api.Vision
+	o := &spec.runtime
+	o.revision = r.Revision
+	o.jsonSchema = api.JSONSchema != piNativeJSONSchemaUnsupported
+	o.streamingJSONSchema = api.JSONSchema == piNativeJSONSchemaSupportedStreaming
+	o.cacheDisabled, o.roomWarmupDisabled = !*opts.ConversationCache, !*opts.RoomWarmup
+	if !*opts.PrefixWarmup {
+		o.warmup = nil
+	}
+	if !*opts.PrefillProgress {
+		o.progress = ""
+	}
 }
 
 func (o runtimeObservation) matches(row wire.LocalModel) bool {

@@ -21,6 +21,21 @@ func configuredKit(computer computerconfig.Config) *localmodels.Tool {
 }
 
 func ensureInferenceKit(ctx context.Context, computer computerconfig.Config, configPath string, env map[string]string, state string, h *localmodels.ToolHandle) error {
+	overlay := localmodels.ReadOverlay(state)
+	required := overlay != nil && overlay.Mode == "local" ||
+		overlay == nil && computer.LocalModels != nil && computer.Desktop == nil
+	if !required {
+		// Only an independent local workload can activate a Kit in the
+		// background. Never make a remote login wait for a local adapter.
+		if tool := h.Current(); tool != nil {
+			if tool.Installed() {
+				h.DeferInference()
+			} else {
+				h.Swap(nil)
+			}
+		}
+		return nil
+	}
 	if tool := h.Current(); tool != nil {
 		use, err := localmodels.PrepareInferenceKit(ctx, tool.Python, tool.ModuleDirectory)
 		if err == nil {
@@ -30,12 +45,6 @@ func ensureInferenceKit(ctx context.Context, computer computerconfig.Config, con
 		if h.ActiveOrigin() == localmodels.KitOriginDev || ctx.Err() != nil {
 			return err
 		}
-	}
-	// Subscription and saved BYOK profiles can start offline. Never expose an
-	// obsolete package to managed loads while Desktop stages a compatible Kit.
-	if overlay := localmodels.ReadOverlay(state); (overlay != nil && overlay.Mode != "local") || (overlay == nil && (computer.LocalModels == nil || computer.Desktop != nil)) {
-		h.Swap(nil)
-		return nil
 	}
 	if configPath == "" {
 		return errors.New("missing Computer config path for Kit installation")

@@ -23,6 +23,7 @@ import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
   UpdateError,
+  RequiredKitUpdateError,
   downloadUpdatePackage,
   partFilePath,
   type ShellDownloadProgress,
@@ -104,7 +105,7 @@ export interface UpdaterOptions {
   // Tells the person once per version that an update is ready or available.
   readonly announce?: (state: AnnouncedUpdate) => void;
   // Pre-stages update runtime assets (such as localmodelsTool) from an
-  // unpacked bundle before announcing the update ready; errors never block ready.
+  // unpacked bundle before announcing the update ready; only an unmet local inference prerequisite blocks ready.
   readonly prepareUpdate?: (
     stagedPath: string,
     signal: AbortSignal,
@@ -889,6 +890,11 @@ export class UpdaterModule implements Module {
         try {
           await this.#options.prepareUpdate(staged.path, prepareAbort.signal);
         } catch (error) {
+          if (
+            error instanceof RequiredKitUpdateError &&
+            !prepareAbort.signal.aborted
+          )
+            throw error;
           if (!prepareAbort.signal.aborted)
             ctx.log.warn("update.prepare_failed", {
               version,

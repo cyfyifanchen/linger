@@ -161,7 +161,7 @@ func (m *Manager) finalizeInstallStatus(runtimeKind string, gen uint64) {
 				Phase:   "ready",
 			})
 			return
-		case "not_installed":
+		case "not_installed", "error":
 			m.updateJob(runtimeKind, gen, wire.RuntimeSetupStatus{
 				Runtime: runtimeKind,
 				Phase:   "failed",
@@ -228,6 +228,9 @@ func (m *Manager) runInstall(
 			return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
 		}
 		return err
+	}
+	if m.opts.HarnessRoot != "" {
+		return localmodels.InstallSubscriptionRuntime(ctx, m.opts.HarnessRoot, runtimeKind, env, onProgress)
 	}
 	return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
 }

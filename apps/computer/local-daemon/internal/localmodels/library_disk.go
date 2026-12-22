@@ -919,3 +919,22 @@ func probeFastLoopbackHealth(ctx context.Context, healthURL string) bool {
 	defer cancel()
 	return gatewayAnswers(probeCtx, healthURL)
 }
+
+// hasLocalDeployments checks saved workloads independently of the active chat source.
+func hasLocalDeployments(state string) bool {
+	if state == "" {
+		return false
+	}
+	if ids, _ := ReadResumeLocalModels(state); len(ids) > 0 {
+		return true
+	}
+	if len(readDiskModelRecords(state).records) > 0 {
+		return true
+	}
+	for _, kind := range []string{sidecarKindSpeech, sidecarKindTts} {
+		if _, ok := readSidecarRuntimeHealthURL(state, kind); ok || hasAnyLiveSidecarDiskJob(state, kind) {
+			return true
+		}
+	}
+	return false
+}

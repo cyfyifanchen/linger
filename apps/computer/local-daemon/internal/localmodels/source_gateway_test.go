@@ -14,10 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -32,7 +30,6 @@ func writeActiveByokSource(t *testing.T, dir, model string) {
 }
 
 func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
-	useTestKit(t)
 	for _, tc := range []struct {
 		name       string
 		legacy     bool
@@ -161,7 +158,6 @@ func TestStartupByokMetadataRefreshContextWindow(t *testing.T) {
 }
 
 func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
-	useTestKit(t)
 	dir := t.TempDir()
 	var lists int
 	periodic := false
@@ -213,93 +209,7 @@ func TestAutomaticByokWindowRecoversBeforePeriodicRefresh(t *testing.T) {
 	}
 }
 
-func TestByokEffortRefreshInvalidatesStaleSchema(t *testing.T) {
-	useTestKit(t)
-	for _, tc := range []struct {
-		name       string
-		efforts    string
-		inFlight   bool
-		wantProbes int32
-	}{
-		{"cached", `["high"]`, false, 2},
-		{"in flight", `["high"]`, true, 2},
-		{"unchanged probe parameters", `["none","high"]`, false, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			creds := ByokCredentials{Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
-				ModelID: "demo", ThinkingControl: piThinkingControlReasoningEffortNone, SupportedEfforts: []string{"none"}}
-			if err := SaveByokCredentials(dir, creds); err != nil {
-				t.Fatal(err)
-			}
-			writeActiveByokSource(t, dir, creds.ModelID)
-			started, release := make(chan struct{}), make(chan struct{})
-			var probes atomic.Int32
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				body := `{"data":[{"id":"demo","reasoning_efforts":` + tc.efforts + `}]}`
-				if r.Method == http.MethodPost {
-					var req map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-						return nil, err
-					}
-					if probes.Add(1) == 1 {
-						close(started)
-						select {
-						case <-release:
-						case <-r.Context().Done():
-							return nil, r.Context().Err()
-						}
-						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
-					}
-					if req["reasoning_effort"] != "high" {
-						t.Error("reprobe used stale efforts")
-					}
-					body = `{"choices":[{"message":{"content":"{\"ok\":true}"}}]}`
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})}
-			opts := ModelSourceOptions{StateDirectory: dir, HTTPClient: client}
-			ms := NewModelSource(opts)
-			defer ms.Close()
-			ms.ReconcileOnStartup(t.Context())
-			select {
-			case <-started:
-			case <-time.After(5 * time.Second):
-				t.Fatal("schema probe did not start")
-			}
-			if !tc.inFlight {
-				close(release)
-				ms.waitByokBackfill()
-			}
-			updated := make(chan struct{})
-			ms.StartStartupByokMetadataRefresh(t.Context(), func() { close(updated) })
-			select {
-			case <-updated:
-			case <-time.After(5 * time.Second):
-				t.Fatal("metadata did not refresh")
-			}
-			if tc.inFlight {
-				close(release)
-			}
-			ms.waitByokBackfill()
-			if probes.Load() != tc.wantProbes || ms.ResolvePiModel("").SupportsNativeJSONSchema(false) != (tc.wantProbes == 2) {
-				t.Fatalf("metadata refresh did not finish the schema check before the first turn: probes = %d", probes.Load())
-			}
-			ms.Close()
-
-			restarted := NewModelSource(opts)
-			defer restarted.Close()
-			restarted.ReconcileOnStartup(t.Context())
-			restarted.waitByokBackfill()
-			if probes.Load() != tc.wantProbes || restarted.ResolvePiModel("").SupportsNativeJSONSchema(false) != (tc.wantProbes == 2) {
-				t.Fatalf("schema probes = %d, want %d, supported = %v", probes.Load(), tc.wantProbes, restarted.ResolvePiModel("").SupportsNativeJSONSchema(false))
-			}
-		})
-	}
-}
-
 func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
-	useTestKit(t)
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		Protocol: "openai-responses", BaseURL: "http://192.168.1.2", Path: "/v1", Endpoint: "/responses", ModelID: "demo",
@@ -333,168 +243,7 @@ func TestStartupByokMetadataRefreshPinnedLANEfforts(t *testing.T) {
 	}
 }
 
-func TestStartupByokMetadataRefreshPolyStrata(t *testing.T) {
-	useTestKit(t)
-	for _, tc := range []struct {
-		name, baseURL, schema string
-	}{
-		{"LAN", "http://192.168.1.2", piNativeJSONSchemaUnsupported},
-		{"loopback", "http://127.0.0.1", piNativeJSONSchemaUnsupported},
-		{"existing stream gains budget control", "http://127.0.0.1", piNativeJSONSchemaSupportedStreaming},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			creds := ByokCredentials{
-				BaseURL: tc.baseURL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
-				ContextWindow: 32768, ExplicitContextWindow: true, SupportedEfforts: []string{"none", "low"},
-				ProbedSlots: 2, ThinkingControl: piThinkingControlNone,
-				NativeJSONSchema: tc.schema, NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Current,
-			}
-			if err := SaveByokCredentials(dir, creds); err != nil {
-				t.Fatal(err)
-			}
-			writeActiveByokSource(t, dir, creds.ModelID)
-			var lists, statuses, budgets, updates int
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				switch r.Method + " " + r.URL.Path {
-				case "GET /v1/models":
-					lists++
-					return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
-				case "GET /v1/status":
-					statuses++
-					body := `{"service":"strata","concurrency":{"serving":8},"structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-				case "POST /v1/chat/completions":
-					budgets++
-					var req map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-						return nil, err
-					}
-					if req["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) || req["reasoning_effort"] != "low" {
-						t.Error("expected only the budget probe during backfill")
-					}
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Header:     http.Header{"Content-Type": {"text/event-stream"}},
-						Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
-					}, nil
-				default:
-					t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
-					return nil, errors.New("unexpected probe")
-				}
-			})}
-			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-			defer ms.Close()
-			ms.byokNativeSchemaProbedKey = byokNativeSchemaProbeKey(creds)
-			refresh := func() {
-				ms.StartStartupByokMetadataRefresh(t.Context(), func() { updates++ })
-				ms.waitByokBackfill()
-			}
-			refresh()
-			saved, err := LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.Engine != "polystrata" || saved.ProbedSlots != 8 ||
-				saved.ThinkingControl != piThinkingControlReasoningEffortNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-				saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Streaming || saved.ReasoningBudgetSupported ||
-				ms.byokNativeSchemaProbedKey != "" || !ms.needsByokNativeJSONSchemaBackfill(*saved) ||
-				lists != 1 || statuses != 1 || budgets != 0 || updates != 1 {
-				t.Fatalf("startup did not discover streaming with a pending budget check, error %v", err)
-			}
-			if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
-				t.Fatal(err)
-			}
-			ms.waitByokBackfill()
-			saved, err = LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
-				!saved.ReasoningBudgetSupported || budgets != 1 || !ms.ResolvePiModel("").ReasoningBudget {
-				t.Fatal("expected a single successful budget backfill")
-			}
-			path := filepath.Join(dir, byokCredentialsFileName)
-			before, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			refresh()
-			after, err := os.Stat(path)
-			if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) ||
-				lists != 2 || statuses != 3 || budgets != 1 || updates != 1 {
-				t.Fatalf("unchanged startup should only read metadata, lists=%d statuses=%d budgets=%d updates=%d", lists, statuses, budgets, updates)
-			}
-			saved, err = LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || !saved.ReasoningBudgetSupported {
-				t.Fatalf("startup lost a verified budget, error %v", err)
-			}
-		})
-	}
-}
-
-func TestStartupByokMetadataRefreshClearsObsoleteBudget(t *testing.T) {
-	useTestKit(t)
-	dir := t.TempDir()
-	creds := ByokCredentials{
-		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
-		ThinkingControl:              piThinkingControlReasoningEffortNone,
-		NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
-		NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Current,
-		ReasoningBudgetSupported:     true,
-	}
-	if err := SaveByokCredentials(dir, creds); err != nil {
-		t.Fatal(err)
-	}
-	writeActiveByokSource(t, dir, creds.ModelID)
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/models":
-			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
-		case "GET /v1/status":
-			body := `{"service":"polystrata","concurrency":{"serving":2},"thinking_control":"none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			return nil, errors.New("unexpected request")
-		}
-	})}
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-	defer ms.Close()
-	ms.StartStartupByokMetadataRefresh(t.Context(), nil)
-	ms.waitByokBackfill()
-
-	// LoadByokCredentials filters stale budget flags, so inspect the saved value directly.
-	raw, err := os.ReadFile(filepath.Join(dir, byokCredentialsFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved ByokCredentials
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
-	if saved.ThinkingControl != piThinkingControlNone || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-		saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || saved.ReasoningBudgetSupported {
-		t.Fatal("startup must clear the saved budget while preserving streaming support")
-	}
-}
-
-func TestByokEngineForModel(t *testing.T) {
-	dir := t.TempDir()
-	if err := SaveByokCredentials(dir, ByokCredentials{
-		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
-		Protocol: "openai-chat", ModelID: "vendor/demo", Engine: "Strata",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir})
-	defer ms.Close()
-	for model, want := range map[string]string{
-		"": "polystrata", "localmodels-byok/vendor/demo": "polystrata",
-		"localmodels-byok/other": "", "localmodels-lib-demo/vendor/demo": "",
-	} {
-		if got := ms.ResolvePiModel(model).Engine; got != want {
-			t.Errorf("ByokEngineForModel(%q) = %q, want %q", model, got, want)
-		}
-	}
-}
-
 func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
-	useTestKit(t)
 	for _, tc := range []struct{ mode, baseURL string }{
 		{"byok", "https://api.example.com"},
 		{"local", "http://localhost"},
@@ -530,7 +279,6 @@ func TestStartupByokMetadataRefreshSkipsPublicAndInactiveSources(t *testing.T) {
 }
 
 func TestStartupByokMetadataRefreshDiscardsStaleResults(t *testing.T) {
-	useTestKit(t)
 	for _, change := range []string{"endpoint", "model", "generation"} {
 		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
@@ -722,7 +470,6 @@ func TestEnsureGatewayStartsInProcessProxyForCustomByokEndpointPath(t *testing.T
 		APIKey:           "sk-custom-path",
 		ModelID:          "custom-model",
 		ContextWindow:    65536,
-		ThinkingControl:  piThinkingControlNone,
 		NativeJSONSchema: piNativeJSONSchemaUnsupported,
 		KeySaved:         true,
 	}
@@ -945,107 +692,7 @@ func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) 
 	}
 }
 
-func TestEnsureGatewayBackfillsLegacyPrivateByokThinkingControl(t *testing.T) {
-	useTestKit(t)
-	var propsCalls atomic.Int32
-	var seenAuth atomic.Value
-	propsGate := make(chan struct{})
-	propsEntered := make(chan struct{}, 1)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/props" {
-			propsCalls.Add(1)
-			seenAuth.Store(r.Header.Get("Authorization"))
-			select {
-			case propsEntered <- struct{}{}:
-			default:
-			}
-			<-propsGate
-			_, _ = io.WriteString(w, `{"chat_template":"{%- set eff = reasoning_effort if reasoning_effort is defined else 0.9 -%}"}`)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer upstream.Close()
-
-	stateDir := t.TempDir()
-	creds := ByokCredentials{
-		Schema:        byokCredentialsSchema,
-		Protocol:      "openai-chat",
-		BaseURL:       upstream.URL,
-		Path:          "/v1",
-		Endpoint:      "/chat/completions",
-		APIKey:        "sk-llama-local",
-		ModelID:       "inkling-2-mini",
-		ContextWindow: 65536,
-		KeySaved:      true,
-	}
-	if err := SaveByokCredentials(stateDir, creds); err != nil {
-		t.Fatal(err)
-	}
-	piDir := ManagedPiDir(stateDir)
-	writeModelSourceJSON(t, stateDir, map[string]any{
-		"schema":        modelSourceSchema,
-		"mode":          "byok",
-		"runtime":       "pi",
-		"runtime_model": "localmodels-byok/inkling-2-mini",
-		"model_label":   "inkling-2-mini",
-		"gateway_url":   nil,
-		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
-	})
-	// Write a pre-upgrade models.json lacking thinkingLevelMap.off="none".
-	if _, _, err := WriteByokPiProfile(stateDir, creds, upstream.URL+"/v1", "openai-completions"); err != nil {
-		t.Fatal(err)
-	}
-
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-	defer ms.Close()
-
-	// EnsureGateway must return immediately without blocking the user turn on /props.
-	started := time.Now()
-	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("first EnsureGateway: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
-		t.Fatalf("EnsureGateway blocked on backfill for %v, want immediate return", elapsed)
-	}
-	select {
-	case <-propsEntered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("background /props backfill did not start")
-	}
-	close(propsGate)
-	ms.waitByokBackfill()
-
-	gotAuth, _ := seenAuth.Load().(string)
-	if propsCalls.Load() != 1 || gotAuth != "Bearer sk-llama-local" {
-		t.Fatalf("/props calls=%d auth=%q, want 1 and Bearer sk-llama-local", propsCalls.Load(), gotAuth)
-	}
-	loaded, err := LoadByokCredentials(stateDir)
-	if err != nil {
-		t.Fatalf("LoadByokCredentials: %v", err)
-	}
-	if loaded.ThinkingControl != piThinkingControlReasoningEffortNone {
-		t.Fatalf("saved ThinkingControl = %q, want %q", loaded.ThinkingControl, piThinkingControlReasoningEffortNone)
-	}
-	model := readRawPiModelJSON(t, piDir, byokPiProviderID)
-	levelMap, _ := model["thinkingLevelMap"].(map[string]any)
-	if got, _ := levelMap["off"].(string); got != "none" {
-		t.Fatalf("rewritten models.json thinkingLevelMap.off = %#v, want \"none\"", levelMap["off"])
-	}
-
-	// Second call must take the zero-network fast path.
-	if err := ms.EnsureGateway(t.Context(), "pi"); err != nil {
-		t.Fatalf("second EnsureGateway: %v", err)
-	}
-	ms.waitByokBackfill()
-	if propsCalls.Load() != 1 {
-		t.Fatalf("/props calls after second EnsureGateway = %d, want 1", propsCalls.Load())
-	}
-}
-
 func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
-	useTestKit(t)
 	var propsCalls atomic.Int32
 	var schemaCalls atomic.Int32
 	var seenReasoningEffort atomic.Value
@@ -1115,10 +762,10 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 		t.Fatalf("first EnsureGateway: %v", err)
 	}
 	ms.waitByokBackfill()
-	if propsCalls.Load() != 1 || schemaCalls.Load() != 1 {
-		t.Fatalf("calls props=%d schema=%d, want 1 and 1", propsCalls.Load(), schemaCalls.Load())
+	if propsCalls.Load() != 0 || schemaCalls.Load() != 1 {
+		t.Fatalf("calls props=%d schema=%d, want 0 and 1", propsCalls.Load(), schemaCalls.Load())
 	}
-	if seenReasoningEffort.Load() != "low" || ms.ResolvePiModel("").ReasoningBudget {
+	if seenReasoningEffort.Load() != nil {
 		t.Fatal("a buffered reply must not enable the streaming reasoning budget")
 	}
 	loaded, err := LoadByokCredentials(stateDir)
@@ -1149,8 +796,8 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 		t.Fatalf("second EnsureGateway: %v", err)
 	}
 	ms.waitByokBackfill()
-	if propsCalls.Load() != 1 || schemaCalls.Load() != 1 {
-		t.Fatalf("calls after second EnsureGateway props=%d schema=%d, want 1 and 1", propsCalls.Load(), schemaCalls.Load())
+	if propsCalls.Load() != 0 || schemaCalls.Load() != 1 {
+		t.Fatalf("calls after second EnsureGateway props=%d schema=%d, want 0 and 1", propsCalls.Load(), schemaCalls.Load())
 	}
 
 	// Legacy "supported" value saved before streaming classification upgrades once in background.
@@ -1169,11 +816,11 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 		t.Fatalf("LoadByokCredentials upgraded: %v", err)
 	}
 	if upgraded.NativeJSONSchema != piNativeJSONSchemaSupportedBuffered ||
-		upgraded.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
+		upgraded.NativeJSONSchemaProbeVersion != byokStreamingSchemaVersion ||
 		schemaCalls.Load() != 2 {
 		t.Fatalf("upgraded NativeJSONSchema=%q probeVersion=%d schemaCalls=%d, want %q, %d, and 2",
 			upgraded.NativeJSONSchema, upgraded.NativeJSONSchemaProbeVersion, schemaCalls.Load(),
-			piNativeJSONSchemaSupportedBuffered, kitpolicy.Current().SchemaProbe.Current)
+			piNativeJSONSchemaSupportedBuffered, byokStreamingSchemaVersion)
 	}
 
 	// Once saved at the current probe version, supported_buffered does not re-probe.
@@ -1202,357 +849,17 @@ func TestEnsureGatewayBackfillsLegacyPrivateByokNativeJSONSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadByokCredentials reprobed: %v", err)
 	}
-	if reprobed.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current || schemaCalls.Load() != 3 {
+	if reprobed.NativeJSONSchemaProbeVersion != byokStreamingSchemaVersion || schemaCalls.Load() != 3 {
 		t.Fatalf("reprobed probeVersion=%d schemaCalls=%d, want %d and 3",
-			reprobed.NativeJSONSchemaProbeVersion, schemaCalls.Load(), kitpolicy.Current().SchemaProbe.Current)
+			reprobed.NativeJSONSchemaProbeVersion, schemaCalls.Load(), byokStreamingSchemaVersion)
 	}
 }
 
+func (m *ModelSource) waitByokBackfill() {
+	m.bgWG.Wait()
+}
+
 func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
-	useTestKit(t)
-	t.Run("concurrent_callers_share_singleflight_and_wait", func(t *testing.T) {
-		var propsCalls atomic.Int32
-		var schemaCalls atomic.Int32
-		propsGate := make(chan struct{})
-		propsEntered := make(chan struct{}, 1)
-		schemaGate := make(chan struct{})
-		schemaEntered := make(chan struct{}, 1)
-
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/props":
-				propsCalls.Add(1)
-				select {
-				case propsEntered <- struct{}{}:
-				default:
-				}
-				<-propsGate
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"chat_template":"reasoning_effort"}`)
-			case "/v1/chat/completions":
-				schemaCalls.Add(1)
-				select {
-				case schemaEntered <- struct{}{}:
-				default:
-				}
-				<-schemaGate
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"true}\"}}]}\n\ndata: [DONE]\n\n")
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer upstream.Close()
-
-		stateDir := t.TempDir()
-		creds := ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       upstream.URL,
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-singleflight",
-			ModelID:       "model-a",
-			ContextWindow: 65536,
-			KeySaved:      true,
-		}
-		if err := SaveByokCredentials(stateDir, creds); err != nil {
-			t.Fatal(err)
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-		defer ms.Close()
-
-		var wg sync.WaitGroup
-		for range 4 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ms.backfillByokThinkingControl(t.Context(), creds)
-			}()
-		}
-		select {
-		case <-propsEntered:
-		case <-time.After(3 * time.Second):
-			close(propsGate)
-			t.Fatal("timed out waiting for /props probe")
-		}
-		time.Sleep(25 * time.Millisecond)
-		close(propsGate)
-		wg.Wait()
-
-		if propsCalls.Load() != 1 {
-			t.Fatalf("concurrent thinking backfill made %d /props calls, want 1", propsCalls.Load())
-		}
-		loaded, err := LoadByokCredentials(stateDir)
-		if err != nil || loaded.ThinkingControl != piThinkingControlReasoningEffortNone {
-			t.Fatalf("loaded ThinkingControl = %+v (err=%v), want %q", loaded, err, piThinkingControlReasoningEffortNone)
-		}
-
-		for range 4 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ms.backfillByokNativeJSONSchema(t.Context(), *loaded)
-			}()
-		}
-		select {
-		case <-schemaEntered:
-		case <-time.After(3 * time.Second):
-			close(schemaGate)
-			t.Fatal("timed out waiting for schema probe")
-		}
-		time.Sleep(25 * time.Millisecond)
-		close(schemaGate)
-		wg.Wait()
-
-		if schemaCalls.Load() != 1 {
-			t.Fatalf("concurrent schema backfill made %d calls, want 1", schemaCalls.Load())
-		}
-		loaded, err = LoadByokCredentials(stateDir)
-		if err != nil || loaded.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
-			t.Fatalf("loaded NativeJSONSchema = %+v (err=%v), want %q", loaded, err, piNativeJSONSchemaSupportedStreaming)
-		}
-	})
-
-	t.Run("transient_empty_result_does_not_permanently_cache_probed_key", func(t *testing.T) {
-		var propsAttempt atomic.Int32
-		var schemaAttempt atomic.Int32
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/props":
-				if propsAttempt.Add(1) == 1 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"chat_template":"reasoning_effort"}`)
-			case "/v1/chat/completions":
-				if schemaAttempt.Add(1) == 1 {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n")
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer upstream.Close()
-
-		stateDir := t.TempDir()
-		creds := ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       upstream.URL,
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-retry",
-			ModelID:       "model-retry",
-			ContextWindow: 65536,
-			KeySaved:      true,
-		}
-		if err := SaveByokCredentials(stateDir, creds); err != nil {
-			t.Fatal(err)
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-		defer ms.Close()
-
-		// Attempt 1 sees transient HTTP 503 (empty outcome); must NOT poison probedKey.
-		if updated, transientFailure := ms.backfillByokThinkingControl(t.Context(), creds); updated || !transientFailure {
-			t.Fatalf("transient 503 /props = (updated=%v, transient=%v), want (false, true)", updated, transientFailure)
-		}
-		if !ms.needsByokThinkingBackfill(creds) {
-			t.Fatal("transient /props failure permanently cached probedKey")
-		}
-		if updated, transientFailure := ms.backfillByokNativeJSONSchema(t.Context(), creds); updated || !transientFailure {
-			t.Fatalf("transient 503 schema = (updated=%v, transient=%v), want (false, true)", updated, transientFailure)
-		}
-		if !ms.needsByokNativeJSONSchemaBackfill(creds) {
-			t.Fatal("transient schema failure permanently cached probedKey")
-		}
-
-		// Attempt 2 retries and persists definitive results.
-		if updated, transientFailure := ms.backfillByokThinkingControl(t.Context(), creds); !updated || transientFailure {
-			t.Fatalf("retry /props = (updated=%v, transient=%v), want (true, false)", updated, transientFailure)
-		}
-		if updated, transientFailure := ms.backfillByokNativeJSONSchema(t.Context(), creds); !updated || transientFailure {
-			t.Fatalf("retry schema = (updated=%v, transient=%v), want (true, false)", updated, transientFailure)
-		}
-		loaded, err := LoadByokCredentials(stateDir)
-		if err != nil || loaded.ThinkingControl != piThinkingControlReasoningEffortNone ||
-			loaded.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
-			t.Fatalf("retried credentials = %+v (err=%v)", loaded, err)
-		}
-	})
-
-	t.Run("exponential_backoff_cooldown_prevents_per_turn_reprobing", func(t *testing.T) {
-		var propsCalls atomic.Int32
-		var schemaCalls atomic.Int32
-		var failProbes atomic.Bool
-		failProbes.Store(true)
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/props":
-				propsCalls.Add(1)
-				if failProbes.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"chat_template":"reasoning_effort"}`)
-			case "/v1/chat/completions":
-				schemaCalls.Add(1)
-				if failProbes.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n")
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		defer upstream.Close()
-
-		stateDir := t.TempDir()
-		creds := ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       upstream.URL,
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-backoff",
-			ModelID:       "model-backoff",
-			ContextWindow: 65536,
-			KeySaved:      true,
-		}
-		if err := SaveByokCredentials(stateDir, creds); err != nil {
-			t.Fatal(err)
-		}
-		var clockMu sync.Mutex
-		now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-		advance := func(d time.Duration) {
-			clockMu.Lock()
-			now = now.Add(d)
-			clockMu.Unlock()
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-		ms.now = func() time.Time {
-			clockMu.Lock()
-			defer clockMu.Unlock()
-			return now
-		}
-		defer ms.Close()
-
-		// Failure 1 triggers one probe and arms the initial 30s cooldown.
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-backoff"); err != nil {
-			t.Fatal(err)
-		}
-		ms.waitByokBackfill()
-		if propsCalls.Load() != 1 || schemaCalls.Load() != 1 {
-			t.Fatalf("after first failure: props=%d schema=%d, want 1/1", propsCalls.Load(), schemaCalls.Load())
-		}
-
-		// Subsequent turns within the 30s cooldown must NOT re-probe.
-		advance(29 * time.Second)
-		for range 3 {
-			if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-backoff"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		ms.waitByokBackfill()
-		if propsCalls.Load() != 1 || schemaCalls.Load() != 1 {
-			t.Fatalf("during first cooldown: props=%d schema=%d, want 1/1", propsCalls.Load(), schemaCalls.Load())
-		}
-
-		// After 30s elapses, failure 2 probes once and doubles cooldown to 60s.
-		advance(2 * time.Second)
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-backoff"); err != nil {
-			t.Fatal(err)
-		}
-		ms.waitByokBackfill()
-		if propsCalls.Load() != 2 || schemaCalls.Load() != 2 {
-			t.Fatalf("after second failure: props=%d schema=%d, want 2/2", propsCalls.Load(), schemaCalls.Load())
-		}
-
-		// Within the doubled 60s cooldown, turns still skip re-probing.
-		advance(59 * time.Second)
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-backoff"); err != nil {
-			t.Fatal(err)
-		}
-		ms.waitByokBackfill()
-		if propsCalls.Load() != 2 || schemaCalls.Load() != 2 {
-			t.Fatalf("during second cooldown: props=%d schema=%d, want 2/2", propsCalls.Load(), schemaCalls.Load())
-		}
-
-		// Once cooldown expires and endpoint recovers, backfill succeeds and persists.
-		failProbes.Store(false)
-		advance(2 * time.Second)
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-backoff"); err != nil {
-			t.Fatal(err)
-		}
-		ms.waitByokBackfill()
-		if propsCalls.Load() != 3 || schemaCalls.Load() != 3 {
-			t.Fatalf("after recovery: props=%d schema=%d, want 3/3", propsCalls.Load(), schemaCalls.Load())
-		}
-		loaded, err := LoadByokCredentials(stateDir)
-		if err != nil || loaded.ThinkingControl != piThinkingControlReasoningEffortNone ||
-			loaded.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
-			t.Fatalf("recovered credentials = %+v (err=%v)", loaded, err)
-		}
-	})
-
-	t.Run("backfill_profile_sync_serializes_with_settingsSyncMu", func(t *testing.T) {
-		stateDir := t.TempDir()
-		creds := ByokCredentials{
-			Schema:          byokCredentialsSchema,
-			Protocol:        "openai-chat",
-			BaseURL:         "http://127.0.0.1:18100",
-			Path:            "/v1",
-			Endpoint:        "/chat/completions",
-			APIKey:          "sk-sync",
-			ModelID:         "model-sync",
-			ContextWindow:   65536,
-			ThinkingControl: piThinkingControlReasoningEffortNone,
-			KeySaved:        true,
-		}
-		if err := SaveByokCredentials(stateDir, creds); err != nil {
-			t.Fatal(err)
-		}
-		if err := WriteModelSourceState(stateDir, storedModelSourceFile{
-			Schema:       modelSourceSchema,
-			Mode:         "byok",
-			Runtime:      "pi",
-			RuntimeModel: byokPiProviderID + "/model-sync",
-			Environment:  map[string]string{"PI_CODING_AGENT_DIR": ManagedPiDir(stateDir)},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir})
-		defer ms.Close()
-
-		// Hold settingsSyncMu read lock (simulating Library.Refresh) and confirm
-		// syncByokProfileAfterBackfill waits for exclusive settingsSyncMu write lock.
-		ms.settingsSyncMu.RLock()
-		done := make(chan struct{})
-		go func() {
-			ms.syncByokProfileAfterBackfill(creds, 0)
-			close(done)
-		}()
-		select {
-		case <-done:
-			ms.settingsSyncMu.RUnlock()
-			t.Fatal("syncByokProfileAfterBackfill wrote settings.json without waiting for settingsSyncMu")
-		case <-time.After(40 * time.Millisecond):
-		}
-		ms.settingsSyncMu.RUnlock()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("syncByokProfileAfterBackfill did not complete after releasing settingsSyncMu")
-		}
-	})
-
 	t.Run("public_endpoint_never_receives_props_or_backfill_requests", func(t *testing.T) {
 		var outgoing atomic.Int32
 		client := &http.Client{
@@ -1579,576 +886,67 @@ func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
 		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: client})
 		defer ms.Close()
 
-		if updated, failed := ms.backfillByokThinkingControl(t.Context(), creds); updated || failed {
-			t.Fatalf("public thinking backfill = (updated=%v, failed=%v), want (false, false)", updated, failed)
-		}
-		if updated, failed := ms.backfillByokNativeJSONSchema(t.Context(), creds); updated || failed {
-			t.Fatalf("public schema backfill = (updated=%v, failed=%v), want (false, false)", updated, failed)
-		}
+		ms.scheduleByokBackfill(creds, ms.byokGeneration)
+		ms.waitByokBackfill()
 		if outgoing.Load() != 0 {
 			t.Fatalf("public endpoint sent %d HTTP requests during backfill, want 0", outgoing.Load())
 		}
 	})
 
-	t.Run("stale_backfill_failure_from_old_key_does_not_cooldown_new_key", func(t *testing.T) {
-		oldProbeEntered := make(chan struct{})
-		oldProbeRelease := make(chan struct{})
-		var oldProbeOnce sync.Once
-		var newKeyHealthy atomic.Bool
-		var newKeyPropsCalls atomic.Int32
-		var newKeySchemaCalls atomic.Int32
-
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			auth := r.Header.Get("Authorization")
-			switch r.URL.Path {
-			case "/props":
-				if auth == "Bearer sk-old-bad" {
-					oldProbeOnce.Do(func() { close(oldProbeEntered) })
-					<-oldProbeRelease
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				newKeyPropsCalls.Add(1)
-				if !newKeyHealthy.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"chat_template":"reasoning_effort"}`)
-			case "/v1/models":
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"data":[{"id":"model-gen","context_length":65536}]}`)
-			case "/v1/chat/completions":
-				var body map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				_, hasSchema := body["response_format"]
-				if auth == "Bearer sk-old-bad" {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if hasSchema {
-					newKeySchemaCalls.Add(1)
-					if !newKeyHealthy.Load() {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						return
-					}
-					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"ok\\\":true}\"}}]}\n\ndata: [DONE]\n\n")
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
-			default:
-				w.WriteHeader(http.StatusNotFound)
+	t.Run("deduplicate retry and discard stale credentials", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/chat/completions" {
+				t.Errorf("unexpected path %s", r.URL.Path)
 			}
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
 		}))
-		defer upstream.Close()
-
-		stateDir := t.TempDir()
-		oldCreds := ByokCredentials{
-			Schema:        byokCredentialsSchema,
-			Protocol:      "openai-chat",
-			BaseURL:       upstream.URL,
-			Path:          "/v1",
-			Endpoint:      "/chat/completions",
-			APIKey:        "sk-old-bad",
-			ModelID:       "model-gen",
-			ContextWindow: 65536,
-			KeySaved:      true,
-		}
-		if err := SaveByokCredentials(stateDir, oldCreds); err != nil {
-			t.Fatal(err)
-		}
-		now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir, HTTPClient: upstream.Client()})
-		ms.now = func() time.Time { return now }
-		defer ms.Close()
-
-		// Launch async backfill for old bad key and pause it inside /props.
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-gen"); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-oldProbeEntered:
-		case <-time.After(3 * time.Second):
-			close(oldProbeRelease)
-			t.Fatal("timed out waiting for old-key backfill probe")
-		}
-
-		// Save a new valid key via Apply while old-key backfill is still in flight.
-		// Keep capability probes transiently 503 during Apply so the new key still
-		// needs backfill right after Apply.
-		if _, err := ms.Apply(t.Context(), ModelSourceApply{
-			Mode:    "byok",
-			Runtime: "pi",
-			Byok: &wire.ByokConfigInput{
-				BaseURL:  upstream.URL,
-				Path:     "/v1",
-				Endpoint: "/chat/completions",
-				Protocol: "openai-chat",
-				APIKey:   "sk-new-valid",
-				ModelID:  "model-gen",
-			},
-		}); err != nil {
-			close(oldProbeRelease)
-			t.Fatalf("Apply with new key failed: %v", err)
-		}
-
-		// Release the stale old-key backfill so it completes with transientFailure=true.
-		close(oldProbeRelease)
-		ms.waitByokBackfill()
-
-		// Stale failure from old generation must NOT record cooldown for the new generation.
-		ms.mu.Lock()
-		cooldownLen := len(ms.byokBackfillCooldown)
-		ms.mu.Unlock()
-		if cooldownLen != 0 {
-			t.Fatalf("stale old-key failure recorded %d cooldown entries for newly applied key", cooldownLen)
-		}
-
-		// With zero clock advance, the next turn under the new valid key must
-		// backfill immediately and persist its capabilities.
-		newKeyHealthy.Store(true)
-		propsBefore := newKeyPropsCalls.Load()
-		schemaBefore := newKeySchemaCalls.Load()
-		if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/model-gen"); err != nil {
-			t.Fatal(err)
-		}
-		ms.waitByokBackfill()
-		if newKeyPropsCalls.Load() != propsBefore+1 || newKeySchemaCalls.Load() != schemaBefore+1 {
-			t.Fatalf("expected immediate new-key backfill without cooldown: props %d->%d schema %d->%d",
-				propsBefore, newKeyPropsCalls.Load(), schemaBefore, newKeySchemaCalls.Load())
-		}
-		loaded, err := LoadByokCredentials(stateDir)
-		if err != nil || loaded == nil ||
-			loaded.APIKey != "sk-new-valid" ||
-			loaded.ThinkingControl != piThinkingControlReasoningEffortNone ||
-			loaded.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming {
-			t.Fatalf("loaded new-key credentials = %+v (err=%v)", loaded, err)
-		}
-
-		// Calling scheduleByokBackfill with a pre-Apply generation must abort immediately
-		// without running another probe or arming cooldown on the newer generation.
-		propsBeforeStale := newKeyPropsCalls.Load()
-		schemaBeforeStale := newKeySchemaCalls.Load()
-		ms.mu.Lock()
-		staleGen := ms.byokGeneration - 1
-		ms.mu.Unlock()
-		ms.scheduleByokBackfill(oldCreds, staleGen)
-		ms.waitByokBackfill()
-		if newKeyPropsCalls.Load() != propsBeforeStale || newKeySchemaCalls.Load() != schemaBeforeStale {
-			t.Fatalf("stale expectedGen triggered probes: props %d->%d schema %d->%d",
-				propsBeforeStale, newKeyPropsCalls.Load(), schemaBeforeStale, newKeySchemaCalls.Load())
-		}
-	})
-}
-
-func TestByokBackfillDefersBudgetUntilThinkingControlIsSaved(t *testing.T) {
-	useTestKit(t)
-	dir := t.TempDir()
-	creds := ByokCredentials{
-		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
-	}
-	if err := SaveByokCredentials(dir, creds); err != nil {
-		t.Fatal(err)
-	}
-	writeActiveByokSource(t, dir, creds.ModelID)
-	var statuses, props, completions int
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch r.Method + " " + r.URL.Path {
-		case "GET /v1/status":
-			statuses++
-			if statuses == 1 {
-				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
-			}
-			body := `{"service":"polystrata","thinking_control":"reasoning_effort_none","structured_output":{"constrained_decoding":true,"stream_buffered":false}}`
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		case "GET /props":
-			props++
-			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
-		case "POST /v1/chat/completions":
-			completions++
-			var req map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				return nil, err
-			}
-			if req["reasoning_effort"] != "low" || req["reasoning_budget_tokens"] != float64(StreamingReasoningBudgetTokens) {
-				t.Error("expected a streaming budget probe")
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"text/event-stream"}},
-				Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
-			}, nil
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			return nil, errors.New("unexpected request")
-		}
-	})}
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-	defer ms.Close()
-	if !ms.runByokBackfill(t.Context(), creds, ms.byokGeneration) {
-		t.Fatal("expected a transient thinking control failure")
-	}
-	saved, err := LoadByokCredentials(dir)
-	if err != nil || saved == nil || saved.ThinkingControl != "" || saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-		saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Streaming || saved.ReasoningBudgetSupported ||
-		statuses != 2 || props != 1 || completions != 0 {
-		t.Fatalf("expected streaming with budget pending, status=%d props=%d completions=%d error=%v", statuses, props, completions, err)
-	}
-
-	if ms.runByokBackfill(t.Context(), *saved, ms.byokGeneration) {
-		t.Fatal("unexpected transient failure on retry")
-	}
-	saved, err = LoadByokCredentials(dir)
-	if err != nil || saved == nil || saved.ThinkingControl != piThinkingControlReasoningEffortNone ||
-		saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming || saved.NativeJSONSchemaProbeVersion != kitpolicy.Current().SchemaProbe.Current ||
-		!saved.ReasoningBudgetSupported || completions != 1 {
-		t.Fatalf("expected one verified budget after reload, completions=%d error=%v", completions, err)
-	}
-}
-
-func TestEnsureGatewayBackfillsByokReasoningBudget(t *testing.T) {
-	useTestKit(t)
-	for _, tc := range []struct {
-		name       string
-		status     int
-		wantBudget bool
-		wantCalls  int32
-		wantRetry  bool
-		listed     bool
-	}{
-		{"accepted", http.StatusOK, true, 1, false, false},
-		{"rejected", http.StatusBadRequest, false, 2, false, false},
-		{"timeout", 0, false, 2, true, false},
-		{"request timeout", http.StatusRequestTimeout, false, 2, true, false},
-		{"gateway timeout", http.StatusGatewayTimeout, false, 2, true, false},
-		{"rate limited", http.StatusTooManyRequests, false, 1, true, false},
-		{"unavailable", http.StatusServiceUnavailable, false, 1, true, false},
-		{"listed low accepted", http.StatusOK, true, 1, false, true},
-		{"listed low rejected", http.StatusBadRequest, false, 2, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == "/v1/status" {
-					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
-				}
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					return nil, err
-				}
-				budget, present := body["reasoning_budget_tokens"]
-				if calls.Add(1) == 1 {
-					if budget != float64(StreamingReasoningBudgetTokens) || body["reasoning_effort"] != "low" {
-						t.Error("missing live reasoning budget on streaming upgrade")
-					}
-					if tc.status == 0 {
-						return nil, context.DeadlineExceeded
-					}
-					if tc.status != http.StatusOK {
-						return &http.Response{StatusCode: tc.status, Body: http.NoBody}, nil
-					}
-				} else {
-					want := "none"
-					if tc.listed {
-						want = "low"
-					}
-					if present || body["reasoning_effort"] != want {
-						t.Errorf("unexpected fallback, want %q without a budget", want)
-					}
-				}
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": {"text/event-stream"}},
-					Body:       io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`)),
-				}, nil
-			})}
-			dir := t.TempDir()
-			creds := ByokCredentials{
-				Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1",
-				Endpoint: "/chat/completions", ModelID: "demo",
-				ThinkingControl:              piThinkingControlReasoningEffortNone,
-				NativeJSONSchema:             piNativeJSONSchemaSupportedStreaming,
-				NativeJSONSchemaProbeVersion: kitpolicy.Current().SchemaProbe.Streaming,
-			}
-			if tc.listed {
-				creds.ThinkingControl = piThinkingControlNone
-				creds.SupportedEfforts = []string{"none", "low"}
-				creds.NativeJSONSchemaProbeVersion = 3 // Persisted before explicit low verification.
-			}
-			if err := SaveByokCredentials(dir, creds); err != nil {
-				t.Fatal(err)
-			}
-			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-			defer ms.Close()
-			model := byokPiProviderID + "/demo"
-			if ms.ResolvePiModel(model).ReasoningBudget {
-				t.Fatal("existing streaming capability alone must not authorize the new field")
-			}
-			for range 2 {
-				if err := ms.EnsureGatewayForModel(t.Context(), "pi", model); err != nil {
-					t.Fatal(err)
-				}
-				ms.waitByokBackfill()
-			}
-			if !ms.ResolvePiModel(model).SupportsNativeJSONSchema(true) || ms.ResolvePiModel(model).ReasoningBudget != tc.wantBudget ||
-				ms.ResolvePiModel(byokPiProviderID+"/other").ReasoningBudget || calls.Load() != tc.wantCalls {
-				t.Fatalf("streaming=%v budget=%v calls=%d", ms.ResolvePiModel(model).SupportsNativeJSONSchema(true), ms.ResolvePiModel(model).ReasoningBudget, calls.Load())
-			}
-			loaded, err := LoadByokCredentials(dir)
-			if err != nil || loaded == nil || needsByokNativeJSONSchemaReprobe(*loaded) != tc.wantRetry {
-				t.Fatalf("only a transient failure should leave the probe pending: %v", err)
-			}
-		})
-	}
-}
-
-func TestByokBudgetProbeIndependentFallbackDeadline(t *testing.T) {
-	useTestKit(t)
-	synctest.Test(t, func(t *testing.T) {
-		var requests []string
-		var acceptBudget bool
-		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			body := `{"data":[]}`
-			switch r.URL.Path {
-			case "/props":
-				body = `{"chat_template":"reasoning_effort"}`
-			case "/v1/chat/completions":
-				var req map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					return nil, err
-				}
-				if req["response_format"] == nil {
-					body = `{"choices":[]}`
-					break
-				}
-				deadline, ok := r.Context().Deadline()
-				if !ok || time.Until(deadline) != byokNativeSchemaProbeTimeout {
-					t.Errorf("schema probe %v has %v left", req["reasoning_effort"], time.Until(deadline))
-				}
-				effort, _ := req["reasoning_effort"].(string)
-				requests = append(requests, effort)
-				if req["reasoning_budget_tokens"] != nil && !acceptBudget {
-					if req["model"] == "strict" {
-						time.Sleep(byokNativeSchemaProbeTimeout - time.Second)
-						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
-					}
-					<-r.Context().Done()
-					return nil, r.Context().Err()
-				}
-				time.Sleep(byokNativeSchemaProbeTimeout - time.Second)
-				if err := r.Context().Err(); err != nil {
-					return nil, err
-				}
-				body = `data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`
-			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-		})}
+		defer server.Close()
 		dir := t.TempDir()
-		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-		defer ms.Close()
-		check := func(model string, version int, budget bool) {
-			t.Helper()
-			saved, err := LoadByokCredentials(dir)
-			if err != nil || saved == nil || saved.ModelID != model ||
-				saved.NativeJSONSchema != piNativeJSONSchemaSupportedStreaming ||
-				saved.NativeJSONSchemaProbeVersion != version || saved.ReasoningBudgetSupported != budget {
-				t.Fatalf("%s: expected streaming schema version %d with budget=%v (err=%v)", model, version, budget, err)
-			}
-			want := "low,none"
-			if budget {
-				want = "low"
-			}
-			if got := strings.Join(requests, ","); got != want {
-				t.Fatalf("schema requests = %q, want %q", got, want)
-			}
-			requests = nil
-		}
-		for _, model := range []string{"fresh", "strict", "switched"} {
-			input := wire.ByokConfigInput{
-				BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
-				Protocol: "openai-chat", ModelID: model,
-			}
-			if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
-				t.Fatal(err)
-			}
-			if model == "strict" {
-				check(model, kitpolicy.Current().SchemaProbe.Current, false)
-				continue
-			}
-			check(model, kitpolicy.Current().SchemaProbe.Streaming, false)
-		}
-		backfill := func() {
-			t.Helper()
-			if err := ms.EnsureGatewayForModel(t.Context(), "pi", byokPiProviderID+"/switched"); err != nil {
-				t.Fatal(err)
-			}
-			ms.waitByokBackfill()
-		}
-		time.Sleep(byokBackfillInitialBackoff)
-		backfill()
-		check("switched", kitpolicy.Current().SchemaProbe.Streaming, false)
-		acceptBudget = true
-		backfill()
-		if len(requests) != 0 {
-			t.Fatal("a successful fallback must not bypass the budget retry cooldown")
-		}
-		time.Sleep(byokBackfillInitialBackoff)
-		backfill()
-		check("switched", kitpolicy.Current().SchemaProbe.Current, true)
-	})
-}
-
-func TestByokBudgetProbeStopsOnParentCancellation(t *testing.T) {
-	useTestKit(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	calls := 0
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		calls++
-		cancel()
-		return nil, context.DeadlineExceeded
-	})}
-	probeByokSchemaWithStatus(ctx, client, ByokEndpoint{
-		BaseURL: "http://localhost", Protocol: "openai-chat", ModelID: "demo", Private: true,
-	}, piThinkingControlReasoningEffortNone, "")
-	if calls != 1 {
-		t.Fatalf("schema calls = %d, want no fallback after cancellation", calls)
-	}
-}
-
-func TestApplyByokReasoningBudgetTimeoutPreservesOnlyMatchingStream(t *testing.T) {
-	useTestKit(t)
-	dir := t.TempDir()
-	creds := ByokCredentials{
-		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1",
-		Endpoint: "/chat/completions", ModelID: "demo",
-		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
-	}
-	var props string
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		body := `{"data":[]}`
-		switch r.URL.Path {
-		case "/props":
-			body = props
-		case "/v1/chat/completions":
-			var req map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				return nil, err
-			}
-			if req["response_format"] != nil {
-				return &http.Response{StatusCode: http.StatusRequestTimeout, Body: http.NoBody}, nil
-			}
-			if req["reasoning_budget_tokens"] != nil {
-				t.Error("ordinary connection check sent a reasoning budget")
-			}
-			body = `{"choices":[]}`
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-	})}
-	ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-	defer ms.Close()
-	for _, tc := range []struct {
-		model, previousControl, template string
-		wantStream                       bool
-	}{
-		{"demo", piThinkingControlReasoningEffortNone, "reasoning_effort", true},
-		{"other", piThinkingControlReasoningEffortNone, "reasoning_effort", false},
-		{"demo", piThinkingControlQwenChatTemplate, "", false},
-	} {
-		creds.ThinkingControl = tc.previousControl
+		creds := ByokCredentials{Schema: byokCredentialsSchema, Protocol: "openai-chat", BaseURL: server.URL, Path: "/v1", Endpoint: "/chat/completions", APIKey: "old", ModelID: "example", KeySaved: true}
 		if err := SaveByokCredentials(dir, creds); err != nil {
 			t.Fatal(err)
 		}
-		props = `{"chat_template":"` + tc.template + `"}`
-		input := wire.ByokConfigInput{
-			BaseURL: creds.BaseURL, Path: creds.Path, Endpoint: creds.Endpoint,
-			Protocol: creds.Protocol, ModelID: tc.model,
+		ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: server.Client()})
+		defer ms.Close()
+		now := time.Now()
+		ms.now = func() time.Time { return now }
+		run := func() { ms.scheduleByokBackfill(creds, ms.byokGeneration) }
+		run()
+		ms.waitByokBackfill()
+		run()
+		if calls.Load() != 1 {
+			t.Fatal("failed probe was not throttled")
 		}
-		if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "byok", Runtime: "pi", Byok: &input}); err != nil {
+		now = now.Add(byokBackfillInitialBackoff)
+		run()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing retry")
+		}
+		run()
+		creds.APIKey = "new"
+		if err := SaveByokCredentials(dir, creds); err != nil {
 			t.Fatal(err)
 		}
-		if ms.ResolvePiModel("").SupportsNativeJSONSchema(true) != tc.wantStream || ms.ResolvePiModel("").ReasoningBudget {
-			t.Fatalf("unexpected capabilities after timeout for %s with %q", tc.model, tc.template)
+		close(release)
+		ms.waitByokBackfill()
+		got, err := LoadByokCredentials(dir)
+		if err != nil || calls.Load() != 2 || got == nil || got.APIKey != "new" || got.NativeJSONSchema != "" {
+			t.Fatal("a stale probe modified the replacement profile or ran twice")
 		}
-	}
-}
-
-func TestByokListedLowWaitsForThinkingControl(t *testing.T) {
-	useTestKit(t)
-	for _, binary := range []bool{false, true} {
-		name := "no template"
-		if binary {
-			name = "binary template"
-		}
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			creds := ByokCredentials{
-				BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", ModelID: "demo",
-				SupportedEfforts: []string{"none", "low"},
-			}
-			if err := SaveByokCredentials(dir, creds); err != nil {
-				t.Fatal(err)
-			}
-			writeActiveByokSource(t, dir, creds.ModelID)
-			var ready bool
-			var schemas, budgets int
-			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				switch r.URL.Path {
-				case "/props":
-					if !ready {
-						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
-					}
-					if binary {
-						body := `{"chat_template":"{%- if enable_thinking is defined and enable_thinking is false -%}"}`
-						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-					}
-				case "/v1/chat/completions":
-					schemas++
-					var payload map[string]any
-					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-						return nil, err
-					}
-					if !ready && (payload["reasoning_effort"] != nil || payload["reasoning_budget_tokens"] != nil) {
-						t.Error("used effort before discovering control")
-					}
-					if ready && binary {
-						kwargs, _ := payload["chat_template_kwargs"].(map[string]any)
-						if kwargs["enable_thinking"] != false || payload["reasoning_effort"] != nil {
-							t.Error("did not recheck schema with the binary template")
-						}
-					}
-					if payload["reasoning_budget_tokens"] != nil {
-						budgets++
-						return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
-					}
-					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"ok\":true}"}}]}`))}, nil
-				}
-				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
-			})}
-			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: client})
-			defer ms.Close()
-			for i := range 4 {
-				ready = i >= 2
-				saved, err := LoadByokCredentials(dir)
-				if err != nil || saved == nil {
-					t.Fatal("missing credentials")
-				}
-				if failed := ms.runByokBackfill(t.Context(), *saved, ms.byokGeneration); failed == ready {
-					t.Fatalf("unexpected backfill result on cycle %d", i)
-				}
-				if !ready && (budgets != 0 || schemas != 1 || ms.ResolvePiModel("").SupportsStreamingLow(false)) {
-					t.Fatalf("pending control: schemas=%d budgets=%d", schemas, budgets)
-				}
-			}
-			if binary {
-				if budgets != 0 || schemas != 2 || ms.ResolvePiModel("").SupportsStreamingLow(true) {
-					t.Fatalf("binary template: schemas=%d budgets=%d", schemas, budgets)
-				}
-			} else if budgets != 1 || schemas != 3 || !ms.ResolvePiModel("").SupportsStreamingLow(true) || ms.ResolvePiModel("").ReasoningBudget {
-				t.Fatalf("cached rejection: schemas=%d budgets=%d", schemas, budgets)
-			}
-		})
-	}
+	})
 }

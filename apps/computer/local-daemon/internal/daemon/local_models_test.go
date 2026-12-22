@@ -109,7 +109,12 @@ func (f *fakeLocalModels) ResolvePiModel(model string) localmodels.PiModelBindin
 	caps.NativeSchema = f.nativeJSONSchema[model]
 	// The PolyStrata fixture advertises constrained decoding with buffered output.
 	caps.StreamingSchema = caps.NativeSchema && caps.Engine != "polystrata"
-	return localmodels.PiModelBinding{PiCapabilities: caps, Directory: f.managedPiDir}
+	b := localmodels.PiModelBinding{PiCapabilities: caps, Directory: f.managedPiDir, CatalogWindow: f.nominalWindow, LoadedWindow: f.effectiveWindow}
+	if spec, ok := f.piSpecs[model]; ok && caps.Engine == "polystrata" {
+		spec.ContextTokens = uint64(b.RunContextWindow(int(spec.ContextTokens)))
+		b.PromptExceedsContext = spec.MessagesPromptExceedsContext
+	}
+	return b
 }
 
 func TestLocalModelsCommandAnswersAcceptedOrRefused(t *testing.T) {

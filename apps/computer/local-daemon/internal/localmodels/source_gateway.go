@@ -138,9 +138,7 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	}
 	// Schedule legacy BYOK metadata backfill asynchronously so the active user
 	// message -> provider_ready path never blocks on remote probe round trips.
-	if m.needsByokThinkingBackfill(*creds) || m.needsByokNativeJSONSchemaBackfill(*creds) {
-		m.scheduleByokBackfill(*creds, expectedByokGen)
-	}
+	m.scheduleByokBackfill(*creds, expectedByokGen)
 	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
 	expectedModel := byokPiProviderID + "/" + creds.ModelID
 	piDir := ManagedPiDir(m.stateDir)

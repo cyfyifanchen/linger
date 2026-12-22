@@ -129,7 +129,7 @@ func TestKitAdapterDiskSnapshot(t *testing.T) {
 	}
 }
 
-func TestKitSwapUsesCandidatePolicyAndRevalidatesSavedCredentials(t *testing.T) {
+func TestKitSwapChangesOnlyManagedCapabilities(t *testing.T) {
 	previous := kitpolicy.Snapshot()
 	t.Cleanup(previous.Activate)
 	python, module := kitfixture.Paths(t)
@@ -151,8 +151,8 @@ func TestKitSwapUsesCandidatePolicyAndRevalidatesSavedCredentials(t *testing.T) 
 		if err != nil || creds == nil {
 			t.Fatalf("load credentials: %v", err)
 		}
-		if creds.Engine != want {
-			t.Fatalf("cached engine = %q, want %q", creds.Engine, want)
+		if creds.PiCapabilities().Engine != want {
+			t.Fatalf("cached engine = %q, want %q", creds.PiCapabilities().Engine, want)
 		}
 	}
 	checkEngine("")
@@ -181,7 +181,57 @@ func TestKitSwapUsesCandidatePolicyAndRevalidatesSavedCredentials(t *testing.T) 
 	if got := lib.ResolvePiModel(testPiModel).Engine; got != family {
 		t.Fatalf("first snapshot engine = %q", got)
 	}
-	checkEngine(family)
+	checkEngine("")
 	previous.Activate()
 	checkEngine("")
+}
+
+func TestLoadedModelRuntimeUpgrade(t *testing.T) {
+	data, err := os.ReadFile("testdata/model-runtime-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := model(testModel, "loaded")
+	row["endpoint"] = map[string]any{"base_url": "http://127.0.0.1:18881/v1", "gateway_model": "qwen"}
+	row["concurrency"] = 4
+	servingFixture(row)
+	refresh := func() PiModelBinding {
+		fake.write("status.json", status(row))
+		lib.Refresh(t.Context())
+		return lib.ResolvePiModel(testPiModel)
+	}
+	old := refresh()
+	if old.Concurrency != 4 || old.StreamingSchema {
+		t.Fatal("older Kit serving contract lost")
+	}
+	row["model_runtime"] = json.RawMessage(data)
+	got := refresh()
+	if got.ContextWindow != 32768 || got.RunContextWindow(262144) != 32768 || got.Concurrency != 2 || !got.StreamingSchema {
+		t.Fatalf("runtime not applied: %+v", got)
+	}
+	for _, bad := range []string{
+		strings.Replace(string(data), testLoadID, strings.Repeat("a", 32), 1),
+		strings.Replace(string(data), "model-runtime/v1", "model-runtime/v9", 1),
+		strings.Replace(string(data), testModel, "another", 1),
+		strings.Replace(string(data), "32768", "-1", 1),
+		strings.Replace(string(data), "room_warmup", "unrecognized", 1),
+		strings.Replace(string(data), "effective_concurrency\": 2", "effective_concurrency\": 0", 1),
+	} {
+		row["model_runtime"] = json.RawMessage(bad)
+		if got := refresh(); got.Concurrency != old.Concurrency || got.ContextWindow != old.ContextWindow || got.StreamingSchema {
+			t.Fatalf("invalid projection replaced current serving data: %+v", got)
+		}
+	}
+	row["model_runtime"] = json.RawMessage(strings.Replace(string(data), `"conversation_cache": true`, `"conversation_cache": false`, 1))
+	refresh()
+	if lib.LoadedPiModel(testPiModel) != nil {
+		t.Fatal("cache lookup was enabled against a disabled runtime")
+	}
+	delete(row, "model_runtime")
+	refresh()
+	if lib.LoadedPiModel(testPiModel) == nil {
+		t.Fatal("a legacy load lost its cache reader")
+	}
 }

@@ -317,7 +317,7 @@ describe("SetupWindowModule", () => {
 
     expect(state.windows).toHaveLength(1);
     expect(setup.visible()).toBe(true);
-    expect(inspect).toHaveBeenCalledOnce();
+    expect(inspect).not.toHaveBeenCalled();
     await host.stop("quit");
   });
 
@@ -444,7 +444,7 @@ describe("SetupWindowModule", () => {
 
     await host.start();
     expect(state.windows).toHaveLength(1);
-    expect(inspect).toHaveBeenCalledOnce();
+    expect(inspect).not.toHaveBeenCalled();
     expect(cancelPrestage).not.toHaveBeenCalled();
 
     state.windows[0]!.emit("closed");

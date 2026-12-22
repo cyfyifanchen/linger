@@ -1,0 +1,179 @@
+{
+  "versions": {
+    "codex": "0.171.0",
+    "claude": "2.1.326",
+    "antigravity": "1.5.20"
+  },
+  "artifacts": {
+    "codex/win32-x64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-win32-x64.tgz",
+        "algorithm": "sha512",
+        "digest": "1ca5812b6e6d2d0c5d120eacbf0d02ac17febf46d0851c85f0405574da9e47112baa97c56bf75f49aafaaf7b09b7ab723eaa333ad833d811fc0761b79fffa09d",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+      }
+    ],
+    "codex/darwin-arm64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-darwin-arm64.tgz",
+        "algorithm": "sha512",
+        "digest": "848613911529b98a6455f4eae1ca5bcb43d7aa1015708804edfe85a3263596dd91c80463dc65d2d426a7fdd21850122d5615f385bf7c1d81d9373097ef841195",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/aarch64-apple-darwin/bin/codex"
+      }
+    ],
+    "codex/darwin-x64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-darwin-x64.tgz",
+        "algorithm": "sha512",
+        "digest": "a70379b8d10ac7f9998f00447ffe822aae9224c7c94b992bb95dec250024ede6c83ef0b9f0eb5edc289c2311130d9b632e3df9acdbf73cb3ddee61c283a8463f",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/x86_64-apple-darwin/bin/codex"
+      }
+    ],
+    "codex/linux-arm64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-linux-arm64.tgz",
+        "algorithm": "sha512",
+        "digest": "f73d7bb786db509f540886f8f4ee0fa00fa48bee39ab7addf2767c3de1fab189e52a406577f5e9a3f392de1dd38bde78f9fa2c857e28ee4e53094f0def3cea40",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/aarch64-unknown-linux-musl/bin/codex"
+      }
+    ],
+    "codex/linux-x64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-linux-x64.tgz",
+        "algorithm": "sha512",
+        "digest": "97ae8d664420764d82de96dc7d42c3cf8db2114079f3531503a23e638dd6a78388a84cbbdc709d999d064e37801d8db272e1f8374d1df55b0baf04f58f1b214f",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/x86_64-unknown-linux-musl/bin/codex"
+      }
+    ],
+    "claude/win32-arm64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/win32-arm64/claude.exe",
+        "algorithm": "sha256",
+        "digest": "12042740540c184b351274c11aa808252796770626ce990be740dd0d11d67e5b",
+        "maxBytes": 360077472,
+        "format": "binary",
+        "executable": "claude.exe"
+      }
+    ],
+    "claude/win32-x64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/win32-x64/claude.exe",
+        "algorithm": "sha256",
+        "digest": "44e85ac6d3e36b924a0d631d3f69c13a6907491115d71e97c8eb6160c82b2aed",
+        "maxBytes": 378067616,
+        "format": "binary",
+        "executable": "claude.exe"
+      }
+    ],
+    "claude/darwin-arm64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/darwin-arm64/claude",
+        "algorithm": "sha256",
+        "digest": "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837",
+        "maxBytes": 353037664,
+        "format": "binary",
+        "executable": "claude"
+      }
+    ],
+    "claude/darwin-x64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/darwin-x64/claude",
+        "algorithm": "sha256",
+        "digest": "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82",
+        "maxBytes": 367809664,
+        "format": "binary",
+        "executable": "claude"
+      }
+    ],
+    "claude/linux-arm64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/linux-arm64/claude",
+        "algorithm": "sha256",
+        "digest": "98d56f6ffe53469767a74864a38eaf359d62ef557a8de1b1ad524d61a66ec119",
+        "maxBytes": 370271672,
+        "format": "binary",
+        "executable": "claude"
+      }
+    ],
+    "claude/linux-x64": [
+      {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.326/linux-x64/claude",
+        "algorithm": "sha256",
+        "digest": "b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37",
+        "maxBytes": 371429904,
+        "format": "binary",
+        "executable": "claude"
+      }
+    ],
+    "antigravity/darwin-arm64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/darwin-arm/cli_mac_arm64.tar.gz",
+        "algorithm": "sha512",
+        "digest": "06e86a6cf6d7a23b81228675603bd7550bdb5d491d78fb01100dad8880b07e87435c40f636399bf3437ab377712d5d35f180041c7324b8a1c4860428e60779c0",
+        "maxBytes": 85995047,
+        "format": "tar",
+        "executable": "agy"
+      }
+    ],
+    "antigravity/darwin-x64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/darwin-x64/cli_mac_x64.tar.gz",
+        "algorithm": "sha512",
+        "digest": "3f273dbc3c672ca1b60e70eb817518cad09a382c5db4b418bb9d58ac2a791e0a07be4983a14a8f85ec008c64d2bdb620a7f2be55a6e763a3d69489bf7402472a",
+        "maxBytes": 91584652,
+        "format": "tar",
+        "executable": "agy"
+      }
+    ],
+    "antigravity/linux-arm64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-arm/cli_linux_arm64.tar.gz",
+        "algorithm": "sha512",
+        "digest": "03b1ead36217ab57eb10ab7ddeb2957133da12011b8b579786419a35c51a94757a66240af2cbd0e6de20a29020f9c8447d46baf8e812330f3f351e247f3755df",
+        "maxBytes": 94461381,
+        "format": "tar",
+        "executable": "agy"
+      }
+    ],
+    "antigravity/linux-x64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/linux-x64/cli_linux_x64.tar.gz",
+        "algorithm": "sha512",
+        "digest": "18f3e9fde2aa605762b1b0950915fa6675ec19c2fbc207119ef20b1e8ff02ff6a85e5c7b90e3db44004127dc32bd0b5da717284624d339b7c559a143a30f2f4c",
+        "maxBytes": 103733851,
+        "format": "tar",
+        "executable": "agy"
+      }
+    ],
+    "antigravity/win32-x64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/windows-x64/cli_windows_x64.exe",
+        "algorithm": "sha512",
+        "digest": "6211afaf34960ef8b25650297d160362e1cc3fdab13747f84da1c33f32869a44165666f3fdbf813dc11796fcb9bbe7f7c0eac43d1ccee535bce86b95d0ad3fc5",
+        "maxBytes": 246657264,
+        "format": "binary",
+        "executable": "agy.exe"
+      }
+    ],
+    "antigravity/win32-arm64": [
+      {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-6722198040346624/windows-arm/cli_windows_arm64.exe",
+        "algorithm": "sha512",
+        "digest": "ad77171faa9b01395535d38fab0caaa2917bb7811fccb4babe91150a5c68e27653c6e99b1949c82d3fb03b7f6e736d24ceb471c03e12f9623c5452fbf32b9b3c",
+        "maxBytes": 233542968,
+        "format": "binary",
+        "executable": "agy.exe"
+      }
+    ]
+  }
+}

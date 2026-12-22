@@ -32,9 +32,6 @@ func init() {
 // Current returns the process's immutable policy. No CLI is started on a Pi turn.
 func Current() *Policy { return &active.Load().policy }
 
-// Available reports whether a running Kit was validated for this process.
-func Available() bool { return active.Load().python != "" }
-
 // Prepared pairs a validated policy with the operation that publishes its matching adapter.
 type Prepared struct {
 	Policy   *Policy
@@ -78,8 +75,8 @@ func validatePolicy(p *Policy) error {
 	if p.Schema != "localmodels.inference-policy/v1" || !budgetName.MatchString(p.VoiceBudgetField) || !token.MatchString(p.EffortField) || len(p.Levels) == 0 || len(p.Levels) > 8 || p.Profiles[""].Views == nil {
 		return errors.New("invalid Kit inference policy")
 	}
-	if p.SchemaProbe.Streaming <= 0 || p.SchemaProbe.Current < p.SchemaProbe.Streaming || !p.Catalog.valid() {
-		return errors.New("invalid Kit probe or catalog policy")
+	if !p.Catalog.valid() {
+		return errors.New("invalid Kit catalog policy")
 	}
 	var fields map[string]map[string]string
 	if len(p.StreamFields) > 4096 || json.Unmarshal(p.StreamFields, &fields) != nil || len(fields["usage"]) == 0 || len(fields["progress"]) == 0 {
@@ -99,9 +96,6 @@ func validatePolicy(p *Policy) error {
 			key := strings.Join(keys, ",")
 			if mask < 0 {
 				key = "-"
-			}
-			if mask >= 0 && !p.SchemaProbe.validMinimums(profile.Views[key].ProbeMinimum) {
-				return errors.New("invalid Kit probe minimums")
 			}
 			a := profile.Views[key].Adapter
 			if a.Schema != "localmodels.pi-adapter/v1" || a.Compat == nil || a.Compat.SupportsDeveloperRole == nil || len(a.Levels) < len(p.Levels) {

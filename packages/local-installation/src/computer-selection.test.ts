@@ -1,4 +1,5 @@
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { markProfile } from "./test-support/runtime-profile.js";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,31 +40,11 @@ it("binds selected Codex argv and environment while an unsupported unselected gl
   vi.stubEnv("LINGER_PI_PATH", "/unselected/pi");
   vi.stubEnv("LINGER_ANTIGRAVITY_PATH", path.join(root, "agy"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", "/unselected/claude-profile");
-  vi.mocked(runLocalmodels).mockResolvedValue({
-    code: 0,
-    stderr: "",
-    stdout: JSON.stringify({
-      schema: "localmodels.harness-status/v1",
-      runtimes: [
-        {
-          runtime: "codex",
-          executable: codex,
-          argvPrefix: [],
-          installed: true,
-          authenticated: true,
-          environment: { CODEX_HOME: "/selected/codex-profile" },
-        },
-        {
-          runtime: "claude",
-          executable: claude,
-          argvPrefix: [],
-          installed: true,
-          authenticated: false,
-          environment: { CLAUDE_CONFIG_DIR: "/unselected/upstream-claude" },
-        },
-      ],
-    }),
-  });
+  vi.stubEnv("LINGER_CODEX_PATH", codex);
+  const profile = path.join(root, "runtime", "harness", "runtime", "codex");
+  await mkdir(profile, { recursive: true });
+  await writeFile(path.join(profile, "auth.json"), "{}", { mode: 0o600 });
+  await markProfile(profile, ["auth.json"]);
   await writeFile(
     computer,
     `#!${process.execPath}\nconst fs=require('fs');const args=process.argv.slice(2),env=process.env;fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args,claude:env.LINGER_CLAUDE_PATH,pi:env.LINGER_PI_PATH,antigravity:env.LINGER_ANTIGRAVITY_PATH,claudeProfile:env.CLAUDE_CONFIG_DIR,codex:env.LINGER_CODEX_PATH,codexProfile:env.CODEX_HOME})+'\\n');if(args[0]==='login'){if(args.includes('--claude-path')||env.LINGER_CLAUDE_PATH||env.LINGER_PI_PATH)process.exit(9);fs.writeFileSync(args[args.indexOf('--config')+1],'{}');}if(args[0]==='daemon'&&args[1]==='status')console.log(JSON.stringify({daemon:{state:'running',reconciled: true, gateway_state:'connected',active_operations:0},runtimes:[{type:'codex',status:'ready'}]}));\n`,
@@ -105,15 +86,7 @@ it("binds selected Codex argv and environment while an unsupported unselected gl
     expect(row.antigravity).toBeUndefined();
     expect(row.claudeProfile).toBeUndefined();
     expect(row.codex).toBe(codex);
-    expect(row.codexProfile).toBe("/selected/codex-profile");
+    expect(row.codexProfile).toBe(profile);
   }
-  expect(
-    vi
-      .mocked(runLocalmodels)
-      .mock.calls.every(
-        ([, args]) =>
-          args.includes("--runtime") &&
-          args[args.indexOf("--runtime") + 1] === "codex",
-      ),
-  ).toBe(true);
+  expect(runLocalmodels).not.toHaveBeenCalled();
 });

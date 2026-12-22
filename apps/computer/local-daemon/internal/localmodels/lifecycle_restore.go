@@ -75,10 +75,6 @@ func (l *Library) registerRestoreContext(parent context.Context, replaceExisting
 // under Library's lifecycle tracking so Gateway startup is never blocked while
 // stopped models reload, and StopAll or Close preempts it cleanly.
 func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) {
-	tool := l.currentTool()
-	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
-		return
-	}
 	if !l.track(1) {
 		return
 	}
@@ -120,6 +116,15 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 // catalogs are republished in-place without restarting the Daemon.
 func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	tool := l.currentTool()
+	if tool == nil && opts.ModelSource != nil && hasLocalDeployments(opts.ModelSource.stateDir) {
+		if err := l.toolHandle.activate(ctx, false); err != nil {
+			return RestoreResult{}, err
+		}
+		tool = l.currentTool()
+		if tool != nil {
+			defer l.RefreshAsync()
+		}
+	}
 	if tool == nil || !tool.installed() || strings.TrimSpace(tool.StateDirectory) == "" {
 		return RestoreResult{}, nil
 	}

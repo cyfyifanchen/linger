@@ -1902,6 +1902,9 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
+	if err := l.toolHandle.activate(ctx, action.Name == ActionRefresh); err != nil {
+		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
+	}
 	tool := l.currentTool()
 	if tool == nil || !tool.installed() {
 		if action.Name == ActionRefresh {

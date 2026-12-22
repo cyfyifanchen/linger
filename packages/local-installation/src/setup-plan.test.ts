@@ -3106,3 +3106,22 @@ it("compares candidates on the same unlock basis and refreshes same-model verifi
     ],
   });
 });
+
+it("keeps subscription discovery independent of a broken local model installation", async () => {
+  const result = await inspectSetup({
+    runDaemon: async () => {
+      throw new Error("missing local interpreter");
+    },
+    probeRuntimes: async () => [
+      {
+        type: "codex",
+        status: "ready",
+        installed: true,
+        authenticated: true,
+        executable: process.execPath,
+      },
+    ],
+  });
+  expect(result.localModels.eligible).toBe(false);
+  expect(result.recommendation).toBe("codex");
+});

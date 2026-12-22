@@ -305,9 +305,6 @@ export class SetupWindowModule implements Module {
     });
     this.#window = window;
     void window.loadURL(SETUP_URL).catch(() => undefined);
-    // Whether this computer can serve a local model, found out while the
-    // page is read; the option appears once it can.
-    this.#ctx?.get<LocalServerModule>("LocalServer").inspect();
   }
 
   #shouldQuitOnClose(): boolean {

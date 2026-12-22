@@ -1,6 +1,9 @@
 package localmodels
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 )
 
@@ -27,7 +30,10 @@ type toolHandleState struct {
 // TtsLibrary so kit upgrades can activate in-process without restarting the
 // Daemon.
 type ToolHandle struct {
-	state atomic.Pointer[toolHandleState]
+	state      atomic.Pointer[toolHandleState]
+	activation sync.Mutex
+	pending    *toolHandleState
+	updater    *KitUpdater
 }
 
 // NewToolHandle creates a ToolHandle initialized with tool and KitOriginBundled.
@@ -137,4 +143,64 @@ func cloneTool(tool *Tool) *Tool {
 	}
 	copied := *tool
 	return &copied
+}
+
+// DeferInference parks an installed Kit before the daemon starts background
+// inventory. A local action can activate it without a download or restart.
+func (h *ToolHandle) DeferInference() {
+	h.pending = h.state.Load()
+	h.Swap(nil)
+}
+
+// activate serializes local actions across all libraries. Only an explicit
+// local selection or library setup may download a previously absent Kit.
+// A concurrent signed update takes precedence over the startup candidate.
+func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
+	if h == nil {
+		return nil
+	}
+	h.activation.Lock()
+	defer h.activation.Unlock()
+	candidate := h.pending
+	if h.Current() != nil || (candidate != nil && h.Generation() != candidate.generation+1) {
+		h.pending = nil
+		return nil
+	}
+	u := h.updater
+	canUpdate := u != nil && !u.disabled
+	if candidate == nil && (!allowInstall || !canUpdate) {
+		return nil
+	}
+	if canUpdate && (candidate == nil || !supportsInferenceKit(candidate.tool.VersionFromDisk())) {
+		// First install and upgrade share the signed verification and rollback path.
+		if _, err := u.Apply(ctx, KitApplyOptions{}); err != nil {
+			return err
+		}
+		if h.Current() == nil {
+			return errors.New("no compatible localmodels Kit available")
+		}
+		h.pending = nil
+		u.Start(u.ctx)
+		return nil
+	}
+	if canUpdate {
+		if err := u.acquireOp(); err != nil {
+			return err
+		}
+		defer u.releaseOp()
+		if h.Current() != nil {
+			return nil
+		}
+	}
+	use, err := PrepareInferenceKit(ctx, candidate.tool.Python, candidate.tool.ModuleDirectory)
+	if err != nil {
+		return err
+	}
+	use.Activate()
+	h.SwapWithOrigin(candidate.tool, candidate.origin)
+	h.pending = nil
+	if u != nil {
+		u.Start(u.ctx)
+	}
+	return nil
 }

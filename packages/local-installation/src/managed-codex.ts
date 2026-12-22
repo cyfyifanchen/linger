@@ -1,15 +1,16 @@
+import {
+  readRuntimeProfile,
+  runtimeProfileDirectory,
+  saveRuntimeProfile,
+} from "./runtime-profile.js";
 import path from "node:path";
 import { probeRuntimesWithDaemon } from "./daemon-runtime-probe.js";
-import { runLocalmodels } from "./localmodels-tool.js";
+import { BYOK_PROTOCOL_ENDPOINTS } from "@linger/service-kit/byok-endpoint";
+import { checkByokEndpoint } from "./byok-source.js";
 import {
-  descriptorFromDaemonObservation,
-  discoverManagedRuntimeExecutable,
-  inspectRuntimeDescriptors,
-  inspectSelectedRuntimeDescriptors,
-  readModelSourceRuntimeHints,
+  inspectRuntimeWithDaemon,
+  runtimeBinding,
   runtimeEnvironmentFromDescriptors,
-  runtimeProfileEnvFor,
-  type RuntimeDescriptor,
 } from "./managed-runtimes.js";
 import { readSetupChoice } from "./setup-selection.js";
 import { validateModelConfig } from "./instance.js";
@@ -18,74 +19,26 @@ export interface RuntimeModel {
   model: string;
   apiKey: string;
 }
-export async function configureManagedCodex(
-  root: string,
-  model: RuntimeModel,
-  signal: AbortSignal,
-  dependencies: { localmodels?: typeof runLocalmodels } = {},
-) {
-  return codexConfiguration(
-    path.resolve(root, "../.."),
-    model,
-    signal,
-    dependencies,
-    false,
-  );
-}
 export async function checkRuntimeModel(
   model: RuntimeModel,
   signal: AbortSignal,
-  dependencies: { home: string; localmodels?: typeof runLocalmodels },
-) {
-  return codexConfiguration(
-    dependencies.home,
-    model,
-    signal,
-    dependencies,
-    true,
-  );
-}
-/** Thin adapter for upstream-owned Responses verification and native configuration. */
-async function codexConfiguration(
-  home: string,
-  model: RuntimeModel,
-  signal: AbortSignal,
-  dependencies: { localmodels?: typeof runLocalmodels },
-  check: boolean,
+  dependencies: { home: string; check?: typeof checkByokEndpoint },
 ) {
   validateModelConfig(model);
   signal.throwIfAborted();
   try {
-    const result = await (dependencies.localmodels ?? runLocalmodels)(
-      home,
-      [
-        "harness",
-        "auth",
-        "--root",
-        path.join(home, "runtime", "harness"),
-        "--runtime",
-        "codex",
-        "--config-stdin",
-        ...(check ? ["--check"] : []),
-        "--json",
-      ],
+    return await (dependencies.check ?? checkByokEndpoint)(
+      dependencies.home,
       {
-        signal,
-        timeoutMs: 120000,
-        input: JSON.stringify({
-          provider: "openai-compatible",
-          apiKey: model.apiKey,
-          baseUrl: model.baseUrl,
-          modelId: model.model,
-          wireApi: "responses",
-        }),
+        baseUrl: model.baseUrl,
+        path: "",
+        protocol: "openai-responses",
+        endpoint: BYOK_PROTOCOL_ENDPOINTS["openai-responses"],
+        apiKey: model.apiKey,
+        modelId: model.model,
       },
+      signal,
     );
-    if (
-      result.code !== 0 ||
-      (!check && JSON.parse(result.stdout).saved !== true)
-    )
-      throw new Error("Upstream rejected model configuration");
   } catch {
     signal.throwIfAborted();
     throw new Error(
@@ -93,22 +46,103 @@ async function codexConfiguration(
     );
   }
 }
-export async function readManagedModel(
+
+export async function configureManagedCodex(
   root: string,
-  dependencies: { localmodels?: typeof runLocalmodels } = {},
+  model: RuntimeModel,
+  signal: AbortSignal,
+  dependencies: { check?: typeof checkByokEndpoint } = {},
 ) {
-  const rows = await inspectRuntimeDescriptors(
-    path.resolve(root, "../.."),
-    { runtime: "codex" },
-    dependencies,
+  const home = path.resolve(root, "../..");
+  const checked = await checkRuntimeModel(model, signal, {
+    home,
+    ...dependencies,
+  });
+  signal.throwIfAborted();
+  const baseUrl = model.baseUrl.replace(/\/+$/u, "");
+  const id = model.model;
+  const catalog = path.join(
+    runtimeProfileDirectory(home, "codex"),
+    "models.json",
   );
-  return rows.find((row) => row.runtime === "codex")?.modelConfig ?? undefined;
+  const q = JSON.stringify;
+  await saveRuntimeProfile(home, "codex", {
+    "auth.json": q({ OPENAI_API_KEY: model.apiKey }),
+    "model.json": q({ baseUrl, model: id, keySaved: true }),
+    "models.json": q({
+      models: [
+        {
+          slug: id,
+          display_name: id,
+          description: "Owner configured Responses model",
+          default_reasoning_level: "low",
+          supported_reasoning_levels: [
+            { effort: "low", description: "Default" },
+          ],
+          shell_type: "unified_exec",
+          visibility: "list",
+          supported_in_api: true,
+          priority: 0,
+          base_instructions:
+            "You are a helpful coding agent. Use the available tools to complete the user's request.",
+          support_verbosity: false,
+          default_verbosity: "low",
+          apply_patch_tool_type: "freeform",
+          truncation_policy: { mode: "tokens", limit: 10000 },
+          context_window: checked.contextWindow,
+          effective_context_window_percent: 95,
+          experimental_supported_tools: [],
+          input_modalities: ["text"],
+        },
+      ],
+    }),
+    "config.toml": [
+      "model = " + q(id),
+      'model_provider = "localmodels"',
+      'model_reasoning_effort = "low"',
+      "model_catalog_json = " + q(catalog),
+      'web_search = "disabled"',
+      "[features]",
+      "apps = false",
+      "plugins = false",
+      "[model_providers.localmodels]",
+      'name = "Owner configured model gateway"',
+      "base_url = " + q(baseUrl),
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      "supports_websockets = false",
+      "experimental_bearer_token = " + q(model.apiKey),
+      "",
+    ].join("\n"),
+  });
 }
+
+/** Read the legacy Codex display metadata without launching a harness on every setup screen. */
+export async function readManagedModel(root: string) {
+  try {
+    const profile = await readRuntimeProfile(
+      path.resolve(root, "../.."),
+      "codex",
+    );
+    const raw = profile?.contents.get("model.json");
+    if (!raw || profile?.modified) return undefined;
+    const { baseUrl, model, keySaved } = JSON.parse(raw);
+    if (
+      typeof baseUrl === "string" &&
+      typeof model === "string" &&
+      typeof keySaved === "boolean"
+    )
+      return { baseUrl, model, keySaved };
+  } catch {
+    // Missing or invalid legacy metadata has no bearing on runtime availability.
+  }
+  return undefined;
+}
+
 export async function managedRuntimeEnvironment(
   home: string,
   root = home,
   dependencies: {
-    localmodels?: typeof runLocalmodels;
     probeRuntimes?: typeof probeRuntimesWithDaemon;
     daemonExecutable?: string;
     platform?: NodeJS.Platform;
@@ -117,45 +151,18 @@ export async function managedRuntimeEnvironment(
 ): Promise<NodeJS.ProcessEnv> {
   const choice = await readSetupChoice({ root });
   if (!choice || choice === "local-models") return {};
-  const platform = dependencies.platform ?? process.platform;
-  const hints = await readModelSourceRuntimeHints(home);
-  const profileEnv = runtimeProfileEnvFor(choice, hints.environment);
-  const configured = await discoverManagedRuntimeExecutable(
-    home,
+  const seen = await inspectRuntimeWithDaemon(
     choice,
-    platform,
-    hints.runtimePaths,
+    { home, platform: dependencies.platform, env: dependencies.env },
+    dependencies,
   );
-  const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
-  const observations = await probe({
-    runtimes: [choice],
-    harnessRoot: path.join(path.resolve(home), "runtime", "harness"),
-    ...(configured ? { configuredPaths: { [choice]: configured } } : {}),
-    includeBundled: true,
-    env: { ...(dependencies.env ?? process.env), ...profileEnv },
-    daemonExecutable: dependencies.daemonExecutable,
-    platform,
-  });
-  if (observations !== null) {
-    const obs = observations.find((item) => item.type === choice);
-    if (obs && obs.status !== "error") {
-      const seed: RuntimeDescriptor = {
-        runtime: choice,
-        executable: null,
-        argvPrefix: [],
-        installed: false,
-        authenticated: false,
-        authMode: null,
-        loginCommand: null,
-        ...(Object.keys(profileEnv).length > 0
-          ? { environment: profileEnv }
-          : {}),
-      };
-      const descriptor = descriptorFromDaemonObservation(choice, obs, seed);
-      return runtimeEnvironmentFromDescriptors([descriptor]);
-    }
-  }
-  return runtimeEnvironmentFromDescriptors(
-    await inspectSelectedRuntimeDescriptors(home, root, dependencies),
-  );
+  return runtimeEnvironmentFromDescriptors([
+    seen?.descriptor ??
+      (await runtimeBinding(
+        home,
+        choice,
+        dependencies.platform,
+        dependencies.env,
+      )),
+  ]);
 }

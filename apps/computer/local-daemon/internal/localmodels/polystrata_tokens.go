@@ -10,16 +10,16 @@ import (
 	"time"
 )
 
-// PolyStrataPromptExceedsContext confirms input overflow without running
+// MessagesPromptExceedsContext confirms input overflow without running
 // inference. An unavailable counter or unknown limit leaves the original
 // failure intact. Do not count the requested output budget as input.
-func (s DirectPiModelSpec) PolyStrataPromptExceedsContext(ctx context.Context, instructions, input string) bool {
-	base := validatedLoopbackURL(s.BaseURL)
-	if base == "" || s.ContextTokens == 0 || s.Model == "" || ctx.Err() != nil {
+func (spec DirectPiModelSpec) MessagesPromptExceedsContext(ctx context.Context, instructions, input string) bool {
+	base := validatedLoopbackURL(spec.BaseURL)
+	if base == "" || spec.ContextTokens == 0 || spec.Model == "" || ctx.Err() != nil {
 		return false
 	}
 	body, err := json.Marshal(map[string]any{
-		"model":    s.Model,
+		"model":    spec.Model,
 		"system":   instructions,
 		"messages": []map[string]string{{"role": "user", "content": input}},
 	})
@@ -34,8 +34,8 @@ func (s DirectPiModelSpec) PolyStrataPromptExceedsContext(ctx context.Context, i
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+readLocalAPIKey(s.APIKeyFile))
-	resp, err := loopbackProbeClient(nil).Do(req)
+	req.Header.Set("Authorization", "Bearer "+readLocalAPIKey(spec.APIKeyFile))
+	resp, err := newLoopbackProbeClient(2 * time.Second).Do(req)
 	if err != nil {
 		return false
 	}
@@ -49,5 +49,5 @@ func (s DirectPiModelSpec) PolyStrataPromptExceedsContext(ctx context.Context, i
 	const maxCountBytes = 4 << 10
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCountBytes+1))
 	return err == nil && len(raw) <= maxCountBytes && json.Unmarshal(raw, &result) == nil &&
-		ctx.Err() == nil && result.InputTokens >= s.ContextTokens
+		ctx.Err() == nil && result.InputTokens >= spec.ContextTokens
 }

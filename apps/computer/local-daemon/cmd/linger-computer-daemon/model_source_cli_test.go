@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -35,9 +33,7 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 	defer upstream.Close()
 
 	stateDir := t.TempDir()
-	python, module := kitfixture.Paths(t)
-	t.Cleanup(kitpolicy.Snapshot().Activate)
-	kit := []string{"--python", python, "--module-dir", module, "--base-dir", t.TempDir()}
+	t.Setenv("PATH", t.TempDir())
 	stdinDoc, _ := json.Marshal(map[string]any{
 		"baseUrl":  upstream.URL,
 		"path":     "/v1",
@@ -49,7 +45,7 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 
 	// 1. check
 	var out bytes.Buffer
-	code := runModelSourceCLI(t.Context(), append([]string{"check", "--state-dir", stateDir, "--config-stdin", "--json"}, kit...), nil, bytes.NewReader(stdinDoc), &out)
+	code := runModelSourceCLI(t.Context(), []string{"check", "--state-dir", stateDir, "--config-stdin", "--json"}, nil, bytes.NewReader(stdinDoc), &out)
 	if code != 0 {
 		t.Fatalf("check exited %d: %s", code, out.String())
 	}
@@ -60,7 +56,7 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 
 	// 2. models
 	out.Reset()
-	code = runModelSourceCLI(t.Context(), append([]string{"models", "--state-dir", stateDir, "--config-stdin", "--json"}, kit...), nil, bytes.NewReader(stdinDoc), &out)
+	code = runModelSourceCLI(t.Context(), []string{"models", "--state-dir", stateDir, "--config-stdin", "--json"}, nil, bytes.NewReader(stdinDoc), &out)
 	if code != 0 {
 		t.Fatalf("models exited %d: %s", code, out.String())
 	}
@@ -71,7 +67,7 @@ func TestModelSourceCLICheckModelsApplyAndStatus(t *testing.T) {
 
 	// 3. apply --mode byok
 	out.Reset()
-	code = runModelSourceCLI(t.Context(), append([]string{"apply", "--state-dir", stateDir, "--mode", "byok", "--runtime", "pi", "--config-stdin", "--json"}, kit...), nil, bytes.NewReader(stdinDoc), &out)
+	code = runModelSourceCLI(t.Context(), []string{"apply", "--state-dir", stateDir, "--mode", "byok", "--runtime", "pi", "--config-stdin", "--json"}, nil, bytes.NewReader(stdinDoc), &out)
 	if code != 0 {
 		t.Fatalf("apply exited %d: %s", code, out.String())
 	}

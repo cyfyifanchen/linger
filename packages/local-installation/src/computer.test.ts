@@ -1,3 +1,4 @@
+import { markProfile } from "./test-support/runtime-profile.js";
 import { execFileSync } from "node:child_process";
 import {
   copyFile,
@@ -46,7 +47,9 @@ function managedNativeRuntimePath(
 ) {
   return path.join(
     home,
-    "upstream-fixture",
+    "runtime",
+    "harness",
+    "bin",
     platform === "win32" ? `${runtime}.exe` : runtime,
   );
 }
@@ -67,94 +70,6 @@ vi.mock("./localmodels-tool.js", () => ({
     path.join(home, "runtime", "localmodels", "state"),
   localmodelsBaseDirectory: (home: string) =>
     path.join(home, "runtime", "localmodels", "models"),
-  runLocalmodels: async (
-    home: string,
-    args: string[],
-    options?: { input?: string },
-  ) => {
-    if (args[1] === "auth") {
-      const runtime = args[args.indexOf("--runtime") + 1]!;
-      const profile = path.join(home, "runtime", "harness", "runtime", runtime);
-      await mkdir(profile, { recursive: true });
-      await writeFile(path.join(profile, "auth.json"), options?.input ?? "", {
-        mode: 0o600,
-      });
-      return { code: 0, stdout: '{"saved":true}', stderr: "" };
-    }
-    const { stat } = await import("node:fs/promises");
-    const runtimes = await Promise.all(
-      ["codex", "claude", "pi"].map(async (runtime) => {
-        const executable =
-          process.env[`LINGER_${runtime.toUpperCase()}_PATH`] ??
-          managedNativeRuntimePath(home, runtime);
-        let installed = false;
-        try {
-          installed = (await stat(executable)).isFile();
-        } catch {
-          /* Fixture file absent. */
-        }
-        const profile = path.join(
-          home,
-          "runtime",
-          "harness",
-          "runtime",
-          runtime,
-        );
-        let profileExists = false;
-        try {
-          profileExists = (await stat(profile)).isDirectory();
-        } catch {
-          /* Fixture file absent. */
-        }
-        const { createHash } = await import("node:crypto");
-        const { readdir } = await import("node:fs/promises");
-        const digest = createHash("sha256");
-        for (const dir of [profile]) {
-          try {
-            for (const file of (await readdir(dir)).sort())
-              digest.update(await readFile(path.join(dir, file)));
-          } catch {
-            /* Fixture file absent. */
-          }
-        }
-        let authFile: string | undefined;
-        try {
-          if ((await stat(path.join(profile, "auth.json"))).isFile())
-            authFile = path.join(profile, "auth.json");
-        } catch {
-          /* Fixture file absent. */
-        }
-        return {
-          configFingerprint: digest.digest("hex"),
-          computer: authFile && runtime === "codex" ? { authFile } : {},
-          environment: profileExists
-            ? {
-                [runtime === "codex"
-                  ? "CODEX_HOME"
-                  : runtime === "claude"
-                    ? "CLAUDE_CONFIG_DIR"
-                    : "PI_CODING_AGENT_DIR"]: profile,
-              }
-            : {},
-          runtime,
-          executable: installed ? executable : null,
-          argvPrefix: [],
-          installed,
-          authenticated: false,
-          authMode: null,
-          loginCommand: null,
-        };
-      }),
-    );
-    return {
-      code: 0,
-      stdout: JSON.stringify({
-        schema: "localmodels.harness-status/v1",
-        runtimes,
-      }),
-      stderr: "",
-    };
-  },
 }));
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -207,6 +122,8 @@ it.each([0, 9])(
     await mkdir(path.dirname(executable), { recursive: true });
     await writeFile(executable, "native-fixture", { mode: 0o700 });
     await mkdir(profile, { recursive: true });
+    await writeFile(path.join(profile, "auth.json"), "{}", { mode: 0o600 });
+    await markProfile(profile, ["auth.json"]);
     const signal = new AbortController().signal;
     const run = vi
       .spyOn(processes, "runProcess")
@@ -604,6 +521,7 @@ it("refreshes an idle instance after a private runtime is installed and preserve
     path.join(profile, "auth.json"),
     JSON.stringify({ OPENAI_API_KEY: "never-copy-api-key" }),
   );
+  await markProfile(profile, ["config.toml", "auth.json"]);
   expect(
     (await connectComputer(f.instance, { interactive: false })).state,
   ).toBe("ready");
@@ -740,6 +658,7 @@ it("leaves identity and runtime binding untouched when the idle stop loses a rac
   );
   await privateDirectory(profile);
   await atomicPrivate(path.join(profile, "config.toml"), 'model = "managed"');
+  await markProfile(profile, ["config.toml"]);
   const run = vi
     .spyOn(processes, "runProcess")
     .mockImplementation(async (_exe, args) => ({
@@ -968,15 +887,16 @@ it("uses the selected instance Pi profile when model-source is subscription", as
       environment: {},
     }),
   );
-  await privateDirectory(
-    path.join(
-      path.resolve(f.instance.root, "../.."),
-      "runtime",
-      "harness",
-      "runtime",
-      "pi",
-    ),
+  const profile = path.join(
+    path.resolve(f.instance.root, "../.."),
+    "runtime",
+    "harness",
+    "runtime",
+    "pi",
   );
+  await privateDirectory(profile);
+  await atomicPrivate(path.join(profile, "auth.json"), "{}");
+  await markProfile(profile, ["auth.json"]);
   await atomicPrivate(f.instance.computerConfig, "{}");
   vi.spyOn(processes, "runProcess").mockImplementation(
     async (_exe, _args, options) => {
@@ -1204,12 +1124,18 @@ it.each(["claude", "pi"] as const)(
       }));
     await connectComputer(f.instance, { interactive: false });
     run.mockClear();
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     await saveRuntimeApiKey(
       f.instance.root,
       runtime,
       "anthropic",
       "test-instance-key",
+      undefined,
+      {
+        list: async () => ({
+          url: "https://api.anthropic.com/v1/models",
+          models: [{ id: "test" }],
+        }),
+      },
     );
     expect(
       (await connectComputer(f.instance, { interactive: false })).state,
@@ -1233,7 +1159,7 @@ it.each(["claude", "pi"] as const)(
       )?.[2]?.env?.[
         runtime === "claude" ? "CLAUDE_CONFIG_DIR" : "PI_CODING_AGENT_DIR"
       ],
-    ).toBe(path.join(home, "runtime", "harness", "runtime", runtime));
+    ).toBe(path.join(home, "runtime", "profiles", runtime));
     expect(
       JSON.stringify(run.mock.calls.map(([, args]) => args)),
     ).not.toContain("test-instance-key");
@@ -1265,6 +1191,7 @@ it.each(["codex", "claude", "pi"] as const)(
     if (runtime === "codex") {
       await mkdir(path.dirname(codexAuth), { recursive: true });
       await writeFile(codexAuth, "{}", { mode: 0o600 });
+      await markProfile(path.dirname(codexAuth), ["auth.json"]);
     }
     let loginArgs: string[] = [];
     let configuredBeforeStatus = false;
@@ -1377,11 +1304,25 @@ function connectedStatus(args: string[]) {
       })
     : "";
 }
+async function selectLocalSource(home: string) {
+  const state = path.join(home, "runtime", "localmodels", "state");
+  await mkdir(state, { recursive: true });
+  await writeFile(
+    path.join(state, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+    }),
+    { mode: 0o600 },
+  );
+}
 it("names the localmodels tool when login creates the Computer config", async () => {
   vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", "{}");
   try {
     const f = await fixture();
     const home = path.resolve(f.instance.root, "../..");
+    await selectLocalSource(home);
     const run = vi
       .spyOn(processes, "runProcess")
       .mockImplementation(async (_executable, args) => {
@@ -1425,6 +1366,7 @@ it("adds the localmodels tool to an existing Computer config once", async () => 
     run.mock.calls.filter(
       ([, args]) => args.slice(0, 2).join(" ") === "daemon stop",
     ).length;
+  await selectLocalSource(home);
   // A Computer bound before it knew the tool.
   await connectComputer(f.instance, { interactive: false });
   await connectComputer(f.instance, { interactive: false });

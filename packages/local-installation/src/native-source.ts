@@ -1671,6 +1671,7 @@ async function runNativeSource(
               !explicitLocal && (saved?.mode ?? "local") !== "local";
             if (!switchedAway) {
               runtimeOutcome = await prepareByokNativeRuntime("pi", {
+                source: "local",
                 home,
                 signal: runtimeSignal,
                 onEvent: emit,
@@ -1751,6 +1752,7 @@ async function runNativeSource(
             // switched to local mode on Settings -> Models. Ensure Pi is
             // available; the Go Computer Daemon restores local models on launch.
             runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              source: "local",
               home,
               signal: runtimeSignal,
               onEvent: emit,

@@ -7,6 +7,7 @@ import { runProcess } from "./process.js";
 import path from "node:path";
 import { localModelsEnvironment } from "./local-models.js";
 import { readByokEnvironment } from "./byok-source.js";
+import { readSetupChoice } from "./setup-selection.js";
 import {
   localModelsConfig,
   localModelsLoginArguments,
@@ -21,7 +22,6 @@ import {
   inspectSelectedRuntimeDescriptors,
   runtimeEnvironmentFromDescriptors,
 } from "./managed-runtimes.js";
-import { managedRuntimeEnvironment } from "./managed-codex.js";
 
 export interface ComputerInspection {
   connected: boolean;
@@ -106,7 +106,9 @@ async function environment(instance: Instance): Promise<NodeJS.ProcessEnv> {
   const byok = await readByokEnvironment(home);
   return {
     ...inherited,
-    ...(await managedRuntimeEnvironment(home, instance.root)),
+    ...runtimeEnvironmentFromDescriptors(
+      await inspectSelectedRuntimeDescriptors(home, instance.root),
+    ),
     ...(await localModelsEnvironment(instance)),
     ...(byok?.mode === "byok" ? byok.environment : {}),
     LINGER_LOCALMODELS_STATE: localmodelsStateDirectory(home),
@@ -244,10 +246,12 @@ async function managedRuntimeState(instance: Instance) {
   managed.PATH = await runtimePath(instance);
   // Part of the fingerprint, so an install from before the Computer knew
   // its localmodels tool is rebound once on its next connect.
-  const localModels = await localmodelsComputerTool(
-    path.resolve(instance.root, "../.."),
-    pinnedToolSource(),
-  );
+  const local = byok
+    ? byok.mode === "local"
+    : (await readSetupChoice(instance)) === "local-models";
+  const localModels = await localmodelsComputerTool(home, pinnedToolSource(), {
+    installIfMissing: local,
+  });
   const fingerprint = createHash("sha256")
     .update(
       JSON.stringify({

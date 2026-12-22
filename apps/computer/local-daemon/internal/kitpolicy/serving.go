@@ -6,30 +6,16 @@ import (
 	"strings"
 )
 
+// SchemaStreaming, SchemaBuffered and SchemaUnsupported are the Kit structured-output modes.
 const (
 	SchemaStreaming   = "supported_streaming"
 	SchemaBuffered    = "supported_buffered"
 	SchemaUnsupported = "unsupported"
 )
 
-// ServingStatus contains only confirmed facts. Empty Schema leaves verification to the caller.
-type ServingStatus struct {
-	Engine, ThinkingControl, Schema string
-	ServingSlots                    uint64
-}
-
 // EngineName resolves a saved alias or an advertised service name.
 func (p *Policy) EngineName(raw string) string {
 	return p.EngineNames[strings.ToLower(strings.TrimSpace(raw))]
-}
-
-// ThinkingControl accepts only controls advertised by the active Kit.
-func (p *Policy) ThinkingControl(raw string) string {
-	control := strings.TrimSpace(raw)
-	if _, known := p.Profiles[control]; known {
-		return control
-	}
-	return ""
 }
 
 // Catalog describes the presentation values understood by the Runner Gateway.
@@ -72,30 +58,6 @@ func (c Catalog) DisplayName(value string) string {
 		}
 	}
 	return ""
-}
-
-type schemaProbe struct {
-	Current   int `json:"current"`
-	Streaming int `json:"streaming"`
-}
-
-func (p schemaProbe) validMinimums(minimum map[string]int) bool {
-	for _, key := range []string{SchemaStreaming, SchemaBuffered, SchemaUnsupported, "verified_budget"} {
-		if v, ok := minimum[key]; !ok || v < 0 || v > p.Current {
-			return false
-		}
-	}
-	return true
-}
-
-// NeedsSchemaProbe compares persisted evidence with the selected Kit profile.
-// A missing or unrecognized result has no reusable proof.
-func (v view) NeedsSchemaProbe(support string, version int, budget bool) bool {
-	if support == SchemaStreaming && budget {
-		support = "verified_budget"
-	}
-	minimum, known := v.ProbeMinimum[support]
-	return !known || version < minimum
 }
 
 // SupportsRoomWarmup checks the active Kit's serving family allowlist.

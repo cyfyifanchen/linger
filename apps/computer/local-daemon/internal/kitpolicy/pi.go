@@ -1,11 +1,10 @@
 // Package kitpolicy reads the LocalModels Kit's Pi client contract.
-// Both installation modes consume a verified Kit policy.
+// Managed models consume the verified Kit policy.
 package kitpolicy
 
 import (
 	"encoding/json"
 	"maps"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,23 +26,12 @@ type Adapter struct {
 	UIBudgetField string             `json:"ui_budget_field,omitempty"`
 }
 
-// Thinking identifies the probe parameters relevant to a cached schema result.
-type Thinking struct {
-	Effort, Probe     string
-	Budget, VerifyLow bool
-}
-
 type view struct {
-	ProbeMinimum map[string]int `json:"probe_minimum"`
-	Adapter      Adapter
-	Thinking     Thinking
-	Connection   string
+	Adapter Adapter
 }
 
 type preset struct {
-	Views          map[string]view
-	BuiltinCompat  *Compat `json:"builtin_compat"`
-	ImplicitBudget bool    `json:"implicit_budget"`
+	Views map[string]view
 }
 
 // View selects a fully resolved Kit record. Effort order has no wire significance.
@@ -70,18 +58,17 @@ func (p *Policy) View(control string, efforts []string, implicit bool) view {
 
 // Policy is the immutable projection of one Kit.
 type Policy struct {
-	PrefetchExclusions map[string][]string `json:"prefetch_exclusions"`
-	RoomWarmupEngines  []string            `json:"room_warmup_engines"`
-	SchemaProbe        schemaProbe         `json:"schema_probe"`
-	Catalog            Catalog             `json:"catalog"`
-	StreamFields       json.RawMessage     `json:"stream_fields"`
-	Schema             string              `json:"schema"`
-	Levels             []string            `json:"levels"`
-	Profiles           map[string]preset   `json:"profiles"`
-	EngineNames        map[string]string   `json:"engine_names"`
-	BuiltinHosts       []string            `json:"builtin_hosts"`
-	VoiceBudgetField   string              `json:"voice_budget_field"`
-	EffortField        string              `json:"effort_field"`
+	MessagesTokenCountEngines []string            `json:"messages_token_count_engines"`
+	PrefetchExclusions        map[string][]string `json:"prefetch_exclusions"`
+	RoomWarmupEngines         []string            `json:"room_warmup_engines"`
+	Catalog                   Catalog             `json:"catalog"`
+	StreamFields              json.RawMessage     `json:"stream_fields"`
+	Schema                    string              `json:"schema"`
+	Levels                    []string            `json:"levels"`
+	Profiles                  map[string]preset   `json:"profiles"`
+	EngineNames               map[string]string   `json:"engine_names"`
+	VoiceBudgetField          string              `json:"voice_budget_field"`
+	EffortField               string              `json:"effort_field"`
 }
 
 var (
@@ -150,32 +137,4 @@ func (p *Policy) Family(name string) string {
 		return name
 	}
 	return ""
-}
-
-// UsesBuiltinProfile matches Kit-supplied hosts that use Pi's native role defaults.
-func UsesBuiltinProfile(rawBaseURL string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(rawBaseURL))
-	if err != nil {
-		return false
-	}
-	host := strings.TrimRight(strings.ToLower(parsed.Hostname()), ".")
-	return slices.ContainsFunc(Current().BuiltinHosts, func(pattern string) bool {
-		suffix, wildcard := strings.CutPrefix(pattern, "*.")
-		return !wildcard && host == pattern || wildcard && strings.HasSuffix(host, "."+suffix)
-	})
-}
-
-// BYOK resolves a Kit Pi profile using the endpoint's verified capabilities.
-func BYOK(api, baseURL, control string, efforts []string) Adapter {
-	if api != "openai-completions" {
-		control = ""
-	}
-	p := Current()
-	a := p.View(control, efforts, true).copyAdapter()
-	if api != "openai-completions" {
-		a.Compat = nil
-	} else if UsesBuiltinProfile(baseURL) {
-		a.Compat = p.Profiles[control].BuiltinCompat
-	}
-	return a
 }

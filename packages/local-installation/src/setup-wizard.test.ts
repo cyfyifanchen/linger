@@ -1,3 +1,4 @@
+import { markProfile } from "./test-support/runtime-profile.js";
 // The pieces the two-step desktop setup relies on: the planned model's
 // library id, subscription runtimes linked beside the chosen one, and the
 // owner's password changed on the ready screen.
@@ -116,34 +117,6 @@ it("keeps linked subscription runtimes private, validated and replaceable", asyn
   await expect(readLinkedRuntimes(instance)).rejects.toThrow();
 });
 
-const harness = (runtime: string, installed = true) => ({
-  schema: "localmodels.harness-status/v1",
-  runtimes: [
-    {
-      runtime,
-      executable: installed ? `/managed/${runtime}` : null,
-      argvPrefix: [],
-      installed,
-      authenticated: installed,
-      authMode: installed ? "oauth" : null,
-      environment:
-        runtime === "codex"
-          ? { CODEX_HOME: "/profiles/codex" }
-          : { CLAUDE_CONFIG_DIR: "/profiles/claude" },
-    },
-  ],
-});
-function localmodelsFor(installed: Record<string, boolean>) {
-  return vi.fn(async (_home: string, args: string[]) => {
-    const runtime = args[args.indexOf("--runtime") + 1]!;
-    return {
-      code: 0,
-      stdout: JSON.stringify(harness(runtime, installed[runtime] ?? true)),
-      stderr: "",
-    };
-  });
-}
-
 it("binds linked runtimes beside the chosen one, chosen runtime first", async () => {
   const home = await scratch("linked-descriptors-");
   const root = path.join(home, "instances", "default");
@@ -151,30 +124,33 @@ it("binds linked runtimes beside the chosen one, chosen runtime first", async ()
   await mkdir(root, { recursive: true, mode: 0o700 });
   await writeSetupChoice(instance, "codex");
   await writeLinkedRuntimes(instance, ["claude"]);
-  const localmodels = localmodelsFor({});
-  const rows = await inspectSelectedRuntimeDescriptors(home, root, {
-    localmodels,
-  });
+  const bin = path.join(home, "runtime", "harness", "bin");
+  const profile = (runtime: string) =>
+    path.join(home, "runtime", "harness", "runtime", runtime);
+  const exe = (runtime: string) =>
+    path.join(bin, process.platform === "win32" ? runtime + ".exe" : runtime);
+  await mkdir(bin, { recursive: true });
+  for (const runtime of ["codex", "claude"]) {
+    await mkdir(profile(runtime), { recursive: true });
+    await writeFile(path.join(profile(runtime), "auth.json"), "{}", {
+      mode: 0o600,
+    });
+    await markProfile(profile(runtime), ["auth.json"]);
+    await writeFile(exe(runtime), "binary");
+  }
+  const rows = await inspectSelectedRuntimeDescriptors(home, root);
   expect(rows.map((row) => row.runtime)).toEqual(["codex", "claude"]);
   expect(runtimeEnvironmentFromDescriptors(rows)).toMatchObject({
-    CODEX_HOME: "/profiles/codex",
-    CLAUDE_CONFIG_DIR: "/profiles/claude",
-    LINGER_CODEX_PATH: "/managed/codex",
-    LINGER_CLAUDE_PATH: "/managed/claude",
+    CODEX_HOME: profile("codex"),
+    CLAUDE_CONFIG_DIR: profile("claude"),
+    LINGER_CODEX_PATH: exe("codex"),
+    LINGER_CLAUDE_PATH: exe("claude"),
   });
-
-  // A linked runtime that is no longer installed is left out.
-  expect(
-    await inspectLinkedRuntimeDescriptors(home, root, {
-      localmodels: localmodelsFor({ claude: false }),
-    }),
-  ).toEqual([]);
-
+  await rm(exe("claude"));
+  expect(await inspectLinkedRuntimeDescriptors(home, root)).toEqual([]);
   // Links only apply to a subscription choice.
   await writeSetupChoice(instance, "pi");
-  expect(
-    await inspectLinkedRuntimeDescriptors(home, root, { localmodels }),
-  ).toEqual([]);
+  expect(await inspectLinkedRuntimeDescriptors(home, root)).toEqual([]);
 });
 
 it("replaces the owner password privately and keeps the email", async () => {

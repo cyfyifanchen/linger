@@ -20,14 +20,16 @@ func TestKitExportMatchesCheckout(t *testing.T) {
 	if kitpolicy.Current().Profiles[""].Views[""].Adapter.Compat == nil {
 		t.Fatal("missing profile")
 	}
-	fixture := func(root string) []byte {
-		b, err := os.ReadFile(filepath.Join(root, "pi-serving.json"))
+	fixture := func(root string, name string) []byte {
+		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return b
 	}
-	compareJSON(t, "pi-serving.json", fixture("../localmodels/testdata"), fixture(filepath.Join(*kitfixture.Checkout, "tests", "fixtures")))
+	for name, dir := range map[string]string{"pi-serving.json": "tests/fixtures", "model-runtime-v1.json": "contracts/linger-installer"} {
+		compareJSON(t, name, fixture("../localmodels/testdata", name), fixture(filepath.Join(*kitfixture.Checkout, dir), name))
+	}
 }
 
 func compareJSON(t *testing.T, name string, local, generated []byte) {
@@ -54,7 +56,7 @@ func TestOfflinePolicyMatchesKit(t *testing.T) {
 	if !reflect.DeepEqual(offline, live.Policy) {
 		t.Fatal("regenerate offline.json.gz from the paired Kit")
 	}
-	if err := kitpolicy.Inspect(t.Context(), map[string]any{"op": "metadata"}, nil, nil); err == nil {
+	if err := kitpolicy.Inspect(t.Context(), map[string]any{"op": "room_warmup"}, nil, nil); err == nil {
 		t.Fatal("the offline snapshot must not authorize live probes")
 	}
 }
@@ -63,7 +65,7 @@ func TestMissingOrBrokenAdapterPreservesCurrentKit(t *testing.T) {
 	python := kitfixture.Python(t)
 	dir := t.TempDir()
 	if _, err := kitpolicy.Prepare(t.Context(), python, dir); err == nil {
-		t.Fatal("an interpreter without a Kit must not enable BYOK")
+		t.Fatal("an interpreter without a Kit must not enable managed inference")
 	}
 	module := filepath.Join(dir, "localmodels")
 	if err := os.Mkdir(module, 0700); err != nil {

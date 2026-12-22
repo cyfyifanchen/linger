@@ -8843,11 +8843,14 @@
             return t("sourceLocalAbout");
           }
           if (held) return t("onHold");
+          if (models.state === "unchecked") return t("sourceLocalAbout");
           return known ? t("localNotAvailable") : t("checkingComputer");
         })();
         setText($("source-local-about"), localAbout);
         // A quiet shimmer on that line while the check runs.
-        localCard.dataset.pending = String(pending && !behind);
+        localCard.dataset.pending = String(
+          models.state === "checking" && !behind,
+        );
         for (const card of document.querySelectorAll(".source-card")) {
           const value = card.dataset.value;
           const off = value === "local" && !localOpen;
@@ -9920,6 +9923,11 @@
         picked = true;
         const changed = source !== value;
         source = value;
+        if (
+          value === "local" &&
+          state.localServer.localModels.state === "unchecked"
+        )
+          run({ op: "local.recheck" }, "local-error");
         if (value !== "subscription") pendingAutoConnect.clear();
         if (prewarm && (value === "local" || value === "byok"))
           triggerPiPrewarm(value);

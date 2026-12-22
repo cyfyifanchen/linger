@@ -363,7 +363,7 @@ describe("BYOK daemon model-source integration", () => {
     expect(message).not.toContain("sk-boundary");
   });
 
-  it("passes Kit paths over argv and BYOK secrets over stdin to model-source check", async () => {
+  it("checks BYOK without passing Kit paths even when a development Kit is configured", async () => {
     const home = await makeHome();
     vi.stubEnv("LINGER_LOCALMODELS_DEV_PYTHON", process.execPath);
     vi.stubEnv("LINGER_LOCALMODELS_DEV_MODULE_DIR", home);
@@ -412,12 +412,6 @@ describe("BYOK daemon model-source integration", () => {
       "--json",
       "--state-dir",
       path.join(home, "runtime", "localmodels", "state"),
-      "--python",
-      process.execPath,
-      "--module-dir",
-      home,
-      "--base-dir",
-      expect.any(String),
     ]);
     expect(calls[0]!.args.join(" ")).not.toContain("sk-private-secret");
     expect(JSON.parse(calls[0]!.input!)).toEqual({
@@ -463,8 +457,9 @@ describe("BYOK daemon model-source integration", () => {
 
   it("lists models at the endpoint's model address with the key on stdin", async () => {
     const calls: { args: string[]; input?: string }[] = [];
+    const home = await makeHome();
     const listing = await listByokModels(
-      await makeHome(),
+      home,
       {
         baseUrl: "https://open.bigmodel.cn",
         path: "/api/paas/v4",
@@ -498,7 +493,13 @@ describe("BYOK daemon model-source integration", () => {
         { id: "glm-4.5" },
       ],
     });
-    expect(calls[0]!.args).toEqual(["models", "--config-stdin", "--json"]);
+    expect(calls[0]!.args).toEqual([
+      "models",
+      "--config-stdin",
+      "--json",
+      "--state-dir",
+      path.join(home, "runtime", "localmodels", "state"),
+    ]);
     expect(JSON.parse(calls[0]!.input!)).toMatchObject({
       path: "/api/paas/v4",
       apiKey: "sk-list-secret",

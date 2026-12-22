@@ -3,6 +3,8 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
@@ -25,7 +27,7 @@ func (l *Library) roomWarmupTarget(model string) (runtimeObservation, string, ui
 				continue
 			}
 			o := l.runtimeByModel[row.ID]
-			if !o.matches(row) || !kitpolicy.SupportsRoomWarmup(o.engineFamily) {
+			if !o.matches(row) || o.roomWarmupDisabled || !kitpolicy.SupportsRoomWarmup(o.engineFamily) {
 				break
 			}
 			var ram uint64
@@ -103,4 +105,18 @@ func InspectRoomWarmup(ctx context.Context, engine, baseURL, apiKey string, host
 		return RoomWarmupPlan{Reason: "unavailable"}
 	}
 	return plan
+}
+
+var errAdapterAction = errors.New("invalid Kit probe action")
+
+func validProbePath(path string) bool {
+	if len(path) > 256 || !strings.HasPrefix(path, "/") || strings.Contains(path, "//") || strings.Contains(path, "..") {
+		return false
+	}
+	for _, r := range path {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-", r)) {
+			return false
+		}
+	}
+	return true
 }

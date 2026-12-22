@@ -85,7 +85,7 @@ func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
 
 // runModelSourceCLI executes stateless one-shot model-source operations
 // (status, check, models, apply) directly in Go so the Desktop shell and local
-// installer manage BYOK and model sources through the same signed Kit as the daemon.
+// installer share the daemon implementation. Only local deployment uses the Kit.
 func runModelSourceCLI(ctx context.Context, args []string, environment map[string]string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
 		writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "model-source requires a subcommand: status, check, models, or apply.")
@@ -131,7 +131,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	}
 
 	var toolHandle *localmodels.ToolHandle
-	if pythonPath != "" && moduleDir != "" && baseDir != "" && stateDir != "" {
+	if mode == "local" && pythonPath != "" && moduleDir != "" && baseDir != "" && stateDir != "" {
 		configured := &localmodels.Tool{
 			Python:          pythonPath,
 			ModuleDirectory: moduleDir,
@@ -139,19 +139,6 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			BaseDirectory:   baseDir,
 		}
 		toolHandle, _ = resolveStartupLocalModelsTool(configured, environment, false)
-	}
-	if verb == "check" || verb == "models" || verb == "apply" && mode == "byok" {
-		tool := toolHandle.Current()
-		if tool == nil {
-			writeModelSourceCLIError(stdout, "LOCAL_MODELS_UNAVAILABLE", "A native LocalModels Kit is required.")
-			return 1
-		}
-		use, err := localmodels.PrepareInferenceKit(ctx, tool.Python, tool.ModuleDirectory)
-		if err != nil {
-			writeModelSourceCLIError(stdout, "LOCAL_MODELS_UNAVAILABLE", "LocalModels Kit "+localmodels.MinimumInferenceKitVersion+" or later with a working inference adapter is required.")
-			return 1
-		}
-		use.Activate()
 	}
 	controller := localmodels.NewModelSource(localmodels.ModelSourceOptions{
 		StateDirectory: stateDir,

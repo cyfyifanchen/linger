@@ -1994,15 +1994,15 @@ func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
 func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 	stateDir := t.TempDir()
 	creds := ByokCredentials{
-		Schema:           byokCredentialsSchema,
-		Protocol:         "openai-chat",
-		BaseURL:          "https://api.example.com",
-		Path:             "/v1",
-		Endpoint:         "/chat/completions",
-		APIKey:           "sk-cache-v1",
-		ModelID:          "gpt-4o",
-		ContextWindow:    128000,
-		ThinkingControl:  piThinkingControlReasoningEffortNone,
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-cache-v1",
+		ModelID:       "gpt-4o",
+		ContextWindow: 128000,
+
 		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
 		KeySaved:         true,
 	}
@@ -2031,7 +2031,7 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 		t.Fatalf("warm EnsureGatewayForModel: %v", err)
 	}
 	if ms.ResolvePiModel(runtimeModel).Directory != piDir ||
-		!ms.ResolvePiModel(runtimeModel).SupportsStreamingLow(false) ||
+		ms.ResolvePiModel(runtimeModel).Engine != "" ||
 		!ms.ResolvePiModel(runtimeModel).SupportsNativeJSONSchema(true) ||
 		ms.GatewayMode("pi") != "byok" {
 		t.Fatal("warm hot-path checks returned unexpected results")
@@ -2055,8 +2055,8 @@ func TestModelSourceHotPathFileCacheHitAndInvalidation(t *testing.T) {
 				if gotDir := ms.ResolvePiModel(runtimeModel).Directory; gotDir != piDir {
 					t.Errorf("PiProfileDirectory = %q, want %q", gotDir, piDir)
 				}
-				if !ms.ResolvePiModel(runtimeModel).SupportsStreamingLow(false) {
-					t.Error("SupportsByokReasoningEffortControl = false, want true")
+				if ms.ResolvePiModel(runtimeModel).Engine != "" {
+					t.Error("unexpected managed engine on a standard API")
 				}
 				if !ms.ResolvePiModel(runtimeModel).SupportsNativeJSONSchema(true) {
 					t.Error("SupportsByokNativeJSONSchema = false, want true")

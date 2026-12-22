@@ -259,7 +259,7 @@ before per-home isolation), the Daemon reuses that directory as
 Desktop writes its own. Managed local configurations require a verified Kit.
 Subscription and saved BYOK profiles can resume offline with their existing
 state and credentials. Without a live Kit, the local library reports
-`TOOL_NOT_INSTALLED` and background BYOK discovery waits for activation.
+`TOOL_NOT_INSTALLED`. Standard BYOK discovery remains available.
 
 `internal/localmodels` owns tool calls. The Daemon routes `local_models`
 commands and publishes their results. The owner chooses the model. Before
@@ -487,8 +487,12 @@ a Run the Daemon can load the downloaded model that the Agent names.
   control, JSON Schema support and prefill plan in `runtime` on a loaded
   `library status` row. The Daemon accepts `localmodels.serving/v1` only for
   the row's Pi selector, endpoint and instance ID. A missing or unknown
-  declaration authorizes no managed engine probes or prefill. Existing
-  BYOK discovery uses the same Kit but has no ownership of a managed load.
+  declaration authorizes no managed engine probes or prefill. The optional
+  `model_runtime` projection (`localmodels.model-runtime/v1`) supplies effective
+  limits, inference capabilities and available optimizations for the same
+  model and load. Compare revisions for equality only. Missing, unsupported
+  or mismatched projections leave the existing serving contract intact.
+  The projection grants no lifecycle permissions. No remote server is needed.
   A valid Kit can report an engine without an optional plan or measured
   capacity. The disk fast path can read the bounded sibling
   `runtime-capabilities.json` for the matching runtime index timestamp
@@ -624,22 +628,29 @@ a Run the Daemon can load the downloaded model that the Agent names.
   manual `maxTokens` overrides, provider `modelOverrides`, custom providers,
   and remote BYOK `maxTokens` (`min(max(contextWindow/4, 4096), 32768)`).
 
-- Ship a signed LocalModels Kit `0.2.6rc1` or later to each channel before
+- Ship a signed LocalModels Kit `0.2.7rc1` or later to each channel before
   shipping the corresponding Desktop or standalone Computer release. Managed
-  loads and new BYOK discovery need a live adapter. If the distribution pin
+  loads need a live adapter. If the distribution pin
   and active record are too old, use the signed updater. Keep the model-source
   directory and credentials intact. Explicit development Kits must satisfy
-  the same minimum and protocol requirements. Unconfigured source runs and
-  offline subscription or saved BYOK startup can use the data-only policy
-  exported by the Kit. This permits Pi to reuse existing settings while
-  probes are unavailable. An offline start retains the installer region and
+  the same minimum and protocol requirements. Subscription and BYOK require
+  no local adapter. An offline start retains the installer region and
   installation paths for signed updates. Standalone Computers can recover
-  through the updater, and Desktop can still apply its unified update.
+  through the updater. Desktop requires a compatible Kit before marking a
+  local deployment's shell update ready.
+- With a nonlocal source and no deployment records, keep an installed Kit
+  inactive. When no Kit is installed, only an explicit local selection or
+  owner-requested library refresh can start the first signed install. Passive
+  inventory never installs a Kit. Desktop shares the instance's existing
+  tools directory, state and model data across restarts.
+  An explicit local library, speech or TTS action activates an installed Kit or
+  requests a signed upgrade. Preserve startup restoration for independent
+  local deployments regardless of the selected chat source. Never infer
+  a deployment from an empty models directory.
 - `internal/kitpolicy` loads `localmodels.inference/v1` from the selected Kit.
   It decodes the candidate's live status with that candidate's policy, then
   publishes the verified policy and tool before syncing Pi. Activation and
-  rollback cause the next read of saved BYOK capabilities to use the active
-  policy even when the credentials file has not changed.
+  rollback only change managed capabilities.
   The Kit owns response parsing, engine aliases, capacity, probe bodies,
   evidence versions, catalog values and stream field mappings. For a cold
   Room, the Kit selects the status path, checks transactional prefill support
@@ -744,8 +755,10 @@ both `Old Linger + New kit` and `New Linger + Old kit`:
 
 `internal/localmodels` owns `model_source` commands (`status`, `test_byok`, `list_byok_models`,
 `apply`) and the stateless `linger-computer-daemon model-source` CLI directly
-in Go. BYOK checks, listings and activation use the Kit inference adapter.
-Subscription selection requires no endpoint probes.
+in Go. Only a local deployment requires a local Kit. BYOK checks, listings
+and activation use provider HTTP APIs. Subscription uses native runtime
+discovery without endpoint probes. An API address never grants permission
+to discover or control a local or remote engine.
 Commands run on their own goroutine so they never block Operation commands;
 `apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
 submitted BYOK API keys and recognizable credentials (`redact.Text`) before
@@ -781,25 +794,19 @@ equally on profile creation, repair and validation.
 
 Managed loads supply effort constraints, prefill progress and optional UI
 budgets. Only a matching live serving observation enables native schema
-for a managed model. BYOK preserves the requested effort for Pi to map and
-only promotes streaming speech to low effort under the verified endpoint
-policy. BYOK requires the same activated Kit as managed models.
+for a managed model. BYOK preserves the requested effort for Pi to map.
 
 **BYOK discovery.** `byok_endpoint.go` validates endpoint configuration,
-`byok_credentials.go` owns private state and migrations, and
-`byok_transport.go` handles dialing, authentication and error redaction.
-`byok_probe.go` coordinates the model listing and connection check. A test
-stops there. Saving and startup refresh share `byok_metadata.go` for
-private status and properties. Public endpoints skip both routes.
-`byok_schema.go` executes Kit-proposed checks for OpenAI Chat structured
-output and streaming. The Kit returns a version to persist in the existing
-`native_json_schema_probe_version` field. The Kit's `schema_probe` and each
-profile's `probe_minimum` determine which evidence is still reusable.
-`byok_refresh.go` preserves verified budgets when refreshing metadata.
-`byok_backfill.go` rechecks missing or stale private evidence asynchronously
-on gateway preparation. In-flight probes and cooldowns are keyed by the
-current probe version, endpoint and model. A Kit upgrade can invalidate
-specific evidence without a credentials migration or a foreground probe.
+`byok_credentials.go` owns private state and `byok_transport.go` handles
+dialing, authentication and error redaction. `byok_probe.go` reads the
+provider model list and checks connectivity. Use the full model ID, explicit
+context limits first, then listed limits including served `meta.n_ctx`.
+Never substitute a training limit. `byok_refresh.go` refreshes automatic
+limits outside the user turn. `byok_schema.go` checks standard structured
+output at save time. `byok_backfill.go` retries missing legacy private
+results in the background with one in-flight check per saved configuration,
+backoff and a credential check before saving. No Kit policy, engine metadata,
+server properties or private reasoning budgets participate.
 
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.
@@ -811,25 +818,11 @@ specific evidence without a credentials migration or a foreground probe.
   `supported_buffered` and `unsupported`. Streaming
   `stream_deltas: true` voice calls only enable native `json_schema` when the
   endpoint emits incremental SSE chunks while non-streaming background calls
-  enable it for both `supported_streaming` and `supported_buffered`; streaming
-  `stream_deltas: true` calls requesting `reasoning_effort: "none"` promote to
-  `"low"` when an eligible `reasoning_effort_none` control allows it or a
-  private OpenAI Chat gateway explicitly lists `low` for the selected model.
+  enable it for both `supported_streaming` and `supported_buffered`.
   The model list can declare `supported_reasoning_efforts`, `reasoning_efforts`,
   `reasoning_levels`, or `supported_reasoning_levels` with string entries or
   objects carrying an `effort` field. Level hints alone add no optional fields
-  to the connection check. A binary chat template takes precedence. When
-  control discovery is pending, the daemon defers promotion and budget checks.
-  Private gateways listing both `none` and `low` must accept `low` with the
-  streaming native schema before Live uses that combination. The probe tries
-  `low` with `reasoning_budget_tokens: 16`, then `low` without the budget on
-  rejection, then `none` if needed. The daemon saves the successful combination.
-  These probes never replay a Live turn.
-  Each probe has up to six seconds within the caller's deadline. After a timeout,
-  a successful streaming fallback enables native schemas while the daemon retries
-  the budget check in the background with exponential backoff. An explicit rejection
-  ends the budget check. The probe verifies acceptance and streaming.
-  The endpoint controls enforcement. Model listing uses
+  to the connection check. Model listing uses
   `<baseUrl><path>/models`. Saving writes `<state>/byok.json` via
   `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
@@ -842,11 +835,7 @@ specific evidence without a credentials migration or a foreground probe.
   proxy so BYOK and local models coexist inside Pi. On startup,
   `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
   and gateway fields from `model-source.json` in both BYOK and local modes,
-  migrates Pi to `<state>/pi-home/.pi/agent`, performs one-time `/props`
-  thinking-control and `response_format: json_schema` backfills for legacy
-  private `openai-chat` `byok.json` files missing `thinking_control` or
-  `native_json_schema`, checks older streaming schema results for budget
-  support on eligible private endpoints, and starts the custom-path proxy
+  migrates Pi to `<state>/pi-home/.pi/agent` and starts the custom-path proxy
   if the saved BYOK endpoint requires path rewriting.
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
@@ -1067,7 +1056,7 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   (guarded against mid-stream `CacheWarmer` requests and falling back to SSE
   `timings.cache_n`/`timings.prompt_n` when `cached_tokens` is absent) so the
   Daemon logs structured `pi.turn.kv_cache` records using the Kit's serving
-  label or verified BYOK metadata. A provider without engine metadata keeps
+  label for managed models. A provider without engine metadata keeps
   its provider label or an unknown managed family. Outside
   prefix warm-up (`warmupRequest`), `pi-mcp.mjs` also runs an
   incomplete-response guard (`registerIncompleteResponseGuard`) that tracks

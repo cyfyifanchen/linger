@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitfixture"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
@@ -161,7 +162,7 @@ func TestPrepareInferenceKitRejectsOldAndInvalidCandidates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pkg, "inference.py"), []byte("def main(): return 1"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, version := range []string{"", "invalid", "0.2.4", "0.2.5rc1", "0.2.5-rc.1", MinimumInferenceKitVersion, "0.2.5", "0.3.0"} {
+	for _, version := range []string{"", "invalid", "0.2.4", "0.2.5rc1", "0.2.5-rc.1", MinimumInferenceKitVersion, "0.2.5", "0.2.6", "0.3.0"} {
 		if err := os.WriteFile(filepath.Join(pkg, "__init__.py"), []byte(`__version__ = "`+version+`"`), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -170,8 +171,124 @@ func TestPrepareInferenceKitRejectsOldAndInvalidCandidates(t *testing.T) {
 			t.Fatalf("accepted broken Kit %q", version)
 		}
 		blocked := strings.Contains(err.Error(), MinimumInferenceKitVersion)
-		if want := version == "" || version == "invalid" || version == "0.2.4" || version == "0.2.5rc1" || version == "0.2.5-rc.1" || version == "0.2.5"; blocked != want {
+		if want := version == "" || version == "invalid" || version == "0.2.4" || version == "0.2.5rc1" || version == "0.2.5-rc.1" || version == "0.2.5" || version == "0.2.6"; blocked != want {
 			t.Errorf("wrong Kit gate for %q: %v", version, err)
 		}
+	}
+}
+
+func TestInstalledKitActivatesOnlyOnLocalAction(t *testing.T) {
+	python, module := kitfixture.Paths(t)
+	prior := kitpolicy.Snapshot()
+	t.Cleanup(prior.Activate)
+	state := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(state, "library", "models"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if hasLocalDeployments(state) {
+		t.Fatal("empty directory is not a deployment")
+	}
+	h := NewToolHandleWithOrigin(&Tool{Python: python, ModuleDirectory: module, StateDirectory: state}, KitOriginActive)
+	h.DeferInference()
+	if h.Current() != nil || kitpolicy.Current() != prior.Policy {
+		t.Fatal("idle kit entered startup discovery")
+	}
+	if err := h.activate(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if h.Current() == nil || h.ActiveOrigin() != KitOriginActive || h.Current().Python != python {
+		t.Fatal("lost registered installation")
+	}
+	generation := h.Generation()
+	if err := h.activate(t.Context(), false); err != nil || h.Generation() != generation {
+		t.Fatal("reactivated the same Kit")
+	}
+}
+
+func TestInstalledKitUpgradeOnLocalAction(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	module := t.TempDir()
+	if err := os.Mkdir(filepath.Join(module, "localmodels"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "localmodels", "__init__.py"), []byte(`__version__ = "0.2.5"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts.ToolHandle = NewToolHandle(&Tool{Python: filepath.Join(t.TempDir(), "old"), ModuleDirectory: module, StateDirectory: opts.StateDirectory})
+	opts.ToolHandle.DeferInference()
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) { return kitpolicy.Snapshot(), nil }
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	if requests.Load() != 0 {
+		t.Fatal("upgrade on subscription login")
+	}
+	if err := opts.ToolHandle.activate(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() == 0 || opts.ToolHandle.Current() == nil {
+		t.Fatal("local selection did not recover the Kit")
+	}
+}
+
+func TestInstalledKitRestoresIndependentWorkload(t *testing.T) {
+	python, module := kitfixture.Paths(t)
+	prior := kitpolicy.Snapshot()
+	t.Cleanup(prior.Activate)
+	state := t.TempDir()
+	h := NewToolHandle(&Tool{Python: python, ModuleDirectory: module, StateDirectory: state, BaseDirectory: t.TempDir()})
+	h.DeferInference()
+	lib := New(Options{ToolHandle: h, JobDirectory: t.TempDir()})
+	defer lib.Close()
+	opts := RestoreOptions{ModelSource: &ModelSource{stateDir: state}}
+	if _, err := lib.RestoreOnStartup(t.Context(), opts); err != nil || h.Current() != nil {
+		t.Fatalf("remote startup activated the adapter: %v", err)
+	}
+	models := filepath.Join(state, "library", "models")
+	if err := os.MkdirAll(models, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeDiskModelJSON(t, models, "qwen.json", map[string]any{"schema": "localmodels.library-model/v2", "id": testModel, "state": "idle", "pi_model": testPiModel})
+	if err := WriteResumeLocalModels(state, nil); err != nil {
+		t.Fatal(err)
+	}
+	lib.StartStartupRestore(t.Context(), opts)
+	waitFor(t, "independent model restoration", func() bool { return h.Current() != nil })
+}
+
+func TestFirstLocalRefreshInstallsSignedKitOnce(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	opts.DisableAutoCheck = true
+	opts.ToolHandle = NewToolHandle(nil)
+	opts.Library = New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
+	defer opts.Library.Close()
+	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) {
+		return kitpolicy.Snapshot(), nil
+	}
+	var saved int
+	opts.UpdateComputerConfig = func(python, module string) error {
+		if python == "" || module == "" {
+			t.Fatal("missing first installation paths")
+		}
+		saved++
+		return nil
+	}
+	updater := NewKitUpdater(opts)
+	defer updater.Close()
+	opts.Library.Refresh(t.Context())
+	if err := opts.ToolHandle.activate(t.Context(), false); err != nil || requests.Load() != 0 || saved != 0 {
+		t.Fatalf("passive discovery triggered setup: %v", err)
+	}
+	refresh := func() {
+		t.Helper()
+		refusal, answered := opts.Library.Act(t.Context(), Action{Name: ActionRefresh}, time.Now().Add(time.Minute))
+		if !answered || refusal != nil || opts.ToolHandle.Current() == nil || saved != 1 {
+			t.Fatalf("first local action failed: %+v, saved=%d", refusal, saved)
+		}
+	}
+	refresh()
+	n := requests.Load()
+	refresh()
+	if n == 0 || requests.Load() != n {
+		t.Fatal("expected exactly one signed installation")
 	}
 }

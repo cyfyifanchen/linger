@@ -35,18 +35,26 @@ func TestPiCapabilitiesSharedProfileAndSourceIsolation(t *testing.T) {
 	dir := t.TempDir()
 	creds := ByokCredentials{
 		BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions", ModelID: model,
-		Protocol: "openai-chat", ContextWindow: window, SupportedEfforts: efforts, Engine: "strata",
-		Concurrency: 3, ProbedSlots: 7, ThinkingControl: piThinkingControlReasoningEffortNone,
-		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming, ReasoningBudgetSupported: true,
+		Protocol: "openai-chat", ContextWindow: window, SupportedEfforts: efforts,
+		Concurrency:      3,
+		NativeJSONSchema: piNativeJSONSchemaSupportedStreaming,
 	}
 	if err := SaveByokCredentials(dir, creds); err != nil {
 		t.Fatal(err)
 	}
 	source := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
 	defer source.Close()
-	managed, byok := lib.ResolvePiModel(libraryID).PiCapabilities, source.ResolvePiModel(byokID).PiCapabilities
+	binding, endpoint := lib.ResolvePiModel(libraryID), source.ResolvePiModel(byokID)
+	if binding.PromptExceedsContext == nil || endpoint.PromptExceedsContext != nil {
+		t.Fatal("token counter must be restricted to the supported managed load")
+	}
+	delete(lib.runtimeByModel, row.ID)
+	if lib.ResolvePiModel(libraryID).PromptExceedsContext != nil {
+		t.Fatal("stale load authorized token count")
+	}
+	managed, byok := binding.PiCapabilities, endpoint.PiCapabilities
 	for _, caps := range []PiCapabilities{managed, byok} {
-		if caps.Engine != "polystrata" || !caps.SupportsNativeJSONSchema(true) || !caps.Adapter.CanDisable ||
+		if !caps.SupportsNativeJSONSchema(true) ||
 			caps.ContextWindow != window || caps.Concurrency != 3 || !reflect.DeepEqual(caps.Adapter.Levels, adapter.Levels) {
 			t.Fatalf("incomplete capabilities for %q: %+v", caps.PiModel, caps)
 		}
@@ -54,7 +62,7 @@ func TestPiCapabilitiesSharedProfileAndSourceIsolation(t *testing.T) {
 	if managed.ThinkingLevel("") != "high" || byok.ThinkingLevel("") != "" ||
 		managed.PrefillProgress == "" || byok.PrefillProgress != "" ||
 		managed.Adapter.UIBudgetField == "" || byok.Adapter.UIBudgetField != "" ||
-		managed.SupportsStreamingLow(true) || !byok.SupportsStreamingLow(true) || !byok.ReasoningBudget {
+		managed.Engine != "polystrata" || !managed.Adapter.CanDisable || byok.Engine != "" {
 		t.Fatalf("cross-source policy leak: managed=%+v byok=%+v", managed, byok)
 	}
 	for _, caps := range []PiCapabilities{lib.ResolvePiModel(byokID).PiCapabilities, source.ResolvePiModel(libraryID).PiCapabilities, source.ResolvePiModel(byokID + "-other").PiCapabilities} {
@@ -88,14 +96,14 @@ func TestPiBindingImplicitAndMismatchedEndpoints(t *testing.T) {
 	dir := t.TempDir()
 	if err := SaveByokCredentials(dir, ByokCredentials{
 		Protocol: "openai-chat", BaseURL: "http://localhost", Path: "/v1", Endpoint: "/chat/completions",
-		ModelID: "demo", Engine: "strata", ContextWindow: 32768,
+		ModelID: "demo", ContextWindow: 32768,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	source := NewModelSource(ModelSourceOptions{StateDirectory: dir, OneShot: true})
 	defer source.Close()
 	active := source.ResolvePiModel("")
-	if active.Engine != "polystrata" || active.Directory != "" || active.RunContextWindow(4096) != 4096 || active.RunContextWindow(0) != 0 {
+	if active.Engine != "" || active.Directory != "" || active.RunContextWindow(4096) != 4096 || active.RunContextWindow(0) != 0 {
 		t.Fatal("implicit selector changed profile routing or replaced discovery with a profile default")
 	}
 	other := source.ResolvePiModel("localmodels-byok/other")

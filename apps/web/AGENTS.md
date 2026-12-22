@@ -160,7 +160,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   refusals. A switch
   refused with `AGENT_HAS_ACTIVE_RUNS` retries with `force_terminate` only
   after the owner confirms. The Local model
-  tab is one Computer's model library as TeamHub last stored it. The Computer
+  tab is one Computer's model library as TeamHub last stored it. On
+  `TOOL_NOT_INSTALLED`, an explicit owner refresh activates a dormant Kit
+  or requests the first signed installation. Page loads and reconnections
+  only refresh available libraries. The Computer
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool

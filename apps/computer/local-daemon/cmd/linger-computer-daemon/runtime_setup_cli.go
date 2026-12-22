@@ -478,8 +478,8 @@ func emitRuntimeSetupCLIResult(
 	if exe == "" {
 		exe = diag.ExecutablePath
 	}
-	installed := diag.Status != "not_installed" && (exe != "" || finalStatus.Phase == "installed" || finalStatus.Phase == "ready")
-	authenticated := diag.Status == "ready" || finalStatus.Phase == "ready"
+	installed := exe != "" && (diag.Status == "ready" || diag.Status == "authentication_required")
+	authenticated := installed && diag.Status == "ready"
 	statusCopy := finalStatus
 	writer.event(runtimeSetupCLIEvent{
 		Event:         "result",

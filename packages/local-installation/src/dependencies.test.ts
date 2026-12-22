@@ -55,7 +55,11 @@ it.each(["codex", "claude", "pi"] as const)(
   },
 );
 it("returns Runtime timeout category and stage through dependency preparation", async () => {
-  const options = { ...(await fixture()), dependency: "pi" as const };
+  const options = {
+    ...(await fixture()),
+    source: "local" as const,
+    dependency: "pi" as const,
+  };
   const localmodels = vi.fn(async () => {
     throw Object.assign(new Error("Command timed out"), {
       code: "COMMAND_TIMEOUT",
@@ -77,7 +81,11 @@ it.each([
 ])(
   "returns the harness %s failure %s as %s through dependency preparation",
   async (step, upstream, code) => {
-    const options = { ...(await fixture()), dependency: "pi" as const };
+    const options = {
+      ...(await fixture()),
+      source: "local" as const,
+      dependency: "pi" as const,
+    };
     const localmodels = vi.fn(async (_home: string, args: string[]) => {
       if (args[1] === "plan" && step !== "plan")
         await writeFile(

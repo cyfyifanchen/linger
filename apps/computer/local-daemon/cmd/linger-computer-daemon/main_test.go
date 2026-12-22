@@ -616,16 +616,15 @@ func TestByokRuntimeCatalogsAttachesEffectiveConcurrencyOnlyToByokModels(t *test
 		ModelLabel:   "vendor/model",
 	}
 
-	// Manual concurrency takes precedence over probed_slots and never touches local models.
-	manual := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{Concurrency: 6, ProbedSlots: 4})
+	// Manual concurrency never touches local models.
+	manual := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{Concurrency: 6})
 	if manual[0].Models[0].Concurrency != 6 || manual[0].Models[1].Concurrency != 0 {
 		t.Fatalf("manual concurrency models = %+v, want BYOK=6 local=0", manual[0].Models)
 	}
 
-	// Probed slots are used when manual concurrency is unset.
-	probed := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{ProbedSlots: 4})
-	if probed[0].Models[0].Concurrency != 4 || probed[0].Models[1].Concurrency != 0 {
-		t.Fatalf("probed concurrency models = %+v, want BYOK=4 local=0", probed[0].Models)
+	automatic := byokRuntimeCatalogs(diagnostics, byok, &localmodels.ByokCredentials{})
+	if automatic[0].Models[0].Concurrency != 0 {
+		t.Fatal("BYOK must leave automatic concurrency to the scheduler")
 	}
 
 	// Coexisting BYOK in local mode receives concurrency only on the BYOK entry
@@ -3466,7 +3465,7 @@ func TestOfflineInferenceStartup(t *testing.T) {
 				t.Fatal("missing saved source")
 			}
 			tool := &localmodels.Tool{ModuleDirectory: filepath.Join(state, "obsolete"), StateDirectory: state}
-			h := localmodels.NewToolHandle(tool)
+			h := localmodels.NewToolHandleWithOrigin(tool, localmodels.KitOriginDev)
 			if err := ensureInferenceKit(t.Context(), computerconfig.Config{LocalModels: &computerconfig.LocalModels{}}, "", nil, state, h); err != nil {
 				t.Fatal(err)
 			}
@@ -3496,6 +3495,10 @@ func TestOfflineKitUpdateRecovery(t *testing.T) {
 			}
 			if tc == "desktop" {
 				computer.Desktop = &computerconfig.Desktop{}
+				home := t.TempDir()
+				state = filepath.Join(home, "runtime", "localmodels", "state")
+				tools = filepath.Join(home, "tools", "localmodels")
+				base = filepath.Join(home, "runtime", "localmodels", "models")
 			}
 			path := filepath.Join(root, "computer.json")
 			raw, err := json.Marshal(doc)

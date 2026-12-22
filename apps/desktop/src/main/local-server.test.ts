@@ -7680,7 +7680,7 @@ describe("LocalServerModule after a restart", () => {
     writeFileSync(path.join(pkg, "python", "python"), "py", { mode: 0o755 });
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "__init__.py"),
-      '__version__ = "0.2.6"',
+      '__version__ = "0.2.7"',
     );
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "inference.py"),
@@ -7699,7 +7699,7 @@ describe("LocalServerModule after a restart", () => {
       moduleDir: "modules",
       assets: {
         "python/python": sha256Hex("py"),
-        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.6"'),
+        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.7"'),
         "modules/localmodels/inference.py": sha256Hex("# adapter"),
         "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
       },
@@ -7871,6 +7871,24 @@ describe("LocalServerModule after a restart", () => {
     },
   );
 
+  function saveModelSource(
+    home: string,
+    mode: "byok" | "subscription" | "local",
+  ) {
+    const state = path.join(home, "runtime/localmodels/state");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(
+      path.join(state, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode,
+        runtime: mode === "subscription" ? "codex" : "pi",
+        environment: {},
+      }),
+      { mode: 0o600 },
+    );
+  }
+
   it("pre-fetches localmodelsTool from a staged app bundle for locally enrolled installations", async () => {
     const info = vi.spyOn(silentLog, "info");
     try {
@@ -7948,6 +7966,12 @@ describe("LocalServerModule after a restart", () => {
       await waitForInstaller(() =>
         expect(f.module.status().phase).toBe("ready"),
       );
+      for (const mode of ["subscription", "byok"] as const) {
+        saveModelSource(customHome, mode);
+        await f.module.prepareUpdateTool(staged, new AbortController().signal);
+        expect(fetchCalls).toBe(0);
+      }
+      saveModelSource(customHome, "local");
       await f.module.prepareUpdateTool(staged, new AbortController().signal);
       expect(fetchCalls).toBe(1);
       expect(info).toHaveBeenCalledWith(
@@ -8005,7 +8029,7 @@ describe("LocalServerModule after a restart", () => {
     mkdirSync(path.join(modules, "localmodels"), { recursive: true });
     writeFileSync(
       path.join(modules, "localmodels", "__init__.py"),
-      '__version__ = "0.2.6rc1"',
+      '__version__ = "0.2.7rc1"',
     );
     writeFileSync(
       path.join(modules, "localmodels", "inference.py"),
@@ -8048,7 +8072,7 @@ describe("LocalServerModule after a restart", () => {
         const tool = buildLocalmodelsArchive(root);
         const toolSource = {
           url: "https://cdn.example/localmodels-bg.tgz",
-          version: "0.2.6",
+          version: "0.2.7",
           sha256: tool.sha256,
           bytes: tool.bytes.length,
           sourceCommit: "a".repeat(40),
@@ -8182,156 +8206,164 @@ describe("LocalServerModule after a restart", () => {
     },
   );
 
-  it("preserves existing verified BYOK localmodels kit paths across offline resume without extra daemon restarts", async () => {
-    const info = vi.spyOn(silentLog, "info");
-    const warn = vi.spyOn(silentLog, "warn");
-    try {
-      const oldSha = "1".repeat(64);
-      const newSha = "2".repeat(64);
-      const toolSource = {
-        url: "https://cdn.example/localmodels-new-offline.tgz",
-        sha256: newSha,
-        bytes: 128,
-        version: "0.2.6",
-        sourceCommit: "a".repeat(40),
-        manifestSha256: "c".repeat(64),
-      };
-      const fetcher = (async () =>
-        new Response("not found", { status: 404 })) as typeof fetch;
-
-      let preservedPaths!: {
-        LINGER_LOCALMODELS_PYTHON: string;
-        LINGER_LOCALMODELS_MODULE_DIR: string;
-        LINGER_LOCALMODELS_STATE: string;
-        LINGER_LOCALMODELS_BASE_DIR: string;
-      };
-
-      const f = fixture(
-        { platform: process.platform, arch: process.arch, fetch: fetcher },
-        enrolled,
-        (home) => {
-          const oldKitDir = path.join(home, "tools", "localmodels", oldSha);
-          const oldPy = path.join(oldKitDir, "python", "bin", "python3");
-          const oldMod = path.join(oldKitDir, "modules");
-          mkdirSync(path.dirname(oldPy), { recursive: true });
-          mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
-          writeFileSync(
-            path.join(oldMod, "localmodels", "__init__.py"),
-            '__version__ = "0.2.6rc1"',
-          );
-          writeFileSync(
-            path.join(oldMod, "localmodels", "inference.py"),
-            "# adapter",
-          );
-          writeFileSync(
-            path.join(oldMod, "localmodels", "engine-update-policy.json"),
-            "{}",
-          );
-          writeFileSync(oldPy, "#!/bin/sh\n", { mode: 0o700 });
-          writeFileSync(
-            path.join(oldKitDir, "tool.json"),
-            '{"schemaVersion":1}',
-          );
-          preservedPaths = {
-            LINGER_LOCALMODELS_PYTHON: oldPy,
-            LINGER_LOCALMODELS_MODULE_DIR: oldMod,
-            LINGER_LOCALMODELS_STATE: path.join(
-              home,
-              "runtime",
-              "localmodels",
-              "state",
-            ),
-            LINGER_LOCALMODELS_BASE_DIR: path.join(
-              home,
-              "runtime",
-              "localmodels",
-              "models",
-            ),
-          };
-          writeFileSync(
-            path.join(path.dirname(home), "installer", "distribution.json"),
-            JSON.stringify({
-              platform: process.platform,
-              arch: process.arch,
-              nativeSources: [
-                { target: `${process.platform}-${process.arch}` },
-              ],
-              localmodelsTool: toolSource,
-            }),
-          );
-          mkdirSync(path.join(home, "desktop"), { recursive: true });
-          mkdirSync(path.dirname(regionFile(home)), { recursive: true });
-          writeFileSync(
-            regionFile(home),
-            JSON.stringify({
-              schema: REGION_SCHEMA,
-              region: "global",
-              resolved_at: new Date().toISOString(),
-              method: "probe",
-            }),
-          );
-          writeFileSync(
-            path.join(home, "desktop", "local-server.json"),
-            JSON.stringify({
-              home,
-              repo: "/source",
-              origin: "http://localhost:3000",
-            }),
-          );
-          // Simulate BYOK --resume omitting LINGER_LOCALMODELS_* when new pin is not staged.
-          writeFileSync(
-            path.join(home, "resume-runtime.json"),
-            JSON.stringify({
-              setupChoice: "byok",
-              environment: {
-                LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
-              },
-            }),
-          );
-        },
-      );
-      f.host.ctx.config.update({
-        runtimeEnvironment: {
-          LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
-          ...preservedPaths,
-        },
-      });
-      const runtimeEvents = vi.fn();
-      const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
+  it.each([
+    ["byok", "0.2.5"],
+    ["subscription", "0.2.6"],
+    ["byok", "0.2.7rc1"],
+  ] as const)(
+    "preserves installed Kit paths across offline %s resume with %s without extra daemon restarts",
+    async (source, version) => {
+      const info = vi.spyOn(silentLog, "info");
+      const warn = vi.spyOn(silentLog, "warn");
       try {
-        await f.host.start();
-        await waitForInstaller(() =>
-          expect(f.module.status().phase).toBe("ready"),
-        );
-        await waitForInstaller(() =>
-          expect(warn).toHaveBeenCalledWith(
-            "local_server.background_tool_failed",
-            expect.objectContaining({ error: expect.any(String) }),
-          ),
-        );
-        // Preserved kit paths stay intact and zero intermediate daemon restarts occurred.
-        expect(f.config().runtimeEnvironment).toEqual({
-          LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
-          ...preservedPaths,
-        });
-        expect(runtimeEvents).not.toHaveBeenCalled();
-        expect(info).toHaveBeenCalledWith(
-          "local_server.runtime_tool_preserved",
-          expect.objectContaining({
-            module_dir: preservedPaths.LINGER_LOCALMODELS_MODULE_DIR,
-          }),
-        );
-      } finally {
-        offRuntime();
-        await f.host.stop("quit");
-      }
-    } finally {
-      info.mockRestore();
-      warn.mockRestore();
-    }
-  });
+        const oldSha = "1".repeat(64);
+        const newSha = "2".repeat(64);
+        const toolSource = {
+          url: "https://cdn.example/localmodels-new-offline.tgz",
+          sha256: newSha,
+          bytes: 128,
+          version: "0.2.7",
+          sourceCommit: "a".repeat(40),
+          manifestSha256: "c".repeat(64),
+        };
+        const fetcher = (async () =>
+          new Response("not found", { status: 404 })) as typeof fetch;
 
-  it("preserves old BYOK kit across resume then stages and switches atomically to the newly pinned kit when online", async () => {
+        let preservedPaths!: {
+          LINGER_LOCALMODELS_PYTHON: string;
+          LINGER_LOCALMODELS_MODULE_DIR: string;
+          LINGER_LOCALMODELS_STATE: string;
+          LINGER_LOCALMODELS_BASE_DIR: string;
+        };
+
+        const f = fixture(
+          { platform: process.platform, arch: process.arch, fetch: fetcher },
+          enrolled,
+          (home) => {
+            const oldKitDir = path.join(home, "tools", "localmodels", oldSha);
+            const oldPy = path.join(oldKitDir, "python", "bin", "python3");
+            const oldMod = path.join(oldKitDir, "modules");
+            mkdirSync(path.dirname(oldPy), { recursive: true });
+            mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
+            writeFileSync(
+              path.join(oldMod, "localmodels", "__init__.py"),
+              `__version__ = "${version}"`,
+            );
+            if (version === "0.2.7rc1") {
+              writeFileSync(
+                path.join(oldMod, "localmodels", "inference.py"),
+                "# adapter",
+              );
+              writeFileSync(
+                path.join(oldMod, "localmodels", "engine-update-policy.json"),
+                "{}",
+              );
+            }
+            writeFileSync(oldPy, "#!/bin/sh\n", { mode: 0o700 });
+            writeFileSync(
+              path.join(oldKitDir, "tool.json"),
+              '{"schemaVersion":1}',
+            );
+            preservedPaths = {
+              LINGER_LOCALMODELS_PYTHON: oldPy,
+              LINGER_LOCALMODELS_MODULE_DIR: oldMod,
+              LINGER_LOCALMODELS_STATE: path.join(
+                home,
+                "runtime",
+                "localmodels",
+                "state",
+              ),
+              LINGER_LOCALMODELS_BASE_DIR: path.join(
+                home,
+                "runtime",
+                "localmodels",
+                "models",
+              ),
+            };
+            writeFileSync(
+              path.join(path.dirname(home), "installer", "distribution.json"),
+              JSON.stringify({
+                platform: process.platform,
+                arch: process.arch,
+                nativeSources: [
+                  { target: `${process.platform}-${process.arch}` },
+                ],
+                localmodelsTool: toolSource,
+              }),
+            );
+            mkdirSync(path.join(home, "desktop"), { recursive: true });
+            mkdirSync(path.dirname(regionFile(home)), { recursive: true });
+            writeFileSync(
+              regionFile(home),
+              JSON.stringify({
+                schema: REGION_SCHEMA,
+                region: "global",
+                resolved_at: new Date().toISOString(),
+                method: "probe",
+              }),
+            );
+            writeFileSync(
+              path.join(home, "desktop", "local-server.json"),
+              JSON.stringify({
+                home,
+                repo: "/source",
+                origin: "http://localhost:3000",
+              }),
+            );
+            // Simulate BYOK --resume omitting LINGER_LOCALMODELS_* when new pin is not staged.
+            writeFileSync(
+              path.join(home, "resume-runtime.json"),
+              JSON.stringify({
+                setupChoice: "byok",
+                environment: {
+                  LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+                },
+              }),
+            );
+          },
+        );
+        f.host.ctx.config.update({
+          runtimeEnvironment: {
+            LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+            ...preservedPaths,
+          },
+        });
+        const runtimeEvents = vi.fn();
+        const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
+        try {
+          savedModelSource(f.home, source);
+          await f.host.start();
+          await waitForInstaller(() =>
+            expect(f.module.status().phase).toBe("ready"),
+          );
+          expect(warn).not.toHaveBeenCalledWith(
+            "local_server.background_tool_failed",
+            expect.anything(),
+          );
+          // Preserved kit paths stay intact and zero intermediate daemon restarts occurred.
+          expect(f.config().runtimeEnvironment).toEqual({
+            LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
+            ...preservedPaths,
+          });
+          expect(runtimeEvents).not.toHaveBeenCalled();
+          expect(info).toHaveBeenCalledWith(
+            "local_server.runtime_tool_preserved",
+            expect.objectContaining({
+              module_dir: preservedPaths.LINGER_LOCALMODELS_MODULE_DIR,
+            }),
+          );
+        } finally {
+          offRuntime();
+          await f.host.stop("quit");
+        }
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it("preserves the local kit across resume then stages and switches atomically to the newly pinned kit when online", async () => {
     const info = vi.spyOn(silentLog, "info");
     try {
       const root = tempDirectory();
@@ -8341,7 +8373,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-upgrade.tgz",
         sha256: newTool.sha256,
         bytes: newTool.bytes.length,
-        version: "0.2.6",
+        version: "0.2.7",
         sourceCommit: "a".repeat(40),
         manifestSha256: newTool.manifestSha256,
       };
@@ -8383,7 +8415,7 @@ describe("LocalServerModule after a restart", () => {
           mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
           writeFileSync(
             path.join(oldMod, "localmodels", "__init__.py"),
-            '__version__ = "0.2.6rc1"',
+            '__version__ = "0.2.7rc1"',
           );
           writeFileSync(
             path.join(oldMod, "localmodels", "inference.py"),
@@ -8464,6 +8496,7 @@ describe("LocalServerModule after a restart", () => {
       const runtimeEvents = vi.fn();
       const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
       try {
+        savedModelSource(f.home, "local");
         await f.host.start();
         await waitForInstaller(() =>
           expect(f.module.status().phase).toBe("ready"),
@@ -8496,7 +8529,7 @@ describe("LocalServerModule after a restart", () => {
           expect.objectContaining({
             sha256: toolSource.sha256.slice(0, 12),
             origin: "bundled",
-            version: "0.2.6",
+            version: "0.2.7",
             reason: "no_active_record",
             retiredStale: false,
           }),
@@ -8521,7 +8554,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-repair.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.6",
+        version: "0.2.7",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8670,7 +8703,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-valid-reuse.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.6",
+        version: "0.2.7",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8800,7 +8833,7 @@ describe("LocalServerModule after a restart", () => {
           url: `https://cdn.example/localmodels-${mode}.tgz`,
           sha256: archive.sha256,
           bytes: archive.bytes.length,
-          version: "0.2.6",
+          version: "0.2.7",
           sourceCommit: "a".repeat(40),
           manifestSha256: archive.manifestSha256,
         };
@@ -8896,6 +8929,7 @@ describe("LocalServerModule after a restart", () => {
             );
           },
         );
+        savedModelSource(f.home, "local");
         const previous = withPreviousKit(f);
         const runtimeEvents = vi.fn();
         const offRuntime = f.bus.on("computer.runtime", runtimeEvents);
@@ -8913,7 +8947,7 @@ describe("LocalServerModule after a restart", () => {
           if (mode === "suspend") {
             let suspendResolved = false;
             const suspendPromise = f.module
-              .suspendRecovery("apply:0.2.6")
+              .suspendRecovery("apply:0.2.7")
               .then((release) => {
                 suspendResolved = true;
                 return release;
@@ -8960,7 +8994,7 @@ describe("LocalServerModule after a restart", () => {
     }
   });
 
-  it("keeps phase ready and logs background_tool_failed when LINGER_LOCALMODELS_DEV_PYTHON is half-configured", async () => {
+  it("resumes BYOK without staging a Kit when LINGER_LOCALMODELS_DEV_PYTHON is half-configured", async () => {
     const warn = vi.spyOn(silentLog, "warn");
     const prevDevPython = process.env.LINGER_LOCALMODELS_DEV_PYTHON;
     const prevDevModuleDir = process.env.LINGER_LOCALMODELS_DEV_MODULE_DIR;
@@ -8995,11 +9029,12 @@ describe("LocalServerModule after a restart", () => {
         },
       );
       try {
+        savedModelSource(f.home, "byok");
         withPreviousKit(f);
         await f.host.start();
         await waitForInstaller(() => {
           expect(f.module.status().phase).toBe("ready");
-          expect(warn).toHaveBeenCalledWith(
+          expect(warn).not.toHaveBeenCalledWith(
             "local_server.background_tool_failed",
             expect.objectContaining({
               error: expect.stringMatching(/LINGER_LOCALMODELS_DEV_PYTHON/),
@@ -9033,15 +9068,17 @@ describe("LocalServerModule after a restart", () => {
       try {
         const toolSource = {
           url: "https://cdn.example/localmodels-offline.tgz",
-          version: "0.2.6",
+          version: "0.2.7",
           sha256: "b".repeat(64),
           bytes: 128,
           sourceCommit: "a".repeat(40),
           manifestSha256: "c".repeat(64),
         };
+        let downloads = 0;
         const fetcher = (async (input: string | URL | Request) => {
           const url = String(input instanceof Request ? input.url : input);
           if (url === toolSource.url) {
+            downloads++;
             return new Response("not found", { status: 404 });
           }
           return new Response(null, { status: 404 });
@@ -9094,6 +9131,7 @@ describe("LocalServerModule after a restart", () => {
           f.config().runtimeEnvironment?.LINGER_LOCALMODELS_PYTHON,
         ).toBeUndefined();
         await f.host.stop("quit");
+        if (mode !== "local") expect(downloads).toBe(0);
       } finally {
         warn.mockRestore();
       }
@@ -9103,7 +9141,7 @@ describe("LocalServerModule after a restart", () => {
   it("cancels in-flight background localmodelsTool staging on stopLocalModelsOnQuit and server.changed", async () => {
     const toolSource = {
       url: "https://cdn.example/localmodels-cancel.tgz",
-      version: "0.2.6",
+      version: "0.2.7",
       sha256: "d".repeat(64),
       bytes: 128,
       sourceCommit: "a".repeat(40),
@@ -9183,6 +9221,7 @@ describe("LocalServerModule after a restart", () => {
           );
         },
       );
+      savedModelSource(f.home, "local");
       const previous = withPreviousKit(f);
       return { f, started, previous };
     };
@@ -9290,6 +9329,7 @@ describe("LocalServerModule after a restart", () => {
     );
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    saveModelSource(customHome, "local");
     await f.module.prepareUpdateTool(staged, new AbortController().signal);
     expect(kitFetchCalls).toBe(0);
     expect(existsSync(path.join(toolsRoot, tool.sha256, "tool.json"))).toBe(
@@ -9451,10 +9491,11 @@ describe("LocalServerModule after a restart", () => {
 
       // Even if the online tool download fails offline, the bundled source +
       // teamhub + runtime still finish pre-staging before prepareUpdateTool throws.
+      saveModelSource(f.home, "local");
       failToolDownload = true;
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
-      ).rejects.toThrow();
+      ).rejects.toThrow("A verified LocalModels Kit is required");
 
       const preStaged = path.join(
         f.home,

@@ -32,7 +32,7 @@ func (l *Library) observePiModelLocked(id, piModel, endpoint string) {
 }
 
 // LoadedPiModel returns the library's current load identity, or nil for a
-// selector outside the loaded local library.
+// selector outside the loaded local library or without cache lookup support.
 func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 	piModel = NormalizeLocalPiModel(piModel)
 	l.mu.Lock()
@@ -41,7 +41,7 @@ func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 		return nil
 	}
 	for id, instance := range l.piInstances {
-		if instance.piModel == piModel && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) {
+		if instance.piModel == piModel && !l.runtimeByModel[id].cacheDisabled && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) {
 			return instance
 		}
 	}

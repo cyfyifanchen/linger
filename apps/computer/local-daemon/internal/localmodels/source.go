@@ -99,6 +99,11 @@ var stripManagedOverlayEnvKeys = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI
 
 var managedProfileHomes = []string{"pi-home", "byok-home", "gateway-home"}
 
+// isSupportedModelSourceMode reports whether mode is one of the valid modes.
+func isSupportedModelSourceMode(mode string) bool {
+	return slices.Contains([]string{"local", "subscription", "byok"}, mode)
+}
+
 // ReadOverlay reads the persisted model-source.json from stateDir, returning
 // nil when absent or invalid so callers preserve existing behavior. Only
 // PI_CODING_AGENT_DIR is loaded into Environment; legacy CODEX_HOME and
@@ -133,7 +138,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 		return nil
 	}
 	if doc.Schema != modelSourceSchema ||
-		!slices.Contains([]string{"local", "subscription", "byok"}, doc.Mode) ||
+		!isSupportedModelSourceMode(doc.Mode) ||
 		!slices.Contains(managedRuntimeNames, doc.Runtime) {
 		overlayFileCache.invalidate(path)
 		return nil
@@ -859,34 +864,30 @@ type RuntimeModelOption struct {
 // (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
 // Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
-	stateDir                  string
-	toolHandle                *ToolHandle
-	library                   *Library
-	librarySnapshot           func() *wire.LocalModelsSnapshot
-	environment               map[string]string
-	jobDirectory              string
-	httpClient                *http.Client
-	oneShot                   bool
-	statusTimeout             time.Duration
-	testTimeout               time.Duration
-	applyTimeout              time.Duration
-	onApplied                 func(context.Context) map[string][]RuntimeModelOption
-	mu                        sync.Mutex
-	closed                    bool
-	bgCtx                     context.Context
-	bgCancel                  context.CancelFunc
-	bgWG                      sync.WaitGroup
-	byokGeneration            uint64
-	byokThinkingProbedKey     string
-	byokThinkingInFlight      map[string]chan struct{}
-	byokNativeSchemaProbedKey string
-	byokNativeSchemaInFlight  map[string]chan struct{}
-	byokBackfillActive        map[string]uint64
-	byokBackfillCooldown      map[string]byokBackfillBackoff
-	now                       func() time.Time
-	settingsSyncMu            sync.RWMutex
-	settingsSyncMissed        atomic.Bool
-	byokProxy                 *byokPathProxy
+	stateDir             string
+	toolHandle           *ToolHandle
+	library              *Library
+	librarySnapshot      func() *wire.LocalModelsSnapshot
+	environment          map[string]string
+	jobDirectory         string
+	httpClient           *http.Client
+	oneShot              bool
+	statusTimeout        time.Duration
+	testTimeout          time.Duration
+	applyTimeout         time.Duration
+	onApplied            func(context.Context) map[string][]RuntimeModelOption
+	mu                   sync.Mutex
+	closed               bool
+	bgCtx                context.Context
+	bgCancel             context.CancelFunc
+	bgWG                 sync.WaitGroup
+	byokGeneration       uint64
+	byokBackfillActive   bool
+	byokBackfillCooldown byokBackfillBackoff
+	now                  func() time.Time
+	settingsSyncMu       sync.RWMutex
+	settingsSyncMissed   atomic.Bool
+	byokProxy            *byokPathProxy
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
@@ -971,12 +972,8 @@ func (m *ModelSource) Close() {
 
 func (m *ModelSource) resetByokProbeStateLocked() {
 	m.byokGeneration++
-	m.byokThinkingProbedKey = ""
-	m.byokNativeSchemaProbedKey = ""
-	clear(m.byokThinkingInFlight)
-	clear(m.byokNativeSchemaInFlight)
-	clear(m.byokBackfillActive)
-	clear(m.byokBackfillCooldown)
+	m.byokBackfillActive = false
+	m.byokBackfillCooldown = byokBackfillBackoff{}
 	invalidateModelSourceFileCaches(m.stateDir)
 }
 
@@ -1125,6 +1122,11 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
+	if apply.Mode == "local" {
+		if err := m.toolHandle.activate(ctx, true); err != nil {
+			return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	previousPaths := m.readExecutableRuntimePaths()
@@ -1320,12 +1322,12 @@ func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfi
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	// A timeout during the optional budget check should not erase a working
+	// A timeout during the optional schema check should not erase a working
 	// stream when saving the same endpoint. Leave the probe pending.
 	if endpoint.Private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == "" {
 		previous, _ := LoadByokCredentials(m.stateDir)
 		if endpoint.matches(previous) && previous.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming &&
-			previous.schemaThinking() == creds.schemaThinking() {
+			slices.Equal(previous.SupportedEfforts, creds.SupportedEfforts) {
 			creds.NativeJSONSchema = previous.NativeJSONSchema
 		}
 	}

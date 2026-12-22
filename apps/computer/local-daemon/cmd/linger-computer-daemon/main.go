@@ -314,15 +314,11 @@ func run(args []string) (resultErr error) {
 	}
 	currentDiscoveryOptions := func() provider.DiscoveryOptions {
 		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, toolInstallation)
-		var pinnedVersions map[string]string
-		if activeTool := localModelsToolHandle.Current(); activeTool != nil {
-			pinnedVersions = activeTool.PinnedRuntimeVersions()
-		}
 		return provider.DiscoveryOptions{
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
 			BundledPaths:     bundledPaths,
-			PinnedVersions:   pinnedVersions,
+			PinnedVersions:   localmodels.SubscriptionVersions(),
 			Runtimes:         computer.EnabledRuntimes,
 			PreferredRuntime: computer.PreferredRuntime,
 			RuntimeHomeRoot:  filepath.Join(computer.StateDirectory, "runtime-homes"),
@@ -614,7 +610,6 @@ func run(args []string) (resultErr error) {
 		nodeExecutable = toolInstallation.NodePath
 	}
 	runtimeSetup := runtimesetup.New(runtimesetup.Options{
-		ToolHandle:              localModelsToolHandle,
 		HarnessRoot:             localmodels.HarnessRoot(localModelsStateDir),
 		NodeExecutable:          nodeExecutable,
 		ResolveEnvironment:      currentProviderEnvironment,
@@ -819,7 +814,9 @@ func run(args []string) (resultErr error) {
 	inventory.start(ctx, localDaemon)
 	localModels.StartStartupRestore(ctx, localmodels.RestoreOptions{ModelSource: modelSource})
 	modelSource.StartStartupByokMetadataRefresh(ctx, requestRuntimeRefresh)
-	kitUpdater.Start(ctx)
+	if localModelsToolHandle.Current() != nil {
+		kitUpdater.Start(ctx)
+	}
 	monitorDone := make(chan error, 1)
 	go func() {
 		monitorDone <- provider.MonitorRuntimeDiagnostics(ctx, provider.RuntimeMonitorOptions{
@@ -1191,11 +1188,16 @@ func buildDaemonKitUpdaterOptions(
 			baseDir = tool.BaseDirectory
 		}
 	}
-	if toolsRoot == "" && filepath.IsAbs(computer.StateDirectory) && hasKitChannel(computer, feedBaseURL) {
-		toolsRoot = filepath.Join(computer.StateDirectory, "tools", "localmodels")
+	// Desktop re-discovers active.json and model data from its instance home.
+	installRoot, modelRoot := computer.StateDirectory, computer.StateDirectory
+	if home := localmodels.LingerHomeFromStateDir(localModelsStateDir); home != "" {
+		installRoot, modelRoot = home, filepath.Dir(localModelsStateDir)
 	}
-	if baseDir == "" && filepath.IsAbs(computer.StateDirectory) {
-		baseDir = filepath.Join(computer.StateDirectory, "models")
+	if toolsRoot == "" && filepath.IsAbs(installRoot) && hasKitChannel(computer, feedBaseURL) {
+		toolsRoot = filepath.Join(installRoot, "tools", "localmodels")
+	}
+	if baseDir == "" && filepath.IsAbs(modelRoot) {
+		baseDir = filepath.Join(modelRoot, "models")
 	}
 	daemonVersion := ""
 	if localmodels.IsValidSemver(transport.ReleaseVersion) {

@@ -115,7 +115,7 @@ export function parseDaemonRuntimeSetupEvent(
 /**
  * Installs or updates a runtime by delegating to
  * `linger-computer-daemon runtime-setup install --jsonl`, reusing the exact
- * same Go `runtimesetup.Manager` + `localmodels harness` pipeline as the
+ * same Go `runtimesetup.Manager` and native installer as the
  * resident daemon. Returns `null` when no daemon executable is available.
  */
 export async function installRuntimeWithDaemon(
@@ -235,7 +235,7 @@ export async function installRuntimeWithDaemon(
       `Runtime ${options.runtime} setup failed (exit ${outcome.code}).`;
     throw Object.assign(new Error(message), { code });
   }
-  if (!finalResult || !finalResult.installed) {
+  if (!finalResult?.installed || !finalResult.executable) {
     throw Object.assign(
       new Error(
         `Runtime ${options.runtime} did not report an installed executable.`,

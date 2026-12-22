@@ -6,7 +6,8 @@
 import type { spawnDaemonRuntimeLogin } from "@linger/local-installation/daemon-runtime-setup";
 import {
   inspectRuntime,
-  inspectRuntimeDescriptors,
+  runtimeBinding,
+  type RuntimeDescriptor,
   prepareRuntime,
   runtimeEnvironmentFromDescriptors,
   type NativeRuntime,
@@ -149,7 +150,7 @@ export async function setupRuntimeLogin(
     pollMs?: number;
     manager?: RuntimeLoginManager;
     inspect?: typeof inspectRuntime;
-    inspectDescriptors?: typeof inspectRuntimeDescriptors;
+    inspectDescriptors?: () => Promise<RuntimeDescriptor[]>;
     spawnDaemonLogin?: typeof spawnDaemonRuntimeLogin;
   },
 ): Promise<void> {
@@ -158,8 +159,10 @@ export async function setupRuntimeLogin(
   let environmentPromise: Promise<NodeJS.ProcessEnv> | undefined;
   const environment = () => {
     environmentPromise ??= (
-      options.inspectDescriptors ?? inspectRuntimeDescriptors
-    )(home, { runtime })
+      options.inspectDescriptors
+        ? options.inspectDescriptors()
+        : runtimeBinding(home, runtime).then((row) => [row])
+    )
       .then((rows) =>
         runtimeEnvironmentFromDescriptors(
           rows.filter((row) => row.runtime === runtime),

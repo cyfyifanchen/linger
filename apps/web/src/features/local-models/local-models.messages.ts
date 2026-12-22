@@ -499,7 +499,8 @@ export const localModelsMessages = defineMessages("localModels", {
     "The local model tools on this computer didn't answer. Check that they're installed and working, then open this page again.",
   libraryToolNotInstalledTitle: "Local models aren't set up on {computer}",
   libraryToolNotInstalledBody:
-    "Run Quick Install in the Linger desktop app on that computer to add them.",
+    "The computer owner can set up local models here. Linger downloads the required tools if needed.",
+  librarySetup: "Set up local models",
 
   // Why a model-source switch, endpoint test or read failed.
   sourceAgentsWorking: "Agents on this computer are working on tasks.",

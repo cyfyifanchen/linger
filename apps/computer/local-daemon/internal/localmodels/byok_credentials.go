@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -29,39 +28,32 @@ const (
 // ByokCredentials holds validated BYOK endpoint settings persisted in
 // <state_dir>/byok.json with owner-only permissions.
 type ByokCredentials struct {
-	Schema                       string   `json:"schema"`
-	Protocol                     string   `json:"protocol"`
-	BaseURL                      string   `json:"base_url"`
-	Path                         string   `json:"path"`
-	Endpoint                     string   `json:"endpoint"`
-	APIKey                       string   `json:"api_key"`
-	ModelID                      string   `json:"model_id"`
-	ContextWindow                uint64   `json:"context_window"`
-	ExplicitContextWindow        bool     `json:"explicit_context_window"`
-	SupportedEfforts             []string `json:"supported_efforts,omitempty"`
-	Concurrency                  uint64   `json:"concurrency,omitempty"`
-	ProbedSlots                  uint64   `json:"probed_slots,omitempty"`
-	Engine                       string   `json:"engine,omitempty"`
-	ThinkingControl              string   `json:"thinking_control,omitempty"`
-	NativeJSONSchema             string   `json:"native_json_schema,omitempty"`
-	NativeJSONSchemaProbeVersion int      `json:"native_json_schema_probe_version,omitempty"`
-	ReasoningBudgetSupported     bool     `json:"reasoning_budget_supported,omitempty"`
-	StreamingLowSupported        bool     `json:"streaming_low_supported,omitempty"`
-	KeySaved                     bool     `json:"key_saved"`
+	Schema                string   `json:"schema"`
+	Protocol              string   `json:"protocol"`
+	BaseURL               string   `json:"base_url"`
+	Path                  string   `json:"path"`
+	Endpoint              string   `json:"endpoint"`
+	APIKey                string   `json:"api_key"`
+	ModelID               string   `json:"model_id"`
+	ContextWindow         uint64   `json:"context_window"`
+	ExplicitContextWindow bool     `json:"explicit_context_window"`
+	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
+	Concurrency           uint64   `json:"concurrency,omitempty"`
+
+	NativeJSONSchema             string `json:"native_json_schema,omitempty"`
+	NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version,omitempty"`
+
+	KeySaved bool `json:"key_saved"`
 }
 
 // EffectiveConcurrency returns the operator-configured BYOK concurrency when
-// set, otherwise the slot count from private server metadata, or zero when
-// automatic dynamic scheduling applies.
+// set, or zero for automatic scheduling.
 func (c *ByokCredentials) EffectiveConcurrency() uint64 {
 	if c == nil {
 		return 0
 	}
 	if c.Concurrency >= minByokConcurrency {
 		return min(c.Concurrency, maxByokConcurrency)
-	}
-	if c.ProbedSlots >= minByokConcurrency {
-		return min(c.ProbedSlots, maxByokConcurrency)
 	}
 	return 0
 }
@@ -76,12 +68,6 @@ func (c ByokCredentials) ModelsURL() string {
 	return c.BaseURL + c.Path + "/models"
 }
 
-// The same file can produce different capabilities after a Kit activation or rollback.
-type cachedByokCredentials struct {
-	policy *kitpolicy.Policy
-	creds  ByokCredentials
-}
-
 // LoadByokCredentials reads saved BYOK credentials from <stateDir>/byok.json,
 // returning (nil, nil) when absent. Legacy v1 files are upgraded to v2 on disk.
 func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
@@ -89,7 +75,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		return nil, nil
 	}
 	path := filepath.Join(stateDir, byokCredentialsFileName)
-	policy := kitpolicy.Current()
+
 	cacheGen := byokCredentialsCache.snapshotGen()
 	info, statErr := os.Lstat(path)
 	if statErr != nil {
@@ -102,9 +88,9 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		// links, so always run privatefs validation rather than serving cached
 		// BYOK secrets from metadata alone.
 		if runtime.GOOS != "windows" {
-			if cached, ok := byokCredentialsCache.get(path, info); ok && cached.policy == policy {
-				cached.creds.SupportedEfforts = slices.Clone(cached.creds.SupportedEfforts)
-				return &cached.creds, nil
+			if cached, ok := byokCredentialsCache.get(path, info); ok {
+				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
+				return &cached, nil
 			}
 		}
 	} else {
@@ -127,25 +113,21 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
 	var doc struct {
-		Schema                       string `json:"schema"`
-		Protocol                     string `json:"protocol"`
-		BaseURL                      string `json:"base_url"`
-		UpstreamURL                  string `json:"upstream_url"`
-		Path                         string `json:"path"`
-		Endpoint                     string `json:"endpoint"`
-		APIKey                       string `json:"api_key"`
-		ModelID                      string `json:"model_id"`
-		ContextWindow                uint64 `json:"context_window"`
-		ExplicitContextWindow        *bool  `json:"explicit_context_window"`
-		SupportedEfforts             any    `json:"supported_efforts"`
-		Concurrency                  uint64 `json:"concurrency"`
-		ProbedSlots                  uint64 `json:"probed_slots"`
-		Engine                       string `json:"engine"`
-		ThinkingControl              string `json:"thinking_control"`
+		Schema                string `json:"schema"`
+		Protocol              string `json:"protocol"`
+		BaseURL               string `json:"base_url"`
+		UpstreamURL           string `json:"upstream_url"`
+		Path                  string `json:"path"`
+		Endpoint              string `json:"endpoint"`
+		APIKey                string `json:"api_key"`
+		ModelID               string `json:"model_id"`
+		ContextWindow         uint64 `json:"context_window"`
+		ExplicitContextWindow *bool  `json:"explicit_context_window"`
+		SupportedEfforts      any    `json:"supported_efforts"`
+		Concurrency           uint64 `json:"concurrency"`
+
 		NativeJSONSchema             string `json:"native_json_schema"`
 		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
-		ReasoningBudgetSupported     bool   `json:"reasoning_budget_supported"`
-		StreamingLowSupported        bool   `json:"streaming_low_supported"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -163,7 +145,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
 	}
-	baseURL, private, err := ValidateByokURL(doc.BaseURL)
+	baseURL, _, err := ValidateByokURL(doc.BaseURL)
 	if err != nil {
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials are invalid."}
@@ -194,29 +176,23 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		window = defaultByokContextWindow
 	}
 	concurrency := min(doc.Concurrency, maxByokConcurrency)
-	probedSlots := min(doc.ProbedSlots, maxByokConcurrency)
+
 	creds := &ByokCredentials{
-		Schema:                       byokCredentialsSchema,
-		Protocol:                     doc.Protocol,
-		BaseURL:                      baseURL,
-		Path:                         urlPath,
-		Endpoint:                     endpoint,
-		APIKey:                       doc.APIKey,
-		ModelID:                      modelID,
-		ContextWindow:                window,
-		ExplicitContextWindow:        explicitWindow,
-		SupportedEfforts:             byokEffortsForPolicy(doc.SupportedEfforts, policy),
-		Concurrency:                  concurrency,
-		ProbedSlots:                  probedSlots,
-		Engine:                       policy.EngineName(doc.Engine),
-		ThinkingControl:              policy.ThinkingControl(doc.ThinkingControl),
+		Schema:                byokCredentialsSchema,
+		Protocol:              doc.Protocol,
+		BaseURL:               baseURL,
+		Path:                  urlPath,
+		Endpoint:              endpoint,
+		APIKey:                doc.APIKey,
+		ModelID:               modelID,
+		ContextWindow:         window,
+		ExplicitContextWindow: explicitWindow,
+		SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
+		Concurrency:           concurrency,
+
 		NativeJSONSchema:             normalizePiNativeJSONSchema(doc.NativeJSONSchema),
 		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),
 		KeySaved:                     doc.APIKey != "",
-	}
-	if private && creds.Protocol == "openai-chat" && creds.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming && policy.View(creds.ThinkingControl, creds.SupportedEfforts, true).Thinking.Budget {
-		creds.ReasoningBudgetSupported = doc.ReasoningBudgetSupported
-		creds.StreamingLowSupported = doc.StreamingLowSupported || doc.ReasoningBudgetSupported
 	}
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
@@ -226,7 +202,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
 			cached := *creds
 			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
-			byokCredentialsCache.setIfGen(path, postReadInfo, cachedByokCredentials{policy: policy, creds: cached}, cacheGen)
+			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
 		}
 	}
 	return creds, nil
@@ -239,9 +215,9 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
 	}
 	creds.Schema = byokCredentialsSchema
-	policy := kitpolicy.Current()
-	creds.SupportedEfforts = byokEffortsForPolicy(creds.SupportedEfforts, policy)
-	creds.Engine = policy.EngineName(creds.Engine)
+
+	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
+
 	creds.KeySaved = creds.APIKey != ""
 	path := filepath.Join(stateDir, byokCredentialsFileName)
 	err := writePrivateJSON(path, creds)

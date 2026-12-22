@@ -74,3 +74,8 @@ func WriteFile(path string, data []byte, exclusive bool) error {
 	}
 	return ReplaceFile(temp, path)
 }
+
+// PublishDirectory moves a staged tree into place without replacing an existing entry.
+func PublishDirectory(source, destination string) error {
+	return publishExclusive(source, destination)
+}

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestPolyStrataPromptExceedsContext(t *testing.T) {
+func TestMessagesPromptExceedsContext(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(key, []byte("test-key"), 0600); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestPolyStrataPromptExceedsContext(t *testing.T) {
 			}))
 			defer server.Close()
 			spec := DirectPiModelSpec{Model: "fixture", ContextTokens: 32768, BaseURL: server.URL + "/v1/", APIKeyFile: key}
-			if got := spec.PolyStrataPromptExceedsContext(t.Context(), "Answer.", "Question"); got != tc.want {
+			if got := spec.MessagesPromptExceedsContext(t.Context(), "Answer.", "Question"); got != tc.want {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})

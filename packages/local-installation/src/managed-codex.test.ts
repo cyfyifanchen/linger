@@ -1,7 +1,8 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { runLocalmodels } from "./localmodels-tool.js";
+import * as kit from "./localmodels-tool.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   checkRuntimeModel,
@@ -13,54 +14,44 @@ const home = path.resolve("/owned");
 const instance = path.join(home, "instances", "default");
 const tempRoots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(
     tempRoots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
 });
-it("delegates Responses probing and Codex model profile construction upstream via stdin", async () => {
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: '{"saved":true}',
-    stderr: "",
+it("uses the daemon Responses check and only publishes a verified Codex profile on save", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "managed-codex-check-"));
+  tempRoots.push(dir);
+  const root = path.join(dir, "instances", "default");
+  const model = {
+    baseUrl: "https://gateway.example/v1",
+    model: "owner-model",
+    apiKey: "private-key",
+  };
+  const check = vi.fn(async () => ({
+    ok: true as const,
+    protocol: "openai-responses" as const,
+    modelId: model.model,
+    url: model.baseUrl,
+    contextWindow: 32768,
   }));
-  await configureManagedCodex(
-    instance,
-    {
-      baseUrl: "https://gateway.example/v1",
-      model: "owner-model",
-      apiKey: "private-key",
-    },
-    new AbortController().signal,
-    { localmodels },
+  const signal = new AbortController().signal;
+  await checkRuntimeModel(model, signal, { home: dir, check });
+  expect(await readManagedModel(root)).toBeUndefined();
+  await configureManagedCodex(root, model, signal, { check });
+  expect(check).toHaveBeenCalledWith(
+    dir,
+    expect.objectContaining({ endpoint: "/responses", modelId: model.model }),
+    signal,
   );
-  expect(localmodels).toHaveBeenCalledWith(
-    home,
-    [
-      "harness",
-      "auth",
-      "--root",
-      path.join(home, "runtime", "harness"),
-      "--runtime",
-      "codex",
-      "--config-stdin",
-      "--json",
-    ],
-    expect.objectContaining({
-      input: JSON.stringify({
-        provider: "openai-compatible",
-        apiKey: "private-key",
-        baseUrl: "https://gateway.example/v1",
-        modelId: "owner-model",
-        wireApi: "responses",
-      }),
-    }),
-  );
-  expect(JSON.stringify(localmodels.mock.calls[0]![1])).not.toContain(
-    "private-key",
-  );
+  expect(await readManagedModel(root)).toEqual({
+    baseUrl: model.baseUrl,
+    model: model.model,
+    keySaved: true,
+  });
 });
-it("does not return upstream errors or credentials when configuration fails", async () => {
+it("redacts verification failures", async () => {
   await expect(
     configureManagedCodex(
       instance,
@@ -71,93 +62,40 @@ it("does not return upstream errors or credentials when configuration fails", as
       },
       new AbortController().signal,
       {
-        localmodels: vi.fn<typeof runLocalmodels>(async () => ({
-          code: 1,
-          stdout: "private-key",
-          stderr: "secret",
-        })),
+        check: async () => {
+          throw new Error("private-key");
+        },
       },
     ),
   ).rejects.toThrow("Runtime model configuration failed");
 });
 
-it("delegates read-only model checks without saving a profile", async () => {
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: '{"verified":true}',
-    stderr: "",
-  }));
-  await checkRuntimeModel(
-    {
-      baseUrl: "https://gateway.example/v1",
-      model: "owner-model",
-      apiKey: "private-key",
-    },
-    new AbortController().signal,
-    { home, localmodels },
-  );
-  expect(localmodels.mock.calls[0]![1]).toContain("--check");
-});
-
-it("readManagedModel reads descriptors without invoking local-daemon", async () => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "managed-codex-nodaemon-"));
+it("reads only verified legacy display metadata without a runtime or Kit", async () => {
+  const scratch = await mkdtemp(path.join(tmpdir(), "managed-codex-metadata-"));
   tempRoots.push(scratch);
-  const instanceRoot = path.join(scratch, "instances", "default");
-  await mkdir(instanceRoot, { recursive: true });
-  await writeFile(
-    path.join(instanceRoot, "setup-choice.json"),
-    JSON.stringify({ choice: "codex" }),
-    { mode: 0o600 },
-  );
-
-  const marker = path.join(scratch, "daemon-probed");
-  const fakeDaemon = path.join(
-    scratch,
-    process.platform === "win32"
-      ? "linger-computer-daemon.cmd"
-      : "linger-computer-daemon",
-  );
-  await writeFile(
-    fakeDaemon,
-    process.platform === "win32"
-      ? `@echo probed > "${marker}"\r\n@exit /b 1\r\n`
-      : `#!/bin/sh\necho probed > ${JSON.stringify(marker)}\nexit 1\n`,
-    { mode: 0o700 },
-  );
-  vi.stubEnv("LINGER_COMPUTER_DAEMON", fakeDaemon);
-
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: JSON.stringify({
-      schema: "localmodels.harness-status/v1",
-      runtimes: [
-        {
-          runtime: "codex",
-          executable: "/managed/codex",
-          argvPrefix: [],
-          installed: true,
-          authenticated: false,
-          authMode: null,
-          environment: { CODEX_HOME: "/managed/codex-home" },
-          modelConfig: {
-            baseUrl: "https://gateway.example/v1",
-            model: "owner-model",
-            keySaved: true,
-          },
-          loginCommand: null,
-        },
-      ],
-    }),
-    stderr: "",
-  }));
-
-  const model = await readManagedModel(instanceRoot, { localmodels });
-  expect(model).toEqual({
+  const root = path.join(scratch, "instances", "default");
+  const dir = path.join(scratch, "runtime", "harness", "runtime", "codex");
+  await mkdir(dir, { recursive: true });
+  const metadata = {
     baseUrl: "https://gateway.example/v1",
     model: "owner-model",
     keySaved: true,
-  });
-  await expect(access(marker)).rejects.toThrow();
+  };
+  const raw = JSON.stringify(metadata);
+  const model = path.join(dir, "model.json");
+  await writeFile(model, raw, { mode: 0o600 });
+  expect(await readManagedModel(root)).toBeUndefined();
+  await writeFile(
+    path.join(dir, "localmodels-auth.json"),
+    JSON.stringify({
+      schema: "localmodels.runtime-auth-owned/v1",
+      files: { "model.json": createHash("sha256").update(raw).digest("hex") },
+    }),
+    { mode: 0o600 },
+  );
+  expect(await readManagedModel(root)).toEqual(metadata);
+  await writeFile(model, "{}");
+  expect(await readManagedModel(root)).toBeUndefined();
 });
 
 it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-source env dirs without spawning localmodels", async () => {
@@ -200,7 +138,7 @@ it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-sour
     { mode: 0o600 },
   );
 
-  const localmodels = vi.fn<typeof runLocalmodels>();
+  const localmodels = vi.spyOn(kit, "runLocalmodels");
   const probeRuntimes = vi.fn(async () => [
     {
       type: "codex" as const,
@@ -213,7 +151,6 @@ it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-sour
   ]);
 
   const env = await managedRuntimeEnvironment(scratch, instanceRoot, {
-    localmodels,
     probeRuntimes,
   });
 
@@ -258,14 +195,14 @@ it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-sour
   const envAfterLegacy = await managedRuntimeEnvironment(
     scratch,
     instanceRoot,
-    { localmodels, probeRuntimes },
+    { probeRuntimes },
   );
   expect(envAfterLegacy).toEqual({
     LINGER_CODEX_PATH: managedCodex,
   });
 });
 
-it("managedRuntimeEnvironment falls back to localmodels harness status when daemon probe is unavailable", async () => {
+it("managedRuntimeEnvironment does not call the Kit when daemon probe is unavailable", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "managed-codex-fallback-"));
   tempRoots.push(scratch);
   const instanceRoot = path.join(scratch, "instances", "default");
@@ -276,38 +213,16 @@ it("managedRuntimeEnvironment falls back to localmodels harness status when daem
     { mode: 0o600 },
   );
 
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: JSON.stringify({
-      schema: "localmodels.harness-status/v1",
-      runtimes: [
-        {
-          runtime: "codex",
-          executable: "/managed/codex",
-          argvPrefix: [],
-          installed: true,
-          authenticated: false,
-          authMode: null,
-          environment: { CODEX_HOME: "/managed/codex-home" },
-          loginCommand: null,
-        },
-      ],
-    }),
-    stderr: "",
-  }));
+  const localmodels = vi.spyOn(kit, "runLocalmodels");
 
   const env = await managedRuntimeEnvironment(scratch, instanceRoot, {
-    localmodels,
     probeRuntimes: async () => null,
   });
-  expect(env).toEqual({
-    CODEX_HOME: "/managed/codex-home",
-    LINGER_CODEX_PATH: "/managed/codex",
-  });
-  expect(localmodels).toHaveBeenCalledTimes(1);
+  expect(env).toEqual({});
+  expect(localmodels).not.toHaveBeenCalled();
 });
 
-it("managedRuntimeEnvironment falls back to localmodels when daemon probe returns status error or omits runtime", async () => {
+it("managedRuntimeEnvironment does not call the Kit when daemon probe returns status error or omits runtime", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "managed-codex-err-"));
   tempRoots.push(scratch);
   const instanceRoot = path.join(scratch, "instances", "default");
@@ -318,28 +233,9 @@ it("managedRuntimeEnvironment falls back to localmodels when daemon probe return
     { mode: 0o600 },
   );
 
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: JSON.stringify({
-      schema: "localmodels.harness-status/v1",
-      runtimes: [
-        {
-          runtime: "codex",
-          executable: "/fallback/codex",
-          argvPrefix: [],
-          installed: true,
-          authenticated: true,
-          authMode: "oauth",
-          environment: { CODEX_HOME: "/fallback/codex-home" },
-          loginCommand: null,
-        },
-      ],
-    }),
-    stderr: "",
-  }));
+  const localmodels = vi.spyOn(kit, "runLocalmodels");
 
   const envOnError = await managedRuntimeEnvironment(scratch, instanceRoot, {
-    localmodels,
     probeRuntimes: async () => [
       {
         type: "codex" as const,
@@ -349,18 +245,11 @@ it("managedRuntimeEnvironment falls back to localmodels when daemon probe return
       },
     ],
   });
-  expect(envOnError).toEqual({
-    CODEX_HOME: "/fallback/codex-home",
-    LINGER_CODEX_PATH: "/fallback/codex",
-  });
+  expect(envOnError).toEqual({});
 
   const envOnMissing = await managedRuntimeEnvironment(scratch, instanceRoot, {
-    localmodels,
     probeRuntimes: async () => [],
   });
-  expect(envOnMissing).toEqual({
-    CODEX_HOME: "/fallback/codex-home",
-    LINGER_CODEX_PATH: "/fallback/codex",
-  });
-  expect(localmodels).toHaveBeenCalledTimes(2);
+  expect(envOnMissing).toEqual({});
+  expect(localmodels).not.toHaveBeenCalled();
 });

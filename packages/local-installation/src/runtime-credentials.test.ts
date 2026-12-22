@@ -1,66 +1,49 @@
-import type { runLocalmodels } from "./localmodels-tool.js";
 import { expect, test, vi } from "vitest";
-import { saveRuntimeApiKey } from "./runtime-credentials.js";
-import { readdir } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
-const home = path.resolve("/owned");
-const instance = path.join(home, "instances", "default");
-test("delegates credential verification and native profile writing upstream through private stdin", async () => {
-  const localmodels = vi.fn<typeof runLocalmodels>(async () => ({
-    code: 0,
-    stdout: '{"schema":"localmodels.harness-auth/v1","saved":true}',
-    stderr: "",
-  }));
-  await saveRuntimeApiKey(
-    instance,
-    "pi",
-    "openai-compatible",
-    "private-key",
-    { baseUrl: "http://127.0.0.1:18100/v1", model: "owner-model" },
-    { localmodels },
-  );
-  expect(localmodels).toHaveBeenCalledWith(
-    home,
-    [
-      "harness",
-      "auth",
-      "--root",
-      path.join(home, "runtime", "harness"),
-      "--runtime",
-      "pi",
-      "--config-stdin",
-      "--json",
-    ],
-    expect.objectContaining({
-      input: JSON.stringify({
-        provider: "openai-compatible",
-        apiKey: "private-key",
-        baseUrl: "http://127.0.0.1:18100/v1",
-        modelId: "owner-model",
-      }),
-    }),
-  );
-  expect(JSON.stringify(localmodels.mock.calls[0]![1])).not.toContain(
-    "private-key",
-  );
-});
-test("redacts upstream rejection and does not write installer-owned profile files", async () => {
-  const { mkdtemp, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const root = await mkdtemp(path.join(tmpdir(), "credential-delegate-"));
+import { tmpdir } from "node:os";
+import { saveRuntimeApiKey } from "./runtime-credentials.js";
+import { readRuntimeProfile, saveRuntimeProfile } from "./runtime-profile.js";
+const instance = path.resolve("/owned/instances/default");
+test("uses the daemon to verify API credentials before writing a private native profile", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "credential-"));
+  const root = path.join(home, "instances/default");
   try {
     await expect(
       saveRuntimeApiKey(root, "claude", "anthropic", "private-key", undefined, {
-        localmodels: vi.fn<typeof runLocalmodels>(async () => ({
-          code: 1,
-          stdout: "secret-provider-body",
-          stderr: "private-key",
-        })),
+        list: async () => {
+          throw new Error("private-key");
+        },
       }),
     ).rejects.toThrow("Runtime credential configuration failed");
-    expect(await readdir(root)).toEqual([]);
+    expect(await readdir(home)).toEqual([]);
+    await saveRuntimeApiKey(
+      root,
+      "pi",
+      "openai-compatible",
+      "private-key",
+      { baseUrl: "http://127.0.0.1:18100/v1", model: "owner-model" },
+      {
+        check: async () => ({
+          ok: true,
+          protocol: "openai-chat",
+          url: "http://127.0.0.1:18100/v1",
+          modelId: "owner-model",
+          contextWindow: 32768,
+        }),
+      },
+    );
+    const profile = await readRuntimeProfile(home, "pi");
+    expect(profile?.contents.get("models.json")).toContain(
+      '"contextWindow":32768',
+    );
+    await saveRuntimeProfile(home, "pi", { "auth.json": "{}" });
+    expect((await readdir(profile!.directory)).sort()).toEqual([
+      "auth.json",
+      "linger-auth.json",
+    ]);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
   }
 });
 test("rejects malformed user input before upstream access", async () => {
@@ -77,7 +60,8 @@ test("rejects malformed user input before upstream access", async () => {
   ] as const) {
     await expect(
       saveRuntimeApiKey(instance, runtime, provider, key, model, {
-        localmodels,
+        check: localmodels,
+        list: localmodels,
       }),
     ).rejects.toThrow();
   }

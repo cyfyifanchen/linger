@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
+import type { ModelSourceMode } from "./daemon-model-source.js";
 import { runProcess } from "./process.js";
 import { privateDirectory } from "./instance.js";
 import type { InstallOutcome, InstallerEvent } from "./events.js";
@@ -14,6 +15,8 @@ export type Dependency = "codex" | "claude" | "pi" | "antigravity";
 export interface PreparationOptions {
   home: string;
   dependency: Dependency;
+  /** Only on-device models may fall back to installing Pi through the Kit. */
+  source?: ModelSourceMode;
   signal: AbortSignal;
   onEvent: (event: InstallerEvent) => void;
   interactive?: boolean;

@@ -332,17 +332,12 @@ Gateway and runs Agents. The daemon exits with the app.
   subscription"). Every card
   carries the same mark, with no colour per source: the picked one fills
   with ink and its dot pops in, the others show only its outline.
-  The card picked first is the advice: the Local model when the
-  localmodels report recommends `local-models` with a model that runs now
-  and no subscription runtime is signed in, else Subscription (also while
-  the check runs); Model API key (`byok`) is never picked. While the check (and a first
-  download of the localmodels tool) runs, the Local model card can be
-  picked and says "Checking this computer…" with a soft shimmer, no
-  spinner and no tool names; Continue to it shows step 2's model card as
-  a shimmering outline with Change and Set up workspace off until the answer fills
-  it in. The advice settles once, when the answer arrives (the glider
-  moves); a card the person picked, or went on with, never moves by
-  itself. A local model that cannot run, or is held, shows its card
+  Subscription is initially selected. Probe subscription CLIs independently
+  on entry. Only a Local model selection or recheck may start the local
+  eligibility check and any required Kit download. During that check the card
+  says "Checking this computer…" and the model details stay disabled until
+  the answer arrives. Do not move a selection when a probe completes.
+  A local model that cannot run, or is held, shows its card
   disabled ("Not available here" or "Temporarily unavailable") with the reason and any
   Check again / driver actions inside the Local model card itself (keeping
   step 1 card heights and stage top offset stable across check completion),
@@ -603,8 +598,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `com.apple.quarantine` before running recursive `xattr -dr`. Before
   `UpdaterModule` announces an unpacked macOS bundle or Windows archive `ready`,
   `prepareUpdateTool` (resolving `resources/app/dist/installer` on Windows and
-  `Contents/Resources/app/dist/installer` on macOS) best-effort pre-fetches
-  that bundle's pinned `localmodels` tool (explicitly with `origin: "bundled"`
+  `Contents/Resources/app/dist/installer` on macOS) only pre-fetches
+  a local deployment's pinned `localmodels` tool (explicitly with `origin: "bundled"`
   so the incoming Shell's bundled archive stages cleanly without colliding with
   or mutating the running Shell's `<home>/tools/localmodels/active.json`) into
   the enrolled local installation's tool cache, pre-stages the staged bundle's packed source
@@ -614,8 +609,11 @@ Gateway and runs Agents. The daemon exits with the app.
   `<defaultHome>/desktop/node/v<version>/node.exe` on Windows, or
   `runtime/bin/node` to `.../bin/node` on macOS, logged as
   `local_server.update_node_prepared`) without mutating setup/resume progress or
-  getting deleted by background pruning (failures warn as
-  `update.prepare_failed` without blocking the app update). A prune never removes a folder a running process
+  getting deleted by background pruning. Preparation failures normally warn
+  as `update.prepare_failed`. If a local source lacks a compatible installed
+  Kit, a missing or unverifiable replacement blocks readiness. Preserve the
+  running installation until the replacement is available.
+  A prune never removes a folder a running process
   still starts from (`foldersInUse`; when processes cannot be listed, it
   removes nothing) and logs `local_server.source_in_use` instead. To keep a retired source folder
   during cleanup, create an empty `.linger-keep` in `<home>/desktop/source/<archive-hash-prefix>/`
@@ -1565,16 +1563,19 @@ building a package.
   the runtime again; a change updates `runtimeEnvironment` and restarts the
   daemon once its tasks end (`computer.runtime`), so an install from before
   the daemon knew the tool gains it. Managed local setup and fast resume
-  wait for a usable Kit before Ready. Subscription and saved BYOK can resume
-  offline and stage the Kit in the background. Explicit BYOK discovery waits
-  for a Kit before starting the endpoint timeout. Require Kit `0.2.6rc1` or
-  later with a native adapter and `engine-update-policy.json`. The Daemon
+  wait for a usable Kit before Ready. A persisted source takes precedence over
+  the original setup choice. Subscription and BYOK need no local Kit or Python
+  for discovery, activation or resume. Do not stage or repair a Kit for these
+  sources. Preserve existing local library paths even for an older Kit
+  during offline resume. Subscription repairs must use and retain the same
+  instance account profile as discovery. Local deployments require Kit
+  `0.2.7rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
   validates both policies. Resolve an older pin through the signed Computer
   updater when no compatible active Kit exists. When
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly
   pinned kit is not yet staged, `#adoptRuntime` preserves existing verified
   `LINGER_LOCALMODELS_*` paths on disk instead of wiping them (avoiding an
-  intermediate disabled daemon restart and offline kit loss). Once Ready (or
+  intermediate disabled daemon restart and offline kit loss). For local models, once Ready (or
   post-fast-ready reconcile) completes without an installer-verified
   `LINGER_LOCALMODELS_*` tool (including when `#adoptRuntime` preserved paths
   from prior config across a missing or corrupted target kit),

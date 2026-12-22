@@ -163,8 +163,8 @@
     },
     "computer-kit-fixture": {
       "owner": "out-of-env",
-      "description": "GitHub Actions supplies the runner identity for the Computer tests that verify and unpack the pinned Kit.",
-      "names": ["GITHUB_ACTIONS"]
+      "description": "GitHub Actions supplies the runner identity and temporary cache directory for Computer tests that verify and unpack the pinned Kit.",
+      "names": ["GITHUB_ACTIONS", "RUNNER_TEMP"]
     },
     "installer": {
       "owner": "out-of-env",

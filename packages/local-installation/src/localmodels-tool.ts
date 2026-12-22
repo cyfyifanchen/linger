@@ -816,7 +816,7 @@ async function verifyBundledArchive(
 }
 
 // First signed Kit with localmodels.inference/v1. Keep in sync with the Daemon.
-export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.6rc1";
+export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.7rc1";
 
 export function supportsInferenceKit(version: string | undefined): boolean {
   if (!version) return false;

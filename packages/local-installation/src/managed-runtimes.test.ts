@@ -20,6 +20,7 @@ import {
   prepareRuntime,
   runtimeEnvironmentFromDescriptors,
 } from "./managed-runtimes.js";
+import { saveRuntimeProfile, readRuntimeProfile } from "./runtime-profile.js";
 import { atomicPrivate, privateDirectory } from "./instance.js";
 const noDaemon = async () => null;
 const roots: string[] = [];
@@ -50,16 +51,21 @@ const status = (runtime = "claude", ready = false) => ({
 async function fixture() {
   const home = await mkdtemp(path.join(tmpdir(), "runtime-delegate-"));
   roots.push(home);
-  return { home, signal: new AbortController().signal, onEvent: vi.fn() };
+  return {
+    home,
+    source: "local" as const,
+    signal: new AbortController().signal,
+    onEvent: vi.fn(),
+  };
 }
 it("uses upstream status and OAuth descriptors without provider-specific probes", async () => {
   const options = await fixture();
   const localmodels = vi.fn(async () => ({
     code: 0,
-    stdout: JSON.stringify(status()),
+    stdout: JSON.stringify(status("pi")),
     stderr: "",
   }));
-  const value = await inspectRuntime("claude", options, {
+  const value = await inspectRuntime("pi", options, {
     localmodels,
     probeRuntimes: noDaemon,
   });
@@ -80,7 +86,7 @@ it("uses upstream status and OAuth descriptors without provider-specific probes"
       "--root",
       path.join(options.home, "runtime", "harness"),
       "--runtime",
-      "claude",
+      "pi",
       "--json",
     ],
   ]);
@@ -130,7 +136,7 @@ it("does not fall back to an installer when upstream fails", async () => {
   const options = await fixture();
   const run = vi.fn();
   await expect(
-    installNativeRuntime("codex", options, {
+    installNativeRuntime("pi", options, {
       run,
       probeRuntimes: noDaemon,
       localmodels: vi.fn(async () => ({
@@ -291,7 +297,7 @@ it("names the upstream cause of a failed Harness apply and logs its output", asy
         JSON.stringify({
           schema: "localmodels.harness-plan/v1",
           id: "a".repeat(64),
-          runtime: "claude",
+          runtime: "pi",
         }),
       );
     return {
@@ -309,7 +315,7 @@ it("names the upstream cause of a failed Harness apply and logs its output", asy
     };
   });
   const failure = await installNativeRuntime(
-    "claude",
+    "pi",
     { ...options, onEvent: (event) => events.push(event.message) },
     { localmodels, probeRuntimes: noDaemon },
   ).catch((error: Error & { code: string }) => error);
@@ -749,95 +755,89 @@ it("falls back directly to local-daemon observations when localmodels harness st
   expect(inspection.descriptor.status).toBe("ready");
 });
 
-it("refuses to reuse an incompatible local runtime and passes managed harness paths to local-daemon", async () => {
-  const options = await fixture();
-  const id = "e".repeat(64);
-  const managedClaude = path.join(
-    options.home,
-    "runtime",
-    "harness",
-    "tools",
-    "claude",
-    "2.1.310",
-    "claude",
-  );
-  const localmodels = vi.fn(async (_home: string, args: string[]) => {
-    if (args[1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify(status("claude", true)),
-        stderr: "",
-      };
-    }
-    if (args[1] === "plan") {
-      await writeFile(
-        args[args.indexOf("--out") + 1]!,
-        JSON.stringify({
-          schema: "localmodels.harness-plan/v1",
-          id,
-          runtime: "claude",
-        }),
-      );
-    }
-    if (args[1] === "apply") {
-      const applied = status("claude", true);
-      applied.runtimes[0]!.executable = managedClaude;
-      return {
-        code: 0,
-        stdout: JSON.stringify(applied),
-        stderr: "",
-      };
-    }
-    return { code: 0, stdout: "", stderr: "" };
-  });
-  let calls = 0;
-  const probeRuntimes = vi.fn(async () => {
-    calls += 1;
-    if (calls === 1) {
-      return [
-        {
-          type: "claude" as const,
-          status: "incompatible" as const,
-          installed: true,
-          authenticated: false,
-          version: "2.1.100 (Claude Code)",
-          requiredVersion: "2.1.282",
-          executable: "/usr/local/bin/claude",
-        },
-      ];
-    }
-    return [
+it.each(["incompatible", "not_installed"] as const)(
+  "keeps the managed account when repairing a %s Codex runtime across an update",
+  async (status) => {
+    const options = await fixture();
+    await saveRuntimeProfile(options.home, "codex", { "auth.json": "{}" });
+    const profile = (await readRuntimeProfile(options.home, "codex"))!;
+    const localmodels = vi.fn();
+    const onDescriptor = vi.fn();
+    await prepareRuntime(
+      "codex",
       {
-        type: "claude" as const,
-        status: "ready" as const,
-        installed: true,
-        authenticated: true,
-        version: "2.1.310 (Claude Code)",
-        requiredVersion: "2.1.282",
-        executable: managedClaude,
+        ...options,
+        source: "subscription",
+        reuseInstalledIfCompatible: true,
+        onDescriptor,
       },
-    ];
-  });
+      {
+        localmodels,
+        runtimeBaselines: { codex: "0.166.0" },
+        probeRuntimes: async () => [
+          {
+            type: "codex",
+            status,
+            installed: status === "incompatible",
+            authenticated: false,
+            version: "0.1.0",
+          },
+        ],
+        installWithDaemon: async ({ env }) => {
+          expect(env?.CODEX_HOME).toBe(profile.directory);
+          return {
+            installed: true,
+            authenticated: true,
+            executable: process.execPath,
+            version: "0.171.0",
+          };
+        },
+      },
+    );
+    expect(onDescriptor).toHaveBeenCalledWith(
+      expect.objectContaining({
+        executable: process.execPath,
+        configFingerprint: profile.fingerprint,
+        computer: { authFile: path.join(profile.directory, "auth.json") },
+      }),
+    );
+    expect(
+      runtimeEnvironmentFromDescriptors([onDescriptor.mock.calls[0]![0]])
+        .CODEX_HOME,
+    ).toBe(profile.directory);
+    expect(localmodels).not.toHaveBeenCalled();
+  },
+);
 
-  const outcome = await prepareRuntime(
+it("repairs an incompatible subscription runtime with the native installer and no Kit", async () => {
+  const options = await fixture();
+  const localmodels = vi.fn();
+  const installWithDaemon = vi.fn(async (_input: unknown) => ({
+    installed: true,
+    authenticated: true,
+    executable: "/managed/claude",
+  }));
+  const result = await prepareRuntime(
     "claude",
     { ...options, reuseInstalled: true },
-    { localmodels, probeRuntimes },
+    {
+      localmodels,
+      installWithDaemon,
+      probeRuntimes: async () => [
+        {
+          type: "claude",
+          status: "incompatible",
+          installed: true,
+          authenticated: false,
+          version: "2.1.100",
+        },
+      ],
+    },
   );
-  expect(outcome.state).toBe("ready");
-  // No private Harness here yet, so the check is the daemon's alone.
-  expect(localmodels.mock.calls.map(([, args]) => args[1])).toEqual([
-    "plan",
-    "apply",
-  ]);
-  // Second probe verifies the newly installed managed harness binary via configuredPaths
-  // without a redundant third probe in prepareRuntime.
-  expect(probeRuntimes).toHaveBeenCalledTimes(2);
-  expect(probeRuntimes).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      configuredPaths: { claude: managedClaude },
-    }),
-  );
+  expect(result.state).toBe("ready");
+  expect(installWithDaemon).toHaveBeenCalledOnce();
+  expect(installWithDaemon.mock.calls[0]?.[0]).not.toHaveProperty("tool");
+  expect(localmodels).not.toHaveBeenCalled();
 });
 
 it("inspectRuntimeDescriptors reads localmodels descriptors without invoking local-daemon", async () => {
@@ -1286,30 +1286,15 @@ it.each([
   ],
   ["daemon_unavailable", null],
 ])(
-  "prepareRuntime with reuseInstalledIfCompatible falls back to harness plan/apply and resolves lazy env when %s",
+  "prepareRuntime with reuseInstalledIfCompatible uses the native installer and resolves lazy env when %s",
   async (_label, observation) => {
     const options = await fixture();
-    const id = "f".repeat(64);
-    const localmodels = vi.fn(
-      async (_home: string, args: string[], _opts?: unknown) => {
-        if (args[1] === "plan") {
-          await writeFile(
-            args[args.indexOf("--out") + 1]!,
-            JSON.stringify({
-              schema: "localmodels.harness-plan/v1",
-              id,
-              runtime: "codex",
-            }),
-          );
-        }
-        return {
-          code: 0,
-          stdout:
-            args[1] === "apply" ? JSON.stringify(status("codex", true)) : "",
-          stderr: "",
-        };
-      },
-    );
+    const localmodels = vi.fn();
+    const installWithDaemon = vi.fn(async (_input: unknown) => ({
+      installed: true,
+      authenticated: true,
+      executable: "/managed/codex",
+    }));
     const resolveEnv = vi.fn(async () => ({
       CODEX_HOME: "/lazy/codex-home",
     }));
@@ -1323,6 +1308,7 @@ it.each([
       },
       {
         localmodels,
+        installWithDaemon,
         runtimeBaselines: { codex: "0.166.0" },
         probeRuntimes: vi
           .fn()
@@ -1342,11 +1328,8 @@ it.each([
 
     expect(outcome.code).toBe(0);
     expect(resolveEnv).toHaveBeenCalledTimes(1);
-    expect(localmodels.mock.calls.map(([, args]) => args[1])).toEqual([
-      "plan",
-      "apply",
-    ]);
-    expect(localmodels.mock.calls[0]![2]).toMatchObject({
+    expect(localmodels).not.toHaveBeenCalled();
+    expect(installWithDaemon.mock.calls[0]![0]).toMatchObject({
       env: { CODEX_HOME: "/lazy/codex-home" },
     });
   },
@@ -1403,30 +1386,28 @@ it("asks for sign-in, without installing, when the daemon finds Claude Code sign
   expect(localmodels).not.toHaveBeenCalled();
 });
 
-it("keeps installing the private Harness copy for BYOK even when the daemon finds one", async () => {
+it("uses a discovered Pi without the Kit when BYOK has no bundled Pi", async () => {
   const options = await fixture();
-  const probeRuntimes = vi.fn(async () => [
+  const localmodels = vi.fn();
+  const result = await installNativeRuntime(
+    "pi",
+    { ...options, source: "byok", skipHarnessWhenBundledPiMatches: true },
     {
-      type: "codex" as const,
-      status: "ready" as const,
-      installed: true,
-      authenticated: true,
-      version: "0.171.0",
-      requiredVersion: "0.166.0",
-      executable: "/usr/local/bin/codex",
+      localmodels,
+      resolveBundledPi: async () => undefined,
+      probeRuntimes: async () => [
+        {
+          type: "pi",
+          installed: true,
+          authenticated: true,
+          status: "ready",
+          executable: "/managed/pi",
+        },
+      ],
     },
-  ]);
-  const localmodels = vi.fn(async (_home: string, _args: string[]) => ({
-    code: 1,
-    stdout: "",
-    stderr: "stop here",
-  }));
-  await prepareRuntime(
-    "codex",
-    { ...options, managedHarness: true },
-    { localmodels, probeRuntimes },
-  ).catch(() => undefined);
-  expect(localmodels.mock.calls.map(([, args]) => args[1])).toContain("plan");
+  );
+  expect(result.code).toBe(0);
+  expect(localmodels).not.toHaveBeenCalled();
 });
 
 it("probes host codex directly via daemon when only another runtime has a managed harness", async () => {
@@ -1492,7 +1473,7 @@ it("probes host codex directly via daemon when only another runtime has a manage
   });
   expect(localmodels).not.toHaveBeenCalled();
 
-  // Inspecting claude still reads its managed harness descriptor and reconciles with the daemon.
+  // Existing private executables are passed directly to the daemon.
   const claude = await inspectRuntime("claude", options, {
     localmodels,
     probeRuntimes,
@@ -1503,7 +1484,7 @@ it("probes host codex directly via daemon when only another runtime has a manage
     ready: false,
     executable: managedClaude,
   });
-  expect(localmodels).toHaveBeenCalledTimes(1);
+  expect(localmodels).not.toHaveBeenCalled();
 });
 
 it("installNativeRuntime keeps Pi on direct localmodels harness installation instead of daemon runtime-setup", async () => {
@@ -1544,4 +1525,54 @@ it("installNativeRuntime keeps Pi on direct localmodels harness installation ins
     "plan",
     "apply",
   ]);
+});
+
+it("rejects a failed Pi probe even when an explicit path is set", async () => {
+  const opts = await fixture();
+  const { prepareByokNativeRuntime } = await import("./byok-source.js");
+  await expect(
+    prepareByokNativeRuntime(
+      "pi",
+      {
+        ...opts,
+        source: "byok",
+        env: { LINGER_PI_PATH: path.join(opts.home, "missing") },
+      },
+      {
+        resolveBundledPi: async () => undefined,
+        probeRuntimes: async () => [
+          {
+            type: "pi",
+            status: "error",
+            installed: true,
+            authenticated: false,
+          },
+        ],
+      },
+    ),
+  ).resolves.toMatchObject({
+    state: "failed",
+    message: expect.stringContaining("could not prepare pi"),
+  });
+});
+
+it("keeps the host login for orphan files and incomplete managed profiles", async () => {
+  const { runtimeBinding } = await import("./managed-runtimes.js");
+  const { home } = await fixture();
+  const dir = path.join(home, "runtime/harness/runtime/codex");
+  await privateDirectory(dir);
+  await atomicPrivate(path.join(dir, "config.toml"), "fixture=true");
+  expect((await runtimeBinding(home, "codex")).environment).toEqual({});
+  await atomicPrivate(
+    path.join(dir, "localmodels-auth.json"),
+    JSON.stringify({
+      schema: "localmodels.runtime-auth-owned/v1",
+      files: { "auth.json": "a".repeat(64) },
+    }),
+  );
+  expect((await runtimeBinding(home, "codex")).environment).toEqual({});
+  await atomicPrivate(path.join(dir, "auth.json"), "{}");
+  expect((await runtimeBinding(home, "codex")).environment).toEqual({
+    CODEX_HOME: dir,
+  });
 });

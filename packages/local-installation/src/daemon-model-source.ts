@@ -5,6 +5,8 @@ import {
   mergeCaseInsensitiveEnv,
 } from "./service-proxy.js";
 
+export type ModelSourceMode = "local" | "subscription" | "byok";
+
 export interface DaemonModelSourceOptions {
   readonly daemonExecutable?: string;
   readonly env?: NodeJS.ProcessEnv;

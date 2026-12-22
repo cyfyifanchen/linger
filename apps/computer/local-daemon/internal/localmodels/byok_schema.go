@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
-
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 )
 
 const (
@@ -20,14 +17,12 @@ const (
 	// emits incremental SSE delta chunks; "supported_buffered" proves
 	// enforcement while buffering output until EOS; legacy "supported" is
 	// accepted on read and treated conservatively as buffered.
-	piNativeJSONSchemaSupportedStreaming = kitpolicy.SchemaStreaming
-	piNativeJSONSchemaSupportedBuffered  = kitpolicy.SchemaBuffered
+	piNativeJSONSchemaSupportedStreaming = "supported_streaming"
+	piNativeJSONSchemaSupportedBuffered  = "supported_buffered"
 	piNativeJSONSchemaLegacySupported    = "supported"
-	piNativeJSONSchemaUnsupported        = kitpolicy.SchemaUnsupported
+	piNativeJSONSchemaUnsupported        = "unsupported"
 
-	// StreamingReasoningBudgetTokens is the limit probed for live speech.
-	StreamingReasoningBudgetTokens = 16
-	byokNativeSchemaProbeTimeout   = 6 * time.Second
+	byokNativeSchemaProbeTimeout = 6 * time.Second
 )
 
 func normalizePiNativeJSONSchema(raw string) string {
@@ -45,61 +40,53 @@ func normalizePiNativeJSONSchema(raw string) string {
 	}
 }
 
+// Version 2 is the first probe that distinguished SSE deltas from buffered messages.
+const byokStreamingSchemaVersion = 2
+
+func byokSchemaVersion(schema string) int {
+	if schema == "" {
+		return 0
+	}
+	return byokStreamingSchemaVersion
+}
+
 func needsByokNativeJSONSchemaReprobe(creds ByokCredentials) bool {
-	view := kitpolicy.Current().View(creds.ThinkingControl, creds.SupportedEfforts, true)
-	return view.NeedsSchemaProbe(creds.NativeJSONSchema, creds.NativeJSONSchemaProbeVersion, creds.ReasoningBudgetSupported)
+	return creds.NativeJSONSchema == piNativeJSONSchemaLegacySupported || creds.NativeJSONSchema == "" || creds.NativeJSONSchemaProbeVersion < byokStreamingSchemaVersion
 }
 
-func byokRequestEffort(efforts []string) string {
-	return kitpolicy.Current().View("", efforts, true).Connection
-}
-
-func (c ByokCredentials) schemaThinking() kitpolicy.Thinking {
-	return kitpolicy.Current().View(c.ThinkingControl, c.SupportedEfforts, true).Thinking
-}
-
-type byokStreamingSupport struct{ low, budget bool }
-
-func probeByokSchemaWithStatus(ctx context.Context, client *http.Client, endpoint ByokEndpoint, control, status string) (string, int, byokStreamingSupport) {
-	var result struct {
-		Support     string
-		Version     int
-		Low, Budget bool
-	}
-	if endpoint.Protocol != "openai-chat" || endpoint.ModelID == "" || endpoint.RequestURL() == "" {
-		return "", 0, byokStreamingSupport{}
-	}
-	args := map[string]any{"op": "schema", "status": status, "control": control, "private": endpoint.Private, "model": endpoint.ModelID, "efforts": endpoint.SupportedEfforts, "tokens": StreamingReasoningBudgetTokens}
-	calls := 0
-	err := kitpolicy.Inspect(ctx, args, func(a kitpolicy.Action) (any, error) {
-		calls++
-		if a.Action != "completion" || a.Payload["model"] != endpoint.ModelID || calls > 3 || (!endpoint.Private && calls > 1) {
-			return nil, errAdapterAction
-		}
-		return requestByokSchema(ctx, client, endpoint, a.Payload), nil
-	}, &result)
-	if err != nil {
-		return "", 0, byokStreamingSupport{}
-	}
-	support := normalizePiNativeJSONSchema(result.Support)
-	low := result.Low && endpoint.Private && support == piNativeJSONSchemaSupportedStreaming
-	return support, result.Version, byokStreamingSupport{low: low, budget: low && result.Budget}
-}
-
-func requestByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, payload map[string]any) map[string]any {
-	if ctx.Err() != nil {
-		return map[string]any{}
-	}
-	// Slow reasoning must not consume the fallback's deadline.
+func probeByokSchema(ctx context.Context, client *http.Client, endpoint ByokEndpoint, effort string) string {
 	ctx, cancel := context.WithTimeout(ctx, byokNativeSchemaProbeTimeout)
 	defer cancel()
+	payload := map[string]any{
+		"model":    endpoint.ModelID,
+		"stream":   true,
+		"messages": []map[string]string{{"role": "user", "content": "Reply with ok."}},
+		"response_format": map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "structured_output",
+				"strict": true,
+				"schema": map[string]any{
+					"type":                 "object",
+					"additionalProperties": false,
+					"required":             []string{"ok"},
+					"properties": map[string]any{
+						"ok": map[string]any{"type": "boolean"},
+					},
+				},
+			},
+		},
+	}
+	if effort != "" {
+		payload["reasoning_effort"] = effort
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return map[string]any{}
+		return ""
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.RequestURL(), bytes.NewReader(encoded))
 	if err != nil {
-		return map[string]any{}
+		return ""
 	}
 	setByokHeaders(req, "openai-chat", endpoint.APIKey)
 	req.Header.Set("Accept", "text/event-stream, application/json")
@@ -110,25 +97,114 @@ func requestByokSchema(ctx context.Context, client *http.Client, endpoint ByokEn
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return map[string]any{"timeout": os.IsTimeout(err)}
+		return ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusGatewayTimeout {
-		return map[string]any{"timeout": true}
+		return ""
 	}
 	if resp.StatusCode == http.StatusTooManyRequests ||
 		(resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
-		return map[string]any{}
+		return ""
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return map[string]any{"rejected": true}
+		return piNativeJSONSchemaUnsupported
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxByokProbeBytes+1))
 	if readErr != nil {
-		return map[string]any{"timeout": os.IsTimeout(readErr)}
+		return ""
 	}
 	if len(raw) > maxByokProbeBytes {
-		return map[string]any{"rejected": true}
+		return piNativeJSONSchemaUnsupported
 	}
-	return map[string]any{"body": string(raw), "type": resp.Header.Get("Content-Type")}
+	return classifyByokNativeJSONSchemaProbeResponse(resp.Header.Get("Content-Type"), raw)
+}
+
+func classifyByokNativeJSONSchemaProbeResponse(contentType string, raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return piNativeJSONSchemaUnsupported
+	}
+	isSSE := strings.Contains(strings.ToLower(contentType), "text/event-stream") ||
+		bytes.HasPrefix(trimmed, []byte("data:")) ||
+		bytes.HasPrefix(trimmed, []byte("event:")) ||
+		bytes.HasPrefix(trimmed, []byte(":"))
+	if isSSE {
+		content, deltaChunks, messageChunks := parseByokNativeJSONSchemaSSE(trimmed)
+		if !contentMatchesByokNativeJSONSchemaProbe(content) {
+			return piNativeJSONSchemaUnsupported
+		}
+		if deltaChunks >= 1 {
+			return piNativeJSONSchemaSupportedStreaming
+		}
+		if messageChunks >= 1 {
+			return piNativeJSONSchemaSupportedBuffered
+		}
+		return piNativeJSONSchemaUnsupported
+	}
+	var envelope struct {
+		Choices []struct {
+			Message struct {
+				Content any `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(trimmed, &envelope) != nil || len(envelope.Choices) == 0 {
+		return piNativeJSONSchemaUnsupported
+	}
+	content, ok := envelope.Choices[0].Message.Content.(string)
+	if !ok || !contentMatchesByokNativeJSONSchemaProbe(content) {
+		return piNativeJSONSchemaUnsupported
+	}
+	return piNativeJSONSchemaSupportedBuffered
+}
+
+func parseByokNativeJSONSchemaSSE(raw []byte) (content string, deltaChunks, messageChunks int) {
+	var builder strings.Builder
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content any `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content any `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
+			continue
+		}
+		if part, ok := chunk.Choices[0].Delta.Content.(string); ok && part != "" {
+			builder.WriteString(part)
+			deltaChunks++
+			continue
+		}
+		if part, ok := chunk.Choices[0].Message.Content.(string); ok && part != "" {
+			builder.WriteString(part)
+			messageChunks++
+		}
+	}
+	return builder.String(), deltaChunks, messageChunks
+}
+
+func contentMatchesByokNativeJSONSchemaProbe(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		return false
+	}
+	var parsed map[string]any
+	if json.Unmarshal([]byte(trimmed), &parsed) != nil || len(parsed) != 1 {
+		return false
+	}
+	_, isBool := parsed["ok"].(bool)
+	return isBool
 }

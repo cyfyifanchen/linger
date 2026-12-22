@@ -4134,14 +4134,15 @@ test("the native inference floor treats release candidates and stable versions c
     "0.2.5-rc.1",
     "0.2.5rc2",
     "0.2.5",
+    "0.2.6",
   ])
     expect(supportsInferenceKit(version)).toBe(false);
-  for (const version of ["0.2.6rc1", "0.2.6-rc.1", "0.2.6"])
+  for (const version of ["0.2.7rc1", "0.2.7-rc.1", "0.2.7"])
     expect(supportsInferenceKit(version)).toBe(true);
   const f = await fixture();
   const modules = path.join(f.directory, "modules");
   const entry = path.join(modules, "localmodels", "__init__.py");
-  await writeFile(entry, '__version__ = "0.2.6rc1"');
+  await writeFile(entry, '__version__ = "0.2.7rc1"');
   expect(await hasNativeInferenceKit(modules)).toBe(false);
   await writeFile(
     path.join(modules, "localmodels", "inference.py"),
@@ -4175,9 +4176,9 @@ test.skipIf(process.platform === "win32")(
         {},
         daemon,
       );
-    await resolve("0.2.6rc1");
+    await resolve("0.2.7rc1");
     expect(existsSync(log)).toBe(false);
-    await expect(resolve("0.2.5")).rejects.toThrow("0.2.6rc1");
+    await expect(resolve("0.2.5")).rejects.toThrow("0.2.7rc1");
     expect((await readFile(log, "utf8")).split("\n").slice(0, 4)).toEqual([
       "localmodels",
       "update",

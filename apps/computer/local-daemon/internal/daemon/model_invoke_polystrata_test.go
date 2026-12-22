@@ -71,7 +71,7 @@ func checkPolyStrataOverflow(t *testing.T, specLimit uint64, effective, nominal 
 	root := t.TempDir()
 	spec := localmodels.DirectPiModelSpec{
 		Provider: "localmodels-lib-fixture", Model: "fixture", PiModel: model,
-		API: "openai-completions", BaseURL: server.URL + "/v1", ContextTokens: specLimit, Engine: "polystrata",
+		API: "openai-completions", BaseURL: server.URL + "/v1", ContextTokens: specLimit,
 	}
 	dir, _, err := localmodels.SyncLocalPiProfile(root, []localmodels.DirectPiModelSpec{spec}, model)
 	if err != nil {
@@ -83,7 +83,7 @@ func checkPolyStrataOverflow(t *testing.T, specLimit uint64, effective, nominal 
 			effectiveWindow:  effective,
 			nominalWindow:    nominal,
 			piSpecs:          map[string]localmodels.DirectPiModelSpec{model: spec},
-			engines:          map[string]string{model: spec.Engine},
+			engines:          map[string]string{model: "polystrata"},
 			nativeJSONSchema: map[string]bool{model: true},
 		},
 		modelInvoker: provider.ModelInvoker{

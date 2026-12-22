@@ -406,7 +406,7 @@ test("choosing local models makes them the model source", async () => {
     expect.objectContaining({
       home: f.home,
       skipHarnessWhenBundledPiMatches: true,
-      managedHarness: true,
+      source: "local",
     }),
     expect.anything(),
   );
@@ -6891,7 +6891,7 @@ test("restoredLocal with legacy non-Pi runtime always prepares pi", async () => 
   expect(result.code).toBe(0);
   expect(prepareRuntime).toHaveBeenCalledWith(
     "pi",
-    expect.objectContaining({ managedHarness: true }),
+    expect.objectContaining({ source: "local" }),
     expect.anything(),
   );
 });

@@ -1,7 +1,10 @@
 package localmodels
 
 import (
+	"context"
 	"encoding/json"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
@@ -24,11 +27,6 @@ type PiCapabilities struct {
 	NativeSchema    bool
 	StreamingSchema bool
 
-	// A plain text stream and a constrained stream can accept different efforts.
-	streamingLow           bool
-	structuredStreamingLow bool
-	ReasoningBudget        bool
-
 	// Managed loads constrain requests at dispatch. BYOK delegates the
 	// mapping to its Pi profile, including providers with implicit levels.
 	tokens        piTokenPolicy
@@ -41,11 +39,6 @@ func (caps PiCapabilities) SupportsNativeJSONSchema(streaming bool) bool {
 	return caps.NativeSchema && (!streaming || caps.StreamingSchema)
 }
 
-// SupportsStreamingLow reports whether low effort is safe for this stream.
-func (caps PiCapabilities) SupportsStreamingLow(nativeStructured bool) bool {
-	return caps.streamingLow && (!nativeStructured || caps.structuredStreamingLow)
-}
-
 // ThinkingLevel applies only the effort constraints declared by the load.
 func (caps PiCapabilities) ThinkingLevel(requested string) string {
 	if !caps.clampEfforts {
@@ -54,20 +47,13 @@ func (caps PiCapabilities) ThinkingLevel(requested string) string {
 	return resolveLocalThinkingLevel(caps.Efforts, caps.defaultEffort, requested)
 }
 
-// InvokeThinking resolves the Pi effort and the verified voice budget together.
-// Buffered native schema calls can disable thinking when Pi supports it.
-func (caps PiCapabilities) InvokeThinking(requested string, streaming, nativeStructured bool) (string, int) {
+// InvokeThinking allows managed adapters to suppress thinking for buffered structured output.
+func (caps PiCapabilities) InvokeThinking(requested string, streaming, nativeStructured bool) string {
 	effort := caps.ThinkingLevel(requested)
-	if streaming && effort == "none" && caps.SupportsStreamingLow(nativeStructured) {
-		if nativeStructured && caps.ReasoningBudget {
-			return "low", StreamingReasoningBudgetTokens
-		}
-		return "low", 0
-	}
 	if !streaming && nativeStructured && effort != "off" && caps.Adapter.CanDisable {
-		return "none", 0
+		return "none"
 	}
-	return effort, 0
+	return effort
 }
 
 // UIBudgetDescriptor binds the optional UI field to its selected model.
@@ -104,9 +90,10 @@ func (spec DirectPiModelSpec) PiCapabilities() PiCapabilities {
 // context overrides are host facts, never part of the engine's wire adapter.
 type PiModelBinding struct {
 	PiCapabilities
-	Directory     string
-	CatalogWindow int
-	LoadedWindow  int
+	Directory            string
+	CatalogWindow        int
+	LoadedWindow         int
+	PromptExceedsContext func(context.Context, string, string) bool
 }
 
 // RunContextWindow prefers a loaded posture over discovery. The nominal
@@ -155,8 +142,10 @@ func (l *Library) ResolvePiModel(piModel string) PiModelBinding {
 
 func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
 	var b PiModelBinding
+	var selected DirectPiModelSpec
 	for _, spec := range l.specs {
 		if sameLocalPiModel(spec.PiModel, norm) {
+			selected = spec
 			b.PiCapabilities = spec.PiCapabilities()
 			break
 		}
@@ -169,8 +158,15 @@ func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
 				b.Concurrency = *row.Concurrency
 			}
 			if observed := l.runtimeByModel[row.ID]; observed.matches(*row) {
+				if observed.revision != "" && b.LoadedWindow == 0 {
+					b.LoadedWindow = clampContextWindowTokens(b.ContextWindow)
+				}
 				b.Engine, b.PrefillProgress = observed.engineFamily, observed.progress
 				b.NativeSchema, b.StreamingSchema = observed.jsonSchema, observed.streamingJSONSchema
+				if selected.Model != "" && b.Engine != "" && slices.Contains(kitpolicy.Current().MessagesTokenCountEngines, b.Engine) {
+					selected.ContextTokens = uint64(b.RunContextWindow(int(selected.ContextTokens)))
+					b.PromptExceedsContext = selected.MessagesPromptExceedsContext
+				}
 			}
 			return b, true
 		}
@@ -203,8 +199,7 @@ func (m *ModelSource) ResolvePiModel(piModel string) PiModelBinding {
 	return b
 }
 
-// PiCapabilities resolves saved BYOK metadata using the embedded Pi policy,
-// including on Computers without a local Kit installation.
+// PiCapabilities resolves saved BYOK metadata using the endpoint protocol alone.
 func (c *ByokCredentials) PiCapabilities() PiCapabilities {
 	if c == nil {
 		return PiCapabilities{}
@@ -220,7 +215,6 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 	efforts := sanitizeByokEfforts(c.SupportedEfforts)
 	caps := PiCapabilities{
 		PiModel:       byokPiProviderID + "/" + c.ModelID,
-		Engine:        c.Engine,
 		tokens:        byokTokens,
 		Concurrency:   c.EffectiveConcurrency(),
 		ContextWindow: window,
@@ -228,23 +222,40 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		// Pi only sends the mapped off value for reasoning models.
 		Reasoning: true,
 		Vision:    true,
-		Adapter:   kitpolicy.BYOK(piAPI, piBaseURL, kitpolicy.Current().ThinkingControl(c.ThinkingControl), efforts),
+		Adapter:   standardPiAdapter(piAPI, piBaseURL, efforts),
 	}
 	if c.Protocol != "openai-chat" {
 		return caps
 	}
 	caps.StreamingSchema = c.NativeJSONSchema == piNativeJSONSchemaSupportedStreaming
 	caps.NativeSchema = caps.StreamingSchema || c.NativeJSONSchema == piNativeJSONSchemaSupportedBuffered || c.NativeJSONSchema == piNativeJSONSchemaLegacySupported
-	caps.ReasoningBudget = c.ReasoningBudgetSupported
-	thinking := c.schemaThinking()
-	if thinking.Budget {
-		// A public listing alone cannot opt a voice request into extra reasoning.
-		caps.streamingLow = kitpolicy.Current().Profiles[c.ThinkingControl].ImplicitBudget
-		if !caps.streamingLow {
-			_, private, err := ValidateByokURL(c.BaseURL)
-			caps.streamingLow = err == nil && private
-		}
-		caps.structuredStreamingLow = !thinking.VerifyLow || c.StreamingLowSupported
-	}
 	return caps
+}
+
+// Pi uses null to disable an unadvertised level and an omitted off for its default.
+func standardPiAdapter(api, baseURL string, efforts []string) kitpolicy.Adapter {
+	a := kitpolicy.Adapter{Levels: make(map[string]*string)}
+	for _, level := range byokLevels {
+		if slices.Contains(efforts, level) {
+			a.Levels[level] = &level
+		} else {
+			a.Levels[level] = nil
+		}
+	}
+	if slices.Contains(efforts, "none") {
+		none := "none"
+		a.Levels["off"] = &none
+	} else if len(efforts) > 0 {
+		a.Levels["off"] = nil
+	}
+	if api == "openai-completions" {
+		var host string
+		if u, err := url.Parse(baseURL); err == nil {
+			host = strings.TrimRight(strings.ToLower(u.Hostname()), ".")
+		}
+		if host != "api.openai.com" && host != "openrouter.ai" && !strings.HasSuffix(host, ".openrouter.ai") {
+			a.Compat = &piModelCompat{SupportsDeveloperRole: new(bool)}
+		}
+	}
+	return a
 }

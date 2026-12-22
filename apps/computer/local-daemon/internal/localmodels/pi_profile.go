@@ -772,7 +772,7 @@ func byokDefaultThinkingLevel(model piModelEntry) string {
 	if off, present := model.ThinkingLevelMap["off"]; !present || off != nil {
 		return "off"
 	}
-	for _, level := range kitpolicy.Current().Levels {
+	for _, level := range byokLevels {
 		if model.ThinkingLevelMap[level] != nil {
 			return level
 		}

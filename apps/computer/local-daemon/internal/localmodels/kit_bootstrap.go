@@ -11,7 +11,7 @@ import (
 )
 
 // MinimumInferenceKitVersion is the first Kit with native inference support.
-const MinimumInferenceKitVersion = "0.2.6rc1"
+const MinimumInferenceKitVersion = "0.2.7rc1"
 
 func supportsInferenceKit(version string) bool {
 	cmp, err := CompareKitVersion(version, MinimumInferenceKitVersion)

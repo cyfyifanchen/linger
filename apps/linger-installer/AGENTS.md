@@ -56,7 +56,9 @@ stage ticks at most once per step per stage) and outcome, timestamped,
 redacted and capped at 512 KiB, to `<home>/installer/resume.log`, keeping the
 previous run as `resume.1.log`; Save Diagnostics collects both. Cold
 resumes on the same checkout pass `resume: true` so an already-installed runtime
-is reused after one status check, runtime/foundation preparation overlaps
+is reused after one status check. Subscription login uses the same native
+daemon discovery and account binding as resume, without invoking a Kit.
+Runtime/foundation preparation overlaps
 service startup, and inspected runtime descriptors are passed directly to
 `instanceRuntime` without a second status probe; a resume onto another checkout
 passes `reuseInstalledIfCompatible: true` (omitting `resume: true`) so an

@@ -160,7 +160,7 @@ func runProbeRuntimes(ctx context.Context, args []string, environment map[string
 		entry := runtimeProbeEntry{
 			Type:            diagnostic.Type,
 			Status:          diagnostic.Status,
-			Installed:       diagnostic.Status != "not_installed",
+			Installed:       diagnostic.Status != "not_installed" && diagnostic.Status != "error",
 			Authenticated:   diagnostic.Status == "ready",
 			Version:         sanitizeProbeVersion(diagnostic.Version),
 			RequiredVersion: native.MinimumVersions[diagnostic.Type],

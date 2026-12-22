@@ -411,6 +411,30 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
 });
 
+test.each(["subscription", "byok"] as const)(
+  "ignores a broken optional Kit for %s",
+  async (mode) => {
+    vi.mocked(readByokEnvironment).mockResolvedValueOnce({
+      mode,
+      runtime: mode === "byok" ? "pi" : "claude",
+      runtimeModel: "",
+      environment: {},
+      gatewayUrl: undefined,
+    });
+    vi.mocked(readSetupChoice).mockResolvedValueOnce("local-models");
+    vi.mocked(localmodelsComputerTool).mockRejectedValueOnce(
+      new Error("Broken local Kit"),
+    );
+    const runtime = await instanceRuntime("/home", "local");
+    expect(runtime?.environment.LINGER_LOCALMODELS_PYTHON).toBeUndefined();
+    expect(runtime).toBeDefined();
+    expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
+    expect(localmodelsComputerTool).toHaveBeenCalledWith("/home", undefined, {
+      installIfMissing: false,
+    });
+  },
+);
+
 test("downloads missing localmodels tool synchronously only for local-models installations", async () => {
   const downloadedTool = {
     python: "/home/tools/localmodels/xyz/python3",

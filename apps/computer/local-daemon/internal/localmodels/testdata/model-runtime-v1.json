@@ -1,0 +1,26 @@
+{
+  "schema": "localmodels.model-runtime/v1",
+  "model_id": "qwen3-4b:Q4_K_M",
+  "instance_id": "1234567890abcdef1234567890abcdef",
+  "state": "loaded",
+  "resources": {
+    "effective_context_window": 32768,
+    "degraded": true,
+    "requested_context_window": 262144,
+    "degradation_reason": "reduced_context",
+    "effective_concurrency": 2
+  },
+  "inference": {
+    "protocol": "openai-chat",
+    "reasoning_efforts": ["low", "medium", "high"],
+    "vision": false,
+    "json_schema": "supported_streaming"
+  },
+  "optimizations": {
+    "prefix_warmup": false,
+    "room_warmup": false,
+    "conversation_cache": true,
+    "prefill_progress": false
+  },
+  "revision": "f5cd3f8f801762a4"
+}
