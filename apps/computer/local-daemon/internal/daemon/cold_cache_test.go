@@ -262,9 +262,22 @@ func TestColdCacheResumeSkillIndex(t *testing.T) {
 	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
 		t.Fatalf("32K prompt omitted the compact skill index: %d tokens", tokens)
 	}
+	spec.ContextWindow = 65536
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens <= coldCacheRotatePromptTokens {
+		t.Fatalf("64K managed local prompt omitted the compact skill index: %d tokens", tokens)
+	}
+	spec.ContextWindow = 131072
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
+		t.Fatalf("128K managed local prompt = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+	}
 	d.executor.DisableMicroPrefix = true
+	spec.ContextWindow = 32768
 	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
 		t.Fatalf("32K prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
+	}
+	spec.ContextWindow = 65536
+	if _, tokens := d.inspectPiSessionCache(t.Context(), spec); tokens != coldCacheRotatePromptTokens {
+		t.Fatalf("64K prompt with micro prefix disabled = %d tokens, want %d", tokens, coldCacheRotatePromptTokens)
 	}
 }
 
