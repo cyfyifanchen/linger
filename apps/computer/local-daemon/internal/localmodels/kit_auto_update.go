@@ -700,8 +700,8 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 	if !enabled {
 		u.mu.Unlock()
 		autoApplyCancel()
-		cur := u.inspectCurrentKit()
-		u.restoreAvailableAfterAutoOptOut(cand, cur.version, cur.origin, envForced)
+		curVer, curOrig, _, _ := u.inspectCurrentKit()
+		u.restoreAvailableAfterAutoOptOut(cand, curVer, curOrig, envForced)
 		return
 	}
 	u.autoApplyCancel = autoApplyCancel
@@ -719,8 +719,7 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		"bytes", cand.kit.Bytes,
 	)
 
-	cur := u.inspectCurrentKit()
-	curVer, curOrig := cur.version, cur.origin
+	curVer, curOrig, _, _ := u.inspectCurrentKit()
 	staged, stageErr := u.stageAndVerifyCandidate(autoApplyCtx, cand, curVer, curOrig)
 	if stageErr != nil {
 		if disabled, envDisabled := u.isAutoApplyDisabled(); disabled {

@@ -571,7 +571,7 @@ func NewKitUpdater(opts KitUpdaterOptions) *KitUpdater {
 	if disabled {
 		initialState = KitUpdateStateDisabled
 	}
-	cur := u.inspectCurrentKit()
+	cur := u.inspectCurrentKitInfo()
 	curEngines := u.inspectCurrentEngines()
 	if devMode {
 		cur.origin = KitOriginDev
@@ -610,7 +610,7 @@ func (u *KitUpdater) Status() KitUpdateStatus {
 	if u == nil {
 		return KitUpdateStatus{State: KitUpdateStateDisabled}
 	}
-	cur := u.inspectCurrentKit()
+	cur := u.inspectCurrentKitInfo()
 	curEngines := u.inspectCurrentEngines()
 	rollbackAvail, prevVer := u.inspectRollbackTarget()
 	u.mu.Lock()
@@ -818,8 +818,7 @@ func (u *KitUpdater) checkLocked(ctx context.Context, opts KitCheckOptions) (sta
 			"error_code", status.ErrorCode,
 		)
 	}()
-	cur := u.inspectCurrentKit()
-	curVer, curOrig, activeSeq, activeChan := cur.version, cur.origin, cur.activeSequence, cur.activeChannel
+	curVer, curOrig, activeSeq, activeChan := u.inspectCurrentKit()
 	curEngines := u.inspectCurrentEngines()
 	baselineVer := u.effectiveBaselineVersion(curVer)
 
@@ -1373,8 +1372,7 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 		cand = &copied
 	}
 
-	cur := u.inspectCurrentKit()
-	curVer, curOrig := cur.version, cur.origin
+	curVer, curOrig, _, _ := u.inspectCurrentKit()
 
 	// Stage, download (if needed), unpack, verify integrity, and run smoke checks.
 	staged, err := u.stageAndVerifyCandidate(opCtx, cand, curVer, curOrig)
@@ -1530,8 +1528,8 @@ func (u *KitUpdater) activateStagedKit(
 					return u.Status(), errAutoUpdateDisabledByUser
 				}
 			}
-			cur := u.inspectCurrentKit()
-			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), cur.version, cur.origin), err
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 		}
 
 		if u.library != nil {
@@ -1540,8 +1538,8 @@ func (u *KitUpdater) activateStagedKit(
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
 			err := errors.New("local models library is stopping")
-			cur := u.inspectCurrentKit()
-			return u.failStatus("library_stopping", err.Error(), cur.version, cur.origin), err
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
 		}
 		if autoUpdate {
 			if disabled, _ := u.isAutoApplyDisabled(); disabled {
@@ -1579,7 +1577,7 @@ func (u *KitUpdater) commitActivationLocked(
 ) (KitUpdateStatus, error) {
 	prevTool := u.toolHandle.Current()
 	prevOrigin := u.toolHandle.ActiveOrigin()
-	prevVersion := u.inspectCurrentKit().version
+	prevVersion, _, _, _ := u.inspectCurrentKit()
 	_, prevKitDir, _ := KitDirFromTool(prevTool)
 
 	u.updateStatus(func(s *KitUpdateStatus) {
@@ -2014,8 +2012,8 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 	deadline := u.now().Add(u.jobWaitTimeout)
 	for {
 		if err := u.waitForActiveJobs(opCtx, deadline); err != nil {
-			cur := u.inspectCurrentKit()
-			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), cur.version, cur.origin), err
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus(errorCodeFor(err, "jobs_busy_timeout"), err.Error(), curVer, curOrig), err
 		}
 
 		if u.library != nil {
@@ -2024,8 +2022,8 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 		if u.library != nil && u.library.isStoppingOrClosed() {
 			u.library.lifecycleMu.Unlock()
 			err := errors.New("local models library is stopping")
-			cur := u.inspectCurrentKit()
-			return u.failStatus("library_stopping", err.Error(), cur.version, cur.origin), err
+			curVer, curOrig, _, _ := u.inspectCurrentKit()
+			return u.failStatus("library_stopping", err.Error(), curVer, curOrig), err
 		}
 		if u.activeJobCount() > 0 {
 			if u.library != nil {
@@ -2047,8 +2045,7 @@ func (u *KitUpdater) Rollback(ctx context.Context) (KitUpdateStatus, error) {
 
 func (u *KitUpdater) commitRollbackLocked(ctx context.Context) (KitUpdateStatus, error) {
 	curTool := u.toolHandle.Current()
-	cur := u.inspectCurrentKit()
-	curVer, curOrig := cur.version, cur.origin
+	curVer, curOrig, _, _ := u.inspectCurrentKit()
 
 	unlock, lockErr := u.acquireKitUpdateLock(ctx)
 	if lockErr != nil {
@@ -3102,7 +3099,12 @@ type currentKitInfo struct {
 	activeUpdatedAt string
 }
 
-func (u *KitUpdater) inspectCurrentKit() currentKitInfo {
+func (u *KitUpdater) inspectCurrentKit() (version string, origin KitOrigin, activeSequence int64, activeChannel string) {
+	info := u.inspectCurrentKitInfo()
+	return info.version, info.origin, info.activeSequence, info.activeChannel
+}
+
+func (u *KitUpdater) inspectCurrentKitInfo() currentKitInfo {
 	if u == nil {
 		return currentKitInfo{origin: KitOriginBundled}
 	}

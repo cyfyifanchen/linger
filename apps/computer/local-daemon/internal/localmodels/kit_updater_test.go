@@ -4477,3 +4477,112 @@ func TestKitUpdaterLastAppliedAtHydrationAndRollbackLifecycle(t *testing.T) {
 		t.Fatalf("rollback to bundled must clear LastAppliedAt, got st=%+v err=%v", rbToBundled, err)
 	}
 }
+
+func TestInspectCurrentKitMatchesInspectCurrentKitInfo(t *testing.T) {
+	assertParity := func(t *testing.T, u *KitUpdater) currentKitInfo {
+		t.Helper()
+		ver, orig, seq, ch := u.inspectCurrentKit()
+		info := u.inspectCurrentKitInfo()
+		if ver != info.version || orig != info.origin || seq != info.activeSequence || ch != info.activeChannel {
+			t.Fatalf("inspectCurrentKit()=(%q,%q,%d,%q) != inspectCurrentKitInfo()=%+v", ver, orig, seq, ch, info)
+		}
+		return info
+	}
+
+	t.Run("nil_updater", func(t *testing.T) {
+		var nilUpdater *KitUpdater
+		info := assertParity(t, nilUpdater)
+		if info.version != "" || info.origin != KitOriginBundled || info.activeSequence != 0 || info.activeChannel != "" || info.activeUpdatedAt != "" {
+			t.Fatalf("unexpected nil updater info: %+v", info)
+		}
+	})
+
+	t.Run("bundled_and_dev", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+		u := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer u.Close()
+
+		info := assertParity(t, u)
+		if info.version != "0.1.0.dev113" || info.origin != KitOriginBundled || info.activeUpdatedAt != "" {
+			t.Fatalf("unexpected bundled info: %+v", info)
+		}
+
+		uDev := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			Environment:        map[string]string{"LINGER_LOCALMODELS_DEV_PYTHON": "/tmp/dev-py"},
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			PublicKeys:         env.signer.publicKeys(),
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer uDev.Close()
+
+		devInfo := assertParity(t, uDev)
+		if devInfo.origin != KitOriginDev || devInfo.activeUpdatedAt != "" {
+			t.Fatalf("unexpected dev info: %+v", devInfo)
+		}
+	})
+
+	t.Run("active_kit", func(t *testing.T) {
+		env := setupKitUpdaterTestEnv(t, "0.1.0.dev113")
+		arch := buildRunnableKitArchive(t, "0.1.0.dev114", strings.Repeat("1", 40), fakeKitPythonConfig{})
+		raw, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 114, arch, nil, nil)
+		target := CurrentKitTarget()
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cli/localmodels/channels/next/manifest.json":
+				_, _ = w.Write(raw)
+			case "/cli/localmodels/channels/next/manifest.json.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ts.Close()
+
+		t1 := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		u := NewKitUpdater(KitUpdaterOptions{
+			ToolHandle:         env.handle,
+			BundledTool:        env.bundled,
+			ToolsRoot:          env.toolsRoot,
+			StateDirectory:     env.stateDir,
+			BaseDirectory:      env.baseDir,
+			LingerVersion:      "0.2.5",
+			DaemonVersion:      "0.79.0",
+			UpdateChannel:      KitChannelNext,
+			PublicKeys:         env.signer.publicKeys(),
+			HTTPClient:         newRoutedTLSClient(ts),
+			Now:                func() time.Time { return t1 },
+			DisableAutoCheck:   true,
+			DisableNpmFallback: true,
+		})
+		defer u.Close()
+
+		if st, err := u.Apply(context.Background(), KitApplyOptions{Channel: KitChannelNext}); err != nil || st.CurrentOrigin != KitOriginActive {
+			t.Fatalf("apply active kit failed: st=%+v err=%v", st, err)
+		}
+
+		info := assertParity(t, u)
+		if info.version != "0.1.0.dev114" || info.origin != KitOriginActive || info.activeSequence != 114 || info.activeChannel != KitChannelNext || info.activeUpdatedAt != t1.Format(time.RFC3339) {
+			t.Fatalf("unexpected active kit info: %+v", info)
+		}
+	})
+}
