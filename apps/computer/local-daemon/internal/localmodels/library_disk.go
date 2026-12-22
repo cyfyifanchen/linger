@@ -317,7 +317,7 @@ func readRuntimeIndex(stateDir string) (runtimeIndexData, bool) {
 		}
 		models = append(models, rec)
 	}
-	applyDiskCapabilities(stateDir, doc, models)
+	applyDiskCapabilities(stateDir, doc, models, raw)
 	data := runtimeIndexData{
 		models:         models,
 		hadParseErrors: hadParseErrors,

@@ -820,8 +820,8 @@ export class LocalServerModule implements Module {
     | { home: string; controller: AbortController; promise: Promise<void> }
     | undefined;
   #runtimeToolVerifiedByInstaller = false;
-  // Retirement can remove both installation pointers before LocalServer starts.
-  #pendingKitRepairHome: string | undefined;
+  // ComputerDaemon can retire a Kit before LocalServer receives its context.
+  #preStartKitConfig: ModuleContext["config"] | undefined;
   #abortedStaging = new WeakSet<Promise<void>>();
   #prestage: PrestageTask | undefined;
   readonly #prestageSettling = new Map<string, Promise<unknown>>();
@@ -891,6 +891,7 @@ export class LocalServerModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
+    this.#preStartKitConfig = undefined;
     // After a reboot the local services are gone; start them again while the
     // window still points at them. A record of a Quick Install that stopped
     // before this computer connected (the app quit or the computer went off
@@ -1448,8 +1449,9 @@ export class LocalServerModule implements Module {
   }
 
   async #hasInstalledKit(home: string): Promise<boolean> {
-    if (this.#pendingKitRepairHome === home) return true;
-    const environment = this.#ctx?.config.get().runtimeEnvironment;
+    const config = (this.#ctx?.config ?? this.#preStartKitConfig)?.get();
+    if (config?.pendingKitRepairHome === home) return true;
+    const environment = config?.runtimeEnvironment;
     const installed =
       environment && localmodelsToolFromEnvironment(environment);
     if (installed && (await isInstalledLocalmodelsTool(installed))) return true;
@@ -3101,6 +3103,9 @@ export class LocalServerModule implements Module {
         lookupSignal.throwIfAborted();
         this.#ctx?.config.update({
           runtimeEnvironment,
+          ...(this.#runtimeToolVerifiedByInstaller
+            ? { pendingKitRepairHome: undefined }
+            : {}),
           ...(preferredRuntime ? { preferredRuntime } : {}),
         });
         this.#ctx?.log.info("local_server.runtime", {
@@ -5806,6 +5811,7 @@ export class LocalServerModule implements Module {
         const config = this.#ctx.config.get();
         this.#ctx.config.update({
           runtimeEnvironment: { ...config.runtimeEnvironment, ...initial },
+          pendingKitRepairHome: undefined,
         });
         this.#runtimeToolVerifiedByInstaller = true;
         this.#ctx.bus.emit("computer.runtime");
@@ -6079,10 +6085,13 @@ export class LocalServerModule implements Module {
       await rm(this.#recordFile(), { force: true });
       this.#origin = undefined;
       this.#set("idle", "");
-      this.#pendingKitRepairHome = undefined;
       ctx.log.info("local_server.reset");
       await ctx.get<EnrollmentModule>("Enrollment").unenroll();
-      ctx.config.update({ serverUrl: undefined, localServer: undefined });
+      ctx.config.update({
+        serverUrl: undefined,
+        localServer: undefined,
+        pendingKitRepairHome: undefined,
+      });
       const windows = ctx.get<WindowManagerModule>("WindowManager");
       windows?.hide?.();
       windows?.loadServer();
@@ -6557,7 +6566,10 @@ export class LocalServerModule implements Module {
       }
       return false;
     }
-    ctx.config.update({ runtimeEnvironment: nextEnv });
+    ctx.config.update({
+      runtimeEnvironment: nextEnv,
+      ...(adoptedTool ? { pendingKitRepairHome: undefined } : {}),
+    });
     ctx.log.info("local_server.runtime", {
       runtime: runtime.setupChoice,
       keys: Object.keys(nextEnv),
@@ -6785,8 +6797,11 @@ export class LocalServerModule implements Module {
     delete nextEnvironment.LINGER_LOCALMODELS_PYTHON;
     delete nextEnvironment.LINGER_LOCALMODELS_MODULE_DIR;
     this.#runtimeToolVerifiedByInstaller = false;
-    this.#pendingKitRepairHome = targetHome;
-    ctx.config.update({ runtimeEnvironment: nextEnvironment });
+    ctx.config.update({
+      runtimeEnvironment: nextEnvironment,
+      pendingKitRepairHome: targetHome,
+    });
+    if (!this.#ctx) this.#preStartKitConfig = ctx.config;
     ctx.log.info("local_server.runtime_tool_cleared_stale", {
       reason: effective.reason,
       retiredStale: effective.retiredStale,
@@ -7000,14 +7015,16 @@ export class LocalServerModule implements Module {
     );
     const repairedInPlace = sameEnvironment && tool.changed === true;
     this.#runtimeToolVerifiedByInstaller = true;
-    this.#pendingKitRepairHome = undefined;
     if (sameEnvironment && !repairedInPlace) {
       return;
     }
     const version =
       effective.active?.manifest.version ?? effective.source?.version;
     if (!sameEnvironment) {
-      this.#ctx.config.update({ runtimeEnvironment: nextEnvironment });
+      this.#ctx.config.update({
+        runtimeEnvironment: nextEnvironment,
+        pendingKitRepairHome: undefined,
+      });
     }
     this.#ctx.log.info("local_server.background_tool_ready", {
       sha256: effective.source.sha256.slice(0, 12),

@@ -8394,11 +8394,15 @@ describe("LocalServerModule after a restart", () => {
 
   it.each(["local", "byok", "subscription"] as const)(
     "preserves the installed Kit during %s resume and switches atomically to the new pin online",
-    checkOnlineKitUpgrade,
+    (mode) => checkOnlineKitUpgrade(mode),
   );
+
+  it("continues an interrupted Kit repair on BYOK resume when back online", () =>
+    checkOnlineKitUpgrade("byok", true));
 
   async function checkOnlineKitUpgrade(
     mode: "local" | "byok" | "subscription",
+    pendingRepair = false,
   ) {
     const info = vi.spyOn(silentLog, "info");
     try {
@@ -8524,9 +8528,10 @@ describe("LocalServerModule after a restart", () => {
         },
       );
       f.host.ctx.config.update({
+        pendingKitRepairHome: pendingRepair ? f.home : undefined,
         runtimeEnvironment: {
           LINGER_PI_PATH: "/home/runtime/bundled-pi/bin/pi",
-          ...oldPaths,
+          ...(pendingRepair ? {} : oldPaths),
         },
       });
       const runtimeEvents = vi.fn();
@@ -8541,7 +8546,9 @@ describe("LocalServerModule after a restart", () => {
         // While downloading the new kit, old paths remain intact and zero daemon restarts happened.
         expect(
           f.config().runtimeEnvironment?.LINGER_LOCALMODELS_MODULE_DIR,
-        ).toBe(oldPaths.LINGER_LOCALMODELS_MODULE_DIR);
+        ).toBe(
+          pendingRepair ? undefined : oldPaths.LINGER_LOCALMODELS_MODULE_DIR,
+        );
         expect(runtimeEvents).not.toHaveBeenCalled();
 
         downloadGateResolve();
@@ -8558,6 +8565,7 @@ describe("LocalServerModule after a restart", () => {
             ),
           ),
         );
+        expect(f.config().pendingKitRepairHome).toBeUndefined();
         // Exactly one atomic switch to the newly staged kit.
         expect(runtimeEvents).toHaveBeenCalledTimes(1);
         expect(info).toHaveBeenCalledWith(

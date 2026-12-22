@@ -496,8 +496,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   The projection grants no lifecycle permissions. No remote server is needed.
   A valid Kit can report an engine without an optional plan or measured
   capacity. The disk fast path can read the bounded sibling
-  `runtime-capabilities.json` for the matching runtime index timestamp
-  and tool version. There is no additional engine request or directory walk
+  `runtime-capabilities.json` for the matching runtime index timestamp,
+  tool version and SHA-256 of the index bytes. There is no additional engine request or directory walk
   on an already-ready turn.
 
   The Kit resolves `concurrency` from serving slots, hardware, effective
@@ -612,7 +612,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   endpoint. The current load's `runtime.pi_adapter` supplies `compat`,
   `thinkingLevelMap`, `can_disable` for native structured calls and an
   optional UI budget field. Disk readers require a sibling
-  `runtime-capabilities.json` matching the index timestamp and tool version.
+  `runtime-capabilities.json` matching the index timestamp, tool version and
+  index digest.
   Missing or invalid adapters retain generic effort support and omit
   optional hints. Never recover a template from a stale profile.
   The Daemon binds the UI hint to the model for both prepare and run.

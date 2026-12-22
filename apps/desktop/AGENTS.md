@@ -1568,8 +1568,10 @@ building a package.
   for discovery, activation or resume. These sources never trigger a new Kit
   installation. Include an independently installed local library or speech Kit
   in Desktop update planning and online background repair, even when the active
-  chat source is remote. Keep a retired installation eligible for repair after
-  clearing its stale paths. Offline resume preserves working library paths
+  chat source is remote. Persist `pendingKitRepairHome` in Desktop settings when
+  retiring stale paths so an interrupted repair survives restart. Only that home
+  remains eligible until a verified replacement is adopted or setup is reset.
+  Offline resume preserves working library paths
   without downloading a replacement for a remote chat source. Subscription repairs must use and retain the same
   instance account profile as discovery. Local deployments require Kit
   `0.2.7rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon

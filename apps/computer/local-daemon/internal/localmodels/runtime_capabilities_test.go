@@ -105,8 +105,9 @@ func TestKitAdapterDiskSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	adapter := testPiAdapter([]string{"none", "low"}, piThinkingControlQwenChatTemplate)
 	adapter.UIBudgetField = "fixture_budget"
+	indexBytes := []byte("current index")
 	raw, err := json.Marshal(map[string]any{
-		"schema": "localmodels.runtime-capabilities/v1", "updated_at": "stamp", "tool_version": "v",
+		"schema": "localmodels.runtime-capabilities/v1", "updated_at": "stamp", "tool_version": "v", "index_sha256": runtimeIndexDigest(indexBytes),
 		"models": map[string]any{"model": map[string]any{"pi_adapter": adapter}},
 	})
 	if err != nil {
@@ -117,12 +118,16 @@ func TestKitAdapterDiskSnapshot(t *testing.T) {
 	}
 	recs := []diskModelRecord{{ID: "model", State: "loaded", PiSpec: &DirectPiModelSpec{Efforts: []string{"none", "low"}}}}
 	index := rawRuntimeIndex{ToolVersion: "v", UpdatedAt: "stale"}
-	applyDiskCapabilities(dir, index, recs)
+	applyDiskCapabilities(dir, index, recs, indexBytes)
 	if recs[0].PiSpec.Adapter != nil {
 		t.Fatal("accepted stale snapshot")
 	}
 	index.UpdatedAt = "stamp"
-	applyDiskCapabilities(dir, index, recs)
+	applyDiskCapabilities(dir, index, recs, []byte("another index in the same second"))
+	if recs[0].PiSpec.Adapter != nil {
+		t.Fatal("accepted mismatched snapshot with identical timestamp")
+	}
+	applyDiskCapabilities(dir, index, recs, indexBytes)
 	got := recs[0].PiSpec.Adapter
 	if got == nil || !got.CanDisable || got.UIBudgetField != "fixture_budget" || !samePiModelCompat(got.Compat, adapter.Compat) || !thinkingLevelMapsEqual(got.Levels, adapter.Levels) {
 		t.Fatalf("unexpected adapter %+v", got)

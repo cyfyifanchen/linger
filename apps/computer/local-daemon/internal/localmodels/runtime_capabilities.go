@@ -1,7 +1,9 @@
 package localmodels
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -282,9 +284,13 @@ func decodeWarmup(raw json.RawMessage) *PrefixWarmupPlan {
 	return &plan
 }
 
+func runtimeIndexDigest(raw []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 // The disk fast path can use only the sibling written in the same Kit projection.
 // A stale or absent sibling leaves the profile without optional inference hints.
-func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []diskModelRecord) {
+func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []diskModelRecord, indexBytes []byte) {
 	if index.UpdatedAt == "" || index.ToolVersion == "" || !slices.ContainsFunc(records, func(r diskModelRecord) bool { return r.State == "loaded" }) {
 		return
 	}
@@ -293,6 +299,7 @@ func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []dis
 		Schema      string `json:"schema"`
 		UpdatedAt   string `json:"updated_at"`
 		ToolVersion string `json:"tool_version"`
+		IndexSHA256 string `json:"index_sha256"`
 		Models      map[string]struct {
 			Engine    string          `json:"engine_family"`
 			Progress  json.RawMessage `json:"prefill_progress"`
@@ -300,7 +307,7 @@ func applyDiskCapabilities(stateDir string, index rawRuntimeIndex, records []dis
 		} `json:"models"`
 	}
 	if err != nil || json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.runtime-capabilities/v1" ||
-		doc.UpdatedAt != index.UpdatedAt || doc.ToolVersion != index.ToolVersion {
+		doc.UpdatedAt != index.UpdatedAt || doc.ToolVersion != index.ToolVersion || doc.IndexSHA256 != runtimeIndexDigest(indexBytes) {
 		return
 	}
 	for i := range records {

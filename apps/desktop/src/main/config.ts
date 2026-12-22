@@ -125,6 +125,8 @@ const desktopConfig = z.object({
   // (LINGER_<RUNTIME>_PATH) and profiles (CODEX_HOME, CLAUDE_CONFIG_DIR,
   // PI_CODING_AGENT_DIR). The Computer daemon runs with them.
   runtimeEnvironment: z.record(z.string(), z.string()).optional(),
+  // Retiring a Kit can remove both installation pointers before a replacement is available.
+  pendingKitRepairHome: z.string().min(1).optional().catch(undefined),
   // The runtime the person chose in that installation; the daemon marks it
   // so TeamHub places Another Me on it. A value this version does not offer
   // is dropped, not the whole file.

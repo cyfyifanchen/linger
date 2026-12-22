@@ -2282,14 +2282,16 @@ describe("ComputerDaemonModule system proxy", () => {
         }),
       );
 
-      const localServer = new LocalServerModule({
+      const options = {
         home,
         version: "0.2.5",
         installerDirectory,
+        isOnline: () => false,
         signIn: async () => {},
         kitPublicKeys: { [keyId]: publicKey },
-      });
-      const { ctx, config } = setup();
+      };
+      let localServer = new LocalServerModule(options);
+      const { ctx, config, directory } = setup();
       const stateDirectory = path.join(home, "runtime", "localmodels");
       const baseDirectory = path.join(home, "runtime", "localmodels", "models");
       config.update({
@@ -2302,6 +2304,19 @@ describe("ComputerDaemonModule system proxy", () => {
         }),
       });
 
+      const mode = channel === "next" ? "byok" : "subscription";
+      const state = path.join(stateDirectory, "state");
+      mkdirSync(state, { recursive: true });
+      writeFileSync(
+        path.join(state, "model-source.json"),
+        JSON.stringify({
+          schema: "localmodels.model-source/v1",
+          mode,
+          runtime: mode === "byok" ? "pi" : "codex",
+          environment: {},
+        }),
+        { mode: 0o600 },
+      );
       const activePath = activeKitFilePath(toolsRoot);
       const originalRm = fsPromises.rm;
       const rmSpy = locked
@@ -2334,6 +2349,18 @@ describe("ComputerDaemonModule system proxy", () => {
             retiredStale: !locked,
           }),
         );
+        await localServer.stop("quit");
+        localServer = new LocalServerModule(options);
+        await localServer.start({
+          ...ctx,
+          config: new ConfigStore(path.join(directory, "config.json")),
+        });
+        expect(await localServer.maintainsLocalModels(home)).toBe(true);
+        expect(
+          await localServer.maintainsLocalModels(
+            path.join(tempDir, "other-home"),
+          ),
+        ).toBe(false);
       } finally {
         rmSpy?.mockRestore();
         await localServer.stop("quit");

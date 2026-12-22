@@ -55,6 +55,14 @@ func TestLoadedPiModelInstance(t *testing.T) {
 	}
 }
 
+func observeCacheModel(lib *Library, id string) *PiModelInstance {
+	selector := localPiProviderPrefix + id + "/model"
+	lib.mu.Lock()
+	lib.observePiModelLocked(id, selector, "http://127.0.0.1:18101/v1")
+	lib.mu.Unlock()
+	return lib.LoadedPiModel(selector)
+}
+
 func TestCacheReaderLifecycle(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.tool.Python = kitfixture.Python(t)
@@ -82,15 +90,20 @@ for line in sys.stdin:
 	}
 	lib := New(Options{Tool: &fake.tool, IdleUnloadTTL: -1, Environment: map[string]string{"PATH": os.Getenv("PATH")}})
 	t.Cleanup(lib.Close)
+	instances := make(map[string]*PiModelInstance)
+	unloaded := make(map[string]struct{})
+	for _, id := range []string{"hit", "miss", "mismatch", "exit", "large", "hang"} {
+		instances[id] = observeCacheModel(lib, id)
+		unloaded[id] = struct{}{}
+	}
 	lookup := func(id string, known bool) {
 		t.Helper()
-		got, ok := lib.HasConversationCache(t.Context(), &PiModelInstance{id: id})
+		got, ok := lib.HasConversationCache(t.Context(), instances[id])
 		if ok != known || got != (id == "hit" && known) {
 			t.Errorf("%s: present=%t known=%t", id, got, ok)
 		}
 	}
 	lib.mu.Lock()
-	lib.observePiModelLocked(testModel, testPiModel, "http://127.0.0.1:18101/v1")
 	lib.syncCacheReaderLocked()
 	lib.mu.Unlock()
 	lib.wg.Wait()
@@ -125,12 +138,19 @@ for line in sys.stdin:
 		lookup("hit", true)
 	}
 	lib.cacheGate <- struct{}{}
-	lib.markModelsUnloaded(map[string]struct{}{testModel: {}})
+	lib.markModelsUnloaded(unloaded)
 	<-lib.cacheGate
 	lib.wg.Wait()
 	if lib.cacheReader != nil {
 		t.Fatal("idle library kept the reader")
 	}
+	lookup("hit", false)
+	if lib.cacheReader != nil {
+		t.Fatal("retired load started another reader")
+	}
+	next := observeCacheModel(lib, "hit")
+	lookup("hit", false)
+	instances["hit"] = next
 	lookup("hit", true)
 	reader := lib.cacheReader
 	lib.resetStateAfterStop(fake.state)
@@ -184,7 +204,7 @@ func TestConversationCacheKitLookup(t *testing.T) {
 	lib := newLibrary(t, fake, &recorder{}, 0)
 	// The race detector normally sleeps for a second at process exit.
 	lib.environment["GORACE"] = "atexit_sleep_ms=0"
-	instance := &PiModelInstance{id: testModel}
+	instance := observeCacheModel(lib, testModel)
 	look := func(wantPresent, wantKnown bool) {
 		t.Helper()
 		present, known := lib.HasConversationCache(t.Context(), instance)
@@ -232,5 +252,23 @@ func TestConversationCacheKitLookup(t *testing.T) {
 	before := len(recordedCalls(fake))
 	if _, known := lib.HasConversationCache(ctx, instance); known || len(recordedCalls(fake)) != before {
 		t.Fatal("cancelled lookup returned evidence or invoked the Kit")
+	}
+
+	// Retire the model while an otherwise valid reply is pending.
+	fake.write("hold", true)
+	fake.script("conversation-cache", fakeScript{Lines: []fakeLine{{Line: json.RawMessage(hit), WaitFile: "hold"}}})
+	result := make(chan bool, 1)
+	go func() {
+		_, known := lib.HasConversationCache(t.Context(), instance)
+		result <- known
+	}()
+	waitFor(t, "pending cache lookup", func() bool { return len(recordedCalls(fake)) > before })
+	lib.markModelsUnloaded(map[string]struct{}{testModel: {}})
+	observeCacheModel(lib, testModel)
+	if err := os.Remove(filepath.Join(fake.state, "hold")); err != nil {
+		t.Fatal(err)
+	}
+	if <-result {
+		t.Fatal("accepted reply after model reload")
 	}
 }

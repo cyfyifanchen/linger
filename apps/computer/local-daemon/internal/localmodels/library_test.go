@@ -1298,8 +1298,13 @@ func TestEngineForModelColdStartDiskFastPath(t *testing.T) {
 		},
 	})
 
+	indexBytes, err := os.ReadFile(filepath.Join(fake.state, runtimeIndexFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
 	fake.write("runtime-capabilities.json", map[string]any{
-		"schema": "localmodels.runtime-capabilities/v1", "updated_at": "2026-12-05T10:00:00Z", "tool_version": "0.1.0.dev105",
+		"index_sha256": runtimeIndexDigest(indexBytes),
+		"schema":       "localmodels.runtime-capabilities/v1", "updated_at": "2026-12-05T10:00:00Z", "tool_version": "0.1.0.dev105",
 		"models": map[string]any{gemmaID: map[string]any{"engine_family": "polystrata", "prefill_progress": map[string]string{"header": "X-Fixture-Progress", "value": "1", "event": "fixture_progress"}}, strataID: map[string]any{"engine_family": "polystrata"}, mlxID: map[string]any{"engine_family": "mlx"}},
 	})
 	library := newEnsureLibrary(t, fake, 0)

@@ -63,6 +63,10 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 	case <-probe.Done():
 		return false, false
 	}
+	// A queued or in-flight query may outlive the load, even at the same endpoint.
+	if l.LoadedPiModel(instance.piModel) != instance {
+		return false, false
+	}
 	tool, gen := l.toolHandle.Snapshot()
 	if probe.Err() != nil || l.ctx.Err() != nil || tool == nil || tool.Python == "" || tool.StateDirectory == "" {
 		return false, false
@@ -97,7 +101,7 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 		l.stopCacheReader()
 		return false, false
 	}
-	if probe.Err() != nil || l.ctx.Err() != nil || l.toolHandle.Generation() != gen {
+	if probe.Err() != nil || l.ctx.Err() != nil || l.toolHandle.Generation() != gen || l.LoadedPiModel(instance.piModel) != instance {
 		return false, false
 	}
 	return *answer.Present, true
