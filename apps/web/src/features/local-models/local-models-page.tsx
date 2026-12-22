@@ -549,8 +549,8 @@ function ComputerModels({
   });
   const switching = switcher.pending !== undefined;
   // Preserve BYOK edits across Local model ↔ BYOK tab switches on this
-  // Computer. A refetched status can change the protocol or path split even
-  // when the displayed URL is identical, invalidating the draft's opt-in.
+  // Computer. A refetch can change the route or revoke image support even
+  // when the displayed URL is identical.
   const byokDraftKey = status?.byok
     ? JSON.stringify([
         status.mode,
@@ -560,6 +560,7 @@ function ComputerModels({
         status.byok.endpoint,
         status.byok.protocol,
         status.byok.model_id,
+        status.byok.supports_vision,
       ])
     : "";
   const [byokDraftState, setByokDraftState] = useState<{

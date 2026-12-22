@@ -293,6 +293,44 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     expect(screen.getByTestId("location")).toHaveTextContent("/login");
   });
 
+  it("reflects a revoked image opt-in after blurring an untouched URL", async () => {
+    let source: ModelSourceStatus = {
+      byok: {
+        base_url: "https://api.example.com",
+        path: "/v1",
+        endpoint: "/responses",
+        protocol: "openai-responses",
+        model_id: "demo",
+        configured: true,
+        key_saved: true,
+        supports_vision: true,
+      },
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok/demo",
+    };
+    const view = labView();
+    const { queryClient } = await renderModelsInDataRouter({
+      source: () => source,
+      view,
+    });
+    const control = { name: "This model supports images" };
+    expect(await screen.findByRole("switch", control)).toBeChecked();
+    const url = screen.getByLabelText("API URL");
+    fireEvent.focus(url);
+    fireEvent.blur(url);
+    source = { ...source, byok: { ...source.byok, supports_vision: false } };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: modelSourceQueryKey(tenantId, view.computer.computer_id),
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("switch", control)).not.toBeChecked(),
+    );
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
   it("requires a fresh image opt-in if the protocol changes at the same URL", async () => {
     let source: ModelSourceStatus = {
       byok: {
