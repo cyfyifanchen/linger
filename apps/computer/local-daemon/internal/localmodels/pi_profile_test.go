@@ -695,6 +695,7 @@ func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *
 	releaseSync := make(chan struct{})
 	lib := &Library{
 		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
+		piInstances: make(map[string]*loadedPiModel),
 		diskEngines: make(map[string]string),
 		healthURLs:  make(map[string]cachedHealthEndpoint),
 		withPiSettingsSync: func(fn func()) {
@@ -707,8 +708,7 @@ func TestEnsureDiskPiProfileSyncedConcurrentUpsertPreservesOtherLoadedModels(t *
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, gen := lib.stopState()
-		lib.ensureDiskPiProfileSynced(nil, specA, gen)
+		lib.ensureDiskPiProfileSynced(t.Context(), nil, "model-a", specA, lib.diskVersion())
 	}()
 
 	<-enteredSync
@@ -895,6 +895,7 @@ func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
 	releaseSync := make(chan struct{})
 	lib := &Library{
 		toolHandle:  NewToolHandle(&Tool{StateDirectory: stateDir}),
+		piInstances: make(map[string]*loadedPiModel),
 		diskEngines: make(map[string]string),
 		healthURLs:  make(map[string]cachedHealthEndpoint),
 		withPiSettingsSync: func(fn func()) {
@@ -907,8 +908,7 @@ func TestEnsureDiskPiProfileSyncedSkipsStalePortAfterReload(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, gen := lib.stopState()
-		lib.ensureDiskPiProfileSynced(nil, specOldPort, gen)
+		lib.ensureDiskPiProfileSynced(t.Context(), nil, "model-a", specOldPort, lib.diskVersion())
 	}()
 
 	<-enteredSync
@@ -1112,8 +1112,7 @@ func TestRefreshPiProfileSyncNotCanceledByEnsureLoadedAndFencedByStopAll(t *test
 		{ID: "model-a:Q4_K_M", State: "loaded", PiModel: specA.PiModel, ServedModel: "model-a", BaseURL: specA.BaseURL, ContextTokens: 24576, PiSpec: &specA},
 		{ID: "model-b:Q4_K_M", State: "loaded", PiModel: specB.PiModel, ServedModel: "model-b", BaseURL: specB.BaseURL, ContextTokens: 24576, PiSpec: &specB},
 	}
-	_, gen := lib.stopState()
-	lib.ensureDiskPiProfileSynced(staleRecords, specA, gen)
+	lib.ensureDiskPiProfileSynced(t.Context(), staleRecords, staleRecords[0].ID, specA, lib.diskVersion())
 	close(releaseRefresh)
 	<-refreshDone
 

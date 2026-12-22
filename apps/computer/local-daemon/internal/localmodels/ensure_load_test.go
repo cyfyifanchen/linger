@@ -196,8 +196,8 @@ func TestEnsureLoadedLetsRunsOutsideTheLibraryProceed(t *testing.T) {
 		t.Fatal(err)
 	}
 	library.Refresh(context.Background())
-	if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
-		t.Fatal(err)
+	if err := library.EnsureLoaded(context.Background(), testPiModel); err == nil {
+		t.Fatal("admitted an unresolved managed target")
 	}
 	if load := callsWithPrefix(fake, "load "); len(load) != 0 {
 		t.Fatalf("load calls = %v", load)
@@ -396,8 +396,7 @@ func TestAnAcceptedLoadIsRunningWhenActAnswers(t *testing.T) {
 	}
 }
 
-// A library the tool cannot read now does not cost a Run a status read.
-func TestAnUnreadableLibraryCostsARunNoToolCall(t *testing.T) {
+func TestUnreadableLibraryRetriesStatusOnceBeforeRefusingManagedRun(t *testing.T) {
 	fake := newFakeTool(t)
 	if err := os.WriteFile(filepath.Join(fake.state, "status-exit"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
@@ -411,11 +410,11 @@ func TestAnUnreadableLibraryCostsARunNoToolCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(fake.calls())
-	if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
-		t.Fatal(err)
+	if err := library.EnsureLoaded(context.Background(), testPiModel); err == nil {
+		t.Fatal("admitted an unresolved managed target")
 	}
-	if len(fake.calls()) != before {
-		t.Fatalf("ran the tool: %v", fake.calls()[before:])
+	if calls := fake.calls()[before:]; len(calls) != 1 || !strings.HasPrefix(calls[0], "status ") {
+		t.Fatalf("expected one live status check, got %v", calls)
 	}
 }
 

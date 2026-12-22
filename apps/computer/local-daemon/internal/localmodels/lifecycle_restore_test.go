@@ -49,7 +49,13 @@ func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing
 			"service":  map[string]any{"deploy_dir": deployDir},
 		},
 	})
-	if err := WriteResumeLocalModels(fake.state, []string{"qwen3-4b:Q4_K_M"}); err != nil {
+	// Admission of the first model advances the profile revision before
+	// restore scans the second healthy engine.
+	other := startHealthServer(t)
+	writeDiskModelRecord(t, fake.state, "other.json", makeDiskModelRecord(
+		"other", "loaded", "localmodels-lib-other/other", other.URL+"/v1", "other", ""))
+	healthy := []string{"qwen3-4b:Q4_K_M", "other"}
+	if err := WriteResumeLocalModels(fake.state, healthy); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,7 +72,7 @@ func TestRestoreOnStartupSkipsAlreadyHealthyEngineWithZeroPythonForks(t *testing
 	if err != nil {
 		t.Fatalf("RestoreOnStartup error: %v", err)
 	}
-	if !slices.Equal(res.AlreadyHealthy, []string{"qwen3-4b:Q4_K_M"}) || len(res.Restored) != 0 || len(res.Errors) != 0 {
+	if !slices.Equal(res.AlreadyHealthy, healthy) || len(res.Restored) != 0 || len(res.Errors) != 0 {
 		t.Fatalf("RestoreOnStartup result = %+v", res)
 	}
 	if healthHits.Load() == 0 {

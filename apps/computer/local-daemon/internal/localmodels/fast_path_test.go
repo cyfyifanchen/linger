@@ -134,6 +134,7 @@ func TestEnsureLoadedColdCacheDiskFastPathZeroPython(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc := makeDiskModelRecord(testModel, "loaded", directPiModel, engine.URL+"/v1", "Qwen3-4B-Q4_K_M", deployDir)
+		doc["plan"].(map[string]any)["launch"].(map[string]any)["vision"] = "gpu"
 		doc["pi_spec"] = map[string]any{
 			"provider":       "localmodels-lib-qwen3-4b-q4-k-m",
 			"model":          "Qwen3-4B-Q4_K_M",
@@ -396,6 +397,7 @@ func TestEnsureLoadedDiskIdleAndUnhealthySkipPreloadStatusFork(t *testing.T) {
 		library := newEnsureLibrary(t, fake, 0)
 		library.healthCheck = gatewayAnswers
 
+		version := library.diskVersion()
 		scan := readDiskModelRecords(fake.state)
 		rec, found := matchDiskModelByID(scan.records, testModel)
 		if !found {
@@ -404,13 +406,13 @@ func TestEnsureLoadedDiskIdleAndUnhealthySkipPreloadStatusFork(t *testing.T) {
 		library.mu.Lock()
 		library.probes[testModel] = &activeProbe{cancel: func() {}}
 		library.mu.Unlock()
-		if library.tryDiskLoadedFastPath(context.Background(), scan, rec, diskLoadedFastPathOptions{}) {
+		if library.tryDiskLoadedFastPath(context.Background(), scan, rec, version, diskLoadedFastPathOptions{}) {
 			t.Fatal("expected tryDiskLoadedFastPath to return false while a concurrency probe is active")
 		}
 		library.mu.Lock()
 		delete(library.probes, testModel)
 		library.mu.Unlock()
-		if !library.tryDiskLoadedFastPath(context.Background(), scan, rec, diskLoadedFastPathOptions{}) {
+		if !library.tryDiskLoadedFastPath(context.Background(), scan, rec, version, diskLoadedFastPathOptions{}) {
 			t.Fatal("expected tryDiskLoadedFastPath to succeed once concurrency probe completes")
 		}
 	})

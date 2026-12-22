@@ -259,6 +259,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			continue
 		}
 
+		version := l.diskVersion()
 		recScan, rec, found := findDiskModelByID(stateDir, modelID)
 		if hasDiskJobFile(stateDir, modelID) || (found && rec.State == "loading") {
 			result.Skipped = append(result.Skipped, modelID)
@@ -266,7 +267,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			continue
 		}
 		if found && rec.State == "loaded" {
-			if l.tryDiskLoadedFastPath(ctx, recScan, rec, diskLoadedFastPathOptions{
+			if l.tryDiskLoadedFastPath(ctx, recScan, rec, version, diskLoadedFastPathOptions{
 				touchActivity:   true,
 				scheduleRefresh: false,
 			}) {

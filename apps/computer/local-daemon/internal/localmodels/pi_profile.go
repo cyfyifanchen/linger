@@ -915,6 +915,22 @@ func byokDefaultThinkingLevel(model piModelEntry) string {
 	return "off"
 }
 
+func piInput(vision bool) []string {
+	if vision {
+		return []string{"text", "image"}
+	}
+	return []string{"text"}
+}
+
+func samePiInput(actual, expected []string) bool {
+	normalize := func(input []string) []string {
+		sorted := slices.Clone(input)
+		slices.Sort(sorted)
+		return slices.Compact(sorted)
+	}
+	return slices.Equal(normalize(actual), normalize(expected))
+}
+
 func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piProviderEntry {
 	key := creds.APIKey
 	if key == "" {
@@ -969,13 +985,17 @@ func SyncByokProviderOnly(stateDir string, creds ByokCredentials, piBaseURL, piA
 	return writeByokPiProfile(stateDir, creds, piBaseURL, piAPI, false)
 }
 
-func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (piDir, runtimeModel string, err error) {
+func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (string, string, error) {
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	return writeByokPiProfileLocked(stateDir, creds, piBaseURL, piAPI, setDefault)
+}
+
+func writeByokPiProfileLocked(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (piDir, runtimeModel string, err error) {
 	piDir = ManagedPiDir(stateDir)
 	if piDir == "" {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
 	}
-	piProfileMu.Lock()
-	defer piProfileMu.Unlock()
 
 	if err := privatefs.EnsureDir(piDir); err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the managed Pi profile directory."}
@@ -1062,23 +1082,16 @@ func SyncLocalPiProfile(stateDir string, specs []DirectPiModelSpec, preferredPiM
 }
 
 func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool) (piDir, defaultPiModel string, err error) {
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, true)
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	return syncLocalPiProfileLocked(stateDir, specs, preferredPiModel, allowByokDefault, true)
 }
 
-func upsertLocalPiModelSpecs(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
-	overlay := ReadOverlay(stateDir)
-	allowByokDefault := overlay != nil && overlay.Mode == "byok"
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, false)
-}
-
-func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool, replaceAllLocalProviders bool) (piDir, defaultPiModel string, err error) {
+func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool, replaceAllLocalProviders bool) (piDir, defaultPiModel string, err error) {
 	piDir = ManagedPiDir(stateDir)
 	if piDir == "" {
 		return "", "", nil
 	}
-	piProfileMu.Lock()
-	defer piProfileMu.Unlock()
-
 	if err := privatefs.EnsureDir(piDir); err != nil {
 		return "", "", err
 	}
@@ -1156,10 +1169,6 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if contextWindow == 0 {
 			contextWindow = defaultLocalContext
 		}
-		input := []string{"text"}
-		if spec.Vision {
-			input = []string{"text", "image"}
-		}
 		displayName := strings.TrimSpace(spec.Name)
 		if displayName == "" {
 			displayName = spec.Model
@@ -1187,7 +1196,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 					Name:             displayName,
 					Reasoning:        len(normalizedLocalEfforts(spec.Efforts)) > 0,
 					ThinkingLevelMap: piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false),
-					Input:            input,
+					Input:            piInput(spec.Vision),
 					ContextWindow:    contextWindow,
 					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
 					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl),
@@ -1387,10 +1396,10 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 // falls back to synthesizing specs from loaded snapshot rows when a fixture or
 // older tool omitted pi_spec.
 func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parsed []DirectPiModelSpec) []DirectPiModelSpec {
-	if len(parsed) > 0 {
-		return parsed
-	}
 	var specs []DirectPiModelSpec
+	var runtimeIndex runtimeIndexData
+	var indexRead bool
+	plans := piPlanLookup{stateDir: stateDir}
 	for _, row := range snapshot.Models {
 		if row.State != "loaded" || row.Endpoint == nil || row.Endpoint.BaseURL == "" {
 			continue
@@ -1400,24 +1409,49 @@ func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parse
 		if !ok || providerID == "" || servedModel == "" {
 			continue
 		}
-		var keyFile string
-		if stateDir != "" {
-			keyFile = lookupDeployAPIKeyFile(stateDir, row.ID, row.Endpoint.BaseURL)
-		}
-		specs = append(specs, DirectPiModelSpec{
-			Provider:      providerID,
-			Model:         servedModel,
-			PiModel:       normalizedPiModel,
-			Name:          row.Name,
-			API:           "openai-completions",
-			BaseURL:       row.Endpoint.BaseURL,
-			ContextTokens: row.ContextTokens,
-			Vision:        slices.Contains(row.Capabilities, "vision"),
-			Efforts:       []string{"low", "medium", "high"},
-			DefaultEffort: "medium",
-			APIKeyFile:    keyFile,
-			Engine:        row.Engine,
+		index := slices.IndexFunc(parsed, func(spec DirectPiModelSpec) bool {
+			return sameLocalPiModel(canonicalSpecPiModel(spec), normalizedPiModel) &&
+				spec.Provider == providerID && spec.Model == servedModel &&
+				normalizeEndpointURL(spec.BaseURL) == normalizeEndpointURL(row.Endpoint.BaseURL)
 		})
+		if index >= 0 {
+			spec := parsed[index]
+			spec.PiModel = normalizedPiModel
+			specs = append(specs, spec)
+		} else {
+			var keyFile string
+			if stateDir != "" {
+				keyFile = lookupDeployAPIKeyFile(stateDir, row.ID, row.Endpoint.BaseURL)
+			}
+			specs = append(specs, DirectPiModelSpec{
+				Provider:      providerID,
+				Model:         servedModel,
+				PiModel:       normalizedPiModel,
+				Name:          row.Name,
+				API:           "openai-completions",
+				BaseURL:       row.Endpoint.BaseURL,
+				ContextTokens: row.ContextTokens,
+				Vision:        row.Vision && slices.Contains(row.Capabilities, "vision"),
+				APIKeyFile:    keyFile,
+				Engine:        row.Engine,
+			})
+		}
+		spec := &specs[len(specs)-1]
+		if stateDir != "" && (spec.Vision || spec.ContextTokens == 0 || spec.Efforts == nil) {
+			if !indexRead {
+				runtimeIndex, _ = readRuntimeIndex(stateDir)
+				indexRead = true
+			}
+			rec, found := matchDiskModelByID(runtimeIndex.models, row.ID)
+			rec.reconcileLive(spec, !found && runtimeIndex.hadParseErrors)
+			if spec.Vision || spec.ContextTokens == 0 || spec.Efforts == nil {
+				plans.reconcileLive(row.ID, spec)
+			}
+		}
+		if index < 0 && spec.Efforts == nil {
+			spec.Efforts = []string{"low", "medium", "high"}
+			spec.DefaultEffort = "medium"
+		}
 	}
 	return specs
 }
