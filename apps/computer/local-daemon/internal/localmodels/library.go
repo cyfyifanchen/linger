@@ -1256,17 +1256,28 @@ func (l *Library) enrichLocalSpecsThinkingControl(ctx context.Context, specs []D
 // Refresh reads the library now, syncs the managed direct-Pi local model
 // profile, publishes the snapshot, and returns it.
 func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
+	return l.refresh(ctx, false)
+}
+
+// A caller that saw no snapshot and no conflicting disk evidence can
+// share startup status. After a failed probe or a warm lookup, even a
+// newly committed refresh may have read the previous endpoint.
+func (l *Library) refresh(ctx context.Context, reuseStartup bool) wire.LocalModelsSnapshot {
 	select {
 	case l.refreshMu <- struct{}{}:
 		defer l.endRefresh()
 	case <-ctx.Done():
-		return unavailable(CodeToolFailed, "local model status read canceled", l.now())
 	}
 	l.mu.Lock()
-	if l.stoppingCount > 0 {
+	startupReady := reuseStartup && !l.lastRefreshAt.IsZero() && l.current != nil && l.current.Available
+	if l.stoppingCount > 0 || (startupReady && (!l.settleWaited || l.postSettleSnapshot)) {
 		current := l.currentSnapshotLocked()
 		l.mu.Unlock()
 		return current
+	}
+	if ctx.Err() != nil {
+		l.mu.Unlock()
+		return unavailable(CodeToolFailed, "local model status read canceled", l.now())
 	}
 	startStopGen, revision := l.stopGen, l.specGen
 	l.mu.Unlock()
@@ -3208,6 +3219,7 @@ func (l *Library) ensureLocalModel(ctx context.Context, tool *Tool, target piLoa
 		return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: target.id}
 	}
 	stopGen := l.stopGen
+	reuseStartup := l.current == nil
 	known := l.current != nil && l.current.Available
 	cached := l.rowLocked(target.matches)
 	blocked := cached != nil && l.admissionBlockedLocked(cached.ID)
@@ -3251,7 +3263,9 @@ func (l *Library) ensureLocalModel(ctx context.Context, tool *Tool, target piLoa
 		if version.stopGen != stopGen {
 			return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: target.id}
 		}
-		if scan, rec, found := target.findOnDisk(tool.StateDirectory); found {
+		scan, rec, found := target.findOnDisk(tool.StateDirectory)
+		reuseStartup = reuseStartup && !found && !scan.hadParseErrors
+		if found {
 			cachedLoadedUnhealthy := admission.failedHealthURL != ""
 			sameDeadURL := cachedLoadedUnhealthy && rec.healthURL() == admission.failedHealthURL
 			needBgRefresh := !known || !snapshotTrusted || cached == nil || cached.State != "loaded" || cachedLoadedUnhealthy
@@ -3270,7 +3284,7 @@ func (l *Library) ensureLocalModel(ctx context.Context, tool *Tool, target piLoa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	row, err := l.refreshRunTarget(ctx, target)
+	row, err := l.refreshRunTarget(ctx, target, reuseStartup)
 	if err != nil {
 		return err
 	}
@@ -3293,10 +3307,14 @@ func (l *Library) ensureAndPublish(ctx context.Context, target piLoadTarget, sta
 	return l.publishPiProfile(ctx, tool.StateDirectory, target, stopGen).err
 }
 
-func (l *Library) refreshRunTarget(ctx context.Context, target piLoadTarget) (wire.LocalModel, error) {
-	readCtx, cancel := context.WithTimeout(ctx, firstReadTimeout)
-	defer cancel()
-	snapshot := l.Refresh(readCtx)
+func (l *Library) refreshRunTarget(ctx context.Context, target piLoadTarget, reuseStartup bool) (wire.LocalModel, error) {
+	readCtx := ctx
+	if reuseStartup && target.id == "" {
+		var cancel context.CancelFunc
+		readCtx, cancel = context.WithTimeout(ctx, firstReadTimeout)
+		defer cancel()
+	}
+	snapshot := l.refresh(readCtx, reuseStartup)
 	if err := ctx.Err(); err != nil {
 		return wire.LocalModel{}, err
 	}

@@ -1480,7 +1480,11 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	piDir, runtimeModel, err := WriteByokPiProfile(m.stateDir, creds, piBaseURL, piAPI)
+	// A Run repairing a local entry must see the new default and source
+	// mode together when it decides which Pi settings to preserve.
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	piDir, runtimeModel, err := writeByokPiProfileLocked(m.stateDir, creds, piBaseURL, piAPI, true)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
@@ -1526,17 +1530,18 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		l.mu.Lock()
 		cold := localModelID != "" && l.current == nil
 		l.mu.Unlock()
+		diskOnly := false
 		if cold {
 			if err := l.EnsureLoadedByID(ctx, localModelID); err != nil {
 				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
 			}
 			l.mu.Lock()
 			load := l.piInstances[localModelID]
-			cold = l.current == nil && load != nil && len(l.specs) == 1 && load.matches(l.specs[0]) && !l.admissionBlockedLocked(localModelID)
+			diskOnly = l.current == nil && load != nil && len(l.specs) == 1 && load.matches(l.specs[0]) && !l.admissionBlockedLocked(localModelID)
 			l.mu.Unlock()
 		}
-		if !cold {
-			snapshot = l.Refresh(ctx)
+		if !diskOnly {
+			snapshot = l.refresh(ctx, cold)
 			if !snapshot.Available {
 				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
 			}

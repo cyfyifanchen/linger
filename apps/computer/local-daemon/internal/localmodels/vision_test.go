@@ -864,3 +864,128 @@ func TestPiVisionWaitsForReplacementProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestPiVisionRunDuringByokSwitchKeepsByokDefault(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newEnsureLibrary(t, fake, 0)
+	spec := visionAdmissionSpec(t, "demo", true)
+	spec.Efforts = []string{"low", "high"}
+	fake.write("status.json", status(visionStatusRow(testModel, spec)))
+	lib.Refresh(t.Context())
+	spec.Vision = false
+	writeVisionIndex(t, fake.state, spec, spec)
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: fake.state, Tool: &fake.tool, Library: lib})
+	defer ms.Close()
+	lib.withPiSettingsSync = ms.WithPiSettingsSync
+	piDir := ManagedPiDir(fake.state)
+	if err := WriteModelSourceState(fake.state, storedModelSourceFile{Mode: "local", Runtime: "pi", RuntimeModel: spec.PiModel}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := acquirePiFileLock(filepath.Join(piDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	creds := ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.example.com", Path: "/v1", Endpoint: "/chat/completions", ModelID: "alpha", APIKey: "test"}
+	// Give the waiting Run time to acquire the profile lock if it is
+	// released while the runtime paths are being serialized.
+	paths := make(map[string]string)
+	for i := range 512 {
+		paths[fmt.Sprintf("runtime-%d", i)] = "bin"
+	}
+	applied := make(chan error, 1)
+	go func() {
+		_, err := ms.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+			return ms.materializeByokLocked(creds, paths)
+		})
+		applied <- err
+	}()
+	waitFor(t, "BYOK provider write", func() bool {
+		return len(readManagedPiModels(piDir)[byokPiProviderID].Models) == 1
+	})
+	run := make(chan error, 1)
+	go func() { run <- lib.EnsureLoaded(t.Context(), spec.PiModel) }()
+	waitFor(t, "local Run waiting on profile publication", ms.settingsSyncMissed.Load)
+	unlock()
+	if err := <-applied; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-run; err != nil {
+		t.Fatal(err)
+	}
+	assertPiInput(t, fake.state, spec.Provider, piInput(false))
+	settings := readManagedPiSettings(piDir)
+	if overlay := ReadOverlay(fake.state); overlay == nil || overlay.Mode != "byok" ||
+		settings.DefaultProvider != byokPiProviderID || settings.DefaultModel != creds.ModelID {
+		t.Fatalf("local Run changed the BYOK default to %s/%s", settings.DefaultProvider, settings.DefaultModel)
+	}
+}
+
+func TestPiVisionRunRechecksFailedEndpoint(t *testing.T) {
+	for _, warm := range []bool{false, true} {
+		t.Run(fmt.Sprintf("warm=%t", warm), func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			spec := visionAdmissionSpec(t, "demo", true)
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			if warm {
+				lib.Refresh(t.Context())
+			}
+			writeVisionIndex(t, fake.state, spec, spec)
+			replacement := visionAdmissionSpec(t, "demo", false)
+			lib.healthCheck = func(context.Context, string) bool {
+				// A concurrent refresh can commit an observation of the old
+				// endpoint just before this health probe reports its failure.
+				lib.Refresh(t.Context())
+				fake.write("status.json", status(visionStatusRow(testModel, replacement)))
+				return false
+			}
+			if err := lib.EnsureLoaded(t.Context(), spec.PiModel); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := lib.PiSpecForModel(spec.PiModel); got.BaseURL != replacement.BaseURL || got.Vision {
+				t.Fatal("reused the failed vision endpoint")
+			}
+			assertPiInput(t, fake.state, spec.Provider, piInput(false))
+		})
+	}
+}
+
+func TestPiVisionRunReusesStartupStatus(t *testing.T) {
+	for _, byID := range []bool{false, true} {
+		t.Run(fmt.Sprintf("byID=%t", byID), func(t *testing.T) {
+			fake := newFakeTool(t)
+			lib := newEnsureLibrary(t, fake, 0)
+			spec := visionAdmissionSpec(t, "demo", false)
+			spec.ContextTokens = 131072
+			fake.write("status.json", status(visionStatusRow(testModel, spec)))
+			fake.write("status-wait", 1)
+			gate := filepath.Join(fake.state, "status-wait")
+			defer os.Remove(gate)
+			ready := make(chan struct{})
+			go func() {
+				defer close(ready)
+				lib.Refresh(t.Context())
+			}()
+			waitFor(t, "startup status", func() bool {
+				_, err := os.Stat(filepath.Join(fake.state, "status-entered"))
+				return err == nil
+			})
+			go func() { _ = os.Remove(gate) }()
+			var err error
+			if byID {
+				err = lib.EnsureLoadedByID(t.Context(), testModel)
+			} else {
+				err = lib.EnsureLoaded(t.Context(), spec.PiModel)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-ready
+			if n := len(callsWithPrefix(fake, "status ")); n != 1 {
+				t.Fatalf("status reads = %d, want one shared read", n)
+			}
+			assertVisionProfileSettings(t, fake, lib, spec)
+		})
+	}
+}
