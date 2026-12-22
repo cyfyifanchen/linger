@@ -260,6 +260,50 @@ func storedRuntimeModels(diagnostic storedRuntimeDiagnostic) []httpapi.AgentMode
 	return models
 }
 
+// Resolve symbolic selectors only when one candidate or one explicit default
+// identifies the model. Catalog order alone cannot establish image support.
+func selectedModelVision(runtimes []httpapi.LocalComputerRuntime, runtimeType, selector string) *bool {
+	for _, runtime := range runtimes {
+		if string(runtime.Type) != runtimeType {
+			continue
+		}
+		selector = NormalizeLocalPiModel(selector)
+		localAlias := runtimeType == "pi" && selector == LegacyLocalAgentPiModel
+		byokAlias := runtimeType == "pi" && (selector == "localmodels-byok" || selector == "localmodels/localmodels-byok")
+		var exact, candidate, preferred *httpapi.AgentModel
+		matches, defaults := 0, 0
+		for i := range runtime.Models {
+			model := &runtime.Models[i]
+			id := NormalizeLocalPiModel(model.Id)
+			if selector == id && id != "" {
+				if exact != nil {
+					return nil
+				}
+				exact = model
+			}
+			if selector == runtimeType+"-default" ||
+				(localAlias && strings.HasPrefix(id, LocalPiProviderPrefix)) ||
+				(byokAlias && strings.HasPrefix(id, "localmodels-byok/")) {
+				candidate = model
+				matches++
+				if model.IsDefault != nil && *model.IsDefault {
+					preferred = model
+					defaults++
+				}
+			}
+		}
+		switch {
+		case exact != nil:
+			return exact.SupportsVision
+		case matches == 1:
+			return candidate.SupportsVision
+		case defaults == 1:
+			return preferred.SupportsVision
+		}
+	}
+	return nil
+}
+
 // resolveDefaultReasoningEffort picks preferred when allowed, else prefers
 // medium -> low -> high -> first non-none -> first allowed.
 func resolveDefaultReasoningEffort(allowed []httpapi.AgentReasoningEffort, preferred string) httpapi.AgentReasoningEffort {

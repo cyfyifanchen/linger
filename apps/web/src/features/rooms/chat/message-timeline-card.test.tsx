@@ -161,6 +161,126 @@ describe("Room Message timeline cards", () => {
     },
   );
 
+  it("keeps an unanchored image failure only on the current Run and drops off-page outputs", () => {
+    const reply = ordinaryAgentMessage();
+    const run = runStatus({ status: "aborted" });
+    const events = [
+      runtimeActivityStartedRecord(
+        "1",
+        "omitted",
+        "image",
+        "image",
+        "segment-1",
+        [
+          {
+            format: "json",
+            content: JSON.stringify({
+              code: "image_input_omitted",
+              reason: "image_request_failed",
+            }),
+          },
+        ],
+      ),
+      runtimeActivityFinishedRecord("2", "omitted", "succeeded"),
+      runtimeTerminalStatusRecord("3", "failed"),
+    ];
+    const props = {
+      runStatuses: [run],
+      runtimePresentationEventsByRunStatusId: { [run.id]: events },
+    };
+    const view = render(timelineElement([reply], props));
+    const notice = () => screen.queryByText(/The image request failed/);
+    expect(notice()).toBeVisible();
+    view.rerender(
+      timelineElement([reply], {
+        ...props,
+        agentRuntimeUpdatedAtByActorId: { "agent-1": "2026-09-01T15:41:00Z" },
+      }),
+    );
+    expect(notice()).toBeNull();
+    view.rerender(
+      timelineElement([reply], {
+        ...props,
+        runStatuses: [
+          run,
+          runStatus({
+            id: "later",
+            status: "completed",
+            created_at: "2026-09-01T15:00:00Z",
+          }),
+        ],
+      }),
+    );
+    expect(notice()).toBeNull();
+    view.rerender(
+      timelineElement([reply], {
+        ...props,
+        runtimePresentationEventsByRunStatusId: {
+          [run.id]: [
+            ...events.slice(0, 2),
+            {
+              ...runtimeMessageOutputRecord("3", "off-page"),
+              message_id: "off-page",
+            },
+            runtimeTerminalStatusRecord("4", "completed"),
+          ],
+        },
+      }),
+    );
+    expect(notice()).toBeNull();
+  });
+
+  it.each([
+    ["text_only", "Image omitted. This model only accepts text."],
+    ["image_request_failed", "The image request failed."],
+  ])(
+    "preserves a %s image notice after a reply in the Room and Activity",
+    (reason, copy) => {
+      const reply = ordinaryAgentMessage();
+      const records = [
+        runtimeActivityStartedRecord(
+          "1",
+          "omitted",
+          "image",
+          "private title",
+          "segment-1",
+          [
+            {
+              label: "Image input",
+              format: "json",
+              content: JSON.stringify({
+                code: "image_input_omitted",
+                reason,
+                private: "private payload",
+              }),
+            },
+          ],
+        ),
+        runtimeActivityFinishedRecord("2", "omitted", "succeeded"),
+        { ...runtimeMessageOutputRecord("3", reply.id), message_id: reply.id },
+        runtimeTerminalStatusRecord("4", "completed"),
+      ];
+      renderTimeline([reply, ordinaryHumanMessage()], {
+        runStatuses: [runStatus({ status: "completed", replied: true })],
+        runtimePresentationEventsByRunStatusId: { "run-status-1": records },
+      });
+      const notice = screen.getByText((text) =>
+        text.startsWith("Codex: " + copy),
+      );
+      expect(notice).toBeVisible();
+      expect(
+        notice.closest(".room-notice-row")?.previousElementSibling,
+      ).toHaveTextContent(reply.raw_message);
+      render(
+        <RuntimeActivityPath records={records} lifecycle="ended" embedded />,
+      );
+      expect(screen.getByText((text) => text.startsWith(copy))).toBeVisible();
+      expect(document.body).not.toHaveTextContent(
+        /private title|private payload|image_input_omitted|image_request_failed|Generated images/,
+      );
+    },
+  );
+
   it("keeps a bubble for a Human's text and for an Agent's reply", () => {
     const agent = ordinaryAgentMessage();
     const human = ordinaryHumanMessage();
@@ -4852,6 +4972,9 @@ function renderTimeline(
     >["documentMetadata"];
     loadingDocumentIds?: ReadonlySet<string>;
     actorDisplayNames?: Readonly<Record<string, string>>;
+    agentRuntimeUpdatedAtByActorId?: ComponentProps<
+      typeof MessageTimeline
+    >["agentRuntimeUpdatedAtByActorId"];
     linkedSource?: ComponentProps<typeof MessageTimeline>["linkedSource"];
     memberActorIds?: ReadonlySet<string>;
     mentionableActorIds?: ReadonlySet<string>;

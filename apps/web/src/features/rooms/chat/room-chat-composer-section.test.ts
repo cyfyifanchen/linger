@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   hasSingleWakeableAgentForCompose,
+  implicitImageRecipients,
   shouldWarnNoAgentMention,
   shouldWarnNoAgentMentionInThread,
 } from "./room-chat-composer-section";
@@ -77,6 +78,28 @@ describe("shouldWarnNoAgentMentionInThread", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("addresses every Another Me in a shared Room, only the direct peer in a Direct Room, and leaves thread recipients to mentions", () => {
+  const members = ["one", "two", "general"].map((id) => ({ actor: { id } }));
+  const registrations = new Map(
+    members.map(({ actor }) => [
+      actor.id,
+      { agent_type: actor.id === "general" ? "general" : "anotherme" },
+    ]),
+  );
+  expect(
+    implicitImageRecipients("room", undefined, members, registrations),
+  ).toEqual(["one", "two"]);
+  expect(
+    implicitImageRecipients("thread", undefined, members, registrations),
+  ).toEqual([]);
+  expect(
+    implicitImageRecipients("direct", "general", members, registrations),
+  ).toEqual(["general"]);
+  expect(
+    implicitImageRecipients("direct", undefined, members, registrations),
+  ).toEqual([]);
 });
 
 describe("hasSingleWakeableAgentForCompose", () => {

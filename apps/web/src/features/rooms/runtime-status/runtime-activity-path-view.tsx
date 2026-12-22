@@ -544,6 +544,13 @@ function RuntimeActivityDisplayRow({
   useTaskQueueStatus?: boolean;
 }) {
   const t = useT();
+  if (block.kind === "image_notice") {
+    return (
+      <li className="mb-3 text-app-ink last:mb-0">
+        <p role="status">{t(m[block.message])}</p>
+      </li>
+    );
+  }
   if (block.kind === "phase" || block.kind === "status_notice") {
     const notice = liveNoticePresentation(
       t,

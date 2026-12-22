@@ -23,6 +23,18 @@ func (s *Service) persistedLocalAgentRuntimeStatuses(ctx context.Context, tenant
 	for _, agent := range agents {
 		ids = append(ids, agent.ActorID)
 	}
+	byActor := s.localComputerObservations(ctx, tenantID, ids)
+	result := make(map[string]roomagent.LocalAgentRuntimeStatus, len(byActor))
+	now := time.Now()
+	for _, agent := range agents {
+		if observation, ok := byActor[agent.ActorID]; ok {
+			result[agent.ActorID] = projectLocalRuntimeObservation(agent, observation, now)
+		}
+	}
+	return result
+}
+
+func (s *Service) localComputerObservations(ctx context.Context, tenantID string, ids []string) map[string]store.ListLocalAgentComputerObservationsRow {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -35,14 +47,7 @@ func (s *Service) persistedLocalAgentRuntimeStatuses(ctx context.Context, tenant
 	for _, observation := range observations {
 		byActor[observation.ActorID] = observation
 	}
-	result := make(map[string]roomagent.LocalAgentRuntimeStatus, len(observations))
-	now := time.Now()
-	for _, agent := range agents {
-		if observation, ok := byActor[agent.ActorID]; ok {
-			result[agent.ActorID] = projectLocalRuntimeObservation(agent, observation, now)
-		}
-	}
-	return result
+	return byActor
 }
 
 func projectLocalRuntimeObservation(agent store.ListTenantAgentsForAccountRow, observation store.ListLocalAgentComputerObservationsRow, now time.Time) roomagent.LocalAgentRuntimeStatus {

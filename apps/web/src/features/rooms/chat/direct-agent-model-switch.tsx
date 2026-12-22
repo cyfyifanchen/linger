@@ -1,28 +1,21 @@
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
-import {
-  localModelsQueryOptions,
-  tenantLocalModelsQueryKey,
-} from "@/features/local-models/local-models-queries";
-import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
-import { type TeamHubClient } from "@/features/teamhub/teamhub-client";
-import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
+import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import { useT } from "@/i18n/use-translation";
 import { agentRuntimeMessages } from "../members/agent-runtime.messages";
-import type { AgentRuntimeUpdateInput } from "../members/edit-agent-runtime-dialog";
 import {
   reasoningEffortLabel,
   useResolvedAgentModelDisplay,
 } from "../members/use-agent-model-selection";
 import {
-  anotherMeQueryKey,
-  tenantAgentAvailabilityQueryKey,
-  tenantAgentsQueryKey,
-} from "../room-queries";
+  canEditAgentRuntime,
+  useRoomRuntimeUpdate,
+  type RoomRuntimeContext,
+} from "./use-room-runtime-update";
 import "./direct-agent-model-switch.css";
 
 const loadEditAgentRuntimeDialog = () =>
@@ -32,19 +25,12 @@ const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await loadEditAgentRuntimeDialog()).EditAgentRuntimeDialog,
 }));
 
-interface Props {
-  client: TeamHubClient;
-  currentActorId?: string;
-  registration: TeamHubTenantAgent;
-  roomId?: string;
-  tenantId: string;
+interface Props extends RoomRuntimeContext {
   busy?: boolean;
 }
 
 export function DirectAgentModelSwitch(props: Props) {
-  const { currentActorId, registration } = props;
-  if (!currentActorId || registration.created_by.id !== currentActorId)
-    return null;
+  if (!canEditAgentRuntime(props)) return null;
   return <RuntimeSettingsEntry {...props} />;
 }
 
@@ -59,14 +45,14 @@ function RuntimeSettingsEntry({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const effort = registration.runtime.reasoning_effort;
-  const { engineBadge, label, tooltip } = useResolvedAgentModelDisplay(
-    client,
-    tenantId,
-    registration.runtime,
-  );
+  const { engineBadge, label, tooltip, supportsVision } =
+    useResolvedAgentModelDisplay(client, tenantId, registration.runtime);
   const effortLabel = effort ? reasoningEffortLabel(effort, t) : undefined;
-  const visibleSummary =
-    label && engineBadge ? `${label} · ${engineBadge.label}` : label;
+  const textOnly =
+    supportsVision === false ? t(agentRuntimeMessages.textOnly) : undefined;
+  const visibleSummary = [label, engineBadge?.label, textOnly]
+    .filter(Boolean)
+    .join(" · ");
   const thinkingSuffix = effortLabel
     ? t(agentRuntimeMessages.thinkingTooltip, { effort: effortLabel })
     : undefined;
@@ -103,57 +89,10 @@ function RuntimeSettingsEntry({
     }
   }
 
-  const update = useMutation({
-    mutationFn: (input: AgentRuntimeUpdateInput) =>
-      teamHubData(
-        client.api.PATCH("/v0/tenants/{tenantId}/agents/{agentId}", {
-          params: { path: { tenantId, agentId: registration.actor.id } },
-          body: {
-            ...input,
-            expected_configuration_revision:
-              registration.configuration_revision,
-          },
-        }),
-      ),
-    onSuccess: (updated) => {
-      queryClient.setQueryData(
-        tenantAgentsQueryKey(tenantId),
-        (current: { items: TeamHubTenantAgent[] } | undefined) =>
-          current
-            ? {
-                ...current,
-                items: current.items.map((item) =>
-                  item.actor.id === updated.actor.id
-                    ? { ...item, ...updated }
-                    : item,
-                ),
-              }
-            : current,
-      );
-      void Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentsQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantAgentAvailabilityQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: anotherMeQueryKey(tenantId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: tenantLocalModelsQueryKey(tenantId),
-        }),
-      ]);
-      if (roomId) {
-        void teamHubDone(
-          client.api.POST("/v0/rooms/{roomId}/presence", {
-            params: { path: { roomId } },
-          }),
-        ).catch(() => {});
-      }
-      setOpen(false);
-    },
-  });
+  const update = useRoomRuntimeUpdate(
+    { client, registration, roomId, tenantId },
+    () => setOpen(false),
+  );
   return (
     <div className="agent-model-switch">
       <button
@@ -183,6 +122,11 @@ function RuntimeSettingsEntry({
               · {engineBadge.label}
             </span>
           </>
+        ) : null}
+        {textOnly ? (
+          <span className="agent-model-switch-trigger-engine">
+            · {textOnly}
+          </span>
         ) : null}
         <Icon
           aria-hidden="true"

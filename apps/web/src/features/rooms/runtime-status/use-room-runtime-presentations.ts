@@ -93,7 +93,12 @@ export function useRoomRuntimePresentations({
     }
     for (const runStatus of runStatuses) {
       const current = eagerlySyncedRunStatuses.get(runStatus.id);
-      if (!current && runStatus.status !== "aborted") continue;
+      if (
+        !current &&
+        runStatus.status !== "aborted" &&
+        !runStatus.may_have_image_notice
+      )
+        continue;
       const target = {
         revision: Math.max(current?.revision ?? -1, runStatus.revision),
         terminal: runStatus.status !== "active",

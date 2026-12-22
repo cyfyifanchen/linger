@@ -55,7 +55,10 @@ import {
   SettingSelect,
   StatusDot,
 } from "./runtime-setting-rows";
-import { useAgentMoveTarget } from "./use-agent-move-target";
+import {
+  useAgentMoveTarget,
+  type VisionSelection,
+} from "./use-agent-move-target";
 import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
@@ -75,6 +78,7 @@ export interface AgentRuntimeUpdateInput {
 export function EditAgentRuntimeDialog({
   busy = false,
   field = "runtime",
+  vision,
   client,
   error,
   isPending,
@@ -87,6 +91,7 @@ export function EditAgentRuntimeDialog({
   client: Pick<TeamHubClient, "listTenantLocalComputers"> &
     Partial<Pick<TeamHubClient, "api">>;
   field?: AgentRuntimeField;
+  vision?: VisionSelection;
   error?: string;
   isPending: boolean;
   onClose: () => void;
@@ -102,7 +107,11 @@ export function EditAgentRuntimeDialog({
     retry: false,
     refetchInterval: 5_000,
   });
-  const selection = useAgentMoveTarget(registration, computers.data?.items);
+  const selection = useAgentMoveTarget(
+    registration,
+    computers.data?.items,
+    vision,
+  );
   const { computer, grant, localReady, model, moving, runtime, target } =
     selection;
   const modelIsAvailable = Boolean(selection.selectedModel);
@@ -146,7 +155,12 @@ export function EditAgentRuntimeDialog({
   const noWritableGrant = Boolean(computer) && !grant;
   const unavailable =
     (computers.isError && !computers.data) || (!loading && !computer);
-  const canSave = Boolean(modelIsAvailable && localReady && target);
+  const canSave = Boolean(
+    modelIsAvailable &&
+    localReady &&
+    target &&
+    (!vision || (!reboundGrant && computer?.status === "online")),
+  );
 
   const modelsLink = (text: string) =>
     selection.computerId ? (
@@ -195,6 +209,7 @@ export function EditAgentRuntimeDialog({
           </Button>
           <Button
             disabled={busy || isPending || loading || unavailable || !canSave}
+            data-voice-risk={vision ? "confirm" : undefined}
             form={formId}
             loading={isPending}
             tone="primary"
@@ -211,6 +226,16 @@ export function EditAgentRuntimeDialog({
     >
       <form id={formId} onSubmit={submit}>
         <fieldset className="min-w-0 px-3 pb-1" disabled={isPending || loading}>
+          {vision ? (
+            <p className="px-2.5 pb-3 text-sm text-muted-foreground">
+              {t(agentRuntimeMessages.visionScope, {
+                agent: registration.actor.display_name,
+              })}
+              {registration.agent_type === "anotherme"
+                ? " " + t(agentRuntimeMessages.visionFollowers)
+                : null}
+            </p>
+          ) : null}
           <SettingSelect
             aria-label={t(agentRuntimeMessages.computerLabel)}
             disabled={placementLocked}
@@ -329,7 +354,8 @@ export function EditAgentRuntimeDialog({
               );
             })}
           </SettingSelect>
-          {selection.runtimeType === "pi" &&
+          {!vision &&
+          selection.runtimeType === "pi" &&
           selection.computerId &&
           !loading &&
           !unavailable &&

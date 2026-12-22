@@ -1,5 +1,6 @@
 import {
   findRuntimeModelMatch,
+  type LocalPiRuntimeModelCandidate,
   normalizeLocalPiModel,
   sameLocalPiModel,
 } from "@linger/service-kit/local-pi-model";
@@ -117,7 +118,32 @@ export function localPiModelTooltip(model: LocalModel, t: Translate): string {
   return parts.join(" · ");
 }
 
+/** A default selector may fall back to the first row for display. Only a
+ * unique match or an explicit default identifies the actual capability. */
+export function confirmedRuntimeModel<T extends LocalPiRuntimeModelCandidate>(
+  models: readonly T[] | undefined,
+  runtimeType: string,
+  model: string,
+): T | undefined {
+  const match = findRuntimeModelMatch(models, runtimeType, model);
+  if (!match || !models) return undefined;
+  if (sameLocalPiModel(match.id, model)) {
+    return models.some(
+      (item) => item !== match && sameLocalPiModel(item.id, model),
+    )
+      ? undefined
+      : match;
+  }
+  const candidates = models.filter((item) =>
+    findRuntimeModelMatch([item], runtimeType, model),
+  );
+  if (candidates.length === 1) return match;
+  const defaults = candidates.filter((item) => item.is_default);
+  return defaults.length === 1 && defaults[0] === match ? match : undefined;
+}
+
 export interface ResolvedAgentModelDisplay {
+  readonly supportsVision?: boolean;
   readonly engineBadge?: LocalModelEngineBadge;
   readonly label?: string;
   readonly localModel?: LocalModel;
@@ -198,7 +224,15 @@ export function useResolvedAgentModelDisplay(
       ? stripEngineSuffix(rawLabel, localModel ?? engineBadge.engine)
       : rawLabel;
   const tooltip = localModel ? localPiModelTooltip(localModel, t) : undefined;
-  return { engineBadge, label, localModel, tooltip };
+  const supportsVision =
+    placement?.runtime_type && runtime?.model && !computers.isError
+      ? confirmedRuntimeModel(
+          runtimeModels,
+          placement.runtime_type,
+          runtime.model,
+        )?.supports_vision
+      : undefined;
+  return { engineBadge, label, localModel, tooltip, supportsVision };
 }
 
 /**

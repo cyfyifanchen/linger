@@ -53,6 +53,7 @@ import { ChatComposerNotice, ChatTimelineNotice } from "./chat-notice-bar";
 import {
   AgentStreamingStatusDock,
   AgentTerminalRunNotices,
+  useTimelineRunViews,
 } from "./message-timeline";
 import {
   mergePresentationActors,
@@ -272,6 +273,28 @@ function ThreadPanelContent({
     );
   }
 
+  function openRunActivity(
+    _actorId: string,
+    runStatusId?: string,
+    runId?: string,
+  ) {
+    const target = conversation.streamingRunStatuses.find(
+      (item) => item.id === runStatusId,
+    );
+    if (target && runStatusId) {
+      conversation.dock.onViewActivity?.(runStatusId, target.agent, runId);
+    }
+  }
+  const { imageNotices } = useTimelineRunViews({
+    messages: threadMessages,
+    agentRuntimeUpdatedAtByActorId:
+      conversation.dock.agentRuntimeUpdatedAtByActorId,
+    runStatuses: conversation.streamingRunStatuses,
+    runtimePresentationEventsByRunStatusId:
+      conversation.agentStreaming.runtimePresentationEventsByRunStatusId,
+    onOpenAgentActivity: openRunActivity,
+  });
+
   function renderMessage(
     message: TeamHubMessage,
     showAuthor: boolean,
@@ -321,6 +344,7 @@ function ThreadPanelContent({
           tenantId={tenantId}
           workspaceAgentIds={rowContext.workspaceAgentIds}
         />
+        {imageNotices.get(message.id)}
       </AgentAvatarStatusContext.Provider>
     );
   }
@@ -357,23 +381,13 @@ function ThreadPanelContent({
           onOpenProfile={onOpenProfile}
           onRetry={conversation.delivery.retryMessage}
         />
+        {imageNotices.get(undefined)}
         {threadRoomId ? (
           <AgentTerminalRunNotices
             agentRuntimeUpdatedAtByActorId={
               conversation.dock.agentRuntimeUpdatedAtByActorId
             }
-            onOpenAgentActivity={(_actorId, runStatusId, runId) => {
-              const target = conversation.streamingRunStatuses.find(
-                (item) => item.id === runStatusId,
-              );
-              if (target && runStatusId) {
-                conversation.dock.onViewActivity?.(
-                  runStatusId,
-                  target.agent,
-                  runId,
-                );
-              }
-            }}
+            onOpenAgentActivity={openRunActivity}
             redeliverRoomRun={conversation.dock.redeliverRoomRun}
             runStatuses={conversation.streamingRunStatuses}
             runtimePresentationEventsByRunStatusId={

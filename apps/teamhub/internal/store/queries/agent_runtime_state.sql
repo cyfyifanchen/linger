@@ -1813,7 +1813,16 @@ SELECT latest.run_id,latest.status,latest.created_at,latest.updated_at,latest.ag
        coalesce((SELECT max(event.event_ordinal) FROM agent_runtime_status_events event
                  WHERE event.local_run_id=latest.run_id),0)::bigint AS event_ordinal,
        agent_local_run_replied(latest.run_id)::boolean AS replied,
-       latest.visibility_kind,latest.queue_ahead,latest.visibility_title
+       latest.visibility_kind,latest.queue_ahead,latest.visibility_title,
+       -- Only hint that the client should read this Run's events. JSON blocks
+       -- contain arbitrary strings, so the presentation reader validates the code.
+       (latest.status='succeeded' AND EXISTS (
+         SELECT 1 FROM agent_runtime_status_events image
+         WHERE image.local_run_id=latest.run_id AND image.activity_id IS NOT NULL
+           AND image.event_type='activity.started' AND image.payload->>'kind'='image'
+           AND image.payload->'content' @> '[{"format":"json"}]'::jsonb
+           AND strpos(image.payload->>'content','image_input_omitted')>0
+       ))::boolean AS may_have_image_notice
 FROM latest
 JOIN actors actor ON actor.id=latest.agent_actor_id AND actor.tenant_id=latest.tenant_id
 ORDER BY latest.created_at,latest.run_id;

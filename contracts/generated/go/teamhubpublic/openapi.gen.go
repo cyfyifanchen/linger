@@ -11794,6 +11794,9 @@ type RoomRunStatus struct {
 	// EventOrdinal Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
 	EventOrdinal int64 `json:"event_ordinal"`
 
+	// MayHaveImageNotice Hint on successful Runs in Room history to read the published presentation for an image input notice. The structured activity determines whether to show a notice. Omitted when unknown.
+	MayHaveImageNotice *bool `json:"may_have_image_notice,omitempty"`
+
 	// QueueAhead Optional count of active or queued runs ahead of a starting Run waiting to run.
 	QueueAhead *int32 `json:"queue_ahead,omitempty"`
 
@@ -12542,6 +12545,9 @@ type TenantAgent struct {
 	// Runtime The local Runtime an Agent runs is placement.runtime_type.
 	Runtime       AgentRuntimeConfig       `json:"runtime"`
 	SkillBindings []AgentSkillRegistration `json:"skill_bindings"`
+
+	// SupportsVision Image input support reported for the selected model in the visible Agent directory. Omitted when the model or its capability is unknown.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`

@@ -269,3 +269,29 @@ func TestProjectStoredModelVision(t *testing.T) {
 		t.Fatalf("expected true, false and absent vision in %s: %v", encoded, err)
 	}
 }
+
+func TestSelectedModelVisionNeedsUnambiguousCatalogEvidence(t *testing.T) {
+	truth, falsity := true, false
+	models := []httpapi.AgentModel{
+		{Id: "localmodels-lib-iris/iris", SupportsVision: &truth},
+		{Id: "localmodels-byok/demo", SupportsVision: &falsity},
+	}
+	runtimes := []httpapi.LocalComputerRuntime{{Type: "pi", Models: models}}
+	for selector, want := range map[string]*bool{
+		"pi-default": nil, "other": nil,
+		"localmodels/localmodels-agent": &truth, "localmodels-library/localmodels-lib-iris/iris": &truth,
+		"localmodels/localmodels-byok": &falsity, "localmodels-byok": &falsity,
+	} {
+		if got := selectedModelVision(runtimes, "pi", selector); (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Errorf("unexpected vision for %q", selector)
+		}
+	}
+	models[1].IsDefault = &truth
+	if got := selectedModelVision(runtimes, "pi", "pi-default"); got == nil || *got {
+		t.Fatal("explicit text-only default missing")
+	}
+	runtimes[0].Models = append(models, httpapi.AgentModel{Id: "localmodels-library/localmodels-lib-iris/iris"})
+	if selectedModelVision(runtimes, "pi", models[0].Id) != nil {
+		t.Fatal("ambiguous normalized selector inherited vision")
+	}
+}

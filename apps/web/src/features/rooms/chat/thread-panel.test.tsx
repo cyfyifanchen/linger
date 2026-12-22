@@ -489,6 +489,120 @@ describe("ThreadPanel", () => {
     });
   });
 
+  it.each([
+    ["text_only", /Image omitted. This model only accepts text/],
+    ["image_request_failed", /The image request failed/],
+  ] as const)(
+    "restores the %s notice next to its Thread reply on reload",
+    async (reason, label) => {
+      const runtime = createTestTeamHubRuntime();
+      acceptRoomMessages(runtime);
+      const root = await fixtureRoot(runtime);
+      const { room } = await teamHubData(
+        runtime.client.api.POST(
+          "/v0/rooms/{roomId}/messages/{messageId}/thread",
+          { params: { path: { roomId: root.room_id, messageId: root.id } } },
+        ),
+      );
+      const answer = {
+        ...reply(room.id, "answer", "Here is my reply", 1),
+        author: codex,
+      };
+      runtime.seed.messagesByRoom.set(room.id, [
+        answer,
+        reply(room.id, "next", "A later message", 2),
+      ]);
+      runtime.server.on(
+        "GET",
+        "/v0/rooms/{roomId}/runtime-presentation-runs",
+        () => ({
+          items: [
+            {
+              agent: codex,
+              room_id: room.id,
+              run_id: "image-run",
+              status: "completed",
+              replied: true,
+              created_at: root.created_at,
+              updated_at: answer.created_at,
+              event_ordinal: 4,
+              may_have_image_notice: true,
+            },
+          ],
+        }),
+      );
+      const events = [
+        {
+          type: "activity.started",
+          activity_id: "omitted",
+          kind: "image",
+          title: "Private activity",
+          content: [
+            {
+              format: "json",
+              content: JSON.stringify({ code: "image_input_omitted", reason }),
+            },
+          ],
+        },
+        {
+          type: "activity.finished",
+          activity_id: "omitted",
+          outcome: "succeeded",
+        },
+        {
+          type: "presentation.output_created",
+          output_id: answer.id,
+          output_kind: "message",
+          surface: "room_timeline",
+        },
+        { type: "status.changed", status: "stopped", outcome: "completed" },
+      ];
+      runtime.server.on(
+        "GET",
+        "/v0/rooms/{roomId}/runs/{runId}/runtime-presentation-events",
+        () => ({
+          items: events.map((event, index) => ({
+            event,
+            event_ordinal: String(index + 1),
+            segment_id: "segment",
+            message_id: event.output_id,
+          })),
+          has_more: false,
+          published_through_ordinal: "4",
+        }),
+      );
+      render(
+        wrap(
+          runtime,
+          <ThreadPanel
+            accountId="account-jenny"
+            mentionOptions={[codex]}
+            rootMessage={root}
+            tenantId="tenant-northstar"
+          />,
+        ),
+      );
+      const timeline = within(screen.getByLabelText("Thread timeline"));
+      const following = await timeline.findByText("A later message");
+      const notice = await timeline.findByText(label);
+      expect(notice).toBeVisible();
+      expect(
+        notice.compareDocumentPosition(following) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        timeline.queryByText(/image_input_omitted|Private activity/),
+      ).toBeNull();
+      fireEvent.click(notice);
+      expect(openPanelTab).toHaveBeenCalledWith(
+        expect.objectContaining({
+          activityRunId: "image-run",
+          activityRoomId: room.id,
+        }),
+      );
+    },
+  );
+
   it("shows a failed Thread reply above the composer, not in the timeline", async () => {
     const runtime = createTestTeamHubRuntime();
     acceptRoomMessages(runtime);

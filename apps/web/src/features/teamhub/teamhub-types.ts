@@ -250,6 +250,7 @@ export interface TeamHubRunStatus {
   room_id: string;
   agent: TeamHubRoomRunStatus["agent"];
   status: TeamHubRoomRunStatus["status"];
+  may_have_image_notice?: boolean;
   /** TeamHub's judgment that an active Run's Agent has replied and is no longer working. */
   replied: boolean;
   revision: number;
