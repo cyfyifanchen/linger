@@ -388,7 +388,7 @@ func (s *session) emitUrgent(ctx context.Context, kind frameType, streamID uint3
 	if err != nil {
 		return err
 	}
-	return s.outbound.enqueueUrgent(ctx, encoded)
+	return s.outbound.enqueueUrgentStream(ctx, streamID, kind == frameReset, encoded)
 }
 
 func (s *session) emitUrgentJSON(ctx context.Context, kind frameType, streamID uint32, value any) error {

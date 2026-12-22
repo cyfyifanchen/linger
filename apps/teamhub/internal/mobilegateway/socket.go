@@ -54,7 +54,9 @@ func (s *session) dispatchSocket(st *stream, raw []byte) {
 		for {
 			kind, message, err := conn.ReadMessage()
 			if err != nil {
-				_ = s.emitUrgent(s.ctx, frameEnd, st.id, nil)
+				if ctx.Err() == nil {
+					_ = s.emitUrgent(s.ctx, frameEnd, st.id, nil)
+				}
 				return
 			}
 			frameKind := frameData

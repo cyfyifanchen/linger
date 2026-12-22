@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/flynn/noise"
@@ -140,6 +142,7 @@ func TestDownlinkWindowNegotiationAndClamping(t *testing.T) {
 		if phone.hello.Type != "pending" || phone.hello.DownlinkWindow != 128*1024 {
 			t.Fatalf("pending welcome = %+v", phone.hello)
 		}
+		_ = onlySession(t, g)
 		g.Approve("phone_1", []byte("digest"))
 		if f := phone.next(); f.kind != frameControl || !strings.Contains(string(f.payload), "approved") {
 			t.Fatalf("expected approved frame, got %v %s", f.kind, f.payload)
@@ -922,49 +925,73 @@ func waitCondition(t *testing.T, timeout time.Duration, desc string, check func(
 }
 
 func TestEnqueueUrgentBroadcastWakesAllWaitersWhenSiblingCancels(t *testing.T) {
-	sessionCtx, sessionCancel := context.WithCancel(context.Background())
-	defer sessionCancel()
-	q := newOutboundQueue(sessionCtx)
-	p := newBulkPacer(false, time.Now)
+	// Park two waiters with independent contexts on a full urgent queue inside
+	// a synctest bubble so both are guaranteed blocked in select. Free exactly
+	// one slot and cancel whichever waiter wakes first before it re-acquires
+	// q.mu: a cap-1 token channel loses the single wakeup token and strands the
+	// surviving waiter permanently, whereas close-and-replace broadcasts to both.
+	synctest.Test(t, func(t *testing.T) {
+		sessionCtx, sessionCancel := context.WithCancel(context.Background())
+		defer sessionCancel()
+		q := newOutboundQueue(sessionCtx)
+		p := newBulkPacer(false, time.Now)
 
-	for range urgentQueueDepth {
-		if err := q.enqueueUrgent(sessionCtx, []byte("fill")); err != nil {
-			t.Fatalf("fill urgent queue: %v", err)
+		for range urgentQueueDepth {
+			if err := q.enqueueUrgent(sessionCtx, []byte("fill")); err != nil {
+				t.Fatalf("fill urgent queue: %v", err)
+			}
 		}
-	}
 
-	// Capture the current wait channel to simulate a sibling waiter that
-	// consumes a wakeup right as its own context cancels, while waiter B is
-	// also waiting for the single freed slot.
-	q.mu.Lock()
-	siblingWaitCh := q.urgentSpace
-	q.mu.Unlock()
+		ctxA, cancelA := context.WithCancel(sessionCtx)
+		defer cancelA()
+		ctxB, cancelB := context.WithCancel(sessionCtx)
+		defer cancelB()
 
-	errB := make(chan error, 1)
-	go func() {
-		errB <- q.enqueueUrgent(sessionCtx, []byte("waiter-b"))
-	}()
-
-	// Free exactly one slot. A buffered cap-1 channel would let the sibling
-	// steal the single token and strand waiter B; close-and-replace broadcasts
-	// to both.
-	if _, _, ok := q.next(time.Now(), p); !ok {
-		t.Fatal("expected queued urgent frame")
-	}
-
-	select {
-	case <-siblingWaitCh:
-	case <-time.After(time.Second):
-		t.Fatal("sibling wait channel did not receive broadcast wakeup")
-	}
-	select {
-	case err := <-errB:
-		if err != nil {
-			t.Fatalf("waiter B failed: %v", err)
+		var cancelFirstOnce sync.Once
+		q.afterBoundedWake = func(ctx context.Context) {
+			cancelFirstOnce.Do(func() {
+				if ctx == ctxA {
+					cancelA()
+				} else {
+					cancelB()
+				}
+			})
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("waiter B hung after sibling consumed wakeup (lost wakeup)")
-	}
+
+		errA := make(chan error, 1)
+		go func() {
+			errA <- q.enqueueUrgent(ctxA, []byte("waiter-a"))
+		}()
+		errB := make(chan error, 1)
+		go func() {
+			errB <- q.enqueueUrgent(ctxB, []byte("waiter-b"))
+		}()
+
+		// Guarantee both waiters are durably blocked in enqueueBounded's select.
+		synctest.Wait()
+
+		// Free exactly one slot.
+		if _, _, ok := q.next(time.Now(), p); !ok {
+			t.Fatal("expected queued urgent frame")
+		}
+		synctest.Wait()
+
+		var gotA, gotB error
+		select {
+		case gotA = <-errA:
+		default:
+			t.Fatal("waiter A stranded after sibling cancelled (lost wakeup)")
+		}
+		select {
+		case gotB = <-errB:
+		default:
+			t.Fatal("waiter B stranded after sibling cancelled (lost wakeup)")
+		}
+		if !((errors.Is(gotA, context.Canceled) && gotB == nil) ||
+			(errors.Is(gotB, context.Canceled) && gotA == nil)) {
+			t.Fatalf("waiter results = (%v, %v), want one context.Canceled and one nil", gotA, gotB)
+		}
+	})
 }
 
 func TestEnqueueStreamChecksContextUnderLockAfterPurge(t *testing.T) {
@@ -972,20 +999,524 @@ func TestEnqueueStreamChecksContextUnderLockAfterPurge(t *testing.T) {
 	defer sessionCancel()
 	q := newOutboundQueue(sessionCtx)
 
-	streamCtx, streamCancel := context.WithCancelCause(sessionCtx)
-	streamCancel(errStreamReset)
-	// Stream has never enqueued before, so purgeStream is a no-op.
-	q.purgeStream(7)
+	arrived := make(chan struct{})
+	proceed := make(chan struct{})
+	var once sync.Once
+	q.beforeStreamLock = func() {
+		once.Do(func() {
+			close(arrived)
+			<-proceed
+		})
+	}
 
-	err := q.enqueueStream(streamCtx, 7, []byte("late-first-frame"), 16, streamInteractive)
-	if !errors.Is(err, errStreamReset) {
-		t.Fatalf("enqueueStream after cancel+purge = %v, want errStreamReset", err)
+	streamCtx, streamCancel := context.WithCancelCause(sessionCtx)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- q.enqueueStream(streamCtx, 7, []byte("late-first-frame"), 16, streamInteractive)
+	}()
+
+	// Pause producer after it has entered enqueueStream with a live streamCtx
+	// (past any pre-lock ctx.Err() check) and right before acquiring q.mu.
+	<-arrived
+	streamCancel(errStreamReset)
+	q.purgeStream(7)
+	close(proceed)
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, errStreamReset) {
+			t.Fatalf("enqueueStream err = %v, want errStreamReset", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("enqueueStream did not return")
 	}
 	q.mu.Lock()
 	_, exists := q.streams[7]
+	streamFrames := q.streamFrames
+	streamBytes := q.streamBytes
 	q.mu.Unlock()
-	if exists {
-		t.Fatal("cancelled stream should not create a fresh outbound queue entry")
+	if exists || streamFrames != 0 || streamBytes != 0 {
+		t.Fatalf("cancelled stream leaked queue state: exists=%v frames=%d bytes=%d", exists, streamFrames, streamBytes)
+	}
+}
+
+func TestOutboundQueueBoundsFinishedHTTPResponsesAndReclaimsBudget(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("ok"))
+	})
+	g := newTestGateway(t, handler, &fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
+	gw, phoneEnd := newGatedPipe()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go g.serve(ctx, gw, "lan")
+	phone := dialPhone(t, phoneEnd, g.PublicKey(), phoneKey(t), helloPayload{Type: "pair", Invite: "i"})
+	sess := onlySession(t, g)
+
+	// Stall outbound writes before sending bursts of short HTTP requests.
+	gw.setGated(true)
+
+	// Send short HTTP requests (each producing response + data + end = 3 frames)
+	// in batches below maxOpenStreams (64). The first two batches finish their
+	// handlers and leave s.streams completely while their responses remain queued;
+	// the third batch saturates maxStreamQueuedFrames (256) and triggers
+	// backpressure without ever hitting maxOpenStreams.
+	const (
+		batch1        = 40
+		batch2        = 40
+		batch3        = 15
+		totalRequests = batch1 + batch2 + batch3
+	)
+	sendBatch := func(start, count int) {
+		for i := start; i < start+count; i++ {
+			streamID := uint32(1 + i*2)
+			reqHead, _ := json.Marshal(requestHead{Method: http.MethodGet, Path: "/v0/rooms"})
+			phone.write(frameRequest, streamID, reqHead)
+			phone.write(frameEnd, streamID, nil)
+		}
+	}
+
+	sendBatch(0, batch1)
+	waitCondition(t, 3*time.Second, "batch 1 finished handlers queued", func() bool {
+		sess.mu.Lock()
+		openStreams := len(sess.streams)
+		sess.mu.Unlock()
+		sess.outbound.mu.Lock()
+		frames := sess.outbound.streamFrames
+		sess.outbound.mu.Unlock()
+		// One frame is popped by writeLoop and blocked on the gated wire.
+		return openStreams == 0 && frames == batch1*3-1
+	})
+
+	sendBatch(batch1, batch2)
+	waitCondition(t, 3*time.Second, "batch 2 finished handlers queued", func() bool {
+		sess.mu.Lock()
+		openStreams := len(sess.streams)
+		sess.mu.Unlock()
+		sess.outbound.mu.Lock()
+		frames := sess.outbound.streamFrames
+		sess.outbound.mu.Unlock()
+		return openStreams == 0 && frames == (batch1+batch2)*3-1
+	})
+
+	sendBatch(batch1+batch2, batch3)
+
+	// Wait until the outbound session budget saturates.
+	waitCondition(t, 3*time.Second, "session stream frame budget saturated", func() bool {
+		sess.outbound.mu.Lock()
+		defer sess.outbound.mu.Unlock()
+		return sess.outbound.streamFrames == maxStreamQueuedFrames
+	})
+
+	// Before unblocking writes, verify session backlog is strictly bounded AND
+	// readLoop still accepts control pings into the control queue.
+	sess.outbound.mu.Lock()
+	queuedFrames := sess.outbound.streamFrames
+	queuedBytes := sess.outbound.streamBytes
+	sess.outbound.mu.Unlock()
+	if queuedFrames > maxStreamQueuedFrames {
+		t.Fatalf("queued stream frames = %d, exceeds cap %d", queuedFrames, maxStreamQueuedFrames)
+	}
+	if queuedBytes > maxStreamQueuedBytes {
+		t.Fatalf("queued stream bytes = %d, exceeds cap %d", queuedBytes, maxStreamQueuedBytes)
+	}
+
+	ping, _ := json.Marshal(controlMessage{Type: "ping"})
+	phone.write(frameControl, controlStream, ping)
+	waitCondition(t, 2*time.Second, "control pong enqueued while stream budget full", func() bool {
+		sess.outbound.mu.Lock()
+		defer sess.outbound.mu.Unlock()
+		return len(sess.outbound.control) > 0
+	})
+
+	// Unblock writes and verify control pong preempts and all queued responses drain,
+	// reclaiming the session stream budget completely.
+	gw.setGated(false)
+	gw.allowOne <- struct{}{}
+	gotPong := false
+	ended := 0
+	deadline := time.After(5 * time.Second)
+	for !gotPong || ended < totalRequests {
+		select {
+		case f := <-phone.frames:
+			if f.stream == controlStream && f.kind == frameControl {
+				var msg controlMessage
+				if json.Unmarshal(f.payload, &msg) == nil && msg.Type == "pong" {
+					gotPong = true
+				}
+			}
+			if f.kind == frameEnd {
+				ended++
+			}
+		case <-deadline:
+			t.Fatalf("drain timed out: gotPong=%v ended=%d/%d", gotPong, ended, totalRequests)
+		}
+	}
+	waitCondition(t, 2*time.Second, "stream budget reclaimed to zero", func() bool {
+		sess.outbound.mu.Lock()
+		defer sess.outbound.mu.Unlock()
+		return sess.outbound.streamFrames == 0 && sess.outbound.streamBytes == 0 && len(sess.outbound.streams) == 0
+	})
+
+	// Verify purge and close also reclaim stream budget and wake blocked producers.
+	qCtx, qCancel := context.WithCancel(context.Background())
+	defer qCancel()
+	q := newOutboundQueue(qCtx)
+	for i := range maxStreamQueuedFrames {
+		streamID := uint32(1 + (i/interactiveStreamQueueDepth)*2)
+		if err := q.enqueueStream(qCtx, streamID, []byte("x"), 1, streamInteractive); err != nil {
+			t.Fatalf("fill stream budget %d: %v", i, err)
+		}
+	}
+	blocked := make(chan error, 1)
+	go func() {
+		blocked <- q.enqueueStream(qCtx, 999, []byte("after-purge"), 11, streamInteractive)
+	}()
+	q.purgeStream(1)
+	select {
+	case err := <-blocked:
+		if err != nil {
+			t.Fatalf("producer blocked on session budget failed after purge: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("producer blocked on session budget did not wake after purgeStream")
+	}
+	q.close()
+	q.mu.Lock()
+	closedFrames, closedBytes := q.streamFrames, q.streamBytes
+	q.mu.Unlock()
+	if closedFrames != 0 || closedBytes != 0 {
+		t.Fatalf("after close: frames=%d bytes=%d, want 0, 0", closedFrames, closedBytes)
+	}
+}
+
+// gateWriteNetConn wraps a real loopback net.Conn so WebSocket tests can stall
+// or fail kernel writes deterministically while honoring SetWriteDeadline.
+type gateWriteNetConn struct {
+	net.Conn
+	mu          sync.Mutex
+	block       bool
+	writeErr    error
+	deadline    time.Time
+	writeSignal chan struct{}
+	unblock     chan struct{}
+}
+
+func newGateWriteNetConn(inner net.Conn) *gateWriteNetConn {
+	return &gateWriteNetConn{
+		Conn:        inner,
+		writeSignal: make(chan struct{}, 4),
+		unblock:     make(chan struct{}),
+	}
+}
+
+func (c *gateWriteNetConn) setBlocked(blocked bool) {
+	c.mu.Lock()
+	if c.block == blocked {
+		c.mu.Unlock()
+		return
+	}
+	c.block = blocked
+	if !blocked {
+		close(c.unblock)
+		c.unblock = make(chan struct{})
+	}
+	c.mu.Unlock()
+}
+
+func (c *gateWriteNetConn) setWriteErr(err error) {
+	c.mu.Lock()
+	c.writeErr = err
+	close(c.unblock)
+	c.unblock = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *gateWriteNetConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	if !t.IsZero() && !t.After(time.Now()) {
+		close(c.unblock)
+		c.unblock = make(chan struct{})
+	}
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *gateWriteNetConn) Write(p []byte) (int, error) {
+	for {
+		c.mu.Lock()
+		if c.writeErr != nil {
+			err := c.writeErr
+			c.mu.Unlock()
+			return 0, err
+		}
+		if !c.block {
+			c.mu.Unlock()
+			return c.Conn.Write(p)
+		}
+		if !c.deadline.IsZero() && !c.deadline.After(time.Now()) {
+			c.mu.Unlock()
+			return 0, &net.OpError{Op: "write", Net: "tcp", Err: context.DeadlineExceeded}
+		}
+		wait := c.unblock
+		deadline := c.deadline
+		c.mu.Unlock()
+
+		select {
+		case c.writeSignal <- struct{}{}:
+		default:
+		}
+		if !deadline.IsZero() {
+			timer := time.NewTimer(time.Until(deadline))
+			select {
+			case <-wait:
+				timer.Stop()
+			case <-timer.C:
+			}
+		} else {
+			<-wait
+		}
+	}
+}
+
+func TestWSWireNonBlockingPongUnderBackpressureAndShutdown(t *testing.T) {
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	serverConns := make(chan *websocket.Conn, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConns <- conn
+		select {}
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	dialGated := func() (*wsWire, *websocket.Conn, *gateWriteNetConn) {
+		var gated *gateWriteNetConn
+		dialer := websocket.Dialer{
+			NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				gated = newGateWriteNetConn(raw)
+				return gated, nil
+			},
+		}
+		clientConn, _, err := dialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial gated ws: %v", err)
+		}
+		serverConn := <-serverConns
+		return newWSWire(clientConn), serverConn, gated
+	}
+
+	// Case 1: Business write is stalled; server sends Ping followed by a binary
+	// frame. Read must deliver the binary frame immediately WITHOUT unblocking
+	// writes, and cancelling Write + Close must finish promptly.
+	w1, s1, gate1 := dialGated()
+	defer s1.Close()
+	gate1.setBlocked(true)
+
+	writeCtx1, writeCancel1 := context.WithCancel(context.Background())
+	defer writeCancel1()
+	writeDone1 := make(chan error, 1)
+	go func() {
+		writeDone1 <- w1.Write(writeCtx1, []byte("stalled-business-write"))
+	}()
+	select {
+	case <-gate1.writeSignal:
+	case <-time.After(2 * time.Second):
+		t.Fatal("case 1 business write did not enter blocked net.Conn.Write")
+	}
+
+	if err := s1.WriteControl(websocket.PingMessage, []byte("ka-1"), time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("server ping 1: %v", err)
+	}
+	if err := s1.WriteMessage(websocket.BinaryMessage, []byte("control-while-stalled")); err != nil {
+		t.Fatalf("server binary 1: %v", err)
+	}
+	readCtx1, readCancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer readCancel1()
+	got1, err := w1.Read(readCtx1)
+	if err != nil {
+		t.Fatalf("w1.Read blocked or failed while write stalled + ping arrived: %v", err)
+	}
+	if string(got1) != "control-while-stalled" {
+		t.Fatalf("w1.Read = %q, want control-while-stalled", got1)
+	}
+
+	shutdownAt1 := time.Now()
+	writeCancel1()
+	select {
+	case err := <-writeDone1:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled w1.Write err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("w1.Write hung on cancellation")
+	}
+	w1.Close(closeNormal, "")
+	if elapsed := time.Since(shutdownAt1); elapsed > 2*time.Second {
+		t.Fatalf("case 1 shutdown took %v, want < 2s", elapsed)
+	}
+
+	// Case 2: Only Pong write is blocked (no active or failed business write).
+	// Read must deliver subsequent binary frames while Pong is blocked AND
+	// cancelling Read + Close must finish promptly without waiting 60s.
+	w2, s2, gate2 := dialGated()
+	defer s2.Close()
+	gate2.setBlocked(true)
+
+	if err := s2.WriteControl(websocket.PingMessage, []byte("ka-pong-only"), time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("server ping 2: %v", err)
+	}
+	if err := s2.WriteMessage(websocket.BinaryMessage, []byte("control-while-pong-blocked")); err != nil {
+		t.Fatalf("server binary 2: %v", err)
+	}
+	readCtx2, readCancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer readCancel2()
+	got2, err := w2.Read(readCtx2)
+	if err != nil {
+		t.Fatalf("w2.Read blocked while only Pong write was blocked: %v", err)
+	}
+	if string(got2) != "control-while-pong-blocked" {
+		t.Fatalf("w2.Read = %q, want control-while-pong-blocked", got2)
+	}
+	// Confirm pongLoop actually entered the blocked socket write.
+	select {
+	case <-gate2.writeSignal:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pongLoop did not enter blocked Pong write")
+	}
+
+	readCtx3, readCancel3 := context.WithCancel(context.Background())
+	readDone3 := make(chan error, 1)
+	go func() {
+		_, err := w2.Read(readCtx3)
+		readDone3 <- err
+	}()
+	_ = s2.WriteControl(websocket.PingMessage, []byte("ka-burst"), time.Now().Add(time.Second))
+	shutdownAt2 := time.Now()
+	readCancel3()
+	select {
+	case err := <-readDone3:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled w2.Read err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("w2.Read hung on cancellation while Pong write was blocked")
+	}
+	w2.Close(closeNormal, "")
+	if elapsed := time.Since(shutdownAt2); elapsed > 2*time.Second {
+		t.Fatalf("case 2 shutdown took %v, want < 2s", elapsed)
+	}
+
+	// Case 3: Pong write failures are surfaced to Read instead of silently dropped.
+	w3, s3, gate3 := dialGated()
+	defer s3.Close()
+	defer w3.Close(closeNormal, "")
+	pongFail := errors.New("broken pong pipe")
+	gate3.setWriteErr(pongFail)
+
+	readDone4 := make(chan error, 1)
+	readCtx4, readCancel4 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer readCancel4()
+	go func() {
+		_, err := w3.Read(readCtx4)
+		readDone4 <- err
+	}()
+	if err := s3.WriteControl(websocket.PingMessage, []byte("ka-fail"), time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("server ping 3: %v", err)
+	}
+	select {
+	case err := <-readDone4:
+		if !errors.Is(err, pongFail) {
+			t.Fatalf("w3.Read err after Pong write failure = %v, want %v", err, pongFail)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("w3.Read did not surface Pong write failure")
+	}
+}
+
+func TestPurgeStreamRemovesUrgentFramesForResetStreamOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := newOutboundQueue(ctx)
+	p := newBulkPacer(false, time.Now)
+
+	// Interleave urgent frames from stream 1 (to be reset) and stream 3 (healthy,
+	// ending normally with frameEnd).
+	if err := q.enqueueUrgentStream(ctx, 1, false, []byte("s1-voice-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.enqueueUrgentStream(ctx, 3, false, []byte("s3-voice-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.enqueueUrgentStream(ctx, 1, false, []byte("s1-window")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.enqueueUrgentStream(ctx, 3, false, []byte("s3-voice-2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.enqueueUrgentStream(ctx, 3, false, []byte("s3-end")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.enqueueUrgentStream(ctx, 1, true, []byte("s1-reset")); err != nil {
+		t.Fatal(err)
+	}
+
+	q.purgeStream(1)
+
+	var got []string
+	for {
+		f, _, ok := q.next(time.Now(), p)
+		if !ok {
+			break
+		}
+		got = append(got, string(f.plaintext))
+	}
+	want := []string{"s3-voice-1", "s3-voice-2", "s3-end", "s1-reset"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("remaining urgent frames = %v, want %v", got, want)
+	}
+}
+
+func TestStreamSendWindowCapsGrantsAtNegotiatedWindow(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	const negotiated = 512 * 1024 // strictly smaller than maxDownlinkWindow (4 MiB)
+	s := &session{
+		ctx:            ctx,
+		cancel:         cancel,
+		downlinkWindow: negotiated,
+		outbound:       newOutboundQueue(ctx),
+	}
+	st := newStream(s, 1)
+
+	got, err := st.reserveSendWindow(ctx, 128*1024)
+	if err != nil || got != 128*1024 {
+		t.Fatalf("reserveSendWindow(128KiB) = (%d, %v), want (128KiB, nil)", got, err)
+	}
+	// Partial credit grant stays below negotiated cap.
+	st.grantSendWindow(64 * 1024)
+	st.mu.Lock()
+	afterPartial := st.sendWindow
+	st.mu.Unlock()
+	if afterPartial != negotiated-64*1024 {
+		t.Fatalf("after partial grant sendWindow = %d, want %d", afterPartial, negotiated-64*1024)
+	}
+	// Over-granting must cap at the session's negotiated window, never expanding to maxDownlinkWindow.
+	st.grantSendWindow(uint32(maxDownlinkWindow))
+	st.mu.Lock()
+	afterCap := st.sendWindow
+	st.mu.Unlock()
+	if afterCap != negotiated {
+		t.Fatalf("after over-grant sendWindow = %d, want negotiated cap %d (not %d)", afterCap, negotiated, maxDownlinkWindow)
 	}
 }
 

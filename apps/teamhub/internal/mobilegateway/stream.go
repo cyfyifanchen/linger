@@ -33,6 +33,7 @@ type stream struct {
 	credit            int
 	sendWindowEnabled bool
 	sendWindow        int
+	maxSendWindow     int
 	inputDone         bool
 	err               error
 }
@@ -46,6 +47,7 @@ func newStream(s *session, id uint32) *stream {
 		cancel:            cancel,
 		sendWindowEnabled: s.downlinkWindow > 0,
 		sendWindow:        s.downlinkWindow,
+		maxSendWindow:     s.downlinkWindow,
 	}
 	st.cond = sync.NewCond(&st.mu)
 	return st
@@ -130,10 +132,10 @@ func (st *stream) grantSendWindow(increment uint32) {
 	if !st.sendWindowEnabled || st.err != nil {
 		return
 	}
-	room := maxDownlinkWindow - st.sendWindow
+	room := st.maxSendWindow - st.sendWindow
 	if room > 0 {
 		if uint64(increment) >= uint64(room) {
-			st.sendWindow = maxDownlinkWindow
+			st.sendWindow = st.maxSendWindow
 		} else {
 			st.sendWindow += int(increment)
 		}
