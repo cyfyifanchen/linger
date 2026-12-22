@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "15677aedd432098202dc73c0dc590c05c0ae59bb",
+  "upstreamCommit": "763e2d9d1f3e81ca6b3bc07973ade835426a3e72",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 127,
   "files": {
@@ -106,8 +106,8 @@
       "source": "native/macos/Sources/SkydiveKit/GettingStarted.swift"
     },
     "apps/desktop/packaging/mac/skydive/Guardian.swift": {
-      "bytes": 29153,
-      "sha256": "0847d728b41f5556fb47f5e04f6f448c73ef422efae1e0ba0e3110e2b2b9dcbf",
+      "bytes": 29231,
+      "sha256": "78f7d644a553a00286de13f4ccbe195cf9d61fdfcff8a17764a972ac2edbfc02",
       "source": "native/macos/Sources/SkydiveKit/Guardian.swift"
     },
     "apps/desktop/packaging/mac/skydive/GuardianCard.swift": {
