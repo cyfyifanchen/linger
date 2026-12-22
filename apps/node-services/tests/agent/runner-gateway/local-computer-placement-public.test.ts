@@ -450,6 +450,87 @@ describe("RunnerGateway", () => {
     );
   });
 
+  it.each(["catalog", "registration"])(
+    "rejects a vision claim in the hello %s before registration",
+    async (source) => {
+      const greeting = hello();
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+      const connect = vi.spyOn(testRegistryOf(gateway), "connect");
+      const models = [
+        {
+          id: "demo",
+          label: "Demo",
+          allowed_reasoning_effort: [],
+          supports_vision: true,
+        },
+      ];
+      if (source === "catalog") {
+        greeting.runtime_diagnostics.find(
+          ({ type }) => type === "codex",
+        )!.models = models;
+      } else {
+        greeting.runtime_registrations = [
+          {
+            tenant_id: "tenant-acme",
+            owner_actor_id: "actor-alice",
+            provider_type: "codex",
+            status: "online",
+            revision: 1,
+            capabilities: [],
+            runtime_diagnostics: { models },
+          },
+        ];
+      }
+      await expect(
+        gateway.acceptConnection(
+          authenticatedPrincipal(),
+          greeting,
+          new RecordingPeer(),
+        ),
+      ).rejects.toThrow(/model_vision/);
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects image input before persisting a downgraded catalog", async () => {
+    const greeting = { ...hello(), daemon_version: "0.80.0" };
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+    const touch = vi.spyOn(testRegistryOf(gateway), "touch");
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      greeting,
+      new RecordingPeer(),
+    );
+    try {
+      touch.mockClear();
+      const diagnostics = runtimeDiagnostics();
+      diagnostics.find(({ type }) => type === "codex")!.models = [
+        {
+          id: "demo",
+          label: "Demo",
+          allowed_reasoning_effort: [],
+          supports_vision: false,
+        },
+      ];
+      await expect(
+        connection.receive({
+          type: "runner.runtime_diagnostics",
+          protocol_version: "2",
+          runner_id: greeting.runner_id,
+          sent_at: greeting.sent_at,
+          revision: 2,
+          runtime_diagnostics: diagnostics,
+        }),
+      ).rejects.toThrow(/model_vision/);
+      expect(touch).toHaveBeenCalledExactlyOnceWith(greeting.runner_id, {
+        status: "offline",
+        seenAt: expect.any(String),
+      });
+    } finally {
+      connection.disconnect();
+    }
+  });
+
   it("relays true, false and unknown image input in strict runtime diagnostics", async () => {
     const greeting = hello();
     const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });

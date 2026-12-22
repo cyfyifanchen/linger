@@ -130,7 +130,18 @@ func (entry piProviderEntry) localOverridesMatch(model piModelEntry) bool {
 		(override.ContextWindow == nil || *override.ContextWindow == model.ContextWindow)
 }
 
+func (entry piProviderEntry) hasInputOverride(modelID string) bool {
+	raw, ok := entry.ModelOverrides[modelID]
+	if !ok {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) != nil || fields == nil || fields["input"] != nil
+}
+
 type piModelEntry struct {
+	BaseURL          *string            `json:"baseUrl,omitempty"`
+	API              *string            `json:"api,omitempty"`
 	ID               string             `json:"id"`
 	Name             string             `json:"name"`
 	Reasoning        bool               `json:"reasoning"`
@@ -649,8 +660,9 @@ func normalizeProviderBaseURLForMatch(raw string) string {
 // mergeProviderEntryIntoRaw updates managed provider/model fields inside an
 // existing raw JSON provider object using UseNumber() so exact integers and
 // unknown keys survive, while clearing endpoint-scoped headers whenever
-// baseUrl changes. Local models own their input and context window.
-func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry, localModelID string) (json.RawMessage, error) {
+// baseUrl changes. An empty provider ID preserves overrides during a
+// max-token upgrade. Local models own input and context, BYOK owns input and route.
+func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry, providerID string) (json.RawMessage, error) {
 	encodedEntry, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
@@ -690,15 +702,6 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 			out["modelOverrides"] = clonedOverrides
 		}
 	}
-	if localModelID != "" {
-		overrides, _ := out["modelOverrides"].(map[string]any)
-		if override, ok := overrides[localModelID].(map[string]any); ok {
-			delete(override, "input")
-			delete(override, "contextWindow")
-		} else {
-			delete(overrides, localModelID)
-		}
-	}
 	if entryHeaders, ok := entryMap["headers"].(map[string]any); ok {
 		mergedHeaders := make(map[string]any, len(entryHeaders))
 		if sameEndpoint {
@@ -735,6 +738,18 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 					delete(modelOut, "headers")
 					delete(modelOut, "baseUrl")
 				}
+			}
+			if providerID == byokPiProviderID {
+				// Pi gives model routes and modelOverrides.input precedence
+				// over the provider route and the owner's declared input.
+				if base, ok := modelOut["baseUrl"].(string); ok && base != entry.BaseURL {
+					delete(modelOut, "headers")
+				}
+				delete(modelOut, "baseUrl")
+				delete(modelOut, "api")
+			}
+			if providerID != "" {
+				clearManagedPiOverrides(out, id, providerID != byokPiProviderID)
 			}
 			for k, v := range m {
 				if k == "compat" {
@@ -1053,7 +1068,7 @@ func writeByokPiProfileLocked(stateDir string, creds ByokCredentials, piBaseURL,
 		existingModel := findExistingPiModel(existingByok, creds.ModelID)
 		byokEntry.Models[0].MaxTokens = resolveByokPiMaxTokens(byokEntry.Models[0].ContextWindow, existingModel)
 	}
-	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
+	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, byokPiProviderID)
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
 	}
@@ -1154,7 +1169,7 @@ func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, prefer
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
 			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI)
-			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
+			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, byokPiProviderID)
 			if encErr != nil {
 				return "", "", encErr
 			}
@@ -1228,7 +1243,7 @@ func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, prefer
 				},
 			},
 		}
-		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry, spec.Model)
+		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry, spec.Provider)
 		if encErr != nil {
 			return "", "", encErr
 		}
@@ -1394,6 +1409,66 @@ func RemoveProxyByokPiProvider(stateDir string) error {
 	return nil
 }
 
+func clearManagedPiOverrides(provider map[string]any, id string, local bool) {
+	overrides, _ := provider["modelOverrides"].(map[string]any)
+	override, ok := overrides[id].(map[string]any)
+	if !ok {
+		delete(overrides, id)
+		return
+	}
+	delete(override, "input")
+	if local {
+		delete(override, "contextWindow")
+	}
+}
+
+// Without saved credentials there is no owner declaration for any model in
+// the managed BYOK provider. Keep the profile usable for text and leave the
+// primary provider, routes, and unrelated user settings alone.
+func repairOrphanByokInput(stateDir string) error {
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	modelsPath := filepath.Join(ManagedPiDir(stateDir), "models.json")
+	unlock, err := acquirePiFileLock(modelsPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	doc, err := readStrictPiModelsDoc(modelsPath)
+	if err != nil {
+		return err
+	}
+	if !needsByokInputRepair(doc.typedProviders[byokPiProviderID]) {
+		return nil
+	}
+	if creds, err := LoadByokCredentials(stateDir); err != nil || creds != nil {
+		return err
+	}
+	var provider map[string]any
+	if err := decodeJSONUseNumber(doc.rawProviders[byokPiProviderID], &provider); err != nil {
+		return err
+	}
+	models, _ := provider["models"].([]any)
+	for _, raw := range models {
+		if model, ok := raw.(map[string]any); ok {
+			model["input"] = piInput(false)
+			id, _ := model["id"].(string)
+			clearManagedPiOverrides(provider, id, false)
+		}
+	}
+	doc.rawProviders[byokPiProviderID], err = json.Marshal(provider)
+	if err != nil {
+		return err
+	}
+	return writeStrictPiModelsDoc(modelsPath, doc)
+}
+
+func needsByokInputRepair(entry piProviderEntry) bool {
+	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool {
+		return !samePiInput(model.Input, piInput(false)) || entry.hasInputOverride(model.ID)
+	})
+}
+
 func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) bool {
 	piDir := ManagedPiDir(stateDir)
 	providers := readManagedPiModels(piDir)
@@ -1410,6 +1485,8 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	}
 	expectedMaxTokens := resolveByokPiMaxTokens(expected.Models[0].ContextWindow, &entry.Models[0])
 	return entry.Models[0].ID == expected.Models[0].ID &&
+		entry.Models[0].BaseURL == nil && entry.Models[0].API == nil &&
+		!entry.hasInputOverride(creds.ModelID) &&
 		samePiInput(entry.Models[0].Input, expected.Models[0].Input) &&
 		entry.Models[0].Reasoning == expected.Models[0].Reasoning &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&

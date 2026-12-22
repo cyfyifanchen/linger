@@ -2095,6 +2095,67 @@ describe("Model source", () => {
     return { listings, switches, tests };
   }
 
+  it.each([false, true])(
+    "keeps the saved custom Responses route and resets vision on a route edit (%s)",
+    async (edit) => {
+      const fixture = setup([labView()]);
+      const status = {
+        ...byokStatus,
+        mode: "local",
+        direct_pi: true,
+        runtime: "pi",
+        byok: {
+          ...byokStatus.byok,
+          endpoint: "/custom",
+          protocol: "openai-responses",
+          model_id: "demo",
+          supports_vision: true,
+        },
+      };
+      const { switches } = withSource(fixture, status);
+      fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: "computer-lab",
+          online: true,
+          status: { ...status, mode: "byok" },
+          viewer_is_owner: true,
+        });
+      });
+      await renderPage(fixture);
+      fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
+      const toggle = await screen.findByRole("switch", {
+        name: "This model supports images",
+      });
+      expect(toggle).toBeChecked();
+      if (edit) {
+        fireEvent.change(screen.getByLabelText("API URL"), {
+          target: { value: "https://api.example.com/v1/chat/completions" },
+        });
+        expect(toggle).not.toBeChecked();
+      }
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: edit ? "Save & Switch to BYOK" : "Switch",
+        }),
+      );
+      await waitFor(() => expect(switches).toHaveLength(1));
+      expect(switches[0]).toEqual({
+        mode: "byok",
+        runtime: "pi",
+        byok: {
+          base_url: "https://api.example.com",
+          path: "/v1",
+          endpoint: edit ? "/chat/completions" : "/custom",
+          protocol: edit ? "openai-chat" : "openai-responses",
+          model_id: "demo",
+          reuse_saved_key: true,
+          supports_vision: !edit,
+        },
+      });
+    },
+  );
+
   it("keeps connection tests independent of the image declaration", async () => {
     const fixture = setup([labView()]);
     const { tests } = withSource(fixture, {

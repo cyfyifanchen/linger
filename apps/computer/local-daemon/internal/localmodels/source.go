@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -1774,17 +1775,14 @@ func (c *ByokCredentials) ByokCatalogVision(piModel string, reported *bool) *boo
 
 // IsByokRuntimeModel reports whether id names a Daemon-managed BYOK model.
 func IsByokRuntimeModel(id string) bool {
-	return id == "localmodels-byok" ||
-		strings.HasSuffix(id, "/localmodels-byok") ||
-		strings.HasPrefix(id, "localmodels-byok/")
+	provider, _, _ := strings.Cut(id, "/")
+	return native.IsByokPiProvider(provider) || strings.HasSuffix(id, "/localmodels-byok")
 }
 
 // IsLocalRuntimeModel reports whether id names a Daemon-managed local model.
 func IsLocalRuntimeModel(id string) bool {
-	return !IsByokRuntimeModel(id) &&
-		(strings.HasPrefix(id, localPiProviderPrefix) ||
-			strings.HasPrefix(id, "localmodels/") ||
-			strings.HasPrefix(id, "localmodels-library/"))
+	provider, _, _ := strings.Cut(id, "/")
+	return native.IsManagedPiProvider(provider) && !IsByokRuntimeModel(id)
 }
 
 func isByokRuntimeModel(id string) bool  { return IsByokRuntimeModel(id) }

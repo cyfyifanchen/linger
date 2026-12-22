@@ -23,7 +23,6 @@ import {
 import {
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
-  FIRST_MODEL_VISION_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
@@ -406,10 +405,7 @@ export class RunnerLocalCapabilities {
     }
     if (
       command.byok?.supports_vision !== undefined &&
-      !isComputerVersionAtLeast(
-        connection.hello.daemon_version,
-        FIRST_MODEL_VISION_COMPUTER_VERSION,
-      )
+      !connection.modelVision
     ) {
       throw new LocalComputerCapabilityError(
         "Local Computer must be upgraded to configure BYOK image input",
@@ -503,8 +499,14 @@ export class RunnerLocalCapabilities {
         result.error.retryable,
       );
     }
+    let status = result.status;
+    if (!connection.modelVision && status?.byok.supports_vision !== undefined) {
+      const byok = { ...status.byok };
+      delete byok.supports_vision;
+      status = { ...status, byok };
+    }
     return {
-      ...(result.status ? { status: result.status } : {}),
+      ...(status ? { status } : {}),
       ...(result.test_result ? { testResult: result.test_result } : {}),
       ...(result.model_list ? { modelList: result.model_list } : {}),
     };

@@ -116,7 +116,9 @@ describe("byok-endpoint full URL parsing", () => {
   it("always targets pi and preserves saved protocol for an empty endpoint when the saved URL is unchanged", () => {
     expect(
       parseByokFullUrl("https://api.example.com/v1/chat/completions", {
-        preserveProtocol: "anthropic",
+        base_url: "https://api.example.com",
+        path: "/custom",
+        protocol: "anthropic",
       }),
     ).toMatchObject({
       protocol: "openai-chat",
@@ -125,8 +127,9 @@ describe("byok-endpoint full URL parsing", () => {
 
     expect(
       parseByokFullUrl("https://gateway.example.com/custom", {
-        preserveEmptyEndpointForUrl: "https://gateway.example.com/custom",
-        preserveProtocol: "openai-chat",
+        base_url: "https://gateway.example.com",
+        path: "/custom",
+        protocol: "openai-chat",
       }),
     ).toEqual({
       baseUrl: "https://gateway.example.com",
@@ -140,8 +143,9 @@ describe("byok-endpoint full URL parsing", () => {
 
     expect(
       parseByokFullUrl("https://gw.corp.example/claude", {
-        preserveEmptyEndpointForUrl: "https://gw.corp.example/claude",
-        preserveProtocol: "anthropic",
+        base_url: "https://gw.corp.example",
+        path: "/claude",
+        protocol: "anthropic",
       }),
     ).toEqual({
       baseUrl: "https://gw.corp.example",
@@ -155,8 +159,9 @@ describe("byok-endpoint full URL parsing", () => {
 
     expect(
       parseByokFullUrl("https://gw.corp.example/responses-proxy", {
-        preserveEmptyEndpointForUrl: "https://gw.corp.example/responses-proxy",
-        preserveProtocol: "openai-responses",
+        base_url: "https://gw.corp.example",
+        path: "/responses-proxy",
+        protocol: "openai-responses",
       }),
     ).toEqual({
       baseUrl: "https://gw.corp.example",

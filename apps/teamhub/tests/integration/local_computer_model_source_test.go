@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,6 +135,64 @@ func fixturePiRuntime(model string) map[string]any {
 	return map[string]any{"model": model, "placement": map[string]any{
 		"type": "local", "computer_id": fixtureComputerID, "runtime_type": "pi", "workspace_grant_id": "grant_files",
 	}}
+}
+
+func TestLocalComputerModelSourceStrictVisionInput(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	computers := &modelSourceComputers{status: nodeservicesinternal.ModelSourceStatus{
+		Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/demo", DirectPi: new(true),
+		Byok: nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true, SupportsVision: new(false)},
+	}}
+	env, owner := newModelSourceEnv(t, &runStoppingAgentManagement{recordingAgentManagement: &recordingAgentManagement{}}, computers)
+	base := "/v0/tenants/" + acmeTenant + "/local-computers/" + fixtureComputerID + "/model-source"
+	const address = `{"base_url":"https://api.example.com","path":"/v1","endpoint":"/messages","protocol":"anthropic","api_key":"` + modelSourceTestAPIKey + `","model_id":"demo",`
+	for _, path := range []string{base, base + "/test"} {
+		prefix := `{`
+		if path == base {
+			prefix += `"mode":"byok",`
+		}
+		for _, tc := range []struct {
+			fields string
+			valid  bool
+		}{
+			{`"supports_vision":null`, false},
+			{`"SUPPORTS_VISION":true`, false},
+			{`"supports_vision":false,"supports_vision":true`, false},
+			{`"MODEL_ID":"other"`, false},
+			{`"model_id":"other"`, false},
+			{`"supports_vision":false`, true},
+			{`"supports_vision":true`, true},
+		} {
+			body := json.RawMessage(prefix + `"byok":` + address + tc.fields + `}}`)
+			status, _, response := env.request(owner, http.MethodPost, path, body, "")
+			want := http.StatusBadRequest
+			if tc.valid {
+				want = http.StatusOK
+			}
+			if status != want || containsJSONText(response, modelSourceTestAPIKey) {
+				t.Errorf("%s with %s got HTTP %d, want %d and a redacted response", path, tc.fields, status, want)
+			}
+		}
+		for _, field := range []string{`"BYOK":`, `"byok":{},"byok":`} {
+			body := json.RawMessage(prefix + field + address + `"supports_vision":true}}`)
+			if status, _, _ := env.request(owner, http.MethodPost, path, body, ""); status != http.StatusBadRequest {
+				t.Errorf("%s accepted %s with HTTP %d", path, field, status)
+			}
+		}
+	}
+	computers.mu.Lock()
+	defer computers.mu.Unlock()
+	if len(computers.applied) != 2 || len(computers.tested) != 2 {
+		t.Fatal("unexpected number of BYOK commands")
+	}
+	for i, want := range []bool{false, true} {
+		if vision := computers.applied[i].Byok.SupportsVision; vision == nil || *vision != want {
+			t.Errorf("apply lost supports_vision=%v", want)
+		}
+		if computers.tested[i].Byok.SupportsVision != nil {
+			t.Fatal("test forwarded a vision declaration")
+		}
+	}
 }
 
 func TestLocalComputerModelSourceVisionDowngrade(t *testing.T) {
