@@ -65,23 +65,37 @@ function librarySelector(raw: string | undefined) {
     return selector;
 }
 
-// Match the daemon's welcome snapshot cache lifetime. A live heartbeat
-// alone says nothing about the age of memory and installed file checks.
 export const inventoryFreshnessMs = 30_000;
 
-export function currentObservation(view: LocalModelsView, latest = 0) {
-  const observed = Date.parse(view.observed_at ?? "");
-  return observed >= latest &&
-    Math.abs(Date.now() - observed) <= inventoryFreshnessMs
-    ? observed
-    : undefined;
+export interface InventoryObservation {
+  observedAt: number;
+  confirmedAt?: number;
+}
+
+// The Computer and browser can disagree about wall time. A recent first
+// report can be used immediately. Otherwise wait for the Computer's clock
+// to advance from the initial snapshot, even if that clock runs behind.
+export function currentObservation(
+  view: LocalModelsView,
+  previous?: InventoryObservation,
+): InventoryObservation | undefined {
+  const observedAt = Date.parse(view.observed_at ?? "");
+  if (!Number.isFinite(observedAt)) return;
+  if (previous) {
+    if (observedAt < previous.observedAt) return;
+    if (observedAt === previous.observedAt) return previous;
+    return { observedAt, confirmedAt: performance.now() };
+  }
+  const age = Date.now() - observedAt;
+  if (Math.abs(age) > inventoryFreshnessMs) return { observedAt };
+  return { observedAt, confirmedAt: performance.now() - Math.max(0, age) };
 }
 
 export function installedVisionModels(
   registration: TeamHubTenantAgent,
   computer?: LocalComputer,
   view?: LocalModelsView,
-  latestObservation = 0,
+  latestObservation?: InventoryObservation,
 ) {
   const { runtime, agent_management_id } = registration;
   const placement = runtime.placement;
@@ -111,8 +125,9 @@ export function installedVisionModels(
     view.computer.computer_id !== computer.computer_id
   )
     return { choices, reason: "unavailable" as const };
-  const observedAt = currentObservation(view, latestObservation);
-  if (observedAt === undefined) return { choices, reason: "stale" as const };
+  const observation = currentObservation(view, latestObservation);
+  if (observation?.confirmedAt === undefined)
+    return { choices, reason: "stale" as const };
 
   // A saved default can point at an installed model even when the selectors differ.
   const current =
@@ -190,5 +205,5 @@ export function installedVisionModels(
     });
   }
   choices.sort((a, b) => Number(b.loaded) - Number(a.loaded));
-  return { choices, reason, currentIdle, observedAt };
+  return { choices, reason, currentIdle, observation };
 }

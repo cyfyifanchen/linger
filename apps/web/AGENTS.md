@@ -50,9 +50,10 @@ tool completions and the next call, until a narrative beat or Run stop.
   each recipient’s runtime catalog, including every Another Me in a shared
   Room. Its lazy notice keeps file sharing available. Other Room members use
   the directory’s selected-model flag. For the creator, a fresh Computer
-  inventory can confirm idle library models with no runtime flag. Snapshots
-  older than 30 seconds or earlier than the last observation trigger an
-  asynchronous refresh and keep switching unavailable.
+  inventory can confirm idle library models with no runtime flag. An old,
+  clock-skewed or regressed snapshot triggers one asynchronous refresh.
+  The Computer’s observation must advance to confirm a stale snapshot.
+  Save rechecks long-open selections on demand so an open dialog stays stable.
   Only the Agent creator can confirm a switch to a usable local vision model
   on the same Computer and workspace. The Another Me confirmation also
   explains which linked Agents will switch. Saving rechecks the inventory,

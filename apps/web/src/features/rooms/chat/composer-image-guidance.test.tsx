@@ -206,6 +206,7 @@ function fixture() {
   }
   return {
     computer,
+    queryClient,
     refresh,
     seed,
     agent,
@@ -238,6 +239,7 @@ describe("Room image guidance", () => {
       screen.getByText(/Codex is using Atlas, a text-only model/),
     ).toBeVisible();
     fireEvent.click(open);
+    await vi.dynamicImportSettled();
     expect(
       await screen.findByText(/across all Rooms and may reset/),
     ).toBeVisible();
@@ -444,6 +446,76 @@ describe("Room image guidance", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it.each([-120_000, 120_000])(
+    "accepts a new Computer observation despite %i ms of clock skew",
+    async (skew) => {
+      const { mount, library, refresh, patch, computer } = fixture();
+      const baseline = Date.now() + skew;
+      library.observed_at = new Date(baseline).toISOString();
+      refresh.mockImplementation(() => {
+        library.observed_at = new Date(baseline + 1000).toISOString();
+        return { computer_id: computer.computer_id, action: "refresh" };
+      });
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Save Runtime" }),
+      );
+      await waitFor(() => expect(patch).toHaveBeenCalledOnce());
+      expect(refresh).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps an open dialog stable and rechecks on Save (snapshot advanced: %s)",
+    async (advanced) => {
+      const { mount, queryClient, library, refresh, patch, computer } =
+        fixture();
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      const save = await screen.findByRole("button", { name: "Save Runtime" });
+      const now = Date.now() + 60_000;
+      const wall = vi.spyOn(Date, "now").mockReturnValue(now);
+      const timer = vi
+        .spyOn(performance, "now")
+        .mockReturnValue(performance.now() + 60_000);
+      try {
+        await act(async () => {
+          await queryClient.invalidateQueries();
+        });
+        expect(save).toBeEnabled();
+        expect(refresh).not.toHaveBeenCalled();
+        if (advanced) {
+          refresh.mockImplementation(() => {
+            library.observed_at = new Date(now).toISOString();
+            return { computer_id: computer.computer_id, action: "refresh" };
+          });
+        }
+        fireEvent.click(save);
+        if (advanced) await waitFor(() => expect(patch).toHaveBeenCalledOnce());
+        else {
+          expect(await screen.findByText(/out of date/)).toBeVisible();
+          expect(patch).not.toHaveBeenCalled();
+          library.observed_at = new Date(now).toISOString();
+          await act(async () => {
+            await queryClient.invalidateQueries();
+          });
+          await waitFor(() =>
+            expect(screen.queryByText(/out of date/)).toBeNull(),
+          );
+          fireEvent.click(save);
+          await waitFor(() => expect(patch).toHaveBeenCalledOnce());
+        }
+        expect(refresh).toHaveBeenCalledOnce();
+      } finally {
+        timer.mockRestore();
+        wall.mockRestore();
+      }
+    },
+  );
+
   it.each(["stale", "regressed"] as const)(
     "refuses a %s observation at Save and requests a new snapshot",
     async (kind) => {
@@ -566,6 +638,25 @@ describe("installed vision models", () => {
       expect(choices.map((choice) => choice.id)).toEqual(accepted ? [id] : []);
     },
   );
+
+  it("retains confirmed idle support while the same image stays in the draft", () => {
+    const { agent, computer, library } = fixture();
+    agent.runtime.model = second;
+    library.models = [
+      vision({ state: "idle", pool: "gpu:1", pi_model: second }),
+    ];
+    const initial = installedVisionModels(agent, computer, library);
+    expect(initial.currentIdle).toBe(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      expect(
+        installedVisionModels(agent, computer, library, initial.observation)
+          .currentIdle,
+      ).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it("keeps idle vision unverified with a stale inventory", () => {
     const { agent, computer, library } = fixture();

@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
+  localModelsQueryKey,
   localModelsQueryOptions,
   type LocalModelsView,
   refreshLocalComputerModels,
@@ -29,6 +30,7 @@ import {
   imageCapability,
   installedVisionModels,
   inventoryFreshnessMs,
+  type InventoryObservation,
 } from "./vision-models";
 
 const EditAgentRuntimeDialog = lazy(async () => ({
@@ -189,6 +191,7 @@ function useVisionInventories(
   tenantId: string,
   computerIds: readonly string[],
 ) {
+  const queryClient = useQueryClient();
   const inventories = useQueries({
     queries: computerIds.map((id) => ({
       ...localModelsQueryOptions(client, tenantId, id),
@@ -197,38 +200,60 @@ function useVisionInventories(
         view.viewer_is_owner && view.computer.computer_id === id
           ? view
           : undefined,
-      notifyOnChangeProps: "all" as const,
     })),
   });
-  const latestByComputer = useMemo(() => new Map<string, number>(), []);
-  const refreshTimes = useRef(new Map<string, number>());
+  const latestByComputer = useMemo(
+    () => new Map<string, InventoryObservation>(),
+    [],
+  );
+  const refreshRequested = useRef(new Set<string>());
   useEffect(() => {
+    const online = new Set<string>();
     for (const models of inventories) {
       const view = models.data;
-      if (!view || models.isError) continue;
-      const id = view.computer.computer_id;
-      const observed = currentObservation(view, latestByComputer.get(id));
-      if (observed !== undefined) {
-        latestByComputer.set(id, observed);
-        refreshTimes.current.delete(id);
-        continue;
-      }
       if (
         !models.isFetchedAfterMount ||
-        !view.available ||
+        !view?.available ||
         view.computer.status !== "online"
       )
         continue;
-      const now = Date.now();
-      if (now - (refreshTimes.current.get(id) ?? 0) < inventoryFreshnessMs)
+      const id = view.computer.computer_id;
+      online.add(id);
+      if (models.isError) continue;
+      const observation = currentObservation(view, latestByComputer.get(id));
+      if (observation) latestByComputer.set(id, observation);
+      if (observation?.confirmedAt !== undefined) {
+        refreshRequested.current.delete(id);
         continue;
-      refreshTimes.current.set(id, now);
-      // The Computer publishes the result asynchronously. Keep sharing available
-      // while polling or a local-models hint picks up the new observation.
-      void refreshLocalComputerModels(client, tenantId, id).catch(() => {});
+      }
+      if (refreshRequested.current.has(id)) continue;
+      refreshRequested.current.add(id);
+      // A GET only reads the stored snapshot. Ask the Computer once, then
+      // let the query and realtime hints pick up its asynchronous publication.
+      void refreshLocalComputerModels(client, tenantId, id)
+        .catch(() => {})
+        .then(() =>
+          queryClient.invalidateQueries({
+            queryKey: localModelsQueryKey(tenantId, id),
+          }),
+        );
     }
-  }, [client, tenantId, inventories, latestByComputer]);
+    for (const id of refreshRequested.current) {
+      if (!online.has(id)) refreshRequested.current.delete(id);
+    }
+    // Reconnection needs new evidence but must keep the high-water mark.
+    for (const [id, observation] of latestByComputer) {
+      if (!online.has(id) && observation.confirmedAt !== undefined)
+        latestByComputer.set(id, { observedAt: observation.observedAt });
+    }
+  }, [client, tenantId, inventories, latestByComputer, queryClient]);
   return { inventories, latestByComputer };
+}
+
+class StaleInventoryError extends Error {
+  constructor(readonly observedAt: number) {
+    super();
+  }
 }
 
 interface SwitchProps extends ImageGuidanceContext {
@@ -254,16 +279,23 @@ function VisionSwitch(props: SwitchProps) {
   const { actor, runtime } = registration;
   const busy = busyAgentIds.includes(actor.id);
   const editable = canEditAgentRuntime(props);
-  const inventory = localModelsQueryOptions(
-    client,
-    tenantId,
-    runtime.placement?.computer_id ?? "",
-  );
+  const computerId = runtime.placement?.computer_id;
+  const inventory = localModelsQueryOptions(client, tenantId, computerId ?? "");
   const close = () => setEditing(undefined);
   const update = useRoomRuntimeUpdate(
     { ...props, registration: editing?.registration ?? registration },
     close,
     async (input) => {
+      // Keep the dialog stable while reading. Recheck a long-open selection
+      // on demand and require a newer snapshot before committing the switch.
+      const previous = props.inventory.observation;
+      if (!computerId || previous?.confirmedAt === undefined)
+        throw new Error(t(m.visionChanged));
+      const renew =
+        performance.now() - previous.confirmedAt >= inventoryFreshnessMs;
+      if (renew) {
+        await refreshLocalComputerModels(client, tenantId, computerId);
+      }
       const [agents, availability, computers, view] = await Promise.all([
         queryClient.fetchQuery({
           ...tenantAgentsQueryOptions(client, tenantId),
@@ -303,8 +335,10 @@ function VisionSwitch(props: SwitchProps) {
         agent,
         latest,
         view,
-        props.inventory.observedAt,
+        renew ? { observedAt: previous.observedAt } : previous,
       );
+      if (selection.reason === "stale")
+        throw new StaleInventoryError(previous.observedAt);
       const target = selection.choices.find(
         (choice) => choice.id === input.runtime.model,
       );
@@ -321,6 +355,11 @@ function VisionSwitch(props: SwitchProps) {
     editing &&
     registration.configuration_revision !==
       editing.registration.configuration_revision;
+  const stale =
+    update.error instanceof StaleInventoryError ? update.error : undefined;
+  const waitingForSnapshot =
+    reason === "stale" ||
+    (stale && stale.observedAt === props.inventory.observation?.observedAt);
   const first = choices[0];
   const agent = actor.display_name;
   if (!editable) return <span>{t(m.askCreator, { agent })}</span>;
@@ -372,9 +411,9 @@ function VisionSwitch(props: SwitchProps) {
             busy={busy}
             isPending={update.isPending}
             error={
-              reason === "stale"
+              waitingForSnapshot
                 ? t(m.visionStale)
-                : update.isError || revisionChanged
+                : (update.isError && !stale) || revisionChanged
                   ? t(m.visionChanged)
                   : undefined
             }
