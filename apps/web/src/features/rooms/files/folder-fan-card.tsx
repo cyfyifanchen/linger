@@ -177,7 +177,11 @@ export function FolderFanCard({
   );
 
   return (
-    <div className="max-w-full" data-folder-fan-card data-message-file-item>
+    <div
+      className="min-w-0 max-w-full"
+      data-folder-fan-card
+      data-message-file-item
+    >
       {expanded ? (
         <Suspense fallback={collapsedPocket}>
           <LazyFolderFanDeck

@@ -572,6 +572,11 @@ describe("MessageFileAttachment", () => {
     const pdfCard = container.querySelector("[data-message-file-item]");
     expect(pdfCard).toHaveAttribute("data-file-variant", "attachment");
     expect(pdfCard).toHaveClass("card-file-watercolor");
+    expect(pdfCard?.parentElement).toHaveClass(
+      "w-(--chat-card-file-width)",
+      "max-w-full",
+      "min-w-0",
+    );
     expect(
       pdfCard?.querySelectorAll(".card-file-glow-layers img"),
     ).toHaveLength(4);
@@ -592,6 +597,11 @@ describe("MessageFileAttachment", () => {
     expect(docCard).toHaveAttribute("data-file-variant", "online-document");
     expect(docCard).toHaveClass("card-online-doc");
     expect(docCard).not.toHaveClass("card-file-watercolor");
+    expect(docCard?.parentElement).toHaveClass(
+      "w-(--chat-card-width)",
+      "max-w-full",
+      "min-w-0",
+    );
   });
 
   it("derives cover palettes from resolved file kind and real extensions", async () => {
