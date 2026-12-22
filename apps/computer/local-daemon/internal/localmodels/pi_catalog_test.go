@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const (
@@ -74,6 +75,23 @@ func modelIDs(diagnostic provider.RuntimeDiagnostic) []string {
 		ids = append(ids, model.ID)
 	}
 	return ids
+}
+
+func TestPiCatalogVisionNeedsALoadedLocalModel(t *testing.T) {
+	catalog := NewPiCatalog(t.TempDir())
+	diagnostics := piDiagnostic("ready",
+		provider.RuntimeModel{ID: testPiModel, SupportsVision: new(true)},
+		provider.RuntimeModel{ID: "localmodels-byok/demo", SupportsVision: new(true)},
+	)
+	for _, snapshot := range []*wire.LocalModelsSnapshot{nil, {Available: false}} {
+		models := catalog.Merge(diagnostics, nil, snapshot)[1].Models
+		if models[0].SupportsVision != nil || models[1].SupportsVision == nil || !*models[1].SupportsVision {
+			t.Fatal("expected only the BYOK declaration while the library is unavailable")
+		}
+		if diagnostics[1].Models[0].SupportsVision == nil {
+			t.Fatal("mutated the discovery result")
+		}
+	}
 }
 
 func TestTheMergedPiCatalogRemembersWhatPiListedWhileLoaded(t *testing.T) {

@@ -97,22 +97,13 @@ var (
 	}
 )
 
-// ByokVision belongs to one endpoint, credential and model. An unset owner
-// choice follows the probe. Absence of both keeps legacy profiles text-only.
+// ByokVision records the owner's choice for one endpoint, credential and model.
 type ByokVision struct {
-	Probed *bool `json:"probed,omitempty"`
-	Owner  *bool `json:"owner,omitempty"`
+	Owner *bool `json:"owner,omitempty"`
 }
 
 func (v ByokVision) enabled() bool {
-	if v.Owner != nil {
-		return *v.Owner
-	}
-	return v.Probed != nil && *v.Probed
-}
-
-func (v ByokVision) clone() ByokVision {
-	return ByokVision{Probed: cloneBoolPtr(v.Probed), Owner: cloneBoolPtr(v.Owner)}
+	return v.Owner != nil && *v.Owner
 }
 
 // ByokCredentials holds validated BYOK endpoint settings persisted in
@@ -894,7 +885,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		if runtime.GOOS != "windows" {
 			if cached, ok := byokCredentialsCache.get(path, info); ok {
 				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
-				cached.Vision = cached.Vision.clone()
+				cached.Vision.Owner = cloneBoolPtr(cached.Vision.Owner)
 				return &cached, nil
 			}
 		}
@@ -1019,7 +1010,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
 			cached := *creds
 			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
-			cached.Vision = creds.Vision.clone()
+			cached.Vision.Owner = cloneBoolPtr(creds.Vision.Owner)
 			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
 		}
 	}

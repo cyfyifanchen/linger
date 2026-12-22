@@ -249,6 +249,8 @@ func (a *App) testLocalComputerModelSource(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// The text probe checks connectivity even when the Computer has downgraded.
+	request.Byok.SupportsVision = nil
 	input, err := reencodeJSON[nodeservicesinternal.ByokTestRequest](request)
 	if err != nil {
 		a.internalError(c, "encode BYOK test", err)
