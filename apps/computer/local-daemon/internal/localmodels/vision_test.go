@@ -1143,10 +1143,42 @@ func readVisionModels(t *testing.T, path string) map[string]map[string]map[strin
 	return doc
 }
 
+func TestPiVisionOverrideKeys(t *testing.T) {
+	model := piModelEntry{ID: "demo", Input: piInput(false), ContextWindow: 16384}
+	for _, tc := range []struct {
+		raw   string
+		match bool
+	}{
+		{`{"modelOverrides":{"demo":{"input":["text"],"contextWindow":16384}}}`, true},
+		{`{"modelOverrides":{"Demo":{"input":["image"]}}}`, true},
+		{`{"modelOverrides":{},"modelOverrides":{}}`, false},
+		{`{"modeloverrides":{},"modelOverrides":{}}`, false},
+		{`{"modelOverrides":{"demo":{"Input":["text"]}}}`, false},
+		{`{"modelOverrides":{"demo":{"contextWindow":32768,"contextWindow":16384}}}`, false},
+	} {
+		var entry piProviderEntry
+		if err := json.Unmarshal([]byte(tc.raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.localOverridesMatch(model) != tc.match {
+			t.Errorf("expected match=%t for %s", tc.match, tc.raw)
+		}
+	}
+}
+
 func TestPiVisionManagedModelOverrides(t *testing.T) {
 	for _, path := range []string{"cold", "warm", "byID", "refresh", "apply", "standalone"} {
-		for _, field := range []string{"input", "contextWindow"} {
-			t.Run(path+"/"+field, func(t *testing.T) {
+		for _, tc := range []struct{ name, fields string }{
+			{"input", `"input":["text","image"]`},
+			{"contextWindow", `"contextWindow":32768`},
+			{"foldedInput", `"input":["text","image"],"Input":["text"]`},
+			{"foldedContext", `"contextWindow":32768,"ContextWindow":16384`},
+			{"foldedProvider", `"input":["text","image"]`},
+			{"duplicateInput", `"input":["text","image"],"input":["text"]`},
+			{"nullInput", `"input":null`},
+			{"nullContext", `"contextWindow":null`},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				fake := newFakeTool(t)
 				if path == "standalone" {
 					fake.tool.Python = ""
@@ -1169,9 +1201,11 @@ func TestPiVisionManagedModelOverrides(t *testing.T) {
 				}
 				models := filepath.Join(piDir, "models.json")
 				doc := readVisionModels(t, models)
-				override := map[string]any{"samplingParams": map[string]any{"temperature": 0.25}}
-				override[field] = map[string]any{"input": piInput(true), "contextWindow": 32768}[field]
-				doc["providers"][spec.Provider]["modelOverrides"] = map[string]any{spec.Model: override}
+				provider := doc["providers"][spec.Provider]
+				provider["modelOverrides"] = json.RawMessage(`{"demo":{"samplingParams":{"temperature":0.25},` + tc.fields + `}}`)
+				if tc.name == "foldedProvider" {
+					provider["modeloverrides"] = map[string]any{}
+				}
 				if err := writePrivateJSON(models, doc); err != nil {
 					t.Fatal(err)
 				}
@@ -1196,9 +1230,13 @@ func TestPiVisionManagedModelOverrides(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				overrides := readVisionModels(t, models)["providers"][spec.Provider]["modelOverrides"].(map[string]any)
+				repaired := readVisionModels(t, models)["providers"][spec.Provider]
+				if _, ok := repaired["modeloverrides"]; ok {
+					t.Error("ambiguous provider override survived repair")
+				}
+				overrides := repaired["modelOverrides"].(map[string]any)
 				got := overrides[spec.Model].(map[string]any)
-				if got[field] != nil || got["samplingParams"].(map[string]any)["temperature"] != 0.25 {
+				if len(got) != 1 || got["samplingParams"].(map[string]any)["temperature"] != 0.25 {
 					t.Fatalf("unexpected override after repair: %v", got)
 				}
 				if !managedPiMatchesLocalSpec(fake.state, spec) {

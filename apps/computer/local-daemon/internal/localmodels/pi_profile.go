@@ -113,12 +113,52 @@ type piProviderEntry struct {
 	Headers        map[string]string `json:"headers,omitempty"`
 	Models         []piModelEntry    `json:"models"`
 	ModelOverrides json.RawMessage   `json:"modelOverrides,omitempty"`
+	badOverrideKey bool
+}
+
+func (entry *piProviderEntry) UnmarshalJSON(data []byte) error {
+	type provider piProviderEntry
+	if err := json.Unmarshal(data, (*provider)(entry)); err != nil || len(entry.ModelOverrides) == 0 {
+		return err
+	}
+	fields := piOverrideFields(data, "modelOverrides")
+	entry.badOverrideKey = fields == nil
+	entry.ModelOverrides = fields["modelOverrides"]
+	return nil
+}
+
+// Pi reads exact keys. Inspect each occurrence before a map can collapse
+// duplicates or a struct decoder can fold case.
+func piOverrideFields(data []byte, managed ...string) map[string]json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if first, _ := dec.Token(); first != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		token, _ := dec.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if !ok || dec.Decode(&value) != nil {
+			return nil
+		}
+		for _, name := range managed {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if key != name || fields[key] != nil {
+				return nil
+			}
+			fields[key] = value
+		}
+	}
+	return fields
 }
 
 // Pi applies modelOverrides after composing the provider's model list.
 func (entry piProviderEntry) localOverridesMatch(model piModelEntry) bool {
 	if len(entry.ModelOverrides) == 0 {
-		return true
+		return !entry.badOverrideKey
 	}
 	var overrides map[string]json.RawMessage
 	if json.Unmarshal(entry.ModelOverrides, &overrides) != nil || overrides == nil {
@@ -128,13 +168,21 @@ func (entry piProviderEntry) localOverridesMatch(model piModelEntry) bool {
 	if !ok {
 		return true
 	}
-	var override *struct {
-		Input         []string `json:"input"`
-		ContextWindow *uint64  `json:"contextWindow"`
+	override := piOverrideFields(raw, "input", "contextWindow")
+	if override == nil {
+		return false
 	}
-	return json.Unmarshal(raw, &override) == nil && override != nil &&
-		(override.Input == nil || samePiInput(override.Input, model.Input)) &&
-		(override.ContextWindow == nil || *override.ContextWindow == model.ContextWindow)
+	if input, present := override["input"]; present {
+		var modalities []string
+		if json.Unmarshal(input, &modalities) != nil || modalities == nil || !samePiInput(modalities, model.Input) {
+			return false
+		}
+	}
+	if contextWindow, present := override["contextWindow"]; present {
+		var window uint64
+		return json.Unmarshal(contextWindow, &window) == nil && window > 0 && window == model.ContextWindow
+	}
+	return true
 }
 
 type piModelEntry struct {
@@ -698,10 +746,14 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 		}
 	}
 	if localModelID != "" {
+		maps.DeleteFunc(out, func(key string, _ any) bool {
+			return key != "modelOverrides" && strings.EqualFold(key, "modelOverrides")
+		})
 		if overrides, ok := out["modelOverrides"].(map[string]any); ok {
 			override, _ := overrides[localModelID].(map[string]any)
-			delete(override, "input")
-			delete(override, "contextWindow")
+			maps.DeleteFunc(override, func(key string, _ any) bool {
+				return strings.EqualFold(key, "input") || strings.EqualFold(key, "contextWindow")
+			})
 			if len(override) == 0 {
 				delete(overrides, localModelID)
 			}
