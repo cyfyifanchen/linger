@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "6a72e3fb97b2e404b3d1b77abdef940de49f95d7",
+  "upstreamCommit": "5d739f30f59fb36569d8b254c377ad4c710785ce",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 127,
   "files": {
@@ -356,18 +356,18 @@
       "source": "packages/core/src/engine/instant-commands.ts"
     },
     "packages/open-skydive/src/engine/observation.test.ts": {
-      "bytes": 208054,
-      "sha256": "a13dc277b8f3f68a6c549a46d55bf8237f53a2e9727c851ee8b93ccfdbe231d2",
+      "bytes": 215888,
+      "sha256": "343cde38963852887af31096a102e24b7cf510a9133447970a2fd7bc38f4c910",
       "source": "packages/core/src/engine/observation.test.ts"
     },
     "packages/open-skydive/src/engine/planner-loop.ts": {
-      "bytes": 237685,
-      "sha256": "be8b8347d31c0b9e59fa1be2fe147de2e53c5587ee0f8b16a2bde6a28b44b46d",
+      "bytes": 242468,
+      "sha256": "299a28ea70f64a5e47ec347f8c8d36f14b16b539ba9b3c56f289b87fea482c68",
       "source": "packages/core/src/engine/planner-loop.ts"
     },
     "packages/open-skydive/src/engine/single-activation.ts": {
-      "bytes": 25081,
-      "sha256": "fad9dc295664ad6ecfc44e26b778552814996df3d5c251c7cbdcc849aa62958e",
+      "bytes": 26617,
+      "sha256": "45c811a261d603b292eb5372b11230c00a8eb82a8665578b4018115b0a5a01fd",
       "source": "packages/core/src/engine/single-activation.ts"
     },
     "packages/open-skydive/src/engine/skydive-engine.ts": {
@@ -391,8 +391,8 @@
       "source": "packages/core/src/engine/tier0-resolver.test.ts"
     },
     "packages/open-skydive/src/engine/tier0-resolver.ts": {
-      "bytes": 24557,
-      "sha256": "af090a4e9a3f110b4e8ca7630939b3766818534df7e5b5f54a56012dca6d3c48",
+      "bytes": 24585,
+      "sha256": "ba78dda22d126b2ec9195955671225fae9a47a5a66f822a14e07954362cdaaab",
       "source": "packages/core/src/engine/tier0-resolver.ts"
     },
     "packages/open-skydive/src/engine/timed-key.ts": {
