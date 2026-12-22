@@ -1763,6 +1763,15 @@ func unavailableSnapshotError(snapshot wire.LocalModelsSnapshot) error {
 	return &ModelSourceError{Code: code, Message: detail, Retryable: code == CodeToolFailed}
 }
 
+// ByokCatalogVision prevents a stale Pi profile from advertising image input
+// for an unverified endpoint or a different model.
+func (c *ByokCredentials) ByokCatalogVision(piModel string, reported *bool) *bool {
+	if reported == nil || !*reported {
+		return reported
+	}
+	return new(c != nil && piModel == byokPiProviderID+"/"+c.ModelID && c.Vision.enabled())
+}
+
 // IsByokRuntimeModel reports whether id names a Daemon-managed BYOK model.
 func IsByokRuntimeModel(id string) bool {
 	return id == "localmodels-byok" ||

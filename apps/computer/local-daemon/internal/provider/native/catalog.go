@@ -20,7 +20,8 @@ type ModelOption struct {
 	Effort   *EffortSupport `json:"effort,omitempty"`
 	// ContextWindow is the context length in tokens the Runtime itself
 	// declares for the model; zero when it does not say.
-	ContextWindow int `json:"context_window,omitempty"`
+	ContextWindow  int   `json:"context_window,omitempty"`
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 	// Resolved is the concrete model an alias runs; empty when ID is one.
 	Resolved string `json:"-"`
 }

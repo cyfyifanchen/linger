@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -47,6 +48,7 @@ type piCatalogModel struct {
 	Provider         string                     `json:"provider"`
 	Reasoning        bool                       `json:"reasoning"`
 	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
+	Input            json.RawMessage            `json:"input"`
 	ContextWindow    json.RawMessage            `json:"contextWindow"`
 	MaxTokens        json.RawMessage            `json:"maxTokens"`
 }
@@ -284,6 +286,14 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 			nameLabel = true
 		}
 		option.ContextWindow = piModelPositiveInt(entry.ContextWindow)
+		var input []string
+		if json.Unmarshal(entry.Input, &input) == nil {
+			if slices.Contains(input, "image") {
+				option.SupportsVision = new(true)
+			} else if slices.Contains(input, "text") {
+				option.SupportsVision = new(false)
+			}
+		}
 		if entry.Reasoning {
 			defaultLevel := ""
 			if option.Default {

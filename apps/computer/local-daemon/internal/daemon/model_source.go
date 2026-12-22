@@ -125,6 +125,8 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		return sendFailed("MODEL_SOURCE_EXPIRED", "The model source request expired; try again.", true)
 	case effectiveRuntime != "" && !d.runtimeEnabled(effectiveRuntime):
 		return sendFailed("RUNTIME_NOT_ENABLED", "The selected AI runtime is not enabled on this Computer.", false)
+	case request.Byok != nil && request.Byok.SupportsVision != nil && !d.modelVision.Load():
+		return sendFailed("MODEL_SOURCE_UNSUPPORTED", "Image input settings require an updated Agent Service.", false)
 	case d.modelSource == nil:
 		return sendFailed(localmodels.CodeToolNotInstalled, "Model source management is unavailable on this Computer.", false)
 	}
@@ -213,6 +215,9 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if !d.byokConcurrency.Load() {
 			// An Agent Service that predates BYOK concurrency rejects the unknown key.
 			status.Byok.Concurrency = nil
+		}
+		if !d.modelVision.Load() {
+			status.Byok.SupportsVision = nil
 		}
 		if d.directPiModelSource.Load() {
 			directPi := true

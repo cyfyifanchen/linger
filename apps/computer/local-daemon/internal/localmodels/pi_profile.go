@@ -986,7 +986,7 @@ func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piPr
 				// including endpoints whose sole supported effort is none.
 				Reasoning:        true,
 				ThinkingLevelMap: piThinkingLevelMapForControl(supported, thinkingControl, implicitOff),
-				Input:            []string{"text", "image"},
+				Input:            piInput(creds.Vision.enabled()),
 				ContextWindow:    contextWindow,
 				MaxTokens:        byokPiMaxTokens(contextWindow),
 				Compat:           piModelCompatForEndpointWithThinking(piAPI, piBaseURL, thinkingControl),
@@ -1410,6 +1410,7 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	}
 	expectedMaxTokens := resolveByokPiMaxTokens(expected.Models[0].ContextWindow, &entry.Models[0])
 	return entry.Models[0].ID == expected.Models[0].ID &&
+		samePiInput(entry.Models[0].Input, expected.Models[0].Input) &&
 		entry.Models[0].Reasoning == expected.Models[0].Reasoning &&
 		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
 		entry.Models[0].MaxTokens == expectedMaxTokens &&

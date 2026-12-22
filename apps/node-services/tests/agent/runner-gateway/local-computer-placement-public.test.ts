@@ -1,3 +1,4 @@
+import { parseDaemonToAgentEnvelope } from "@linger/wire-contracts/runner-gateway/validator";
 import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -447,6 +448,71 @@ describe("RunnerGateway", () => {
     expect(peer.sent.some((frame) => frame.type === "operation.start")).toBe(
       false,
     );
+  });
+
+  it("relays true, false and unknown image input in strict runtime diagnostics", async () => {
+    const greeting = hello();
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+    const touch = vi.spyOn(testRegistryOf(gateway), "touch");
+    const connection = await gateway.acceptConnection(
+      authenticatedPrincipal(),
+      greeting,
+      new RecordingPeer(),
+    );
+    try {
+      const diagnostics = runtimeDiagnostics({ ready: ["pi"] });
+      const pi = diagnostics.find(({ type }) => type === "pi")!;
+      pi.models = [
+        {
+          id: "photo",
+          label: "Photo",
+          allowed_reasoning_effort: [],
+          supports_vision: true,
+        },
+        {
+          id: "chat",
+          label: "Chat",
+          allowed_reasoning_effort: [],
+          supports_vision: false,
+        },
+        { id: "unknown", label: "Unknown", allowed_reasoning_effort: [] },
+      ];
+      const frame = {
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: greeting.runner_id,
+        sent_at: greeting.sent_at,
+        revision: 2,
+        runtime_diagnostics: diagnostics,
+      } as const;
+      await connection.receive(frame);
+      expect(touch).toHaveBeenCalledWith(
+        greeting.runner_id,
+        expect.objectContaining({ runtimeDiagnostics: diagnostics }),
+      );
+      const catalog = runtimeModelCatalogForComputer(
+        { ...greeting, runtime_diagnostics: diagnostics },
+        DEFAULT_LOCAL_RUNTIME_MODELS,
+      );
+      expect(catalog.pi.map((model) => model.supportsVision)).toEqual([
+        true,
+        false,
+        undefined,
+      ]);
+      expect(catalog.pi[2]).not.toHaveProperty("supportsVision");
+      for (const invalid of [{ supports_vision: "false" }, { vision: true }]) {
+        expect(() =>
+          parseDaemonToAgentEnvelope({
+            ...frame,
+            runtime_diagnostics: [
+              { ...pi, models: [{ ...pi.models[0], ...invalid }] },
+            ],
+          }),
+        ).toThrow();
+      }
+    } finally {
+      connection.disconnect();
+    }
   });
 
   it("carries each model's gateway context window into the catalog", () => {

@@ -865,6 +865,7 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           "api_key",
           "model_id",
           "context_window",
+          "supports_vision",
           "reuse_saved_key",
         ].includes(key),
     ) ||
@@ -872,6 +873,8 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     !BYOK_MODEL_ID_PATTERN.test(value.model_id.trim()) ||
     (value.api_key !== undefined &&
       (typeof value.api_key !== "string" || value.api_key.length > 4096)) ||
+    (value.supports_vision !== undefined &&
+      typeof value.supports_vision !== "boolean") ||
     (value.context_window !== undefined &&
       (!Number.isSafeInteger(value.context_window) ||
         Number(value.context_window) < 1 ||
@@ -889,6 +892,9 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
     ...address,
     ...(value.api_key !== undefined ? { api_key: value.api_key } : {}),
     model_id: value.model_id.trim(),
+    ...(value.supports_vision !== undefined
+      ? { supports_vision: value.supports_vision }
+      : {}),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
       : {}),

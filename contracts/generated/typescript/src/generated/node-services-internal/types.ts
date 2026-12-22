@@ -2306,6 +2306,8 @@ export interface components {
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
       context_window?: number;
+      /** @description Effective image support, false by default even before setup. Omitted when the Computer or service cannot accept the declaration. */
+      supports_vision?: boolean;
       key_saved: boolean;
     };
     /** @description Active model source and redacted BYOK metadata on one Local Computer. */
@@ -2329,6 +2331,8 @@ export interface components {
       api_key?: string;
       model_id: string;
       context_window?: number;
+      /** @description The owner's image input declaration for this endpoint, protocol and model. A new configuration defaults to text only. */
+      supports_vision?: boolean;
       reuse_saved_key?: boolean;
     };
     /** @description Internal command sent from TeamHub to Agent Service to switch a Computer's model source. */

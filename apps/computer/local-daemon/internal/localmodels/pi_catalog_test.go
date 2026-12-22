@@ -80,7 +80,7 @@ func TestTheMergedPiCatalogRemembersWhatPiListedWhileLoaded(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
 	library := catalogLibrary(t, fake)
-	listed := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B (local)", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high", ContextWindow: 32768}
+	listed := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B (local)", SupportsVision: new(true), AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high", ContextWindow: 32768}
 	defaultModel := provider.RuntimeModel{ID: "anthropic/claude", Label: "Claude", AllowedReasoningEffort: []string{}, IsDefault: true}
 	loaded := library.MergePiCatalog(piDiagnostic("ready", defaultModel, listed), nil)
 	if !slices.Equal(modelIDs(loaded[1]), []string{"anthropic/claude", testPiModel}) || !loaded[1].Models[0].IsDefault {
@@ -95,12 +95,16 @@ func TestTheMergedPiCatalogRemembersWhatPiListedWhileLoaded(t *testing.T) {
 	// A quit unloaded it: Pi lists only its own model.
 	fake.write("status.json", status(model(testModel, "idle")))
 	library.Refresh(context.Background())
+	stale := library.MergePiCatalog(piDiagnostic("ready", listed), nil)
+	if stale[1].Models[0].SupportsVision != nil || !*listed.SupportsVision {
+		t.Fatal("idle model retained live vision or mutated the discovery result")
+	}
 	merged := library.MergePiCatalog(piDiagnostic("ready", defaultModel), nil)
 	if len(merged[1].Models) != 2 || !merged[1].Models[0].IsDefault {
 		t.Fatalf("merged = %+v", merged[1].Models)
 	}
 	got := merged[1].Models[1]
-	if got.ID != testPiModel || got.Label != listed.Label || got.DefaultReasoningEffort != "high" || !slices.Equal(got.AllowedReasoningEffort, listed.AllowedReasoningEffort) || got.ContextWindow != 32768 || got.IsDefault {
+	if got.SupportsVision != nil || got.ID != testPiModel || got.Label != listed.Label || got.DefaultReasoningEffort != "high" || !slices.Equal(got.AllowedReasoningEffort, listed.AllowedReasoningEffort) || got.ContextWindow != 32768 || got.IsDefault {
 		t.Fatalf("remembered entry = %+v", got)
 	}
 	if len(merged[0].Models) != 1 {

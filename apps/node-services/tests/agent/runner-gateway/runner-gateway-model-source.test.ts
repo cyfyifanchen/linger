@@ -18,8 +18,10 @@ afterEach(() => {
   for (const connection of connections.splice(0)) connection.disconnect();
 });
 
-const connect = async (daemonVersion: string) => {
-  const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
+const connect = async (
+  daemonVersion: string,
+  gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 }),
+) => {
   const sent: AgentToDaemonEnvelope[] = [];
   const connection = await gateway.acceptConnection(
     {
@@ -121,6 +123,66 @@ describe("Runner Gateway model source", () => {
     ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
     expect(sent.some(isModelSourceCommand)).toBe(false);
   });
+
+  it.each([false, true])(
+    "negotiates image input %s and refuses it after a downgrade",
+    async (vision) => {
+      const { gateway, connection, sent } = await connect("0.81.0");
+      const welcome = sent.find((frame) => frame.type === "runner.welcome");
+      expect(welcome?.service_features).toContain("model_vision");
+      const command = {
+        ...target,
+        action: "apply",
+        mode: "byok",
+        byok: {
+          base_url: "https://api.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "demo",
+          supports_vision: vision,
+        },
+      } as const;
+      const pending = gateway.modelSource(command);
+      await vi.waitFor(() =>
+        expect(sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = sent.find(isModelSourceCommand)!;
+      expect(request.byok?.supports_vision).toBe(vision);
+      const status = {
+        mode: "byok",
+        runtime: "pi",
+        runtime_model: "localmodels-byok/demo",
+        byok: { configured: true, key_saved: true, supports_vision: vision },
+      } as const;
+      await connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "apply",
+        status,
+      });
+      await expect(pending).resolves.toEqual({ status });
+      connection.disconnect();
+      const legacy = await connect("0.80.0", gateway);
+      const downgraded = legacy.sent.find(
+        (frame) => frame.type === "runner.welcome",
+      );
+      expect(downgraded?.service_features).toContain("byok_concurrency");
+      expect(downgraded?.service_features).not.toContain("model_vision");
+      await expect(gateway.modelSource(command)).rejects.toBeInstanceOf(
+        LocalComputerCapabilityError,
+      );
+      expect(legacy.sent.some(isModelSourceCommand)).toBe(false);
+    },
+  );
 
   it("advertises byok_concurrency in runner.welcome and gates byok.concurrency at 0.77.0", async () => {
     const legacy = await connect("0.76.0");

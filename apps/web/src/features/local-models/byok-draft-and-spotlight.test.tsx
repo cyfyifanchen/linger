@@ -315,6 +315,7 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
           apiKey: "",
           editing: false,
           modelId: "acme/stale-0",
+          supportsVision: false,
           urlValue: "https://stale.acme.test/v1/chat/completions",
         },
         initialSource,

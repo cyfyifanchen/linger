@@ -79,6 +79,11 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        supports_vision:
+          description: >-
+            The owner's image input declaration for this endpoint, protocol and
+            model. A new configuration defaults to text only.
+          type: boolean
         reuse_saved_key:
           type: boolean
     ByokEndpointInput:
@@ -175,6 +180,11 @@ components:
           type: integer
           minimum: 1
           maximum: 2147483647
+        supports_vision:
+          description: >-
+            Effective image support, false by default even before setup.
+            Omitted when the Computer or service cannot accept the declaration.
+          type: boolean
         key_saved:
           type: boolean
     ModelSourceStatus:

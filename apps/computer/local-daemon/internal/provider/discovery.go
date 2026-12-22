@@ -61,6 +61,8 @@ type RuntimeModel struct {
 	Link string `json:"link,omitempty"`
 	// IsDefault marks the model the Runtime runs when none is selected.
 	IsDefault bool `json:"is_default,omitempty"`
+	// SupportsVision is absent when the Runtime did not declare its input types.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
 	// Concurrency is an explicitly configured or statically probed maximum
 	// concurrent request limit (for example from BYOK settings or private
 	// llama.cpp /props); zero when automatic.
@@ -650,7 +652,10 @@ func normalizeRuntimeModels(catalog []native.ModelOption) []RuntimeModel {
 		if label == "" {
 			label = id
 		}
-		model := RuntimeModel{ID: id, Label: ClipRuntimeModelLabel(label), AllowedReasoningEffort: []string{}, IsDefault: entry.Default, resolved: strings.TrimSpace(entry.Resolved)}
+		model := RuntimeModel{
+			ID: id, Label: ClipRuntimeModelLabel(label), AllowedReasoningEffort: []string{},
+			IsDefault: entry.Default, SupportsVision: entry.SupportsVision, resolved: strings.TrimSpace(entry.Resolved),
+		}
 		if entry.ContextWindow > 0 && entry.ContextWindow <= maxModelContextWindow {
 			model.ContextWindow = entry.ContextWindow
 		}

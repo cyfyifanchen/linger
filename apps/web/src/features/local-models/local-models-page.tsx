@@ -511,7 +511,7 @@ function ComputerModels({
     sourceOffline,
     tenantId,
   ]);
-  const status = source.data?.status;
+  const status = source.data?.viewer_is_owner ? source.data.status : undefined;
   const [tab, setTab] = useState<ModelsPageTab | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.

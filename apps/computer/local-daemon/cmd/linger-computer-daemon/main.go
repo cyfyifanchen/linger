@@ -1908,6 +1908,7 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 				byokModel.Label, byokModel.IsDefault = source.ModelLabel, true
 				byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort = byokReasoningEfforts(byokModel, byokCreds)
 				byokModel.Concurrency = byokConcurrency
+				byokModel.SupportsVision = byokCreds.ByokCatalogVision(byokModel.ID, byokModel.SupportsVision)
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
@@ -1941,6 +1942,7 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 			}
 			updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated, byokCreds)
 			updated.Concurrency = byokConcurrency
+			updated.SupportsVision = byokCreds.ByokCatalogVision(model.ID, model.SupportsVision)
 			models[idx] = updated
 		}
 		if models != nil {

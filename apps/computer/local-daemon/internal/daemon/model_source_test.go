@@ -71,7 +71,7 @@ func (f *fakeModelSourceManager) Apply(ctx context.Context, apply localmodels.Mo
 		RuntimeModel: "localmodels-byok",
 		GatewayURL:   "http://127.0.0.1:43120",
 		Byok: wire.ByokSummary{
-			Configured: true, KeySaved: true, Protocol: "openai-chat",
+			Configured: true, KeySaved: true, Protocol: "openai-chat", SupportsVision: new(false),
 			BaseURL: "https://api.example.com", Path: "/api/paas/v4", Endpoint: "/chat/completions", ModelID: "gpt-5.4",
 		},
 	}, nil
@@ -157,11 +157,12 @@ func TestHandleModelSourceCommandValidatesOwnerExpiryAndActions(t *testing.T) {
 	}
 	// An Agent Service that did not declare byok_endpoint rejects the
 	// summary's path and endpoint, so they are left out until it does.
-	if succeeded.Status.Byok.Path != "" || succeeded.Status.Byok.Endpoint != "" ||
+	if succeeded.Status.Byok.SupportsVision != nil || succeeded.Status.Byok.Path != "" || succeeded.Status.Byok.Endpoint != "" ||
 		succeeded.Status.Byok.BaseURL != "https://api.example.com" {
 		t.Fatalf("summary for an Agent Service without byok_endpoint = %+v", succeeded.Status.Byok)
 	}
 	d.byokEndpoint.Store(true)
+	d.modelVision.Store(true)
 	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
 		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-apply", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: applyCmd,
 	}); err != nil {
@@ -173,6 +174,10 @@ func TestHandleModelSourceCommandValidatesOwnerExpiryAndActions(t *testing.T) {
 	}
 	if succeeded.Status == nil || succeeded.Status.Byok.Path != "/api/paas/v4" || succeeded.Status.Byok.Endpoint != "/chat/completions" {
 		t.Fatalf("summary for an Agent Service with byok_endpoint = %+v", succeeded.Status)
+	}
+	if succeeded.Status.Byok.SupportsVision == nil || *succeeded.Status.Byok.SupportsVision ||
+		bytes.Contains(stream.events[len(stream.events)-1].Payload, []byte("sk-secret")) {
+		t.Fatal("expected a redacted, explicitly text-only summary")
 	}
 	stream.events = stream.events[:2]
 

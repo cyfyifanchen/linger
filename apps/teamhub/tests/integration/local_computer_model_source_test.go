@@ -136,6 +136,38 @@ func fixturePiRuntime(model string) map[string]any {
 	}}
 }
 
+func TestLocalComputerModelSourceVisionDowngrade(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	computers := &modelSourceComputers{status: nodeservicesinternal.ModelSourceStatus{
+		Mode: "subscription", Runtime: "codex",
+	}}
+	env, owner := newModelSourceEnv(t, &runStoppingAgentManagement{recordingAgentManagement: &recordingAgentManagement{}}, computers)
+	base := "/v0/tenants/" + acmeTenant + "/local-computers/" + fixtureComputerID + "/model-source"
+	for _, tc := range []struct {
+		field string
+		value any
+		code  string
+	}{
+		{"supports_vision", true, "MODEL_SOURCE_UNAVAILABLE"},
+		{"supports_vision", false, "MODEL_SOURCE_UNAVAILABLE"},
+		{"supports_vision", "true", "INVALID_REQUEST"},
+		{"vision", true, "INVALID_REQUEST"},
+	} {
+		status, _, body := env.request(owner, http.MethodPost, base, map[string]any{
+			"mode": "byok", "byok": map[string]any{
+				"base_url": "https://api.example.com", "path": "/v1", "endpoint": "/messages",
+				"protocol": "anthropic", "api_key": modelSourceTestAPIKey, "model_id": "demo", tc.field: tc.value,
+			},
+		}, "")
+		if status < 400 || !containsJSONText(body, tc.code) || containsJSONText(body, modelSourceTestAPIKey) {
+			t.Fatalf("expected redacted %s, got HTTP %d", tc.code, status)
+		}
+	}
+	if len(computers.appliedSnapshot()) != 0 {
+		t.Fatal("forwarded an unsupported declaration")
+	}
+}
+
 // TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork covers what
 // needs PostgreSQL: the owner-only view, Pi-only scoping for BYOK (leaving
 // Codex subscription Agents untouched even while busy), the refusal while a Pi
@@ -149,7 +181,7 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 	computers := &modelSourceComputers{status: nodeservicesinternal.ModelSourceStatus{
 		Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/vendor/model", ReasoningEffort: &effort,
 		DirectPi: &directPi,
-		Byok:     nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true},
+		Byok:     nodeservicesinternal.ByokSummary{Configured: true, KeySaved: true, SupportsVision: new(true)},
 	}}
 	env, alice := newModelSourceEnv(t, management, computers)
 	bob := seedPeerHuman(t, env)
@@ -185,7 +217,7 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 	}
 
 	status, _, body = env.request(alice, http.MethodGet, base, nil, "")
-	if status != http.StatusOK || !containsJSONText(body, `"viewer_is_owner":true`) || !containsJSONText(body, `"mode":"byok"`) {
+	if status != http.StatusOK || !containsJSONText(body, `"viewer_is_owner":true`) || !containsJSONText(body, `"mode":"byok"`) || !containsJSONText(body, `"supports_vision":true`) {
 		t.Fatalf("owner view: %d %s", status, body)
 	}
 	status, _, body = env.request(bob, http.MethodGet, base, nil, "")
@@ -194,8 +226,13 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 	}
 	byokSwitch := map[string]any{"mode": "byok", "runtime": "pi", "byok": map[string]any{
 		"base_url": "https://api.example.com", "path": "/api/v3", "endpoint": "/messages", "protocol": "anthropic",
-		"api_key": modelSourceTestAPIKey, "model_id": "vendor/model",
+		"api_key": modelSourceTestAPIKey, "model_id": "vendor/model", "supports_vision": true,
 	}}
+	other := seedOtherTenantHuman(t, env)
+	status, _, body = env.request(other, http.MethodPost, "/v0/tenants/tenant_conversation_other/local-computers/"+fixtureComputerID+"/model-source", byokSwitch, "")
+	if status != http.StatusNotFound || !containsJSONText(body, "LOCAL_COMPUTER_NOT_FOUND") || containsJSONText(body, modelSourceTestAPIKey) {
+		t.Fatalf("cross-tenant switch: %d", status)
+	}
 	status, _, body = env.request(bob, http.MethodPost, base, byokSwitch, "")
 	if status != http.StatusForbidden || !containsJSONText(body, "MODEL_SOURCE_FORBIDDEN") {
 		t.Fatalf("member switch: %d %s", status, body)
@@ -259,8 +296,9 @@ func TestLocalComputerModelSourceSwitchMovesAgentsAndEndsChosenWork(t *testing.T
 		t.Fatalf("forced switch: %d %s", status, body)
 	}
 	applied := computers.appliedSnapshot()
-	if len(applied) != 1 || applied[0].Byok == nil || applied[0].Byok.ApiKey == nil || *applied[0].Byok.ApiKey != modelSourceTestAPIKey {
-		t.Fatalf("command sent to the Computer: %+v", applied)
+	if len(applied) != 1 || applied[0].Byok == nil || applied[0].Byok.ApiKey == nil || *applied[0].Byok.ApiKey != modelSourceTestAPIKey ||
+		applied[0].Byok.SupportsVision == nil || !*applied[0].Byok.SupportsVision {
+		t.Fatal("expected one owner-declared BYOK command with the supplied key")
 	}
 	var runStatus, runReason string
 	if err := env.pool.QueryRow(t.Context(), `SELECT status,terminal->>'reason' FROM agent_local_runs WHERE run_id='model-source-run'`).Scan(&runStatus, &runReason); err != nil {

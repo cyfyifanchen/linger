@@ -1,6 +1,7 @@
 package agentregistry
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -241,5 +242,30 @@ func TestStoredRuntimeModelsCapsEffortsAndResolvesDefaultAlias(t *testing.T) {
 	claudeDefault, found := storedRuntimeModel(raw, "claude", "claude-default")
 	if !found || claudeDefault.Id != "claude-first" {
 		t.Fatalf("claude-default without is_default resolved to found=%v id=%q, want claude-first", found, claudeDefault.Id)
+	}
+}
+
+func TestProjectStoredModelVision(t *testing.T) {
+	now := time.Now()
+	record := storedLocalComputer("online", now)
+	record.RuntimeDiagnostics = []byte(`[{"type":"pi","status":"ready","models":[
+		{"id":"photo","label":"Photo","supports_vision":true},
+		{"id":"text","label":"Text","supports_vision":false},
+		{"id":"unknown","label":"Unknown"}
+	]}]`)
+	item, listed, err := projectStoredLocalComputer(record, "tenant_1", now)
+	if err != nil || !listed || len(item.Runtimes) != 1 {
+		t.Fatalf("inventory unavailable: %v", err)
+	}
+	encoded, err := json.Marshal(item.Runtimes[0].Models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var models []struct {
+		SupportsVision json.RawMessage `json:"supports_vision"`
+	}
+	if err := json.Unmarshal(encoded, &models); err != nil || len(models) != 3 ||
+		string(models[0].SupportsVision) != "true" || string(models[1].SupportsVision) != "false" || models[2].SupportsVision != nil {
+		t.Fatalf("expected true, false and absent vision in %s: %v", encoded, err)
 	}
 }
