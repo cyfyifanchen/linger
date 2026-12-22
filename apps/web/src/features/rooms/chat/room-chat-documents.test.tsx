@@ -1002,6 +1002,205 @@ describe("Room Chat", () => {
     expect(email).not.toHaveTextContent("Stale v2 after delete");
   });
 
+  it("does not let a pre-deletion digest delete a recreated draft's record or let a stale ordinary query overwrite a confirmed digest", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const document = seedRoomDocument(
+      runtime,
+      "room-chat-mail-recreate-and-stale-query",
+    );
+    const v1Digest = `sha256:${"a".repeat(64)}`;
+    const oldEpochDigest = `sha256:${"b".repeat(64)}`;
+    const newEpochDigest = `sha256:${"c".repeat(64)}`;
+    let getCount = 0;
+    let resolveOldEpoch!: () => void;
+    let resolveNewEpoch!: () => void;
+    let resolveStaleOrdinaryQuery!: () => void;
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => {
+      getCount += 1;
+      if (getCount === 1) {
+        return {
+          can_edit: true,
+          source_digest: v1Digest,
+          status: "draft" as const,
+          subject: "Draft v1",
+          to: "alice@acme.com",
+        };
+      }
+      if (getCount === 2) {
+        // Epoch 0 digest fetch (will resolve AFTER delete + recreate started).
+        return new Promise((resolve) => {
+          resolveOldEpoch = () =>
+            resolve({
+              can_edit: true,
+              source_digest: oldEpochDigest,
+              status: "draft" as const,
+              subject: "Old epoch draft",
+              to: "alice@acme.com",
+            });
+        });
+      }
+      if (getCount === 3) {
+        // Ordinary React Query background refetch started before new epoch confirms.
+        return new Promise((resolve) => {
+          resolveStaleOrdinaryQuery = () =>
+            resolve({
+              can_edit: true,
+              source_digest: v1Digest,
+              status: "draft" as const,
+              subject: "Stale ordinary query",
+              to: "alice@acme.com",
+            });
+        });
+      }
+      // Epoch 1 digest fetch for recreated & saved draft.
+      return new Promise((resolve) => {
+        resolveNewEpoch = () =>
+          resolve({
+            can_edit: true,
+            source_digest: newEpochDigest,
+            status: "draft" as const,
+            subject: "Recreated v2 draft",
+            to: "bob@acme.com",
+          });
+      });
+    });
+    let posted: { source_digest?: string } | undefined;
+    runtime.server.on("POST", "/v0/documents/{documentId}/mail", ({ body }) => {
+      posted = body as { source_digest?: string };
+      return {
+        can_edit: true,
+        source_digest: newEpochDigest,
+        status: "sent" as const,
+        subject: "Recreated v2 draft",
+        to: "bob@acme.com",
+      };
+    });
+
+    const queryClient = testQueryClient();
+    await renderRoomChat(runtime, queryClient);
+    await screen.findByText(/Reviewed the checklist/);
+    appendCommittedMessage(queryClient, {
+      ...message("message-mail-recreate", "Draft v1"),
+      segments: [
+        {
+          content: "Draft v1",
+          document_id: document.id,
+          presentation: "canvas",
+          type: "document",
+        },
+      ],
+    });
+
+    const email = await screen.findByRole("region", { name: "Email" });
+    const send = await within(email).findByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toBeEnabled());
+
+    // 1) Epoch 0 save starts digest fetch #2 (kept pending).
+    let hasUnsaved = false;
+    const unregister0 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => {
+        unregister0({ deletedLocalCopies: true });
+      },
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+    await waitFor(() => expect(getCount).toBe(2));
+
+    // 2) Delete local copies (bumps epoch 0 -> 1).
+    await act(async () => {
+      await deleteRoomDocumentLocalCopies({
+        actorIds: ["actor-1"],
+        documentId: document.id,
+      });
+    });
+
+    // 3) Start an ordinary background refetch (#3, returning stale v1), then
+    // recreate and save in epoch 1 (starts versioned digest fetch #4).
+    act(() => {
+      void queryClient.refetchQueries({
+        exact: true,
+        queryKey: ["mail-canvas", document.id],
+      });
+    });
+    await waitFor(() => expect(getCount).toBe(3));
+
+    const unregister1 = registerOpenDocumentSession({
+      actorId: "actor-1",
+      close: async () => undefined,
+      documentId: document.id,
+      hasUnsavedChanges: () => hasUnsaved,
+      readOnly: false,
+    });
+    act(() => {
+      hasUnsaved = true;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 1,
+        hasUnsavedChanges: true,
+        saved: false,
+      });
+    });
+    act(() => {
+      hasUnsaved = false;
+      reportOpenDocumentSaveState(document.id, {
+        durableSequence: 2,
+        hasUnsavedChanges: false,
+        saved: true,
+      });
+    });
+    await waitFor(() => expect(getCount).toBe(4));
+    expect(send).toBeDisabled();
+
+    // 4) Old epoch-0 response arrives while epoch-1 fetch is in flight -> MUST
+    // NOT delete the epoch-1 record.
+    await act(async () => {
+      resolveOldEpoch();
+      await Promise.resolve();
+    });
+    expect(send).toBeDisabled();
+
+    // 5) Epoch-1 response arrives -> cancels ordinary query #3, writes v2, unlocks Send.
+    await act(async () => {
+      resolveNewEpoch();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(email).toHaveTextContent("Recreated v2 draft");
+      expect(email).toHaveTextContent("To bob@acme.com");
+      expect(send).toBeEnabled();
+    });
+
+    // 6) Stale ordinary query #3 finally settles late -> MUST NOT overwrite v2.
+    await act(async () => {
+      resolveStaleOrdinaryQuery();
+      await Promise.resolve();
+    });
+    expect(email).toHaveTextContent("Recreated v2 draft");
+    expect(email).not.toHaveTextContent("Stale ordinary query");
+
+    fireEvent.click(send);
+    expect(await within(email).findByText("Sent")).toBeVisible();
+    expect(posted?.source_digest).toBe(newEpochDigest);
+    unregister1();
+  });
+
   it("places the disconnected account note in the footer leading slot beside the action buttons", async () => {
     const runtime = createTestTeamHubRuntime();
     runtime.seed.externalSources.connections = [];

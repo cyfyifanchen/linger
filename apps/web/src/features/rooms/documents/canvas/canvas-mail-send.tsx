@@ -153,37 +153,50 @@ function ensureMailCanvasDigestFresh(
   void fetchMailCanvasStateWithRetry(client, documentId, () =>
     isGenerationStillCurrent(documentId, targetEpoch, targetGen),
   ).then(
-    (freshState) => {
-      const latestRecord = mailDigestRecords.get(documentId);
-      if (
-        latestRecord &&
-        latestRecord.epoch === targetEpoch &&
-        latestRecord.inFlightGeneration === targetGen
-      ) {
-        latestRecord.inFlightGeneration = undefined;
-      }
-      if (!isGenerationStillCurrent(documentId, targetEpoch, targetGen)) {
-        if (latestRecord && latestRecord.epoch !== targetEpoch) {
-          mailDigestRecords.delete(documentId);
+    async (freshState) => {
+      const clearInFlight = () => {
+        const latestRecord = mailDigestRecords.get(documentId);
+        if (
+          latestRecord &&
+          latestRecord.epoch === targetEpoch &&
+          latestRecord.inFlightGeneration === targetGen
+        ) {
+          latestRecord.inFlightGeneration = undefined;
         }
-        notifyMailDigest(documentId);
+      };
+      if (!isGenerationStillCurrent(documentId, targetEpoch, targetGen)) {
+        clearInFlight();
+        // Never touch or delete records belonging to a newer epoch/generation.
         return;
       }
       if (!freshState) {
+        clearInFlight();
+        const latestRecord = mailDigestRecords.get(documentId);
         if (latestRecord && latestRecord.epoch === targetEpoch) {
           latestRecord.failedGeneration = targetGen;
         }
         notifyMailDigest(documentId);
         return;
       }
+      // Cancel any older ordinary query on the same key before writing the
+      // confirmed digest so a late background GET cannot overwrite it.
+      await queryClient.cancelQueries({
+        exact: true,
+        queryKey: ["mail-canvas", documentId],
+      });
+      clearInFlight();
+      if (!isGenerationStillCurrent(documentId, targetEpoch, targetGen)) {
+        return;
+      }
       queryClient.setQueryData(["mail-canvas", documentId], freshState);
-      if (latestRecord && latestRecord.epoch === targetEpoch) {
-        latestRecord.confirmedGeneration = Math.max(
-          latestRecord.confirmedGeneration,
+      const confirmedRecord = mailDigestRecords.get(documentId);
+      if (confirmedRecord && confirmedRecord.epoch === targetEpoch) {
+        confirmedRecord.confirmedGeneration = Math.max(
+          confirmedRecord.confirmedGeneration,
           targetGen,
         );
-        if (latestRecord.failedGeneration === targetGen) {
-          latestRecord.failedGeneration = undefined;
+        if (confirmedRecord.failedGeneration === targetGen) {
+          confirmedRecord.failedGeneration = undefined;
         }
       }
       notifyMailDigest(documentId);
@@ -201,8 +214,8 @@ function ensureMailCanvasDigestFresh(
         if (latestRecord && latestRecord.epoch === targetEpoch) {
           latestRecord.failedGeneration = targetGen;
         }
+        notifyMailDigest(documentId);
       }
-      notifyMailDigest(documentId);
     },
   );
 }
