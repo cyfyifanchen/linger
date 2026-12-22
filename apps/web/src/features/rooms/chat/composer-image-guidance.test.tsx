@@ -83,7 +83,19 @@ function fixture() {
   const other = seed.tenantAgents[1]!;
   other.actor.display_name = "Nova";
   other.runtime = { model: iris, placement };
-  const library = labView({ models: [vision()] });
+  const library = labView({
+    models: [vision()],
+    observed_at: new Date().toISOString(),
+  });
+  const refresh = vi.fn(() => ({
+    computer_id: computer.computer_id,
+    action: "refresh",
+  }));
+  server.on(
+    "POST",
+    "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+    refresh,
+  );
   const inventory = vi.fn(async () => library);
   const patch = vi.fn(({ body }: { body: unknown }) => {
     const update = body as TeamHubTenantAgentUpdateInput;
@@ -194,6 +206,8 @@ function fixture() {
   }
   return {
     computer,
+    refresh,
+    seed,
     agent,
     other,
     library,
@@ -286,11 +300,15 @@ describe("Room image guidance", () => {
   });
 
   it("warns only mentioned text-only Agents and recomputes when mentions are removed", async () => {
-    const { mount, inventory } = fixture();
+    const { mount, inventory, agent, other, seed } = fixture();
+    agent.supports_vision = false;
+    other.supports_vision = true;
+    seed.localComputers = [];
     mount({ shared: true, creator: false, text: "@Nova @Codex review" });
     await attach();
     expect(await screen.findByText(/Ask Codex’s creator/)).toBeVisible();
-    expect(screen.queryByText(/Nova is using/)).toBeNull();
+    expect(screen.getByText(/Codex is using .*text-only model/)).toBeVisible();
+    expect(screen.queryByText(/Nova is using|unverified/)).toBeNull();
     expect(screen.getByRole("button", { name: "Send as file" })).toBeEnabled();
     expect(inventory).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Message Room"), {
@@ -316,6 +334,7 @@ describe("Room image guidance", () => {
   it("groups affected recipients with independent creator permissions", async () => {
     const { mount, other } = fixture();
     other.runtime.model = byok;
+    other.supports_vision = false;
     mount({ shared: true, text: "@Codex @Nova review" });
     await attach();
     expect(
@@ -370,6 +389,79 @@ describe("Room image guidance", () => {
     expect(screen.queryByText(/text-only model/)).toBeNull();
     expect(stage).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["general", "anotherme"] as const)(
+    "discloses linked Agent changes for %s",
+    async (type) => {
+      const { mount, agent } = fixture();
+      agent.agent_type = type;
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      await screen.findByText(/across all Rooms and may reset/);
+      const disclosure = screen.queryByText(/idle linked Agents/i);
+      if (type === "anotherme") expect(disclosure).toBeVisible();
+      else expect(disclosure).toBeNull();
+    },
+  );
+
+  it.each(["localmodels/demo", "localmodels-llm/demo"])(
+    "confirms and saves a qualified %s switch",
+    async (selector) => {
+      const { mount, catalog, library, patch } = fixture();
+      catalog[2]!.id = selector;
+      library.models = [
+        vision({ pi_model: selector, state: "idle", pool: "gpu:1" }),
+      ];
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Save Runtime" }),
+      );
+      await waitFor(() =>
+        expect(patch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body: expect.objectContaining({
+              runtime: expect.objectContaining({ model: selector }),
+            }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it("refreshes an old snapshot without offering a stale switch or delaying Send", async () => {
+    const { library, refresh, mount, send } = fixture();
+    library.observed_at = "2020-01-01T00:00:00Z";
+    mount();
+    await attach();
+    const action = await screen.findByRole("button", { name: "Send as file" });
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button", { name: switchName })).toBeNull();
+    expect(screen.getByText(/out of date/)).toBeVisible();
+    fireEvent.click(action);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["stale", "regressed"] as const)(
+    "refuses a %s observation at Save and requests a new snapshot",
+    async (kind) => {
+      const { library, refresh, mount, patch } = fixture();
+      mount();
+      await attach();
+      fireEvent.click(await screen.findByRole("button", { name: switchName }));
+      const save = await screen.findByRole("button", { name: "Save Runtime" });
+      library.observed_at =
+        kind === "stale"
+          ? "2020-01-01T00:00:00Z"
+          : new Date(Date.parse(library.observed_at!) - 1000).toISOString();
+      fireEvent.click(save);
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      expect(screen.getByRole("dialog")).toHaveTextContent(/out of date/);
+      expect(patch).not.toHaveBeenCalled();
+    },
+  );
 
   it("offers only eligible models and prefers the loaded one", async () => {
     const { mount, library, patch } = fixture();
@@ -452,6 +544,41 @@ describe("Room image guidance", () => {
 });
 
 describe("installed vision models", () => {
+  it.each([
+    ["localmodels-lib-no-separator", false],
+    ["localmodels-lib-iris/", false],
+    ["localmodels-library/", false],
+    ["localmodels/demo", true],
+    ["localmodels-llm/demo", true],
+    ["localmodels-library/demo", true],
+    ["localmodels-lib-iris/iris", true],
+    ["localmodels/localmodels-agent", false],
+    ["localmodels/localmodels-byok", false],
+    ["localmodels-byok/other", false],
+    ["pi-default", false],
+  ] as const)(
+    "checks the qualified library selector %s against Pi admission",
+    (id, accepted) => {
+      const { agent, computer, catalog, library } = fixture();
+      catalog[2]!.id = id;
+      library.models = [vision({ state: "idle", pool: "gpu:1", pi_model: id })];
+      const { choices } = installedVisionModels(agent, computer, library);
+      expect(choices.map((choice) => choice.id)).toEqual(accepted ? [id] : []);
+    },
+  );
+
+  it("keeps idle vision unverified with a stale inventory", () => {
+    const { agent, computer, library } = fixture();
+    agent.runtime.model = second;
+    library.models = [
+      vision({ state: "idle", pool: "gpu:1", pi_model: second }),
+    ];
+    library.observed_at = "2020-01-01T00:00:00Z";
+    expect(
+      installedVisionModels(agent, computer, library).currentIdle,
+    ).toBeFalsy();
+  });
+
   it("normalizes legacy selectors and excludes ambiguous, contradictory, missing, and selected rows", () => {
     const { agent, computer, catalog, library } = fixture();
     const choices = () =>
@@ -515,6 +642,9 @@ describe("installed vision models", () => {
     const { agent, computer, library } = fixture();
     const choices = () =>
       installedVisionModels(agent, computer, library).choices;
+    library.viewer_is_owner = false;
+    expect(choices()).toEqual([]);
+    library.viewer_is_owner = true;
     library.available = false;
     expect(choices()).toEqual([]);
     library.available = true;

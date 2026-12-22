@@ -2290,6 +2290,8 @@
   },
   "agentRuntime": {
     "textOnly": "仅文本",
+    "visionFollowers": "同一台电脑和同一工作区中处于空闲状态的关联 Agent 也会切换到此模型。",
+    "visionStale": "模型列表已过期，请等待电脑刷新列表后再切换。",
     "visionScope": "保存后，{agent} 在所有 Room 中使用的模型都会更改，当前会话可能会重置。切换后，请发送草稿或重新请求查看图片。",
     "imageTextOnly": "{agent} 正在使用仅支持文本的模型 {model}。你可以在此 Room 分享图片，但 {agent} 无法查看图片内容。",
     "imageUnknown": "尚未确认 {agent} 使用的模型 {model} 是否支持图片。请先确认，再让它查看图片。",

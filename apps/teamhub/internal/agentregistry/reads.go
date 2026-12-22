@@ -121,9 +121,21 @@ func (s *Service) ListTenantAgents(ctx context.Context, accountID, tenantID stri
 	if err != nil {
 		return httpapi.TenantAgentPage{}, internal("list Tenant Agent avatar images", err)
 	}
+	observations := s.localComputerObservations(ctx, tenantID, actorIDs)
+	catalogs := make(map[string][]httpapi.LocalComputerRuntime)
 	items := make([]httpapi.TenantAgent, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, withAgentAvatarImage(listedTenantAgentModel(row, skillBindings[row.ActorID]), images))
+		item := listedTenantAgentModel(row, skillBindings[row.ActorID])
+		if observation, ok := observations[row.ActorID]; ok && observation.ComputerID == row.ComputerID.String {
+			runtimes, cached := catalogs[observation.ComputerID]
+			if !cached {
+				// A missing or unreadable catalog leaves the selected model unverified.
+				runtimes, _ = projectStoredRuntimes(observation.RuntimeDiagnostics)
+				catalogs[observation.ComputerID] = runtimes
+			}
+			item.SupportsVision = selectedModelVision(runtimes, row.LocalRuntimeType.String, row.RuntimeModel)
+		}
+		items = append(items, withAgentAvatarImage(item, images))
 	}
 	return httpapi.TenantAgentPage{Items: items, Page: directoryPageMeta(hasMore, rows)}, nil
 }

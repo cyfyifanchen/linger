@@ -5277,6 +5277,8 @@ export interface components {
       configuration_revision: number;
       instructions: string;
       runtime: components["schemas"]["AgentRuntimeConfig"];
+      /** @description Image input support reported for the selected model in the visible Agent directory. Omitted when the model or its capability is unknown. */
+      supports_vision?: boolean;
       skill_bindings: components["schemas"]["AgentSkillRegistration"][];
       created_by: components["schemas"]["ActorRef"];
       created_at: components["schemas"]["Timestamp"];

@@ -113,6 +113,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   in canonical order before writing placement events. Moving in Shared
   with me only changes the Human's private mappings. Trashing affects the
   originals and must use the same lifecycle as single-Document trash.
+- The visible Agent directory projects only the selected model’s optional
+  `supports_vision` flag from the Sponsor's Computer diagnostics. Ambiguous
+  selections and unknown capabilities leave the field absent.
 - Room Run history includes an optional image notice hint for successful Runs
   with matching image activity metadata. Clients read the published events of
   those Runs to validate the notice and anchor it to a Room reply.

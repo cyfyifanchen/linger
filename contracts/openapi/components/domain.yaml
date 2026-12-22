@@ -633,6 +633,11 @@ components:
           maxLength: 50000
         runtime:
           $ref: "#/components/schemas/AgentRuntimeConfig"
+        supports_vision:
+          type: boolean
+          description: >-
+            Image input support reported for the selected model in the visible Agent directory.
+            Omitted when the model or its capability is unknown.
         skill_bindings:
           type: array
           items:

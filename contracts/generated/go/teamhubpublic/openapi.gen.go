@@ -12531,6 +12531,9 @@ type TenantAgent struct {
 	Runtime       AgentRuntimeConfig       `json:"runtime"`
 	SkillBindings []AgentSkillRegistration `json:"skill_bindings"`
 
+	// SupportsVision Image input support reported for the selected model in the visible Agent directory. Omitted when the model or its capability is unknown.
+	SupportsVision *bool `json:"supports_vision,omitempty"`
+
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
 

@@ -1,8 +1,12 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
-import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
+import {
+  localModelsQueryOptions,
+  type LocalModelsView,
+  refreshLocalComputerModels,
+} from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubActorRef,
@@ -20,7 +24,12 @@ import {
   canEditAgentRuntime,
   useRoomRuntimeUpdate,
 } from "./use-room-runtime-update";
-import { imageCapability, installedVisionModels } from "./vision-models";
+import {
+  currentObservation,
+  imageCapability,
+  installedVisionModels,
+  inventoryFreshnessMs,
+} from "./vision-models";
 
 const EditAgentRuntimeDialog = lazy(async () => ({
   default: (await import("../members/edit-agent-runtime-dialog"))
@@ -65,54 +74,66 @@ export default function ComposerImageGuidance(props: Props) {
     (item): item is TeamHubTenantAgent =>
       item?.runtime.placement?.type === "local",
   );
+  const owned = (registration: TeamHubTenantAgent) =>
+    canEditAgentRuntime({ currentActorId: props.currentActorId, registration });
+  // Other creators' Computers are private. Their visible Agent rows carry
+  // just the selected model's capability, refreshed while the draft has images.
+  useQuery({
+    ...tenantAgentsQueryOptions(client, tenantId),
+    enabled: recipients.some((item) => !owned(item)),
+    refetchOnMount: "always",
+    refetchInterval: 5000,
+  });
   const computers = useQuery({
     ...localComputersQueryOptions(client, tenantId),
-    enabled: recipients.length > 0,
+    enabled: recipients.some(owned),
     refetchOnMount: "always",
     refetchInterval: 5000,
   });
   const affected = recipients.flatMap((registration) => {
     const { runtime } = registration;
-    const computer = computers.isError
-      ? undefined
-      : computers.data?.items.find(
-          (item) => item.computer_id === runtime.placement?.computer_id,
-        );
-    const capability = imageCapability(runtime, computer);
+    const editable = owned(registration);
+    if (editable && computers.isPending) return [];
+    const computer =
+      editable && !computers.isError
+        ? computers.data?.items.find(
+            (item) => item.computer_id === runtime.placement?.computer_id,
+          )
+        : undefined;
+    const capability = imageCapability(
+      runtime,
+      computer,
+      editable ? undefined : registration.supports_vision,
+    );
     if (!capability) return [];
     return [{ registration, computer, capability }];
   });
   const computerIds = [
     ...new Set(
-      affected.flatMap(({ computer, registration, capability }) => {
-        const editable = canEditAgentRuntime({
-          currentActorId: props.currentActorId,
-          registration,
-        });
-        return computer?.status === "online" &&
-          !computer.upgrade_required &&
-          (editable || !capability.textOnly)
+      affected.flatMap(({ computer }) =>
+        computer?.status === "online" && !computer.upgrade_required
           ? [computer.computer_id]
-          : [];
-      }),
+          : [],
+      ),
     ),
   ];
-  const inventories = useQueries({
-    queries: computerIds.map((id) => ({
-      ...localModelsQueryOptions(client, tenantId, id),
-      refetchInterval: 5000,
-    })),
-  });
-  if (computers.isPending) return null;
+  const { inventories, latestByComputer } = useVisionInventories(
+    client,
+    tenantId,
+    computerIds,
+  );
   const notices = affected.flatMap((entry) => {
     const { registration, computer } = entry;
     const models = computer
       ? inventories[computerIds.indexOf(computer.computer_id)]
       : undefined;
+    const latestObservation =
+      computer && latestByComputer.get(computer.computer_id);
     const inventory = installedVisionModels(
       registration,
       computer,
       models?.isFetchedAfterMount && !models.isError ? models.data : undefined,
+      latestObservation,
     );
     return inventory.currentIdle ? [] : [{ ...entry, inventory }];
   });
@@ -161,6 +182,53 @@ export default function ComposerImageGuidance(props: Props) {
       {rows}
     </div>
   );
+}
+
+function useVisionInventories(
+  client: TeamHubClient,
+  tenantId: string,
+  computerIds: readonly string[],
+) {
+  const inventories = useQueries({
+    queries: computerIds.map((id) => ({
+      ...localModelsQueryOptions(client, tenantId, id),
+      refetchInterval: 5000,
+      select: (view: LocalModelsView) =>
+        view.viewer_is_owner && view.computer.computer_id === id
+          ? view
+          : undefined,
+      notifyOnChangeProps: "all" as const,
+    })),
+  });
+  const latestByComputer = useMemo(() => new Map<string, number>(), []);
+  const refreshTimes = useRef(new Map<string, number>());
+  useEffect(() => {
+    for (const models of inventories) {
+      const view = models.data;
+      if (!view || models.isError) continue;
+      const id = view.computer.computer_id;
+      const observed = currentObservation(view, latestByComputer.get(id));
+      if (observed !== undefined) {
+        latestByComputer.set(id, observed);
+        refreshTimes.current.delete(id);
+        continue;
+      }
+      if (
+        !models.isFetchedAfterMount ||
+        !view.available ||
+        view.computer.status !== "online"
+      )
+        continue;
+      const now = Date.now();
+      if (now - (refreshTimes.current.get(id) ?? 0) < inventoryFreshnessMs)
+        continue;
+      refreshTimes.current.set(id, now);
+      // The Computer publishes the result asynchronously. Keep sharing available
+      // while polling or a local-models hint picks up the new observation.
+      void refreshLocalComputerModels(client, tenantId, id).catch(() => {});
+    }
+  }, [client, tenantId, inventories, latestByComputer]);
+  return { inventories, latestByComputer };
 }
 
 interface SwitchProps extends ImageGuidanceContext {
@@ -231,7 +299,13 @@ function VisionSwitch(props: SwitchProps) {
           agent.runtime.placement?.workspace_grant_id
       )
         throw new Error(t(m.visionChanged));
-      const target = installedVisionModels(agent, latest, view).choices.find(
+      const selection = installedVisionModels(
+        agent,
+        latest,
+        view,
+        props.inventory.observedAt,
+      );
+      const target = selection.choices.find(
         (choice) => choice.id === input.runtime.model,
       );
       const effort = input.runtime.reasoning_effort;
@@ -253,6 +327,7 @@ function VisionSwitch(props: SwitchProps) {
   const hint = {
     offline: m.visionOffline,
     loading: m.visionLoading,
+    stale: m.visionStale,
     memory: m.visionMemory,
     failed: m.visionFailed,
     unavailable: undefined,
@@ -297,7 +372,11 @@ function VisionSwitch(props: SwitchProps) {
             busy={busy}
             isPending={update.isPending}
             error={
-              update.isError || revisionChanged ? t(m.visionChanged) : undefined
+              reason === "stale"
+                ? t(m.visionStale)
+                : update.isError || revisionChanged
+                  ? t(m.visionChanged)
+                  : undefined
             }
             onClose={() => {
               if (!update.isPending) close();

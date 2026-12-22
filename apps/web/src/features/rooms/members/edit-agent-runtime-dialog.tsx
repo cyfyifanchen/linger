@@ -231,6 +231,9 @@ export function EditAgentRuntimeDialog({
               {t(agentRuntimeMessages.visionScope, {
                 agent: registration.actor.display_name,
               })}
+              {registration.agent_type === "anotherme"
+                ? " " + t(agentRuntimeMessages.visionFollowers)
+                : null}
             </p>
           ) : null}
           <SettingSelect

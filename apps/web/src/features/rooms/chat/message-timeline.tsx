@@ -265,56 +265,14 @@ export function MessageTimeline({
   );
   const { candidateMessages, openedAtNewest, startsOwnGroup } =
     useTimelineMessageGroups(messages, currentActorId);
-  const runtimeViewCache = useRef<RuntimeTimelineViewCache>(new Map());
-  const runtimeStatusViews = useMemo(
-    () =>
-      buildRuntimeTimelineViews({
-        cache: runtimeViewCache.current,
-        runStatuses,
-        runtimePresentationEventsByRunStatusId,
-        t,
-      }),
-    [runStatuses, runtimePresentationEventsByRunStatusId, t],
-  );
-  const imageNotices = new Map<string | undefined, ReactNode[]>();
-  const latestRuns = useMemo(
-    () => latestRunsByAgent(runStatuses),
-    [runStatuses],
-  );
-  for (const row of runtimeStatusViews) {
-    const { runStatus, imageNotice } = row;
-    if (!imageNotice) continue;
-    const actorId = runStatus.agent.id;
-    const { message, messageId } = imageNotice;
-    if (messageId) {
-      if (!candidateMessages.some((item) => item.id === messageId)) continue;
-    } else {
-      const updated = agentRuntimeUpdatedAtByActorId[actorId];
-      if (
-        latestRuns.get(actorId)?.id !== runStatus.id ||
-        (updated && isTimestampAfter(updated, runStatus.updated_at))
-      )
-        continue;
-    }
-    const notices = imageNotices.get(messageId) ?? [];
-    notices.push(
-      <ChatTimelineNotice
-        key={runStatus.id}
-        tone="warning"
-        onClick={
-          onOpenAgentActivity
-            ? () => onOpenAgentActivity(actorId, runStatus.id, runStatus.run_id)
-            : undefined
-        }
-      >
-        {t(m.labeled, {
-          label: runStatus.agent.display_name,
-          value: t(m[message]),
-        })}
-      </ChatTimelineNotice>,
-    );
-    imageNotices.set(messageId, notices);
-  }
+  const { runtimeViewCache, runtimeStatusViews, imageNotices } =
+    useTimelineRunViews({
+      messages: candidateMessages,
+      agentRuntimeUpdatedAtByActorId,
+      runStatuses,
+      runtimePresentationEventsByRunStatusId,
+      onOpenAgentActivity,
+    });
   const bottomPaddingClass =
     bottomClearance === "dock_with_pill"
       ? "pb-20"
@@ -332,6 +290,7 @@ export function MessageTimeline({
         waitingDecisionSince,
       ),
     [
+      runtimeViewCache,
       agentRuntimeUpdatedAtByActorId,
       runStatuses,
       runtimePresentationEventsByRunStatusId,
@@ -698,6 +657,74 @@ type RuntimeTimelineViewCache = Map<
     view: AgentRunStatusView | undefined;
   }
 >;
+
+export function useTimelineRunViews({
+  messages,
+  agentRuntimeUpdatedAtByActorId = EMPTY_AGENT_RUNTIME_UPDATED_AT,
+  runStatuses = EMPTY_RUN_STATUSES,
+  runtimePresentationEventsByRunStatusId = EMPTY_RUNTIME_EVENTS,
+  onOpenAgentActivity,
+}: Pick<
+  MessageTimelineProps,
+  | "messages"
+  | "agentRuntimeUpdatedAtByActorId"
+  | "runStatuses"
+  | "runtimePresentationEventsByRunStatusId"
+  | "onOpenAgentActivity"
+>) {
+  const t = useT();
+  const runtimeViewCache = useRef<RuntimeTimelineViewCache>(new Map());
+  const runtimeStatusViews = useMemo(
+    () =>
+      buildRuntimeTimelineViews({
+        cache: runtimeViewCache.current,
+        runStatuses,
+        runtimePresentationEventsByRunStatusId,
+        t,
+      }),
+    [runStatuses, runtimePresentationEventsByRunStatusId, t],
+  );
+  const imageNotices = new Map<string | undefined, ReactNode[]>();
+  const latestRuns = useMemo(
+    () => latestRunsByAgent(runStatuses),
+    [runStatuses],
+  );
+  for (const row of runtimeStatusViews) {
+    const { runStatus, imageNotice } = row;
+    if (!imageNotice) continue;
+    const actorId = runStatus.agent.id;
+    const { message, messageId } = imageNotice;
+    if (messageId) {
+      if (!messages.some((item) => item.id === messageId)) continue;
+    } else {
+      const updated = agentRuntimeUpdatedAtByActorId[actorId];
+      if (
+        latestRuns.get(actorId)?.id !== runStatus.id ||
+        (updated && isTimestampAfter(updated, runStatus.updated_at))
+      )
+        continue;
+    }
+    const notices = imageNotices.get(messageId) ?? [];
+    notices.push(
+      <ChatTimelineNotice
+        key={runStatus.id}
+        tone="warning"
+        onClick={
+          onOpenAgentActivity
+            ? () => onOpenAgentActivity(actorId, runStatus.id, runStatus.run_id)
+            : undefined
+        }
+      >
+        {t(m.labeled, {
+          label: runStatus.agent.display_name,
+          value: t(m[message]),
+        })}
+      </ChatTimelineNotice>,
+    );
+    imageNotices.set(messageId, notices);
+  }
+  return { runtimeViewCache, runtimeStatusViews, imageNotices };
+}
 
 export function buildRuntimeTimelineViews({
   cache,

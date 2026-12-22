@@ -19,13 +19,18 @@ import { confirmedRuntimeModel } from "../members/use-agent-model-selection";
 
 type Runtime = TeamHubTenantAgent["runtime"];
 
-export function imageCapability(runtime: Runtime, computer?: LocalComputer) {
+export function imageCapability(
+  runtime: Runtime,
+  computer?: LocalComputer,
+  selectedVision?: boolean,
+) {
   const type = runtime.placement?.runtime_type;
   if (!type || runtime.placement?.type !== "local") return;
   const catalog = computer?.runtimes.find((item) => item.type === type);
   const match = confirmedRuntimeModel(catalog?.models, type, runtime.model);
-  if (match?.supports_vision === false) return { model: match, textOnly: true };
-  if (match?.supports_vision === true) return;
+  const support = computer ? match?.supports_vision : selectedVision;
+  if (support === false) return { model: match, textOnly: true };
+  if (support === true) return;
   const selector = match?.id ?? runtime.model;
   if (
     type === "pi" &&
@@ -38,10 +43,45 @@ export function imageCapability(runtime: Runtime, computer?: LocalComputer) {
   }
 }
 
+// Pi splits at the first slash. The rest can be a provider-specific path.
+// Legacy source selectors resolve a default, never a particular installation.
+function librarySelector(raw: string | undefined) {
+  const selector = normalizeLocalPiModel(raw);
+  if (
+    !selector ||
+    selector === "localmodels/localmodels-agent" ||
+    selector === "localmodels/localmodels-byok"
+  )
+    return;
+  const slash = selector.indexOf("/");
+  if (slash <= 0 || !selector.slice(slash + 1).trim()) return;
+  const provider = selector.slice(0, slash);
+  if (
+    provider === "localmodels" ||
+    provider === "localmodels-library" ||
+    provider === "localmodels-llm" ||
+    provider.startsWith("localmodels-lib-")
+  )
+    return selector;
+}
+
+// Match the daemon's welcome snapshot cache lifetime. A live heartbeat
+// alone says nothing about the age of memory and installed file checks.
+export const inventoryFreshnessMs = 30_000;
+
+export function currentObservation(view: LocalModelsView, latest = 0) {
+  const observed = Date.parse(view.observed_at ?? "");
+  return observed >= latest &&
+    Math.abs(Date.now() - observed) <= inventoryFreshnessMs
+    ? observed
+    : undefined;
+}
+
 export function installedVisionModels(
   registration: TeamHubTenantAgent,
   computer?: LocalComputer,
   view?: LocalModelsView,
+  latestObservation = 0,
 ) {
   const { runtime, agent_management_id } = registration;
   const placement = runtime.placement;
@@ -66,12 +106,13 @@ export function installedVisionModels(
         grant.mode === "workspace-write",
     ) ||
     !view?.available ||
+    !view.viewer_is_owner ||
     view.computer.status !== "online" ||
-    view.computer.computer_id !== computer.computer_id ||
-    !view.observed_at ||
-    !Number.isFinite(Date.parse(view.observed_at))
+    view.computer.computer_id !== computer.computer_id
   )
     return { choices, reason: "unavailable" as const };
+  const observedAt = currentObservation(view, latestObservation);
+  if (observedAt === undefined) return { choices, reason: "stale" as const };
 
   // A saved default can point at an installed model even when the selectors differ.
   const current =
@@ -111,16 +152,8 @@ export function installedVisionModels(
       continue;
     }
     if (model.state !== "loaded" && model.state !== "idle") continue;
-    const selector = normalizeLocalPiModel(model.pi_model);
-    if (
-      !selector ||
-      counts.get(selector) !== 1 ||
-      !(
-        selector.startsWith("localmodels-lib-") ||
-        selector.startsWith("localmodels-library/")
-      )
-    )
-      continue;
+    const selector = librarySelector(model.pi_model);
+    if (!selector || counts.get(selector) !== 1) continue;
     const target = selectable.get(selector);
     if (
       !target ||
@@ -157,5 +190,5 @@ export function installedVisionModels(
     });
   }
   choices.sort((a, b) => Number(b.loaded) - Number(a.loaded));
-  return { choices, reason, currentIdle };
+  return { choices, reason, currentIdle, observedAt };
 }

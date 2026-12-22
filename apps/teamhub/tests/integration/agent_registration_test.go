@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -628,6 +629,77 @@ func TestTenantHumanRegistersOwnerBoundLocalAgentPlacement(t *testing.T) {
 		t.Fatalf("revoked Computer observation leaked: %s", responseBody)
 	}
 
+}
+
+func TestSharedRoomAgentDirectoryProjectsOnlySelectedModelVision(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newAgentRegistrationEnv(t, &recordingAgentManagement{})
+	bob := seedPeerHuman(t, env)
+	const selected = "localmodels-byok/demo"
+	setCatalog := func(field string) {
+		t.Helper()
+		diagnostics := `[{"type":"pi","status":"ready","models":[
+            {"id":"localmodels-lib-private/other","label":"Private catalog entry","supports_vision":true},
+            {"id":"localmodels-byok/demo","label":"Demo"` + field + `}]}]`
+		if _, err := env.pool.Exec(t.Context(), `UPDATE local_computers SET runtime_inventory='["pi"]', runtime_diagnostics=$1 WHERE computer_id=$2`, diagnostics, fixtureComputerID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setCatalog(`,"supports_vision":false`)
+	runtime := fixtureRuntime(selected)
+	runtime["placement"].(map[string]any)["runtime_type"] = "pi"
+	const agents = "/v0/tenants/" + acmeTenant + "/agents"
+	status, _, body := env.request(alice, http.MethodPost, agents, map[string]any{
+		"name": "Shared Reviewer", "instructions": "Review shared work.", "runtime": runtime, "visibility_scope": "sponsor",
+	}, "register-shared-reviewer")
+	if status != http.StatusCreated {
+		t.Fatalf("register Agent status=%d body=%s", status, body)
+	}
+	var registered struct {
+		Actor struct {
+			ID string `json:"id"`
+		} `json:"actor"`
+	}
+	decode(t, body, &registered)
+	assertDirectoryContains(t, env, bob, registered.Actor.ID, false)
+	roomID := createPrivateRoom(t, env, alice, "Image review", "shared-vision-room")
+	for _, id := range []string{"actor_acme_bob", registered.Actor.ID} {
+		if code, response := putRoomMember(t, env, alice, roomID, id, "member"); code != http.StatusOK {
+			t.Fatalf("add member %s: status=%d body=%s", id, code, response)
+		}
+	}
+	for _, want := range []string{"false", "true", ""} {
+		field := ""
+		if want != "" {
+			field = `,"supports_vision":` + want
+		}
+		setCatalog(field)
+		status, _, body := env.request(bob, http.MethodGet, agents+"?limit=200", nil, "")
+		if status != http.StatusOK || containsJSONText(body, "localmodels-lib-private") || containsJSONText(body, "Private catalog entry") {
+			t.Fatalf("unexpected shared directory status=%d body=%s", status, body)
+		}
+		var page struct {
+			Items []struct {
+				Actor struct {
+					ID string `json:"id"`
+				} `json:"actor"`
+				SupportsVision json.RawMessage `json:"supports_vision"`
+			} `json:"items"`
+		}
+		decode(t, body, &page)
+		found := false
+		for _, item := range page.Items {
+			if item.Actor.ID == registered.Actor.ID {
+				found = true
+				if string(item.SupportsVision) != want {
+					t.Errorf("selected model supports_vision=%q, want %q", item.SupportsVision, want)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("shared Agent missing from directory")
+		}
+	}
 }
 
 func TestTenantAgentRegistrationWaitsForAnOfflineComputer(t *testing.T) {

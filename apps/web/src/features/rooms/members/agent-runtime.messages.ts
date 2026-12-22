@@ -6,6 +6,10 @@ export const agentRuntimeMessages = defineMessages("agentRuntime", {
   textOnly: "Text only",
   visionScope:
     "Saving changes {agent}’s model across all Rooms and may reset the current session. Send your draft or ask for a fresh read after switching.",
+  visionFollowers:
+    "Idle linked Agents on the same Computer and workspace will also switch to this model.",
+  visionStale:
+    "The model list is out of date. Wait for the Computer to refresh it before switching.",
   imageTextOnly:
     "{agent} is using {model}, a text-only model. You can share images in this Room, but {agent} can’t inspect them.",
   imageUnknown:
