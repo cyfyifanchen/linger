@@ -19,6 +19,12 @@ const (
 	interactiveStreamQueueDepth = 16
 	bulkStreamQueueDepth        = 2
 
+	// Session-wide bounds on queued HTTP stream response frames so finished
+	// handlers cannot accumulate unbounded backlogs on a stalled link while
+	// still allowing control and urgent traffic to pass unimpeded.
+	maxStreamQueuedFrames = 256
+	maxStreamQueuedBytes  = 8 * 1024 * 1024
+
 	// legacyRelayMaxBulkRate caps bulk download bursts on Relay links when the
 	// phone has not negotiated downlink flow-control windows, keeping mobile
 	// decryption and Relay send buffers from saturating.
@@ -28,7 +34,6 @@ const (
 
 	slowWriteThreshold       = 50 * time.Millisecond
 	fastWriteThreshold       = 25 * time.Millisecond
-	minBulkBackoff           = 20 * time.Millisecond
 	maxBulkBackoff           = 2 * time.Second
 	bulkRateIncreaseInterval = time.Second
 )
@@ -36,6 +41,8 @@ const (
 type outboundFrame struct {
 	plaintext    []byte
 	payloadBytes int
+	streamID     uint32
+	keepOnPurge  bool
 	bulk         bool
 }
 
@@ -59,23 +66,30 @@ type outboundQueue struct {
 	sessionCtx context.Context
 	notify     chan struct{}
 
-	mu              sync.Mutex
-	closed          bool
-	control         []outboundFrame
-	controlSpace    chan struct{}
-	urgent          []outboundFrame
-	urgentSpace     chan struct{}
-	streams         map[uint32]*streamOutQueue
-	interactiveRing []*streamOutQueue
-	bulkRing        []*streamOutQueue
+	mu               sync.Mutex
+	closed           bool
+	control          []outboundFrame
+	controlSpace     chan struct{}
+	urgent           []outboundFrame
+	urgentSpace      chan struct{}
+	streams          map[uint32]*streamOutQueue
+	streamFrames     int
+	streamBytes      int
+	streamSpace      chan struct{}
+	urgentWaiters    int
+	interactiveRing  []*streamOutQueue
+	bulkRing         []*streamOutQueue
+	beforeStreamLock func()                // test-only barrier before acquiring q.mu in enqueueStream
+	afterBoundedWake func(context.Context) // test-only hook right after waking from waitCh in enqueueBounded
 }
 
 func newOutboundQueue(sessionCtx context.Context) *outboundQueue {
 	return &outboundQueue{
 		sessionCtx:   sessionCtx,
 		notify:       make(chan struct{}, 1),
-		controlSpace: make(chan struct{}, 1),
-		urgentSpace:  make(chan struct{}, 1),
+		controlSpace: make(chan struct{}),
+		urgentSpace:  make(chan struct{}),
+		streamSpace:  make(chan struct{}),
 		streams:      map[uint32]*streamOutQueue{},
 	}
 }
@@ -87,11 +101,11 @@ func (q *outboundQueue) signalWriter() {
 	}
 }
 
-func signalChan(ch chan struct{}) {
-	select {
-	case ch <- struct{}{}:
-	default:
-	}
+// broadcastSpaceLocked wakes every goroutine waiting for space on *ch by
+// closing it and installing a fresh channel. Must be called with q.mu held.
+func broadcastSpaceLocked(ch *chan struct{}) {
+	close(*ch)
+	*ch = make(chan struct{})
 }
 
 func (q *outboundQueue) close() {
@@ -105,95 +119,107 @@ func (q *outboundQueue) close() {
 	q.urgent = nil
 	q.interactiveRing = nil
 	q.bulkRing = nil
+	q.streamFrames = 0
+	q.streamBytes = 0
 	for _, sq := range q.streams {
 		sq.frames = nil
 		sq.scheduled = false
 		sq.purged = true
-		signalChan(sq.space)
+		broadcastSpaceLocked(&sq.space)
 	}
 	clear(q.streams)
+	broadcastSpaceLocked(&q.controlSpace)
+	broadcastSpaceLocked(&q.urgentSpace)
+	broadcastSpaceLocked(&q.streamSpace)
 	q.mu.Unlock()
-	signalChan(q.controlSpace)
-	signalChan(q.urgentSpace)
 	q.signalWriter()
 }
 
-func (q *outboundQueue) enqueueControl(ctx context.Context, encoded []byte) error {
+func (q *outboundQueue) enqueueBounded(ctx context.Context, queue *[]outboundFrame, space *chan struct{}, limit int, frame outboundFrame) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return context.Cause(ctx)
-		}
 		q.mu.Lock()
 		if q.closed {
 			q.mu.Unlock()
 			return context.Cause(q.sessionCtx)
 		}
-		if len(q.control) < controlQueueDepth {
-			q.control = append(q.control, outboundFrame{plaintext: encoded})
-			if len(q.control) < controlQueueDepth {
-				signalChan(q.controlSpace)
-			}
+		if err := ctx.Err(); err != nil {
+			q.mu.Unlock()
+			return context.Cause(ctx)
+		}
+		if len(*queue) < limit {
+			*queue = append(*queue, frame)
 			q.mu.Unlock()
 			q.signalWriter()
 			return nil
 		}
+		waitCh := *space
+		isUrgent := queue == &q.urgent
+		if isUrgent {
+			q.urgentWaiters++
+		}
 		q.mu.Unlock()
+		var waitErr error
 		select {
-		case <-q.controlSpace:
+		case <-waitCh:
+			if q.afterBoundedWake != nil {
+				q.afterBoundedWake(ctx)
+			}
 		case <-ctx.Done():
-			return context.Cause(ctx)
+			waitErr = context.Cause(ctx)
 		case <-q.sessionCtx.Done():
-			return context.Cause(q.sessionCtx)
+			waitErr = context.Cause(q.sessionCtx)
+		}
+		if isUrgent {
+			q.mu.Lock()
+			q.urgentWaiters--
+			q.mu.Unlock()
+		}
+		if waitErr != nil {
+			return waitErr
 		}
 	}
 }
 
+func (q *outboundQueue) enqueueControl(ctx context.Context, encoded []byte) error {
+	return q.enqueueBounded(ctx, &q.control, &q.controlSpace, controlQueueDepth, outboundFrame{
+		plaintext: encoded,
+	})
+}
+
 func (q *outboundQueue) enqueueUrgent(ctx context.Context, encoded []byte) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return context.Cause(ctx)
-		}
-		q.mu.Lock()
-		if q.closed {
-			q.mu.Unlock()
-			return context.Cause(q.sessionCtx)
-		}
-		if len(q.urgent) < urgentQueueDepth {
-			q.urgent = append(q.urgent, outboundFrame{plaintext: encoded})
-			if len(q.urgent) < urgentQueueDepth {
-				signalChan(q.urgentSpace)
-			}
-			q.mu.Unlock()
-			q.signalWriter()
-			return nil
-		}
-		q.mu.Unlock()
-		select {
-		case <-q.urgentSpace:
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-q.sessionCtx.Done():
-			return context.Cause(q.sessionCtx)
-		}
-	}
+	return q.enqueueUrgentStream(ctx, 0, false, encoded)
+}
+
+func (q *outboundQueue) enqueueUrgentStream(ctx context.Context, streamID uint32, keepOnPurge bool, encoded []byte) error {
+	return q.enqueueBounded(ctx, &q.urgent, &q.urgentSpace, urgentQueueDepth, outboundFrame{
+		plaintext:   encoded,
+		streamID:    streamID,
+		keepOnPurge: keepOnPurge,
+	})
 }
 
 func (q *outboundQueue) enqueueStream(ctx context.Context, streamID uint32, encoded []byte, payloadBytes int, class streamClass) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return context.Cause(ctx)
+		if q.beforeStreamLock != nil {
+			q.beforeStreamLock()
 		}
 		q.mu.Lock()
 		if q.closed {
 			q.mu.Unlock()
 			return context.Cause(q.sessionCtx)
+		}
+		// Re-check ctx under q.mu so an abort's cancel -> purgeStream sequence
+		// cannot be raced by a concurrent first-frame enqueue.
+		if err := ctx.Err(); err != nil {
+			q.mu.Unlock()
+			return context.Cause(ctx)
 		}
 		sq := q.streams[streamID]
 		if sq == nil {
 			sq = &streamOutQueue{
 				id:    streamID,
 				class: class,
-				space: make(chan struct{}, 1),
+				space: make(chan struct{}),
 			}
 			q.streams[streamID] = sq
 		}
@@ -211,24 +237,28 @@ func (q *outboundQueue) enqueueStream(ctx context.Context, streamID uint32, enco
 		if sq.class == streamBulk {
 			limit = bulkStreamQueueDepth
 		}
-		if len(sq.frames) < limit {
+		sessionHasRoom := q.streamFrames < maxStreamQueuedFrames &&
+			(q.streamFrames == 0 || q.streamBytes+len(encoded) <= maxStreamQueuedBytes)
+		if len(sq.frames) < limit && sessionHasRoom {
 			sq.frames = append(sq.frames, outboundFrame{
 				plaintext:    encoded,
 				payloadBytes: payloadBytes,
+				streamID:     streamID,
 				bulk:         sq.class == streamBulk,
 			})
+			q.streamFrames++
+			q.streamBytes += len(encoded)
 			q.scheduleStreamLocked(sq)
-			if len(sq.frames) < limit {
-				signalChan(sq.space)
-			}
 			q.mu.Unlock()
 			q.signalWriter()
 			return nil
 		}
-		space := sq.space
+		sqSpace := sq.space
+		streamSpace := q.streamSpace
 		q.mu.Unlock()
 		select {
-		case <-space:
+		case <-sqSpace:
+		case <-streamSpace:
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case <-q.sessionCtx.Done():
@@ -281,10 +311,34 @@ func removeStreamFromRing(ring []*streamOutQueue, target *streamOutQueue) []*str
 	return ring
 }
 
-// purgeStream discards every unsent frame queued for streamID and wakes any
-// blocked producer so cancelled downloads never keep flooding the socket.
+// purgeStream discards every unsent frame queued for streamID across both the
+// stream queue and urgent queue (preserving reset frames) and wakes any
+// blocked producer so cancelled downloads and voice bridges never keep
+// flooding the socket.
 func (q *outboundQueue) purgeStream(streamID uint32) {
 	q.mu.Lock()
+	if streamID != 0 && len(q.urgent) > 0 {
+		kept := q.urgent[:0]
+		removedUrgent := false
+		for _, f := range q.urgent {
+			if f.streamID == streamID && !f.keepOnPurge {
+				removedUrgent = true
+				continue
+			}
+			kept = append(kept, f)
+		}
+		if removedUrgent {
+			for i := len(kept); i < len(q.urgent); i++ {
+				q.urgent[i] = outboundFrame{}
+			}
+			if len(kept) == 0 {
+				q.urgent = nil
+			} else {
+				q.urgent = kept
+			}
+			broadcastSpaceLocked(&q.urgentSpace)
+		}
+	}
 	sq := q.streams[streamID]
 	if sq == nil {
 		q.mu.Unlock()
@@ -298,9 +352,19 @@ func (q *outboundQueue) purgeStream(streamID uint32) {
 		}
 		sq.scheduled = false
 	}
+	removedFrames := len(sq.frames)
+	removedBytes := 0
+	for _, f := range sq.frames {
+		removedBytes += len(f.plaintext)
+	}
 	sq.frames = nil
 	sq.purged = true
-	signalChan(sq.space)
+	if removedFrames > 0 {
+		q.streamFrames -= removedFrames
+		q.streamBytes -= removedBytes
+		broadcastSpaceLocked(&q.streamSpace)
+	}
+	broadcastSpaceLocked(&sq.space)
 	if sq.finished {
 		delete(q.streams, streamID)
 	}
@@ -337,7 +401,7 @@ func (q *outboundQueue) next(now time.Time, pacer *bulkPacer) (outboundFrame, ti
 		if len(q.control) == 0 {
 			q.control = nil
 		}
-		signalChan(q.controlSpace)
+		broadcastSpaceLocked(&q.controlSpace)
 		return f, 0, true
 	}
 	if len(q.urgent) > 0 {
@@ -347,7 +411,7 @@ func (q *outboundQueue) next(now time.Time, pacer *bulkPacer) (outboundFrame, ti
 		if len(q.urgent) == 0 {
 			q.urgent = nil
 		}
-		signalChan(q.urgentSpace)
+		broadcastSpaceLocked(&q.urgentSpace)
 		return f, 0, true
 	}
 	if len(q.interactiveRing) > 0 {
@@ -373,6 +437,8 @@ func (q *outboundQueue) popRingLocked(ring *[]*streamOutQueue) outboundFrame {
 	copy(sq.frames, sq.frames[1:])
 	sq.frames[len(sq.frames)-1] = outboundFrame{}
 	sq.frames = sq.frames[:len(sq.frames)-1]
+	q.streamFrames--
+	q.streamBytes -= len(f.plaintext)
 	if len(sq.frames) == 0 {
 		sq.frames = nil
 		sq.scheduled = false
@@ -383,7 +449,8 @@ func (q *outboundQueue) popRingLocked(ring *[]*streamOutQueue) outboundFrame {
 		r = append(r, sq)
 	}
 	*ring = r
-	signalChan(sq.space)
+	broadcastSpaceLocked(&sq.space)
+	broadcastSpaceLocked(&q.streamSpace)
 	return f
 }
 
@@ -419,7 +486,7 @@ func (p *bulkPacer) delay(now time.Time) time.Duration {
 
 func (p *bulkPacer) recordBulkWrite(now time.Time, payloadBytes int, writeElapsed time.Duration) {
 	if writeElapsed >= slowWriteThreshold {
-		backoff := min(max(writeElapsed, minBulkBackoff), maxBulkBackoff)
+		backoff := min(writeElapsed, maxBulkBackoff)
 		if p.pacedRelay {
 			p.rateBytesPerSec = max(p.rateBytesPerSec/2, legacyRelayMinBulkRate)
 			p.lastIncrease = now
@@ -452,7 +519,7 @@ func (p *bulkPacer) recordCongestion(now time.Time, writeElapsed time.Duration) 
 	if writeElapsed < slowWriteThreshold {
 		return
 	}
-	backoff := min(max(writeElapsed, minBulkBackoff), maxBulkBackoff)
+	backoff := min(writeElapsed, maxBulkBackoff)
 	if p.pacedRelay {
 		p.rateBytesPerSec = max(p.rateBytesPerSec/2, legacyRelayMinBulkRate)
 		p.lastIncrease = now
