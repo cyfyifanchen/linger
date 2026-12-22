@@ -92,7 +92,7 @@ export function AppLogo({
           className={cn(
             SIZES[size].image,
             "object-contain",
-            darkInkBacking && "dark:rounded-[4px] dark:bg-white/95 dark:p-0.5",
+            darkInkBacking && "app-logo-dark-ink",
             isLoaded
               ? "opacity-100"
               : "pointer-events-none absolute inset-0 opacity-0",

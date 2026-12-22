@@ -214,7 +214,6 @@ export const cardsMessages = defineMessages("cards", {
   allowAgent: "Allow {name}",
   allow: "Allow",
   alwaysAllowRoutineWrites: "Always allow routine writes",
-  allowAndAlwaysAllow: "Allow & Always allow writes",
   allowAndAlwaysAllowAccount:
     "Allow {agent} to use {app} ({account}) and always allow writes",
   accountsNotLoaded: "Accounts could not be loaded.",

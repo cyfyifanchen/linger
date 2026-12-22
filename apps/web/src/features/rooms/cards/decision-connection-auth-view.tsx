@@ -581,7 +581,7 @@ function ConnectionAuthorizationActions({
       {t(
         selected.status === "active"
           ? canRememberActive && rememberActive
-            ? cardsMessages.allowAndAlwaysAllow
+            ? cardsMessages.alwaysAllow
             : cardsMessages.allow
           : cardsMessages.connect,
       )}

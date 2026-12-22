@@ -1213,7 +1213,7 @@ describe("Chat connection authorization", () => {
     expect(alwaysCheckbox).toHaveAttribute("data-voice-risk", "never");
     expect(alwaysCheckbox).not.toBeChecked();
     fireEvent.click(alwaysCheckbox);
-    expect(allowBtn).toHaveTextContent("Allow & Always allow writes");
+    expect(allowBtn).toHaveTextContent("Always allow");
     expect(allowBtn).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(allowBtn);
 

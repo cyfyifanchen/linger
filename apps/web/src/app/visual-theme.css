@@ -267,3 +267,18 @@
   --app-activity-diff-del: var(--app-status-danger-text);
   --app-activity-diff-del-surface: var(--app-status-danger-surface);
 }
+
+/* Monochrome dark-ink brand marks (e.g. GitHub, Notion) need a light chip on
+   dark surfaces outside card tiles that already supply --card-brand-tile-bg. */
+:root[data-theme="dark"] .app-logo-dark-ink {
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.94);
+  padding: 2px;
+}
+
+:root[data-theme="dark"] .card-hero-tile.is-brand .app-logo-dark-ink,
+:root[data-theme="dark"] .card-receipt-icon.is-brand .app-logo-dark-ink {
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
