@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Suspense } from "react";
+import { type ReactNode, Suspense } from "react";
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +16,7 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import { resetLanguageForTest } from "@/i18n/language";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
+import { EngineAutoUpdateContext } from "./engine-auto-update-context";
 import { UpdateDriverDialog } from "./local-model-driver-dialog";
 import {
   LocalModelEngineUpgradeSection,
@@ -96,6 +97,10 @@ function makeEntry(
   };
 }
 
+function AutomaticUpdates({ children }: { children: ReactNode }) {
+  return <EngineAutoUpdateContext value>{children}</EngineAutoUpdateContext>;
+}
+
 describe("Local model in-place engine upgrade UI", () => {
   afterEach(() => {
     cleanup();
@@ -160,7 +165,64 @@ describe("Local model in-place engine upgrade UI", () => {
     ).toBeTruthy();
   });
 
-  it("links to NVIDIA driver dialog when blocked by cuda_driver_update_required and shows localized copy for other blockers", () => {
+  it("renders nothing when the installed engine is current", () => {
+    const model = makeModel();
+    const { container } = render(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(model)}
+        view={makeView(model)}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("hides routine upgrades and transient silent rollbacks or failures when automatic updates are enabled", () => {
+    const routine = makeModel(
+      {},
+      {
+        available: true,
+        download_bytes: 125_829_120,
+        installed_version: "0.2.19-poly.1",
+        requires_restart: true,
+        reuses_weights: true,
+        target_version: "0.2.20-poly.1",
+        upgradeable: true,
+      },
+    );
+    const { container, rerender } = render(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(routine, "loaded")}
+        onUpgradeEngine={vi.fn()}
+        view={makeView(routine)}
+      />,
+      { wrapper: AutomaticUpdates },
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    for (const state of ["rolled_back", "failed"] as const) {
+      const transient = makeModel(
+        {},
+        {
+          available: true,
+          error: { code: "HEALTH_CHECK_FAILED" },
+          installed_version: "0.2.19-poly.1",
+          target_version: "0.2.20-poly.1",
+          upgrade_state: state,
+          upgradeable: true,
+        },
+      );
+      rerender(
+        <LocalModelEngineUpgradeSection
+          entry={makeEntry(transient, "loaded")}
+          onUpgradeEngine={vi.fn()}
+          view={makeView(transient)}
+        />,
+      );
+      expect(container).toBeEmptyDOMElement();
+    }
+  });
+
+  it("keeps driver and disk blockers visible with automatic updates on", () => {
     const onUpdateDriver = vi.fn();
     const driverBlocked = makeModel(
       {},
@@ -177,10 +239,11 @@ describe("Local model in-place engine upgrade UI", () => {
         onUpdateDriver={onUpdateDriver}
         view={makeView(driverBlocked)}
       />,
+      { wrapper: AutomaticUpdates },
     );
     expect(
       screen.getByText(/requires a newer NVIDIA graphics driver/i),
-    ).toBeTruthy();
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /Update driver/i }));
     expect(onUpdateDriver).toHaveBeenCalledTimes(1);
 
@@ -189,7 +252,7 @@ describe("Local model in-place engine upgrade UI", () => {
       {
         available: true,
         blocked_reason: "insufficient_disk",
-        upgradeable: false,
+        upgradeable: true,
       },
     );
     rerender(
@@ -198,8 +261,45 @@ describe("Local model in-place engine upgrade UI", () => {
         view={makeView(diskBlocked)}
       />,
     );
-    expect(screen.getByText(/Free up disk space/i)).toBeTruthy();
+    expect(screen.getByText(/Free up disk space/i)).toBeVisible();
   });
+
+  it.each([
+    ["failed", "Engine upgrade couldn't finish."],
+    ["rolled_back", "Couldn't start b13171; reverted to b12757."],
+  ] as const)(
+    "keeps driver remediation alongside a %s upgrade",
+    (state, message) => {
+      const model = makeModel(
+        {},
+        {
+          available: true,
+          blocked_reason: "cuda_driver_update_required",
+          installed_version: "b12757",
+          target_version: "b13171",
+          upgrade_state: state,
+          upgradeable: false,
+        },
+      );
+      const onUpdateDriver = vi.fn();
+      render(
+        <LocalModelEngineUpgradeSection
+          entry={makeEntry(model)}
+          onUpdateDriver={onUpdateDriver}
+          onUpgradeEngine={vi.fn()}
+          view={makeView(model)}
+        />,
+        { wrapper: AutomaticUpdates },
+      );
+      expect(screen.getByText(message)).toBeVisible();
+      expect(
+        screen.getByText(/requires a newer NVIDIA graphics driver/i),
+      ).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Update driver/i }));
+      expect(onUpdateDriver).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("renders live staging, waiting_for_idle, restarting, and non-destructive rolled_back states", () => {
     const onCancel = vi.fn();
@@ -226,8 +326,10 @@ describe("Local model in-place engine upgrade UI", () => {
         entry={makeEntry(stagingModel, "loaded")}
         view={makeView(stagingModel)}
       />,
+      { wrapper: AutomaticUpdates },
     );
     const bar = screen.getByRole("progressbar");
+    expect(bar).toBeVisible();
     expect(bar.getAttribute("aria-valuenow")).toBe("40");
 
     const waitingModel = makeModel(
@@ -248,7 +350,7 @@ describe("Local model in-place engine upgrade UI", () => {
     );
     expect(
       screen.getByText("Waiting for current reply to finish…"),
-    ).toBeTruthy();
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
 
@@ -266,7 +368,7 @@ describe("Local model in-place engine upgrade UI", () => {
         view={makeView(restartingModel)}
       />,
     );
-    expect(screen.getByText("Restarting engine…")).toBeTruthy();
+    expect(screen.getByText("Restarting engine…")).toBeVisible();
 
     const rolledBackModel = makeModel(
       {},
@@ -279,7 +381,8 @@ describe("Local model in-place engine upgrade UI", () => {
         upgradeable: true,
       },
     );
-    rerender(
+    cleanup();
+    render(
       <LocalModelEngineUpgradeSection
         entry={makeEntry(rolledBackModel, "loaded")}
         onUpgradeEngine={onRetry}
@@ -290,9 +393,29 @@ describe("Local model in-place engine upgrade UI", () => {
       screen.getByText(
         "Couldn't start 0.2.20-poly.1; reverted to 0.2.19-poly.1.",
       ),
-    ).toBeTruthy();
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a failed manual upgrade and retry visible when automatic updates are disabled", () => {
+    const model = makeModel(
+      {},
+      {
+        available: true,
+        upgrade_state: "failed",
+        upgradeable: true,
+      },
+    );
+    render(
+      <LocalModelEngineUpgradeSection
+        entry={makeEntry(model)}
+        onUpgradeEngine={vi.fn()}
+        view={makeView(model)}
+      />,
+    );
+    expect(screen.getByText("Engine upgrade couldn't finish.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
   });
 
   it("renders UpgradeEngineDialog confirmation and transitions cleanly to busy-deferral actions", () => {
@@ -356,6 +479,38 @@ describe("Local model in-place engine upgrade UI", () => {
       screen.getByRole("button", { name: "Stop active tasks & upgrade now" }),
     );
     expect(onForceTerminate).toHaveBeenCalledTimes(1);
+
+    const blocked = makeModel(
+      {},
+      {
+        available: true,
+        blocked_reason: "insufficient_disk",
+        upgradeable: true,
+      },
+    );
+    rerender(
+      <UpgradeEngineDialog
+        busyCode="AGENT_HAS_ACTIVE_RUNS"
+        entry={makeEntry(blocked)}
+        onClose={onClose}
+        onConfirm={onConfirm}
+        onDeferUntilIdle={onDeferUntilIdle}
+        onForceTerminate={onForceTerminate}
+        view={makeView(blocked)}
+      />,
+    );
+    for (const name of [
+      "Upgrade after current reply",
+      "Stop active tasks & upgrade now",
+    ]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(onDeferUntilIdle).toHaveBeenCalledTimes(1);
+    expect(onForceTerminate).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the Running badge intact on ModelRow during staging, waiting_for_idle, and rolled_back", () => {

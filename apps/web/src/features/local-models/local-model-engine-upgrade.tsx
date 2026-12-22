@@ -1,4 +1,5 @@
 import { Alert02Icon, AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { useContext } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -9,6 +10,7 @@ import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { formatBytes } from "@/lib/format-bytes";
 
+import { EngineAutoUpdateContext } from "./engine-auto-update-context";
 import {
   type AssignableLocalModelAgent,
   usedByAgentNames,
@@ -62,6 +64,17 @@ function blockedReasonCopy(
     default:
       return t(m.engineUpgradeBlockedGeneric);
   }
+}
+
+function canUpgradeEngine(update: LocalModelEngineUpdate | undefined) {
+  return (
+    update?.available === true &&
+    update.upgradeable &&
+    !update.blocked_reason &&
+    (!update.upgrade_state ||
+      update.upgrade_state === "rolled_back" ||
+      update.upgrade_state === "failed")
+  );
 }
 
 function upgradeActionLabel(
@@ -168,14 +181,16 @@ export function LocalModelEngineUpgradeSection({
   view: LocalModelsView;
 }) {
   const t = useT();
+  const autoUpdateEnabled = useContext(EngineAutoUpdateContext);
   const { model, status } = entry;
-  const update = model.engine_update;
-  if (!update) return null;
   if (status !== "loaded" && status !== "idle") return null;
 
-  const state = update.upgrade_state;
-  if (!update.available && !state) return null;
+  const update = model.engine_update;
+  if (!update?.available && !update?.upgrade_state && !update?.error) {
+    return null;
+  }
 
+  const state = update.upgrade_state;
   const offline = view.computer.status === "offline";
   const canAct = view.viewer_is_owner && !offline && !disabled;
 
@@ -228,7 +243,31 @@ export function LocalModelEngineUpgradeSection({
     );
   }
 
+  const upgradeable = canUpgradeEngine(update);
+  const driverAction =
+    update.blocked_reason === "cuda_driver_update_required" &&
+    view.viewer_is_owner &&
+    onUpdateDriver ? (
+      <Button onClick={onUpdateDriver} size="compact" tone="primary">
+        {t(m.updateDriverAction)}
+      </Button>
+    ) : null;
+  const recoveryAction =
+    canAct && upgradeable && onUpgradeEngine ? (
+      <Button onClick={onUpgradeEngine} size="compact" tone="secondary">
+        {t(commonMessages.retry)}
+      </Button>
+    ) : (
+      driverAction
+    );
+  const guidance = update.blocked_reason ? (
+    <p className="text-foreground">{blockedReasonCopy(update, t)}</p>
+  ) : null;
+
   if (state === "rolled_back") {
+    if (autoUpdateEnabled && upgradeable && !update.blocked_reason) {
+      return null;
+    }
     const headline =
       update.target_version && update.installed_version
         ? t(m.engineUpgradeRolledBackTitle, {
@@ -255,18 +294,18 @@ export function LocalModelEngineUpgradeSection({
                 {modelErrorCopy(update.error, t)}
               </p>
             ) : null}
+            {guidance}
           </div>
         </div>
-        {canAct && update.upgradeable && onUpgradeEngine ? (
-          <Button onClick={onUpgradeEngine} size="compact" tone="secondary">
-            {t(commonMessages.retry)}
-          </Button>
-        ) : null}
+        {recoveryAction}
       </div>
     );
   }
 
-  if (state === "failed") {
+  if (state === "failed" || update.error) {
+    if (autoUpdateEnabled && upgradeable && !update.blocked_reason) {
+      return null;
+    }
     return (
       <div
         className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl bg-[var(--app-status-danger-surface)]/70 px-3.5 py-2.5 text-xs leading-relaxed text-app-danger"
@@ -278,20 +317,15 @@ export function LocalModelEngineUpgradeSection({
           <div className="min-w-0 space-y-1">
             <p className="font-medium">{t(m.engineUpgradeFailedTitle)}</p>
             {update.error ? <p>{modelErrorCopy(update.error, t)}</p> : null}
+            {guidance}
           </div>
         </div>
-        {canAct && update.upgradeable && onUpgradeEngine ? (
-          <Button onClick={onUpgradeEngine} size="compact" tone="secondary">
-            {t(commonMessages.retry)}
-          </Button>
-        ) : null}
+        {recoveryAction}
       </div>
     );
   }
 
-  if (!update.upgradeable) {
-    const isDriverBlocked =
-      update.blocked_reason === "cuda_driver_update_required";
+  if (!upgradeable) {
     return (
       <div
         className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl bg-[var(--app-status-warning-surface)]/70 px-3.5 py-2.5 text-xs leading-relaxed text-foreground"
@@ -305,14 +339,12 @@ export function LocalModelEngineUpgradeSection({
           />
           <p className="min-w-0 flex-1">{blockedReasonCopy(update, t)}</p>
         </div>
-        {isDriverBlocked && view.viewer_is_owner && onUpdateDriver ? (
-          <Button onClick={onUpdateDriver} size="compact" tone="primary">
-            {t(m.updateDriverAction)}
-          </Button>
-        ) : null}
+        {driverAction}
       </div>
     );
   }
+
+  if (autoUpdateEnabled || offline) return null;
 
   const transition =
     update.installed_version && update.target_version
@@ -399,6 +431,7 @@ export function UpgradeEngineDialog({
   const t = useT();
   const { model } = entry;
   const update = model.engine_update;
+  const canSubmit = !disabled && canUpgradeEngine(update);
   const isBusy = busyCode !== undefined;
   const affectedNames = usedByAgentNames(
     entry,
@@ -443,16 +476,16 @@ export function UpgradeEngineDialog({
               {t(commonMessages.cancel)}
             </Button>
             <Button
-              disabled={disabled}
-              onClick={onForceTerminate}
+              disabled={!canSubmit}
+              onClick={canSubmit ? onForceTerminate : undefined}
               size="compact"
               tone="danger"
             >
               {t(m.upgradeEngineConfirmForceNow)}
             </Button>
             <Button
-              disabled={disabled}
-              onClick={onDeferUntilIdle}
+              disabled={!canSubmit}
+              onClick={canSubmit ? onDeferUntilIdle : undefined}
               size="compact"
               tone="primary"
             >
@@ -465,8 +498,8 @@ export function UpgradeEngineDialog({
               {t(commonMessages.cancel)}
             </Button>
             <Button
-              disabled={disabled}
-              onClick={onConfirm}
+              disabled={!canSubmit}
+              onClick={canSubmit ? onConfirm : undefined}
               size="compact"
               tone="primary"
             >

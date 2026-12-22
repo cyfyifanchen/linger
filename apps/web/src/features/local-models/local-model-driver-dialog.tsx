@@ -163,7 +163,6 @@ export function UpdateDriverDialog({
     liveModel !== undefined && liveModel.state !== "absent";
   const engineDriverBlocked =
     liveModel?.engine_update?.available === true &&
-    !liveModel.engine_update.upgradeable &&
     liveModel.engine_update.blocked_reason === "cuda_driver_update_required";
   const resolved = liveModel
     ? isInstalledModel
