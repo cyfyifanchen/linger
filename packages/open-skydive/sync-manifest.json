@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "simplexai-labs/linger-skydive",
-  "upstreamCommit": "81f8292b570c8615b89037f6ee77545b6ef0a950",
+  "upstreamCommit": "6a72e3fb97b2e404b3d1b77abdef940de49f95d7",
   "companionExecutableRelPath": "Contents/Resources/skydive/LingerSkydive.app/Contents/MacOS/linger-skydive",
   "fileCount": 127,
   "files": {
@@ -116,8 +116,8 @@
       "source": "native/macos/Sources/SkydiveKit/GuardianCard.swift"
     },
     "apps/desktop/packaging/mac/skydive/GuardianPatch.swift": {
-      "bytes": 9758,
-      "sha256": "df5ce035539dd61032e81eccd59a1758b52ef38b4be69dbefed6f454bf08622d",
+      "bytes": 12975,
+      "sha256": "f0b4240a2b8d38227ee0d1e25828849f3613deaf2d5f64a8bbdce50fc6e76971",
       "source": "native/macos/Sources/SkydiveKit/GuardianPatch.swift"
     },
     "apps/desktop/packaging/mac/skydive/HostSettingsSocket.swift": {
@@ -216,8 +216,8 @@
       "source": "native/macos/Sources/SkydiveKit/ReplyReader.swift"
     },
     "apps/desktop/packaging/mac/skydive/ScreenCaptureManager.swift": {
-      "bytes": 162200,
-      "sha256": "fda78351dfc8f94f9784bf5e4beb73b50093fb25400be14097f07dfb89bc3bfd",
+      "bytes": 172496,
+      "sha256": "4ebd02804611847439b924f9f44891a798a7c389aeae98709e50d9ec3ff03b6b",
       "source": "native/macos/Sources/SkydiveKit/ScreenCaptureManager.swift"
     },
     "apps/desktop/packaging/mac/skydive/SharedPointer.swift": {
