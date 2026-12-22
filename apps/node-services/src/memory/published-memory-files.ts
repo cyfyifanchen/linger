@@ -70,16 +70,15 @@ function memoryWikiFiles(
     if (group === "sessions" && !meta) continue;
     const start = meta?.startedAt;
     const quickNotesTitle = meta?.title ? cleanReadableName(meta.title) : "";
-    const fallbackTitle =
-      sessionId && !quickNotesTitle
-        ? readableMeetingSummaryTitle(
-            parseMemoryMarkdown(content).metadata.title,
-            sessionId,
-          )
-        : undefined;
+    const summaryTitle = sessionId
+      ? readableMeetingSummaryTitle(
+          parseMemoryMarkdown(content).metadata,
+          sessionId,
+          quickNotesTitle,
+        )
+      : undefined;
     const meetingTitle =
-      quickNotesTitle ||
-      (fallbackTitle ? cleanReadableName(fallbackTitle) : "");
+      (summaryTitle ? cleanReadableName(summaryTitle) : "") || quickNotesTitle;
     const name = start
       ? meetingTitle
         ? `${localDate(start)} ${localMeetingTime(start)} - ${meetingTitle}`

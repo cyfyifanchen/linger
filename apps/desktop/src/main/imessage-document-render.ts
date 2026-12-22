@@ -2,11 +2,11 @@ import path from "node:path";
 
 import {
   channelPlainText,
-  MARKDOWN_INLINE_CODE_SPLIT,
   MARKDOWN_LINK_LABEL,
   MARKDOWN_LINK_URL,
   parseAtxHeading,
   replaceMarkdownEmphasis,
+  splitMarkdownInlineCode,
   unwrapMarkdownLinkUrl,
 } from "@linger/service-kit/channel-bridge";
 
@@ -99,18 +99,16 @@ function safeHref(raw: string): string | undefined {
 }
 
 function renderInlineMarkdown(text: string): string {
-  const parts = text.split(MARKDOWN_INLINE_CODE_SPLIT);
   let out = "";
-  for (let i = 0; i < parts.length; i += 1) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) {
-      out += `<code>${escapeHtml(parts[i]!)}</code>`;
+  for (const part of splitMarkdownInlineCode(text)) {
+    if (part.kind === "code") {
+      out += `<code>${escapeHtml(part.code)}</code>`;
       continue;
     }
     const linkPlaceholders: string[] = [];
     // Extract anchors before escaping and emphasis so underscores or stars
     // inside href URLs are never rewritten into <em>/<strong> tags.
-    const withPlaceholders = parts[i]!.replace(
+    const withPlaceholders = part.text.replace(
       MARKDOWN_LINK,
       (_match, labelText: string, rawUrl: string) => {
         const url = unwrapMarkdownLinkUrl(rawUrl);

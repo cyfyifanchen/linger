@@ -20,6 +20,9 @@ func TestUnifiedWikiCandidateGeneratorCallsFrozenRefreshOperation(t *testing.T) 
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		path = request.URL.EscapedPath()
 		authorization = request.Header.Get("Authorization")
+		if language := request.Header.Get("X-Linger-Output-Language"); language != "zh-CN" {
+			t.Errorf("output language = %q", language)
+		}
 		var body map[string]any
 		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
 			t.Fatal(err)
@@ -43,7 +46,9 @@ func TestUnifiedWikiCandidateGeneratorCallsFrozenRefreshOperation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := generator.GenerateWikiCandidates(context.Background(), wikiCandidateRequest())
+	input := wikiCandidateRequest()
+	input.OutputLanguage = "zh-CN"
+	result, err := generator.GenerateWikiCandidates(context.Background(), input)
 	if err != nil {
 		t.Fatal(err)
 	}

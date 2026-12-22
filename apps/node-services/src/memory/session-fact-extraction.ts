@@ -117,6 +117,7 @@ export function factUserMessage(
   total: number,
   eventDate: Date | undefined,
   context: string,
+  messageHeader?: string,
 ): string {
   const date =
     eventDate && Number.isFinite(eventDate.getTime())
@@ -137,7 +138,7 @@ Event Date: ${date}
 Context: ${context || "none"}
 
 Content:
-${window.text}`;
+${messageHeader ? messageHeader + "\n\n" : ""}${window.text}`;
 }
 
 /** The calendar day a model's date starts with. A model also writes days that
@@ -207,6 +208,8 @@ export interface FactBatchWindow {
   readonly total: number;
   readonly eventDate: Date | undefined;
   readonly context: string;
+  /** Missing Room message or attachment header for the model only, outside the hashed window. */
+  readonly messageHeader?: string;
 }
 
 /** Windows one extraction call carries. The Runtime's fixed cost per call is
@@ -243,7 +246,7 @@ export function factBatchMessage(batch: readonly FactBatchWindow[]): string {
 ${batch
   .map(
     (item) =>
-      `=== window_sha256: ${item.window.sha256} ===\n${factUserMessage(item.window, item.index, item.total, item.eventDate, item.context)}`,
+      `=== window_sha256: ${item.window.sha256} ===\n${factUserMessage(item.window, item.index, item.total, item.eventDate, item.context, item.messageHeader)}`,
   )
   .join("\n\n")}`;
 }
@@ -253,17 +256,12 @@ async function requestBatchFacts(
   chain: ModelChain,
   step: string,
 ): Promise<Map<string, ExtractedFact[]>> {
-  // Sessions can repeat a window word for word; the answer is keyed by
-  // window_sha256, so each distinct window is asked once.
-  const distinct = [
-    ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
-  ];
-  const shas = distinct.map((item) => item.window.sha256);
-  const allowedShas = new Set(shas);
+  const allowedShas = new Set(batch.map((item) => item.window.sha256));
   const { output } = await chain.call({
     step,
+    retryInvalidOutput: step === "first",
     instructions: await loadSystemPrompt(),
-    input: factBatchMessage(distinct),
+    input: factBatchMessage(batch),
     schemaName: "fact_extraction",
     outputSchema: BATCH_RESPONSE_SCHEMA,
     // Hindsight's evaluated retain runs at low reasoning effort.
@@ -271,8 +269,8 @@ async function requestBatchFacts(
     validate: (candidate) => {
       const windows = candidate.windows;
       if (!Array.isArray(windows)) return "`windows` must be an array";
-      if (windows.length > distinct.length)
-        return `\`windows\` returned ${windows.length} entries for ${distinct.length} chunks`;
+      if (windows.length > batch.length)
+        return `\`windows\` returned ${windows.length} entries for ${batch.length} chunks`;
       for (const entry of windows) {
         const sha = isRecord(entry) ? entry.window_sha256 : undefined;
         if (typeof sha !== "string" || !allowedShas.has(sha))
@@ -284,7 +282,7 @@ async function requestBatchFacts(
   const facts = new Map<string, ExtractedFact[]>();
   for (const entry of Array.isArray(output.windows) ? output.windows : []) {
     const sha = isRecord(entry) ? entry.window_sha256 : undefined;
-    if (typeof sha !== "string" || !shas.includes(sha)) continue;
+    if (typeof sha !== "string" || !allowedShas.has(sha)) continue;
     facts.set(sha, [
       ...(facts.get(sha) ?? []),
       ...normalizeExtractedFacts(entry),
@@ -296,8 +294,8 @@ async function requestBatchFacts(
 /**
  * Extract a batch of windows as one Memory chain keyed by its windows, one
  * call per step. Language preservation is enforced by the prompt (as in
- * Hindsight) rather than post-hoc heuristic filtering. A batch whose answer
- * stays invalid is retried as two halves. A window the answer leaves out is
+ * Hindsight) rather than post-hoc heuristic filtering. Oversized batches and
+ * batches with invalid answers split in two. A window the answer leaves out is
  * absent from the result, so the next sync extracts it again.
  */
 export async function extractWindowBatch(
@@ -305,9 +303,14 @@ export async function extractWindowBatch(
   owner: ModelOwner,
   runChain: MemoryModelChainRunner = runMemoryModelChain,
 ): Promise<Map<string, ExtractedFact[]>> {
+  // Split the same distinct windows the model sees. Repeated copies of one
+  // oversized window cannot shrink the prompt by splitting.
+  const distinct = [
+    ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
+  ];
   return runChain(
-    { kind: "memory", owner, key: factBatchKey(batch) },
-    (chain) => extractInChain(batch, chain, "first"),
+    { kind: "memory", owner, key: factBatchKey(distinct) },
+    (chain) => extractInChain(distinct, chain, "first"),
   );
 }
 
@@ -317,33 +320,56 @@ export function factBatchKey(batch: readonly FactBatchWindow[]): string {
   return `memory.facts:${createHash("sha256").update(shas.join("\n")).digest("hex")}`;
 }
 
+function isBatchFailure(error: unknown): error is ModelCallError {
+  return (
+    error instanceof ModelCallError &&
+    (error.kind === "invalid_output" ||
+      error.runtimeOutcome === "context_too_long")
+  );
+}
+
 async function extractInChain(
   batch: readonly FactBatchWindow[],
   chain: ModelChain,
   step: string,
+  splitInvalidOutput = true,
 ): Promise<Map<string, ExtractedFact[]>> {
   try {
     return await requestBatchFacts(batch, chain, step);
   } catch (error) {
     if (
       batch.length < 2 ||
-      !(error instanceof ModelCallError && error.kind === "invalid_output")
+      !isBatchFailure(error) ||
+      (error.kind === "invalid_output" && !splitInvalidOutput)
     )
       throw error;
     const half = Math.ceil(batch.length / 2);
     const prefix = step === "first" ? "split" : step;
     // A chain runs its calls one at a time, so the halves go in order.
     const halves = new Map<string, ExtractedFact[]>();
+    let failure: ModelCallError | undefined;
     for (const [index, part] of [
       batch.slice(0, half),
       batch.slice(half),
-    ].entries())
-      for (const entry of await extractInChain(
-        part,
-        chain,
-        `${prefix}-${index}`,
-      ))
-        halves.set(...entry);
+    ].entries()) {
+      try {
+        // Bound repeated invalid answers, but a smaller input can still fit
+        // after a context overflow, even if its sibling failed.
+        const extracted = await extractInChain(
+          part,
+          chain,
+          `${prefix}-${index}`,
+          splitInvalidOutput && failure?.kind !== "invalid_output",
+        );
+        for (const entry of extracted) halves.set(...entry);
+      } catch (cause) {
+        if (!isBatchFailure(cause)) throw cause;
+        failure = cause;
+      }
+    }
+    // An explicit empty fact list completes a window. Omitted windows do
+    // not, so keep the failure visible if neither half completed any work.
+    if (!halves.size && failure) throw failure;
     return halves;
   }
 }

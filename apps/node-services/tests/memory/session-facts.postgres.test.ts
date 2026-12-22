@@ -18,7 +18,9 @@ import {
   storePocketNoteSource,
 } from "../../src/memory/search/source-store.js";
 import { SessionFactIndex } from "../../src/memory/session-fact-index.js";
+import { ModelCallError } from "../../src/runtime-model-call.js";
 import {
+  extractWindowBatch,
   factUserMessage,
   normalizeExtractedFacts,
   type ExtractedFact,
@@ -156,6 +158,87 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
     "User cleaned white Adidas sneakers in April 2026 | When: April 2026 | Involving: user";
   const dogText =
     "Max (user's dog) is a Golden Retriever | Involving: Max (user's dog)";
+
+  it("keeps the upload time without crediting an attachment to its uploader", async () => {
+    await publishRaw(
+      "## 2026-05-24T01:00:00.000Z · Ann\n\nSee the report.\n\n" +
+        "### Attachment: report.md\n\n" +
+        "x".repeat(2700) +
+        "\n\n# Report\n\nMax is a Golden Retriever.\n\n" +
+        "y".repeat(500) +
+        "\n\n## 2026-05-24T07:00:00.000Z · Bob\n\nI cleaned my white Adidas.",
+    );
+    expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 2,
+      failed: 0,
+    });
+    const rows =
+      await sql`SELECT speaker, mentioned_at FROM memory_index.session_facts ORDER BY mentioned_at`;
+    expect([...rows]).toEqual([
+      { speaker: null, mentioned_at: new Date("2026-05-24T01:00:00Z") },
+      { speaker: "Bob", mentioned_at: new Date("2026-05-24T07:00:00Z") },
+    ]);
+  });
+
+  it("attributes a chunk starting with blank lines to its first actual message", async () => {
+    await publishRaw(
+      "## 2026-05-24T01:00:00.000Z · Ann\n\nEarlier.".padEnd(2998, "x") +
+        "\n\n\n\n## 2026-05-24T07:00:00.000Z · Bob\n\nMax is a Golden Retriever.",
+    );
+    expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 1,
+      failed: 0,
+    });
+    const [row] =
+      await sql`SELECT speaker, mentioned_at FROM memory_index.session_facts`;
+    expect(row).toEqual({
+      speaker: "Bob",
+      mentioned_at: new Date("2026-05-24T07:00:00Z"),
+    });
+  });
+
+  it("recalls attributed guesses without shifting the source message time per fact", async () => {
+    await publishRaw(
+      "## 2026-05-24T07:00:00.000Z · Assistant\n\n" +
+        'Message metadata: {"author_kind":"agent"}\n\n' +
+        "I guessed you like coffee and suggested a latte.",
+    );
+    const statements = [
+      "Assistant guessed the user likes coffee",
+      "Assistant suggested a coffee drink with milk",
+    ];
+    const index = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            statements.map((what) => ({
+              ...dog,
+              what,
+              who: "user",
+              entities: ["user", "coffee"],
+              fact_type: "assistant" as const,
+            })),
+          ]),
+        ),
+    });
+    chunks.factIndex = index;
+    expect(await index.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 2,
+      failed: 0,
+    });
+    const hits = await chunks.searchFacts({ ...identity, query: "coffee" });
+    expect(hits).toHaveLength(2);
+    for (const statement of statements)
+      expect(hits).toContainEqual(
+        expect.objectContaining({
+          text: `${statement} | Involving: user`,
+          factType: "assistant",
+          mentionedAt: "2026-05-24T07:00:00.000Z",
+        }),
+      );
+  });
 
   it("extracts facts from Raw windows with message time and recalls them by keywords in the event window", async () => {
     await publishRaw(morning);
@@ -589,6 +672,62 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
       failed: 0,
     });
     expect(partial.failures().total).toBe(0);
+  });
+
+  it("publishes the good split and retries only the window with invalid output", async () => {
+    await publishRaw(longDay);
+    let rejectSecond = true;
+    const partial = new SessionFactIndex({
+      sql: indexSql,
+      extract: (batch, owner) =>
+        extractWindowBatch(batch, owner, (_spec, body) =>
+          body({
+            signal: new AbortController().signal,
+            call: async ({ input }) => {
+              const windows = batch.filter(({ window }) =>
+                input.includes(window.sha256),
+              );
+              if (rejectSecond && windows.some(({ index }) => index === 1))
+                throw new ModelCallError("invalid_output", "bad second window");
+              return {
+                model: "test",
+                output: {
+                  windows: windows.map(({ window }) => ({
+                    window_sha256: window.sha256,
+                    facts: window.text.includes("white Adidas") ? [shoes] : [],
+                  })),
+                },
+              };
+            },
+            text: async () => {
+              throw new Error("unused");
+            },
+            workspace: async () => {
+              throw new Error("unused");
+            },
+          }),
+        ),
+    });
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      windows: 2,
+      extracted: 1,
+      facts: 1,
+      failed: 1,
+    });
+    expect(partial.failures().items).toMatchObject([
+      { failed_windows: 1, last_error_kind: "invalid_output" },
+    ]);
+    expect(
+      await chunks.searchFacts({ ...identity, query: "Adidas" }),
+    ).toMatchObject([{ text: shoesText }]);
+    rejectSecond = false;
+    expect(await partial.syncAgent(identity.agent_id)).toMatchObject({
+      extracted: 1,
+      facts: 0,
+      failed: 0,
+    });
+    expect(partial.failures().total).toBe(0);
+    expect((await partial.syncAgent(identity.agent_id)).extracted).toBe(0);
   });
 
   it("extracts only changed windows and re-binds kept facts to a new Raw version", async () => {

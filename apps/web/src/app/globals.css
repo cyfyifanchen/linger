@@ -4134,7 +4134,10 @@ input:focus-visible + .select-pill {
   }
 }
 
-.route-loading-surface {
+/* The Wiki route stays mounted across the open and preview requests, so
+   the delay runs once even when the placeholder changes parents. */
+.route-loading-surface,
+.wiki-document-route:has(.document-body-skeleton) {
   animation: app-route-loading-enter 0.2s ease-out 0.12s both;
 }
 
@@ -5055,6 +5058,7 @@ button.question-choice:focus-visible {
   .app-floating-enter,
   .runtime-activity-panel,
   .route-loading-surface,
+  .wiki-document-route:has(.document-body-skeleton),
   .workspace-route-enter,
   .dropdown-options {
     animation: none;
@@ -5756,6 +5760,97 @@ button.question-choice:focus-visible {
   transition: background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+/* Keep the checkbox and link as siblings in the same grid cell. The icon
+   reserves its usual space when the check replaces it. */
+.workspace-file-row[data-selecting] > .workspace-file-name,
+.library-file-check {
+  grid-area: 1 / 1;
+}
+.workspace-file-row[data-selecting] .workspace-file-icon {
+  visibility: hidden;
+}
+.workspace-file-row[data-selected] {
+  background: var(--app-selected);
+}
+.library-file-check {
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 100%;
+  min-height: 32px;
+  cursor: pointer;
+}
+.library-my-pages .library-file-check {
+  width: 40px;
+}
+.library-file-check input {
+  appearance: none;
+  width: 19px;
+  height: 19px;
+  cursor: pointer;
+  border-radius: 50%;
+  border: 1.5px solid var(--app-muted);
+  display: grid;
+  place-items: center;
+}
+.library-file-check input:checked {
+  background: var(--app-ink);
+  border-color: var(--app-ink);
+}
+.library-file-check input:checked::after {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid var(--app-surface);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.library-file-check input:focus-visible {
+  outline: 2px solid var(--app-ring);
+  outline-offset: 3px;
+}
+.library-selection-dock {
+  container-type: inline-size;
+}
+.library-selection-bar button {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  min-width: 36px;
+  padding-inline: 12px;
+  border-radius: 999px;
+}
+.library-selection-bar button:first-child {
+  padding: 0;
+}
+.library-selection-bar button:hover:enabled {
+  background: hsl(var(--town-background) / 0.14);
+}
+.library-selection-bar button:focus-visible {
+  outline: 2px solid currentColor;
+}
+.library-selection-bar button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.library-selection-bar button[data-voice-risk="never"] {
+  color: color-mix(in srgb, var(--app-danger) 60%, hsl(var(--town-background)));
+}
+@container (max-width: 420px) {
+  .library-selection-bar button {
+    padding-inline: 6px;
+  }
+}
+@container (max-width: 360px) {
+  .library-selection-bar button span {
+    display: none;
+  }
+}
+
 /* My pages is a browsing surface, so its rows are roomier than the dense
    workspace lists: a larger outlined icon tile, wider gaps, and a 12px hover
    bleed so the icon still lines up with the tabs above. */
@@ -6200,25 +6295,6 @@ button.question-choice:focus-visible {
 .workspace-recent-card:hover .workspace-recent-frame,
 .workspace-recent-card:focus-within .workspace-recent-frame {
   background: hsl(var(--town-accent));
-}
-/* A guide's card: its cover over the title, in a white card as tall as the
-   page sketches' frames. */
-.workspace-recent-guide {
-  height: 148px;
-  overflow: hidden;
-  background: hsl(var(--town-card));
-  box-shadow: var(--town-shadow-outline);
-  transition: box-shadow 0.15s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.workspace-recent-guide:hover {
-  box-shadow: var(--town-shadow-sm);
-}
-.workspace-recent-guide > img {
-  display: block;
-  width: 100%;
-  min-height: 0;
-  flex: 1;
-  object-fit: cover;
 }
 .workspace-recent-sheet {
   display: flex;

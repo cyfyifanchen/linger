@@ -2111,6 +2111,24 @@ func (e WikiRefreshSessionSourceKind) Valid() bool {
 	}
 }
 
+// Defines values for GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage.
+const (
+	En   GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage = "en"
+	ZhCN GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage = "zh-CN"
+)
+
+// Valid indicates whether the value is a known member of the GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage enum.
+func (e GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage) Valid() bool {
+	switch e {
+	case En:
+		return true
+	case ZhCN:
+		return true
+	default:
+		return false
+	}
+}
+
 // AgentDebugHistoryInstructionBlock defines model for AgentDebugHistoryInstructionBlock.
 type AgentDebugHistoryInstructionBlock struct {
 	ContentOrdinal *int   `json:"content_ordinal,omitempty"`
@@ -4270,6 +4288,15 @@ type GetMemoryRebuildParams struct {
 	OwnerActorId *AgentId `form:"owner_actor_id,omitempty" json:"owner_actor_id,omitempty"`
 }
 
+// GenerateWikiRefreshCandidatesParams defines parameters for GenerateWikiRefreshCandidates.
+type GenerateWikiRefreshCandidatesParams struct {
+	// XLingerOutputLanguage The Wiki owner's explicit language choice. Without it, follow the source language.
+	XLingerOutputLanguage *GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage `json:"X-Linger-Output-Language,omitempty"`
+}
+
+// GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage defines parameters for GenerateWikiRefreshCandidates.
+type GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage string
+
 // NormalizeDocumentParams defines parameters for NormalizeDocument.
 type NormalizeDocumentParams struct {
 	// XSourceMediaType Canonical media type recorded for the immutable source Version.
@@ -5353,9 +5380,9 @@ type ClientInterface interface {
 	TranscribeLocalAsr(ctx context.Context, body TranscribeLocalAsrJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GenerateWikiRefreshCandidatesWithBody request with any body
-	GenerateWikiRefreshCandidatesWithBody(ctx context.Context, wikiRefreshId TeamHubId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GenerateWikiRefreshCandidatesWithBody(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	GenerateWikiRefreshCandidates(ctx context.Context, wikiRefreshId TeamHubId, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GenerateWikiRefreshCandidates(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetLlmWikiReadiness request
 	GetLlmWikiReadiness(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -5912,8 +5939,8 @@ func (c *Client) TranscribeLocalAsr(ctx context.Context, body TranscribeLocalAsr
 	return c.Client.Do(req)
 }
 
-func (c *Client) GenerateWikiRefreshCandidatesWithBody(ctx context.Context, wikiRefreshId TeamHubId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGenerateWikiRefreshCandidatesRequestWithBody(c.Server, wikiRefreshId, contentType, body)
+func (c *Client) GenerateWikiRefreshCandidatesWithBody(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGenerateWikiRefreshCandidatesRequestWithBody(c.Server, wikiRefreshId, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5924,8 +5951,8 @@ func (c *Client) GenerateWikiRefreshCandidatesWithBody(ctx context.Context, wiki
 	return c.Client.Do(req)
 }
 
-func (c *Client) GenerateWikiRefreshCandidates(ctx context.Context, wikiRefreshId TeamHubId, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGenerateWikiRefreshCandidatesRequest(c.Server, wikiRefreshId, body)
+func (c *Client) GenerateWikiRefreshCandidates(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGenerateWikiRefreshCandidatesRequest(c.Server, wikiRefreshId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7510,18 +7537,18 @@ func NewTranscribeLocalAsrRequestWithBody(server string, contentType string, bod
 }
 
 // NewGenerateWikiRefreshCandidatesRequest calls the generic GenerateWikiRefreshCandidates builder with application/json body
-func NewGenerateWikiRefreshCandidatesRequest(server string, wikiRefreshId TeamHubId, body GenerateWikiRefreshCandidatesJSONRequestBody) (*http.Request, error) {
+func NewGenerateWikiRefreshCandidatesRequest(server string, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, body GenerateWikiRefreshCandidatesJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewGenerateWikiRefreshCandidatesRequestWithBody(server, wikiRefreshId, "application/json", bodyReader)
+	return NewGenerateWikiRefreshCandidatesRequestWithBody(server, wikiRefreshId, params, "application/json", bodyReader)
 }
 
 // NewGenerateWikiRefreshCandidatesRequestWithBody generates requests for GenerateWikiRefreshCandidates with any type of body
-func NewGenerateWikiRefreshCandidatesRequestWithBody(server string, wikiRefreshId TeamHubId, contentType string, body io.Reader) (*http.Request, error) {
+func NewGenerateWikiRefreshCandidatesRequestWithBody(server string, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -7552,6 +7579,21 @@ func NewGenerateWikiRefreshCandidatesRequestWithBody(server string, wikiRefreshI
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.XLingerOutputLanguage != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-Linger-Output-Language", *params.XLingerOutputLanguage, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Linger-Output-Language", headerParam0)
+		}
+
+	}
 
 	return req, nil
 }
@@ -9571,9 +9613,9 @@ type ClientWithResponsesInterface interface {
 	TranscribeLocalAsrWithResponse(ctx context.Context, body TranscribeLocalAsrJSONRequestBody, reqEditors ...RequestEditorFn) (*TranscribeLocalAsrResponse, error)
 
 	// GenerateWikiRefreshCandidatesWithBodyWithResponse request with any body
-	GenerateWikiRefreshCandidatesWithBodyWithResponse(ctx context.Context, wikiRefreshId TeamHubId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error)
+	GenerateWikiRefreshCandidatesWithBodyWithResponse(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error)
 
-	GenerateWikiRefreshCandidatesWithResponse(ctx context.Context, wikiRefreshId TeamHubId, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error)
+	GenerateWikiRefreshCandidatesWithResponse(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error)
 
 	// GetLlmWikiReadinessWithResponse request
 	GetLlmWikiReadinessWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetLlmWikiReadinessResponse, error)
@@ -11995,16 +12037,16 @@ func (c *ClientWithResponses) TranscribeLocalAsrWithResponse(ctx context.Context
 }
 
 // GenerateWikiRefreshCandidatesWithBodyWithResponse request with arbitrary body returning *GenerateWikiRefreshCandidatesResponse
-func (c *ClientWithResponses) GenerateWikiRefreshCandidatesWithBodyWithResponse(ctx context.Context, wikiRefreshId TeamHubId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error) {
-	rsp, err := c.GenerateWikiRefreshCandidatesWithBody(ctx, wikiRefreshId, contentType, body, reqEditors...)
+func (c *ClientWithResponses) GenerateWikiRefreshCandidatesWithBodyWithResponse(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error) {
+	rsp, err := c.GenerateWikiRefreshCandidatesWithBody(ctx, wikiRefreshId, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseGenerateWikiRefreshCandidatesResponse(rsp)
 }
 
-func (c *ClientWithResponses) GenerateWikiRefreshCandidatesWithResponse(ctx context.Context, wikiRefreshId TeamHubId, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error) {
-	rsp, err := c.GenerateWikiRefreshCandidates(ctx, wikiRefreshId, body, reqEditors...)
+func (c *ClientWithResponses) GenerateWikiRefreshCandidatesWithResponse(ctx context.Context, wikiRefreshId TeamHubId, params *GenerateWikiRefreshCandidatesParams, body GenerateWikiRefreshCandidatesJSONRequestBody, reqEditors ...RequestEditorFn) (*GenerateWikiRefreshCandidatesResponse, error) {
+	rsp, err := c.GenerateWikiRefreshCandidates(ctx, wikiRefreshId, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

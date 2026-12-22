@@ -12,7 +12,7 @@ import (
 )
 
 func supplementPrompt(input GenerationRequest) (system, user string) {
-	system = UserProfileSystemPrompt(input.PromptVersion)
+	system = profileLanguagePrompt(UserProfileSystemPrompt(input.PromptVersion), input.OutputLanguage, input.BaselineLanguage, input.BaselineProfile != "")
 	var builder strings.Builder
 	if input.SubjectDisplayName != "" {
 		name, _ := json.Marshal(input.SubjectDisplayName)

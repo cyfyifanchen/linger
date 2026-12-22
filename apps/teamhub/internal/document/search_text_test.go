@@ -40,6 +40,11 @@ func TestMarkdownToSearchText(t *testing.T) {
 			want:     "Path a*b in foo__bar and a\\*b.",
 		},
 		{
+			name:     "table with Windows line endings",
+			markdown: "| Field | Meaning |\r\n| --- | :---: |\r\n| status | index state |\r\n",
+			want:     "Field Meaning status index state",
+		},
+		{
 			name:     "tables",
 			markdown: "| Field | Meaning |\n| --- | :---: |\n| status | index state |\n",
 			want:     "Field Meaning status index state",

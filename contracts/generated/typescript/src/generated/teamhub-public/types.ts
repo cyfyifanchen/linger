@@ -318,6 +318,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/account/generation-language": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** Set the signed-in Account's language for future Personal Profile and Wiki generation. */
+    put: operations["setAccountGenerationLanguage"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/account/password": {
     parameters: {
       query?: never;
@@ -2773,7 +2790,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Documents visible to the current Human using a permission-safe smart view. */
+    /**
+     * List Documents visible to the current Human using a permission-safe smart view.
+     * @description Recent lists user-opened My pages and Shared with me Documents by last open, newest first. Metadata reads do not affect this order.
+     */
     get: operations["listLibraryDocuments"];
     put?: never;
     post?: never;
@@ -2794,6 +2814,50 @@ export interface paths {
     get: operations["searchLibraryDocuments"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/me/library/documents/move": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Move selected Documents within one personal or private shared tree atomically.
+     * @description All Documents must still be in the expected source folder. Choose exactly one destination folder or move_to_root.
+     */
+    post: operations["moveLibraryDocuments"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/me/library/documents/trash": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trash all selected Documents across Rooms and shared locations atomically.
+     * @description Requires delete permission on every Document and an unchanged source folder. A stale selection changes nothing.
+     */
+    post: operations["trashLibraryDocuments"];
     delete?: never;
     options?: never;
     head?: never;
@@ -3859,6 +3923,25 @@ export interface paths {
     put?: never;
     /** Issue one opaque collaboration credential bound to the current Membership epoch. */
     post: operations["createRoomDocumentCollaborationCredential"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/documents/{documentId}/recent-open": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Record a user opening a Library file in a panel without issuing a session. */
+    post: operations["recordDocumentRecentOpen"];
     delete?: never;
     options?: never;
     head?: never;
@@ -5087,6 +5170,12 @@ export interface components {
     };
     UpdateMobileRelayNodeRequest: {
       enabled: boolean;
+    };
+    GenerationLanguageRequest: {
+      /** @enum {string} */
+      language: "en" | "zh-CN";
+      /** @description Restore a device's saved choice only if the Account has none. */
+      only_if_unset?: boolean;
     };
     PasswordChangeRequest: {
       current_password: string;
@@ -9493,6 +9582,22 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     ContextDocumentCreateRequest: Record<string, never>;
+    LibraryDocumentSelection: {
+      /** @enum {string} */
+      view: "owned" | "shared";
+      /** @description Expected parent in the selected tree. Omit for the root. */
+      source_folder_id?: components["schemas"]["Id"];
+      document_ids: components["schemas"]["Id"][];
+    };
+    SharedDocumentMoveRequest: {
+      parent_id?: components["schemas"]["Id"];
+      /** @constant */
+      move_to_root?: true;
+    };
+    LibraryDocumentMoveRequest: {
+      selection: components["schemas"]["LibraryDocumentSelection"];
+      destination: components["schemas"]["SharedDocumentMoveRequest"];
+    };
     DocumentPlacementFolder: {
       id: components["schemas"]["Id"];
       /**
@@ -9551,11 +9656,6 @@ export interface components {
     };
     SharedDocumentTree: {
       items: components["schemas"]["DocumentPlacementNode"][];
-    };
-    SharedDocumentMoveRequest: {
-      parent_id?: components["schemas"]["Id"];
-      /** @constant */
-      move_to_root?: true;
     };
     DocumentCreateRequest: {
       parent_id?: components["schemas"]["Id"];
@@ -10416,6 +10516,8 @@ export interface components {
       tenant_id: components["schemas"]["Id"];
       source_profile_generation_id?: components["schemas"]["Id"];
       prompt_version: string;
+      /** @description BCP 47 language of this revision's prose. Absent for untagged revisions. */
+      language?: string;
       profile: components["schemas"]["PersonalProfileDocument"];
       /** @description The Markdown TeamHub rendered from profile. */
       markdown: string;
@@ -11451,6 +11553,30 @@ export interface operations {
         content: {
           "text/event-stream": string;
         };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+    };
+  };
+  setAccountGenerationLanguage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["GenerationLanguageRequest"];
+      };
+    };
+    responses: {
+      /** @description The choice was saved or an existing choice was retained. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
@@ -15616,6 +15742,62 @@ export interface operations {
       };
     };
   };
+  moveLibraryDocuments: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LibraryDocumentMoveRequest"];
+      };
+    };
+    responses: {
+      /** @description All selected Documents moved. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
+  trashLibraryDocuments: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["schemas"]["Id"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LibraryDocumentSelection"];
+      };
+    };
+    responses: {
+      /** @description All selected Documents trashed. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+    };
+  };
   getTenantMyDocumentTree: {
     parameters: {
       query?: never;
@@ -17352,7 +17534,10 @@ export interface operations {
   };
   openDocument: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Skip Recent for session renewals and panels whose explicit opens are recorded separately. */
+        background?: boolean;
+      };
       header?: never;
       path: {
         documentId: components["parameters"]["DocumentId"];
@@ -17402,6 +17587,28 @@ export interface operations {
       409: components["responses"]["Conflict"];
       429: components["responses"]["TooManyRequests"];
       503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  recordDocumentRecentOpen: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        documentId: components["parameters"]["DocumentId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Recorded if the Document is visible in My pages or Shared with me. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components["responses"]["Unauthenticated"];
+      500: components["responses"]["InternalError"];
     };
   };
   createDocumentReadSessionCredential: {

@@ -26,9 +26,8 @@ func (s *Service) Open(ctx context.Context, input IssueCollaborationCredentialIn
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var id string
-	// Serialize credential issuance and revocation without blocking the KEY SHARE
-	// foreign-key check of Get's concurrent recent-open insert. FOR UPDATE would
-	// wait on that insert while its transaction waits on this Document lock.
+	// Serialize opens and revocation without blocking the foreign-key
+	// check of a concurrent panel selection on this same Document.
 	if err := tx.QueryRow(ctx, `SELECT id FROM documents WHERE id=$1 FOR NO KEY UPDATE`, input.DocumentID).Scan(&id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return OpenResult{}, ErrNotFound
@@ -69,11 +68,22 @@ func (s *Service) Open(ctx context.Context, input IssueCollaborationCredentialIn
 		}
 		result.CurrentVersion = &version
 	}
-	if err := upsertRecentOpen(ctx, tx, value.ID); err != nil {
-		return OpenResult{}, err
+	if !input.Background {
+		if err := upsertRecentOpen(ctx, tx, input.AccountID, value.ID); err != nil {
+			return OpenResult{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return OpenResult{}, err
 	}
 	return result, nil
+}
+
+// RecordRecentOpen handles an explicit panel selection, including cached previews.
+// Ineligible or unavailable targets are ignored without revealing their existence.
+func (s *Service) RecordRecentOpen(ctx context.Context, accountID, documentID string) error {
+	if accountID == "" || documentID == "" {
+		return ErrInvalidInput
+	}
+	return upsertRecentOpen(ctx, s.pool, accountID, documentID)
 }

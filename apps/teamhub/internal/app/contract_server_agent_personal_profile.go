@@ -43,11 +43,19 @@ func (a *App) getAgentPersonalProfile(c *gin.Context) {
 	if a.writeAgentProfileError(c, err) {
 		return
 	}
-	response := teamhubagentapi.AgentPersonalProfileResponse{}
+	language, err := a.personalProfile.OutputLanguage(c.Request.Context(), tenantID, ownerActorID)
+	if a.writeAgentProfileError(c, err) {
+		return
+	}
+	response := teamhubagentapi.AgentPersonalProfileResponse{OutputLanguage: &language}
 	if profile.Current != nil {
 		response.Current = &teamhubagentapi.AgentPersonalProfileRevision{
 			RevisionId: profile.Current.ID, Profile: agentProfileDocumentModel(profile.Current.Profile),
 			Markdown: profile.Current.Markdown, CreatedAt: profile.Current.CreatedAt.UTC(),
+		}
+		if profile.Current.Language != "" {
+			response.Current.Language = ptr(profile.Current.Language)
+			response.Current.TranslateOnUpdate = ptr(profile.Current.Language != language)
 		}
 		if profile.Current.SourceApps != nil {
 			response.Current.SourceApps = &profile.Current.SourceApps
@@ -92,10 +100,11 @@ type agentProfileDocumentEnvelope struct {
 }
 
 type agentPersonalProfileWriteEnvelope struct {
-	BaseRevisionId *string                       `json:"base_revision_id"`
-	InvocationId   string                        `json:"invocation_id"`
-	Profile        *agentProfileDocumentEnvelope `json:"profile"`
-	SourceApps     *[]string                     `json:"source_apps"`
+	Language       *teamhubagentapi.AgentPersonalProfileWriteRequestLanguage `json:"language"`
+	BaseRevisionId *string                                                   `json:"base_revision_id"`
+	InvocationId   string                                                    `json:"invocation_id"`
+	Profile        *agentProfileDocumentEnvelope                             `json:"profile"`
+	SourceApps     *[]string                                                 `json:"source_apps"`
 }
 
 func (e *agentProfileDocumentEnvelope) toDocument() (teamhubagentapi.PersonalProfileDocument, error) {
@@ -165,6 +174,14 @@ func (a *App) writeAgentPersonalProfile(c *gin.Context) {
 	if !ok {
 		return
 	}
+	var language string
+	if request.Language != nil {
+		if !request.Language.Valid() {
+			a.writeAgentProfileError(c, personalprofile.ErrInvalid)
+			return
+		}
+		language = string(*request.Language)
+	}
 	profileDoc, err := request.Profile.toDocument()
 	if a.writeAgentProfileError(c, err) {
 		return
@@ -173,7 +190,7 @@ func (a *App) writeAgentPersonalProfile(c *gin.Context) {
 	if request.SourceApps != nil {
 		sourceApps = append([]string{}, (*request.SourceApps)...)
 	}
-	revision, err := a.personalProfile.WriteRevision(c.Request.Context(), tenantID, ownerActorID, request.InvocationId, valueOrEmpty(request.BaseRevisionId), agentProfileDocument(profileDoc), sourceApps)
+	revision, err := a.personalProfile.WriteRevision(c.Request.Context(), tenantID, ownerActorID, request.InvocationId, valueOrEmpty(request.BaseRevisionId), agentProfileDocument(profileDoc), sourceApps, language)
 	if a.writeAgentProfileError(c, err) {
 		return
 	}

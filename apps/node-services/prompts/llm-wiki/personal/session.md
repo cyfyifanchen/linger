@@ -27,7 +27,7 @@ to skip reading a long or difficult source; read it through its end instead.
 
 ### title
 
-Write a very concise human-readable meeting title in the meeting's language: a brief calendar-event label (at most 6 words in spaced scripts or about 10 characters in unspaced scripts), never a full sentence, trailing punctuation, or a recording/capture ID. When the Session source already carries a human-readable title, keep or lightly tighten it.
+Keep an existing readable title verbatim. For a new page or a title that only identifies the recording, write a concise human-readable meeting title in the output language: a brief calendar-event label (at most 6 words in spaced scripts or about 10 characters in unspaced scripts), never a full sentence, trailing punctuation, or a recording/capture ID. For a new page with a human-readable source title, preserve its meaning in the output language.
 
 ### session_id
 
@@ -51,7 +51,7 @@ The attached `REFERENCE session-meeting-note.md` is the authoritative v4.6.2 mee
 
 - **`Meeting Notes`**: the single complete meeting notes body following `session-meeting-note.md` (Sections 1-4), starting with the brief 1-2 sentence unheaded top overview paragraph (no semicolons) before the first `###` heading.
   - The application renders the meeting title, date/time header, and outer H2 wrapper automatically; do not include `# <title>`, a date/time header line, YAML frontmatter, or `##` headings inside `Meeting Notes`.
-  - Use the meeting's primary language for prose and headings inside `Meeting Notes` while keeping the registered English JSON section keys.
+  - Use the output language for new prose and new headings inside `Meeting Notes` while keeping the registered English JSON section keys.
   - Start with the brief 1-2 sentence overview paragraph (no heading, no bullets, no semicolons), then use a small set of mutually exclusive, equal-granularity flat `###` headings with telegraphic short lines and at most two levels of indentation (`**Label**: ...` coordinates at level 1, clean unbolded short lines at level 2; or only 1-2 plain sentences with no `###` headings for noise/mic-check recordings per Section 3).
   - Do not add a `### Next steps` section inside `Meeting Notes`; place focused post-meeting commitments in `Action Items` so the reader renders them cleanly at the end without duplication.
   - Keep `[[source:<raw_ref>]]` citations inside the opening overview paragraph AND inside each `###` block (or inside the body when no `###` headings are used) per `session-evidence.md`. Never handwrite literal `[R1]` labels; the product reader strips rendered citations automatically so users see uncluttered working notes.
@@ -109,8 +109,9 @@ Open question and commitment semantics are strict:
 
 ## Snapshot And Recording Boundaries
 
-When a previous Session is supplied, preserve supported facts that complete
-current evidence does not change. Return a complete cumulative snapshot, not
+When a previous Session is supplied, copy its unchanged description, headings,
+notes and actions verbatim. Never translate earlier content. Use the output
+language only for additions or corrections supported by the transcript. Return a complete cumulative snapshot, not
 only the latest delta. Merge updates on the same topic into its existing block
 rather than creating duplicate blocks. Absence from one recording excerpt is not a retraction.
 An independent recording uses its own transcript and source timeline; Room

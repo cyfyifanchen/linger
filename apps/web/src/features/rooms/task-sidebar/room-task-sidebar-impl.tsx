@@ -10,6 +10,7 @@ import {
 } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
 
+import { useRecordPanelDocumentOpen } from "../use-record-panel-document-open";
 import { useRoomMentionOptions } from "../chat/use-room-mention-options";
 import {
   roomDocumentsQueryOptions,
@@ -87,6 +88,7 @@ export function RoomTaskSidebarImpl({
   tenantId,
 }: RoomTaskSidebarImplProps) {
   const { client } = useTeamHubRuntime();
+  const recordPanelOpen = useRecordPanelDocumentOpen();
   const openMessage = useOpenRoomMessage(tenantId);
   const scope: PanelTabScope = useMemo(
     () => ({ accountId, roomId, tenantId }),
@@ -291,10 +293,12 @@ export function RoomTaskSidebarImpl({
         )
           onActiveMessageChange?.(next.messageId);
       }}
-      onActiveChange={(tabId) => {
+      onActiveChange={(tabId, reason) => {
         const next = setActivePanelTab(scope, tabId);
         setTabState(next);
         const tab = next.tabs[tabId];
+        if (reason !== "close" && tab?.kind === "file" && tab.documentId)
+          recordPanelOpen(tab.documentId);
         onActiveMessageChange?.(tab?.anchorMessageId ?? null);
       }}
       onReorderTab={(tabId, targetId) =>
@@ -321,6 +325,7 @@ export function RoomTaskSidebarImpl({
       onCreate={createChoice}
       onExitAnimationEnd={onExitAnimationEnd}
       onOpenDocument={(document) => {
+        recordPanelOpen(document.id);
         setTabState(
           openPanelTab(scope, {
             kind: "file",
@@ -333,7 +338,9 @@ export function RoomTaskSidebarImpl({
       onOpenProfile={onOpenProfile}
       onOpenRoomSettings={onOpenRoomSettings}
       onRestoreClosed={() => {
-        const next = restoreClosedPanelTab(scope);
+        const { state: next, restored } = restoreClosedPanelTab(scope);
+        if (restored?.kind === "file" && restored.documentId)
+          recordPanelOpen(restored.documentId);
         setTabState(next);
         if (next.activeTabId) {
           onActiveMessageChange?.(

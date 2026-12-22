@@ -11,18 +11,23 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubDocumentPage,
+  TeamHubDocumentPlacementNode,
+  TeamHubDocumentTreeSummary,
   TeamHubMyDocumentTree,
 } from "@/features/teamhub/teamhub-types";
 
 import type { LibraryRowDocument } from "./library-document-results";
-import { folderChildren, folderTrail } from "./library-folder-browser";
+import { documentFileName } from "./document-display-name";
+import type { LibraryFolder } from "./library-folder-browser";
 import type { WorkspaceTab } from "./library-workspace-tabs";
 
 export type LibraryView = "recent" | "shared";
+export const RECENT_CARD_LIMIT = 12;
 
 interface LibraryFolderLevelInput {
   client: TeamHubClient;
   requestedFolder: string | null;
+  sortBy: string;
   tab: WorkspaceTab;
   tenantId: string;
   tree: UseQueryResult<TeamHubMyDocumentTree, Error>;
@@ -35,6 +40,7 @@ interface LibraryFolderLevelInput {
 export function useLibraryFolderLevel({
   client,
   requestedFolder,
+  sortBy,
   tab,
   tenantId,
   tree,
@@ -71,10 +77,51 @@ export function useLibraryFolderLevel({
       page.items.map((document) => [document.id, document.from] as const),
     ),
   );
-  const levelDocuments: LibraryRowDocument[] = openedFolder.documents.map(
+  const documents: LibraryRowDocument[] = openedFolder.documents.map(
     (document) => ({ ...document, from: sourcesById.get(document.id) }),
   );
-  return { browsedTree, folderId, levelDocuments, openedFolder, trail };
+  // Display and Shift-selection must use exactly the same order.
+  documents.sort((a, b) =>
+    sortBy === "name"
+      ? documentFileName(a).localeCompare(documentFileName(b))
+      : b.updated_at.localeCompare(a.updated_at),
+  );
+  openedFolder.folders.sort((a, b) =>
+    sortBy === "name"
+      ? a.name.localeCompare(b.name)
+      : b.updated_at.localeCompare(a.updated_at),
+  );
+  return { browsedTree, folderId, documents, openedFolder, trail };
+}
+
+/** Folders and Documents placed directly in one Library folder (root when undefined). */
+function folderChildren(
+  items: readonly TeamHubDocumentPlacementNode[],
+  folderId: string | undefined,
+) {
+  const folders: LibraryFolder[] = [];
+  const documents: TeamHubDocumentTreeSummary[] = [];
+  for (const item of items) {
+    if (item.parent_id !== folderId) continue;
+    if (item.node_kind === "folder") folders.push(item);
+    else documents.push(item.document);
+  }
+  return { documents, folders };
+}
+
+/** The folder and its ancestors, outermost first; empty when the folder is gone. */
+function folderTrail(
+  items: readonly TeamHubDocumentPlacementNode[],
+  folderId: string | undefined,
+) {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const trail: LibraryFolder[] = [];
+  let current = folderId ? byId.get(folderId) : undefined;
+  while (current?.node_kind === "folder") {
+    trail.unshift(current);
+    current = current.parent_id ? byId.get(current.parent_id) : undefined;
+  }
+  return trail;
 }
 
 export function useLibraryDocuments(view: LibraryView, enabled: boolean) {
@@ -97,7 +144,7 @@ export function useLibraryDocuments(view: LibraryView, enabled: boolean) {
             query: {
               view,
               ...(pageParam ? { cursor: pageParam } : {}),
-              limit: 50,
+              limit: view === "recent" ? RECENT_CARD_LIMIT : 50,
             },
           },
         }),

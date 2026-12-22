@@ -122,9 +122,27 @@ export function RoutineDialog({
   const fail = (fallback: Message<string>) => (cause: unknown) =>
     setError(cause instanceof Error ? cause.message : translate(fallback));
 
+  const scheduleState = (() => {
+    try {
+      const cadence = cadenceFromDraft(draft);
+      return {
+        cadence,
+        error: null,
+        changed:
+          routine !== undefined &&
+          JSON.stringify(cadence) !==
+            JSON.stringify(cadenceFromDraft(initialDraft(routine))),
+      };
+    } catch (error) {
+      return { cadence: null, error, changed: false };
+    }
+  })();
+  const cadence = scheduleState.cadence;
+
   const save = useMutation({
     mutationFn: async () => {
-      const cadence = cadenceFromDraft(draft);
+      const nextCadence = scheduleState.cadence;
+      if (!nextCadence) throw scheduleState.error;
       const nextName = name.trim() || routineName(draft);
       if (!draft.instruction.trim())
         throw new Error(translate(m.instructionRequired));
@@ -136,9 +154,8 @@ export function RoutineDialog({
               expected_revision: routine.revision,
               name: nextName,
               instruction: draft.instruction.trim(),
-              cadence,
+              ...(scheduleState.changed ? { cadence: nextCadence } : {}),
               mention_actor_id: mention || null,
-              enabled: routine.enabled,
             },
           }),
         );
@@ -150,7 +167,7 @@ export function RoutineDialog({
           body: {
             name: nextName,
             instruction: draft.instruction.trim(),
-            cadence,
+            cadence: nextCadence,
             mention_actor_id: mention || undefined,
           },
         }),
@@ -180,20 +197,12 @@ export function RoutineDialog({
     onError: fail(m.runFailed),
   });
 
-  const cadence = (() => {
-    try {
-      return cadenceFromDraft(draft);
-    } catch {
-      return null;
-    }
-  })();
-  const unchanged =
-    routine &&
-    JSON.stringify(initialDraft(routine)) === JSON.stringify(draft) &&
-    name === routine.name &&
-    mention === (routine.mention_actor_id ?? "");
   const nextRun =
-    unchanged && routine.enabled && routine.next_run_at
+    routine &&
+    !scheduleState.changed &&
+    cadence &&
+    routine.enabled &&
+    routine.next_run_at
       ? formatWhen(routine.next_run_at)
       : "";
   const schedule = cadence ? cadenceLabel(cadence, t) : t(m.chooseTime);

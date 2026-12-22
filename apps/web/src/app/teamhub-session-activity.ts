@@ -3,18 +3,21 @@ import type { QueryClient } from "@tanstack/react-query";
 import { teamHubSessionQueryKey } from "@/features/rooms/room-queries";
 import { reportTeamHubAuthenticationRequired } from "@/features/teamhub/teamhub-authentication";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
+import { storedLanguage, type Language } from "@/i18n/language";
 import type { TeamHubSession } from "@/features/teamhub/teamhub-types";
 
 // No heartbeat timer: an unattended tab must not keep a Session alive.
 export function startTeamHubSessionActivity({
   queryClient,
   renewSession,
+  seedGenerationLanguage,
   document: page = document,
   window: browser = window,
   now = Date.now,
 }: {
   queryClient: QueryClient;
   renewSession: () => Promise<TeamHubSession>;
+  seedGenerationLanguage?: (language: Language) => Promise<void>;
   document?: Document;
   window?: Window;
   now?: () => number;
@@ -68,6 +71,11 @@ export function startTeamHubSessionActivity({
     if (current === sessionId) return;
     sessionId = current;
     generation += 1;
+    // Migrate an explicit choice made before TeamHub knew the language.
+    // An unset device must never publish the interface default.
+    const language = storedLanguage();
+    if (current && language)
+      void seedGenerationLanguage?.(language).catch(() => {});
     nextAttempt = 0;
     activity();
   };

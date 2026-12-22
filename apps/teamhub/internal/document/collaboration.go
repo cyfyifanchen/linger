@@ -19,6 +19,7 @@ type CollaborationCredential struct {
 type IssueCollaborationCredentialInput struct {
 	AccountID, DocumentID string
 	ExpiresAt             time.Time
+	Background            bool // Open only: session maintenance or a separately tracked panel.
 }
 
 // ConfigureConnectionTokens sets the key that signs Document connection

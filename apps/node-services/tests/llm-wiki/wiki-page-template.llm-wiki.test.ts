@@ -90,6 +90,258 @@ function authoredSections(
 }
 
 describe("registry-owned Wiki page JSON schemas", () => {
+  it.each(["client", "contact", "project", "topic", "session"])(
+    "stores canonical %s markers independently of the page language",
+    (kind) => {
+      const { path, payload } = fixture(kind);
+      const write = (previous: string | undefined, language: "en" | "zh-CN") =>
+        renderWikiPage(
+          path,
+          payload,
+          references,
+          previous,
+          new Date(),
+          language,
+        );
+      const chinese = write(undefined, "zh-CN");
+      const english = write(undefined, "en");
+      const headings = (text: string) => text.match(/^## .+$/gmu);
+      expect(headings(chinese)).toEqual(headings(english));
+      expect(write(chinese, "en")).toContain('"language": "zh-CN"');
+      expect(write(english, "zh-CN")).toContain('"language": "en"');
+      expect(headings(write(chinese, "en"))).toEqual(headings(chinese));
+      expect(headings(write(english, "zh-CN"))).toEqual(headings(english));
+      expect(chinese).not.toContain("label_language");
+      if (kind !== "session") {
+        expect(wikiPageForModel(path, chinese, references)).not.toContain(
+          "## Change Log",
+        );
+        expect(finalizeEntityChangeLog(path, chinese, undefined)).toContain(
+          "## Change Log",
+        );
+      }
+    },
+  );
+
+  it("keeps the page language for added fields after a preference change", () => {
+    const { path, payload } = fixture("client");
+    const info = (text: string) => ({
+      text: text + " [[source:raw:S2]]",
+      reason: "Evidence",
+    });
+    payload.sections["Basic Info"] = info("- Organization: Alpha");
+    const initial = renderWikiPage(
+      path,
+      payload,
+      references,
+      undefined,
+      new Date(),
+      "zh-CN",
+    );
+    expect(initial).toContain("## Basic Info\n\n- Organization: Alpha");
+    payload.sections["Basic Info"] = info(
+      "- Organization: Alpha\n- Email: alpha@example.com",
+    );
+    const updated = renderWikiPage(
+      path,
+      payload,
+      references,
+      initial,
+      new Date(),
+      "en",
+    );
+    expect(updated).toContain(
+      "- Organization: Alpha\n- Email: alpha@example.com",
+    );
+  });
+
+  it.each(["English", "Chinese", "unknown", "und", "not-a-tag!", ""])(
+    "rejects invalid page language %j before publication",
+    (language) => {
+      const { path, payload } = fixture();
+      expect(() =>
+        renderWikiPage(path, { ...payload, language }, references),
+      ).toThrow(/language/);
+    },
+  );
+
+  it.each(["zh", "zh-CN", "zh-Hans", "zh-Hans-CN", "ZH-hans"])(
+    "normalizes %s on new pages, legacy updates and comparisons",
+    (language) => {
+      const { path, payload } = fixture();
+      const proposal = { ...payload, language };
+      const first = renderWikiPage(path, proposal, references);
+      expect(first).toContain('"language": "zh-CN"');
+      const prior = first.replace(
+        '"language": "zh-CN"',
+        `"language": "${language}"`,
+      );
+      const after = renderWikiPage(
+        path,
+        { ...payload, language: "zh-CN" },
+        references,
+        prior,
+      );
+      expect(after).toContain('"language": "zh-CN"');
+      expect(
+        renderWikiPage(
+          path,
+          proposal,
+          references,
+          undefined,
+          new Date(),
+          "zh-CN",
+        ),
+      ).toContain('"language": "zh-CN"');
+    },
+  );
+
+  it.each(["zh-Hant", "zh-TW", "ja", "fr-CA"])(
+    "retains a distinct language tag %s",
+    (language) => {
+      const { path, payload } = fixture();
+      expect(
+        renderWikiPage(path, { ...payload, language }, references),
+      ).toContain(`"language": "${language}"`);
+    },
+  );
+
+  it.each([
+    "room_one",
+    "capture_abc",
+    "Recording capture_abc",
+    "recording_123",
+  ])(
+    "replaces the legacy Session placeholder %s but keeps the recovered title",
+    (title) => {
+      const { path, payload } = fixture("session");
+      const before = renderWikiPage(path, { ...payload, title }, references);
+      const after = renderWikiPage(
+        path,
+        { ...payload, title: "Pilot review" },
+        references,
+        before,
+      );
+      expect(after).toContain('"title": "Pilot review"');
+      expect(after).toContain("\n# Pilot review\n");
+      expect(renderWikiPage(path, payload, references, after)).toContain(
+        "\n# Pilot review\n",
+      );
+    },
+  );
+
+  it("takes a legacy page's missing language from its prose on the first real update", () => {
+    const { path, payload } = fixture("client");
+    const legacy = renderWikiPage(path, payload, references);
+    const updated = renderWikiPage(
+      path,
+      { ...payload, language: "en" },
+      references,
+      legacy,
+      new Date(),
+      "zh-CN",
+    );
+    expect(wikiPageForModel(path, updated, references)).toContain(
+      '"language": "en"',
+    );
+    expect(() =>
+      renderWikiPage(
+        path,
+        { ...payload, language: "zh-CN" },
+        references,
+        updated,
+        new Date(),
+        "zh-CN",
+      ),
+    ).toThrow("write this page in en");
+    expect(() =>
+      renderWikiPage(
+        path,
+        { ...payload, language: "en" },
+        references,
+        undefined,
+        new Date(),
+        "zh-CN",
+      ),
+    ).toThrow("write this page in zh-CN");
+    const sourceLanguage = renderWikiPage(
+      path,
+      { ...payload, language: "ja" },
+      references,
+    );
+    expect(sourceLanguage).toContain('"language": "ja"');
+  });
+
+  it("keeps direction markers canonical and leaves prose untouched", () => {
+    const { path, payload } = fixture("project");
+    payload.sections["Project Directions"] = {
+      text: "##### Direction: Alpha: Pilot\n\nIn prose Owner: Sam.\n\nOwner: Lin\n\nOutcome: Approved [[source:raw:S2]]",
+      reason: "Evidence",
+    };
+    const page = renderWikiPage(
+      path,
+      payload,
+      references,
+      undefined,
+      new Date(),
+      "zh-CN",
+    );
+    expect(entityParts(page, "Project Directions")).toEqual(["Alpha: Pilot"]);
+    expect(page).toContain("Owner: Lin");
+    expect(page).toContain("In prose Owner: Sam.");
+  });
+
+  it("keeps the title, prose and field labels when updating an old page after a switch", () => {
+    const { path, payload } = fixture("client");
+    payload.sections["Basic Info"] = {
+      text: "- Organization: Alpha [[source:raw:S2]]",
+      reason: "Initial evidence",
+    };
+    const before = renderWikiPage(path, payload, references);
+    const addition = "Confirm date";
+    const update = {
+      ...payload,
+      title: "\u65b0\u6807\u9898",
+      sections: {
+        "Basic Info": { keep: true },
+        "Collaboration Style": { keep: true },
+        "Needs And Constraints": { keep: true },
+        Related: [],
+        "Open Items": [{ text: `${addition} [[source:raw:S1]]` }],
+        "Closed Items": [],
+      },
+      source_refs: ["raw:S2", "raw:S1"],
+    };
+    const after = renderWikiPage(
+      path,
+      update,
+      references,
+      before,
+      new Date(),
+      "zh-CN",
+    );
+    expect(after).toContain('"title": "Alpha"');
+    expect(after).toContain(
+      "# Alpha\n\n## Basic Info\n\n- Organization: Alpha [R1]",
+    );
+    expect(after).toContain(
+      `## Open Items\n\n- Supported finding. [R1]\n- ${addition} [R2]`,
+    );
+    expect(after).not.toContain(update.title);
+    expect(
+      renderWikiPage(
+        path,
+        {
+          ...update,
+          title: "Beta",
+          fields: { ...payload.fields, client_name: "Beta" },
+        },
+        references,
+        before,
+      ),
+    ).toContain("# Beta\n");
+  });
+
   it("requires a bound citation inside every Meeting Notes block and allows degraded short notes", () => {
     const { definition, path, payload } = fixture("session");
     const valid =
@@ -536,7 +788,7 @@ describe("structured entity authoring", () => {
         text: "Alpha sends results; the Human confirms the next review. [[source:raw:S2]]",
       },
     };
-    const authored = { ...payload, sections, relations: [] };
+    const authored = { ...payload, language: "en", sections, relations: [] };
     const strict = new Ajv();
     expect(strict.validate(strictWikiPageSchema(definition), authored)).toBe(
       true,
@@ -620,6 +872,7 @@ describe("structured entity authoring", () => {
     ];
     const authored = (entries: unknown) => ({
       ...payload,
+      language: "en",
       relations: [],
       sections: {
         ...payload.sections,
@@ -810,6 +1063,19 @@ describe("entity section update rules", () => {
       ["raw:S2", "raw:S1"],
     );
     expect(finalizeEntityChangeLog(path, reverted, base)).toBe(base);
+  });
+
+  it("leaves a legacy page untouched when only its language was identified", () => {
+    const base = first();
+    const tagged = renderWikiPage(
+      path,
+      { ...page(kept), language: "en" },
+      references,
+      base,
+      updated,
+      "zh-CN",
+    );
+    expect(finalizeEntityChangeLog(path, tagged, base)).toBe(base);
   });
 
   it("logs no entry when only the selected sources change", () => {
@@ -1339,5 +1605,188 @@ describe("the page a writer sees", () => {
     expect(
       next.split("## Interaction History\n\n")[1]!.split("\n").slice(0, 2),
     ).toEqual(["- Call 4 [R2]", "- Call 1 [R1]"]);
+  });
+
+  it("canonicalizes document:// resources and reads legacy source.label in priorPage", () => {
+    const docRefs = new Map([
+      ["raw:D1", "teamhub://documents/doc_alpha/versions/v1"],
+      ["raw:D2", "document://doc_beta/versions/v2"],
+    ]);
+    const legacy = [
+      "---",
+      JSON.stringify(
+        {
+          okf_version: "0.2",
+          node_type: "contact",
+          title: "Alpha",
+          description: "Grounded summary.",
+          contact_name: "Alpha",
+          organization: "Acme",
+          aliases: [],
+          sources: [
+            {
+              label: "R1",
+              resource: "document://doc_alpha/versions/v1",
+            },
+            {
+              id: "R2",
+              resource: "teamhub://documents/doc_beta/versions/v2",
+            },
+          ],
+          items: { Related: [], "Interaction History": ["i1"] },
+        },
+        null,
+        2,
+      ),
+      "---",
+      "",
+      "# Alpha",
+      "",
+      "## Basic Info",
+      "",
+      "Works at Acme. [R1]",
+      "",
+      "## Relationship Context",
+      "",
+      "Partner. [R2]",
+      "",
+      "## Collaboration Style",
+      "",
+      "Direct. [R1]",
+      "",
+      "## Needs And Interests",
+      "",
+      "Clarity. [R2]",
+      "",
+      "## Related",
+      "",
+      "(none)",
+      "",
+      "## Interaction History",
+      "",
+      "- Call 1 [R1]",
+      "",
+      "## Change Log",
+      "",
+      "- 2026-10-01 Created.",
+      "",
+    ].join("\n");
+
+    const view = wikiPageForModel(path, legacy, docRefs);
+    expect(view).toContain("Works at Acme. [[source:raw:D1]]");
+    expect(view).toContain("Partner. [[source:raw:D2]]");
+    expect(view).toContain("- [i1] Call 1 [[source:raw:D1]]");
+  });
+
+  it("guards dropped citations from renamed legacy H2 sections on tracked entity pages", () => {
+    const keep = { keep: true };
+    const trackedWithLegacyH2 = [
+      "---",
+      JSON.stringify(
+        {
+          okf_version: "0.2",
+          node_type: "contact",
+          title: "Alpha",
+          description: "Grounded summary.",
+          contact_name: "Alpha",
+          organization: "Acme",
+          aliases: [],
+          sources: [
+            { id: "R1", resource: references.get("raw:S1") },
+            { id: "R2", resource: references.get("raw:S2") },
+          ],
+          items: { Related: [], "Interaction History": ["i1"] },
+        },
+        null,
+        2,
+      ),
+      "---",
+      "",
+      "# Alpha",
+      "",
+      "## Basic Info",
+      "",
+      "Works at Acme. [R1]",
+      "",
+      "## Relationship Context",
+      "",
+      "Partner. [R1]",
+      "",
+      "## Collaboration Style",
+      "",
+      "Direct. [R1]",
+      "",
+      "## Needs And Interests",
+      "",
+      "Clarity. [R1]",
+      "",
+      "## Related",
+      "",
+      "(none)",
+      "",
+      "## Interaction History",
+      "",
+      "- Call 1 [R1]",
+      "",
+      "## Legacy Notes",
+      "",
+      "Historical commitment. [R2]",
+      "",
+      "## Change Log",
+      "",
+      "- 2026-10-01 Created.",
+      "",
+    ].join("\n");
+
+    expect(() =>
+      renderWikiPage(
+        path,
+        {
+          title: "Alpha",
+          description: "Grounded summary.",
+          fields: { contact_name: "Alpha", organization: "Acme", aliases: [] },
+          sections: {
+            "Basic Info": keep,
+            "Relationship Context": keep,
+            "Collaboration Style": keep,
+            "Needs And Interests": keep,
+            Related: [],
+            "Interaction History": [],
+          },
+          source_refs: ["raw:S1"],
+          relations: {},
+        },
+        references,
+        trackedWithLegacyH2,
+        new Date("2026-10-02T00:00:00Z"),
+      ),
+    ).toThrow(/restructuring this page dropped raw:S2/);
+
+    const carried = renderWikiPage(
+      path,
+      {
+        title: "Alpha",
+        description: "Grounded summary.",
+        fields: { contact_name: "Alpha", organization: "Acme", aliases: [] },
+        sections: {
+          "Basic Info": keep,
+          "Relationship Context": {
+            text: "Partner with historical commitment. [[source:raw:S1]] [[source:raw:S2]]",
+            reason: "Folded legacy notes section into Relationship Context.",
+          },
+          "Collaboration Style": keep,
+          "Needs And Interests": keep,
+          Related: [],
+          "Interaction History": [],
+        },
+        source_refs: ["raw:S1", "raw:S2"],
+        relations: {},
+      },
+      references,
+      trackedWithLegacyH2,
+      new Date("2026-10-02T00:00:00Z"),
+    );
+    expect(carried).toContain("Partner with historical commitment.");
+    expect(carried).not.toContain("## Legacy Notes");
   });
 });

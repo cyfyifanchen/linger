@@ -2,7 +2,6 @@ package native
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +27,14 @@ const (
 	antigravityModelInvokeMaxBuffer = modelSessionMaxBuffer
 	antigravityModelPartialBytes    = modelSessionPartialBytes
 	antigravityModelBlankRun        = modelSessionBlankRun
+	// antigravityMaxInternalAgentSteps allows one accidental denied tool call
+	// on Turn 1 plus one clean recovery answer on Turn 2, aborting before a
+	// third internal LLM turn can burn tokens.
+	antigravityMaxInternalAgentSteps = 2
+	// antigravityMaxInternalToolSteps caps denied tool steps within a single
+	// turn, guarding against Turn-1 parallel tool storms and any CLI version
+	// that omits or renames agent_response steps.
+	antigravityMaxInternalToolSteps = 8
 )
 
 // AntigravityModelInvokeOptions configures one stateless headless Antigravity
@@ -39,7 +46,6 @@ type AntigravityModelInvokeOptions struct {
 	Input          string
 	Model          string
 	Effort         string
-	OutputSchema   json.RawMessage
 	MaxOutputChars int
 	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
 	// emits them.
@@ -101,8 +107,30 @@ func (u antigravityPrintUsage) totalInputTokens() int64 {
 	return max(u.InputTokens, 0) + max(u.CacheReadTokens, 0) + max(u.CacheWriteTokens, 0)
 }
 
+func (u antigravityPrintUsage) totalBilled() int64 {
+	return u.totalInputTokens() + max(u.OutputTokens, 0)
+}
+
+// reconcileAntigravityUsage selects between a reported result usage and the
+// deduplicated sum of per-step usages, preferring stepSum when result.usage is
+// absent, under-reports multi-step token consumption, or drops thinking tokens
+// on a billed-total tie.
+func reconcileAntigravityUsage(reported *antigravityPrintUsage, stepSum antigravityPrintUsage) antigravityPrintUsage {
+	if reported == nil || !reported.nonzero() {
+		return stepSum
+	}
+	if stepSum.nonzero() {
+		stepBilled := stepSum.totalBilled()
+		reportedBilled := reported.totalBilled()
+		if stepBilled > reportedBilled || (stepBilled == reportedBilled && stepSum.ThinkingTokens > reported.ThinkingTokens) {
+			return stepSum
+		}
+	}
+	return *reported
+}
+
 type antigravityPrintStep struct {
-	StepIndex int                    `json:"step_index"`
+	StepIndex *int                   `json:"step_index"`
 	State     string                 `json:"state"`
 	StepType  string                 `json:"step_type"`
 	TextDelta string                 `json:"text_delta"`
@@ -111,13 +139,12 @@ type antigravityPrintStep struct {
 }
 
 type antigravityPrintResult struct {
-	ConversationID   string                 `json:"conversation_id"`
-	Status           string                 `json:"status"`
-	Response         string                 `json:"response"`
-	StructuredOutput json.RawMessage        `json:"structured_output"`
-	Error            string                 `json:"error"`
-	FinishedReason   string                 `json:"finished_reason"`
-	Usage            *antigravityPrintUsage `json:"usage"`
+	ConversationID string                 `json:"conversation_id"`
+	Status         string                 `json:"status"`
+	Response       string                 `json:"response"`
+	Error          string                 `json:"error"`
+	FinishedReason string                 `json:"finished_reason"`
+	Usage          *antigravityPrintUsage `json:"usage"`
 }
 
 // antigravityPrintEffort maps a requested reasoning effort onto the flag values
@@ -171,7 +198,7 @@ func antigravityAPIKeyEnvMap(env map[string]string) map[string]string {
 	return cloned
 }
 
-func antigravityPrintArgs(geminiDir, logFile, hooksDir, inputFormat, model, effort, schemaPath string, apiKeyFallback bool) []string {
+func antigravityPrintArgs(geminiDir, logFile, hooksDir, inputFormat, model, effort string, apiKeyFallback bool) []string {
 	args := []string{
 		"--gemini_dir", geminiDir,
 		"--log-file", logFile,
@@ -189,23 +216,16 @@ func antigravityPrintArgs(geminiDir, logFile, hooksDir, inputFormat, model, effo
 	if cliEffort := antigravityPrintEffort(effort); cliEffort != "" {
 		args = append(args, "--effort", cliEffort)
 	}
-	if schemaPath != "" {
-		args = append(args, "--json-schema", schemaPath)
-	}
 	return args
 }
 
-func writeAntigravityModelInvokeHooks(hooksDir, daemonExecutable string, allowFinish bool) error {
+func writeAntigravityModelInvokeHooks(hooksDir, daemonExecutable string) error {
 	agentsDir := filepath.Join(hooksDir, ".agents")
 	if err := privatefs.EnsureDir(hooksDir); err != nil {
 		return err
 	}
 	if err := privatefs.EnsureDir(agentsDir); err != nil {
 		return err
-	}
-	hookArg := antigravityHookDenyToolsArg
-	if allowFinish {
-		hookArg = antigravityHookDenyToolsAllowFinishArg
 	}
 	hooksFile := filepath.Join(agentsDir, "hooks.json")
 	doc := map[string]any{
@@ -215,7 +235,7 @@ func writeAntigravityModelInvokeHooks(hooksDir, daemonExecutable string, allowFi
 					"matcher": "*",
 					"hooks": []any{map[string]any{
 						"type":    "command",
-						"command": antigravityHookCommand(daemonExecutable, hookArg),
+						"command": antigravityHookCommand(daemonExecutable, antigravityHookDenyToolsArg),
 						"timeout": 10,
 					}},
 				},
@@ -310,6 +330,9 @@ type antigravityPrintProcess struct {
 	exited chan struct{}
 	cancel context.CancelFunc
 
+	terminateOnce sync.Once
+	terminateCh   chan struct{}
+
 	waitMu  sync.Mutex
 	waitErr error
 
@@ -362,13 +385,14 @@ func startAntigravityPrintProcess(
 		pid = cmd.Process.Pid
 	}
 	p := &antigravityPrintProcess{
-		pid:    pid,
-		cmd:    cmd,
-		stdin:  stdinWrite,
-		stdout: stdoutRead,
-		stderr: stderr,
-		exited: make(chan struct{}),
-		cancel: cancel,
+		pid:         pid,
+		cmd:         cmd,
+		stdin:       stdinWrite,
+		stdout:      stdoutRead,
+		stderr:      stderr,
+		exited:      make(chan struct{}),
+		cancel:      cancel,
+		terminateCh: make(chan struct{}),
 	}
 	go func() {
 		waitErr := cmd.Wait()
@@ -403,19 +427,56 @@ func (p *antigravityPrintProcess) gone() bool {
 	}
 }
 
+func (p *antigravityPrintProcess) escalateTerminate() {
+	p.terminateOnce.Do(func() {
+		if p.terminateCh != nil {
+			close(p.terminateCh)
+		}
+		go func() { _ = p.stdin.Close() }()
+		go func() { _ = p.stdout.Close() }()
+		_ = process.Signal(p.cmd, syscall.SIGTERM)
+	})
+}
+
 func (p *antigravityPrintProcess) stop() bool {
 	return p.res.stop(p.stopTree)
 }
 
+func (p *antigravityPrintProcess) terminate() bool {
+	p.escalateTerminate()
+	return p.res.stop(p.terminateTree)
+}
+
 func (p *antigravityPrintProcess) stopTree() bool {
 	go func() { _ = p.stdin.Close() }()
-	if !acpWait(p.exited, antigravityExitWait) {
+	if !waitDoneOrChannel(p.exited, p.terminateCh, antigravityExitWait) {
 		_ = process.Signal(p.cmd, syscall.SIGTERM)
 		if !acpWait(p.exited, antigravityTermWait) {
 			_ = process.Signal(p.cmd, syscall.SIGKILL)
 			go func() { _ = p.stdout.Close() }()
 			<-p.exited
 		}
+	}
+	if !antigravityTreeGone(p.cmd, 100*time.Millisecond) {
+		_ = process.Signal(p.cmd, syscall.SIGKILL)
+	}
+	confirmed := antigravityTreeGone(p.cmd, antigravityGroupWait)
+	_ = p.stdout.Close()
+	if !confirmed {
+		return false
+	}
+	p.release()
+	return true
+}
+
+// terminateTree ends an active-turn Antigravity print process immediately on
+// cancellation, output overflow, or tool-loop abort: it closes stdin and
+// stdout and sends SIGTERM right away instead of waiting on stdin EOF.
+func (p *antigravityPrintProcess) terminateTree() bool {
+	p.escalateTerminate()
+	if !acpWait(p.exited, antigravityTermWait) {
+		_ = process.Signal(p.cmd, syscall.SIGKILL)
+		<-p.exited
 	}
 	if !antigravityTreeGone(p.cmd, 100*time.Millisecond) {
 		_ = process.Signal(p.cmd, syscall.SIGKILL)
@@ -490,31 +551,25 @@ func antigravityPrintErrorFailure(errText, stderrText string, sawAuthPrompt bool
 	return "", primary, RuntimeFailureDiagnostics{}
 }
 
-func extractAntigravityResultOutput(result *antigravityPrintResult, structured bool, streamed string) (string, error) {
-	if structured {
-		raw := bytes.TrimSpace(result.StructuredOutput)
-		if len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-			return string(raw), nil
-		}
-	}
+func extractAntigravityResultOutput(result *antigravityPrintResult, streamed string) (string, error) {
 	if strings.TrimSpace(result.Response) != "" {
 		return result.Response, nil
 	}
 	if strings.TrimSpace(streamed) != "" {
 		return streamed, nil
 	}
-	if structured {
-		return "", errors.New("Antigravity returned no structured output")
-	}
 	return "", errors.New("Antigravity ended the turn without a model response")
 }
 
 type antigravityTurnStream struct {
-	model       string
-	streamed    string
-	overflowed  bool
-	stepUsage   antigravityPrintUsage
-	finalResult *antigravityPrintResult
+	model            string
+	streamed         string
+	overflowed       bool
+	toolLoopExceeded bool
+	agentSteps       int
+	toolSteps        int
+	stepUsage        antigravityPrintUsage
+	finalResult      *antigravityPrintResult
 }
 
 func readAntigravityTurnStream(
@@ -523,18 +578,40 @@ func readAntigravityTurnStream(
 	maxOutputChars int,
 	stopOnResult bool,
 	onDelta func(string),
-	onOverflow func(),
+	onStop func(),
 ) antigravityTurnStream {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	var (
-		out     antigravityTurnStream
-		tracker = newOutputLimitTracker(antigravityModelInvokeMaxBuffer, maxOutputChars, antigravityModelBlankRun)
+		out                antigravityTurnStream
+		tracker            = newOutputLimitTracker(antigravityModelInvokeMaxBuffer, maxOutputChars, antigravityModelBlankRun)
+		seenAgentSteps     = make(map[int]struct{})
+		seenToolSteps      = make(map[int]struct{})
+		stepUsageByIndex   = make(map[int]antigravityPrintUsage)
+		stepUsageOrder     []int
+		unindexedStepUsage antigravityPrintUsage
+		unindexedAgentDone int
+		unindexedAgentOpen bool
+		unindexedToolSteps int
+		unindexedToolOpen  bool
+		lastTool           string
 	)
+	agentStepsCount := func() int {
+		n := len(seenAgentSteps) + unindexedAgentDone
+		if unindexedAgentOpen {
+			n++
+		}
+		return n
+	}
 	for {
 		line, oversized, readErr := readModelStreamLine(reader, modelStreamMaxLineBytes)
 		if oversized {
 			logger.Warn("antigravity.output_limited", "stage", "frame", "max_bytes", modelStreamMaxLineBytes)
 			out.overflowed = true
-			onOverflow()
+			if onStop != nil {
+				onStop()
+			}
 			break
 		}
 		if len(line) > 0 {
@@ -547,8 +624,84 @@ func readAntigravityTurnStream(
 					}
 				case "step_update":
 					if ev.StepUpdate != nil {
-						if ev.StepUpdate.Usage != nil {
-							out.stepUsage = out.stepUsage.add(*ev.StepUpdate.Usage)
+						if ev.StepUpdate.Usage != nil && ev.StepUpdate.Usage.nonzero() {
+							if ev.StepUpdate.StepIndex != nil {
+								stepIdx := *ev.StepUpdate.StepIndex
+								if _, exists := stepUsageByIndex[stepIdx]; !exists {
+									stepUsageOrder = append(stepUsageOrder, stepIdx)
+								}
+								stepUsageByIndex[stepIdx] = *ev.StepUpdate.Usage
+							} else {
+								unindexedStepUsage = unindexedStepUsage.add(*ev.StepUpdate.Usage)
+							}
+						}
+						stepType := strings.TrimSpace(ev.StepUpdate.StepType)
+						toolName := strings.TrimSpace(ev.StepUpdate.ToolName)
+						state := strings.TrimSpace(ev.StepUpdate.State)
+						if strings.EqualFold(stepType, "agent_response") {
+							unindexedToolOpen = false
+							if ev.StepUpdate.StepIndex != nil {
+								seenAgentSteps[*ev.StepUpdate.StepIndex] = struct{}{}
+							} else if strings.EqualFold(state, "DONE") || strings.EqualFold(state, "ERROR") {
+								unindexedAgentDone++
+								unindexedAgentOpen = false
+							} else {
+								unindexedAgentOpen = true
+							}
+						}
+						addedToolStep := false
+						if strings.EqualFold(stepType, "tool") ||
+							strings.EqualFold(stepType, "tool_call") ||
+							strings.EqualFold(stepType, "finish") ||
+							toolName != "" {
+							if unindexedAgentOpen {
+								unindexedAgentDone++
+								unindexedAgentOpen = false
+							}
+							if ev.StepUpdate.StepIndex != nil {
+								stepIdx := *ev.StepUpdate.StepIndex
+								if _, exists := seenToolSteps[stepIdx]; !exists {
+									seenToolSteps[stepIdx] = struct{}{}
+									addedToolStep = true
+								}
+							} else {
+								isTerminal := strings.EqualFold(state, "DONE") || strings.EqualFold(state, "ERROR")
+								if isTerminal {
+									if !unindexedToolOpen {
+										unindexedToolSteps++
+										addedToolStep = true
+									}
+									unindexedToolOpen = false
+								} else {
+									if !unindexedToolOpen || (toolName != "" && toolName != lastTool) {
+										unindexedToolSteps++
+										addedToolStep = true
+									}
+									unindexedToolOpen = true
+								}
+							}
+							if toolName != "" {
+								lastTool = toolName
+							} else {
+								lastTool = stepType
+							}
+						}
+						agentSteps := agentStepsCount()
+						toolSteps := len(seenToolSteps) + unindexedToolSteps
+						if agentSteps > antigravityMaxInternalAgentSteps ||
+							(agentSteps >= antigravityMaxInternalAgentSteps && addedToolStep) ||
+							toolSteps > antigravityMaxInternalToolSteps {
+							logger.Warn(
+								"antigravity.tool_loop_aborted",
+								"agent_steps", agentSteps,
+								"tool_steps", toolSteps,
+								"last_tool", lastTool,
+							)
+							out.toolLoopExceeded = true
+							if onStop != nil {
+								onStop()
+							}
+							break
 						}
 						if delta := ev.StepUpdate.TextDelta; delta != "" {
 							size := tracker.buf.Len() + len(delta)
@@ -556,7 +709,9 @@ func readAntigravityTurnStream(
 								logger.Warn("antigravity.output_limited", "stage", "stream", "bytes", size, "chars", tracker.runes,
 									"max_output_chars", maxOutputChars, "blank_limit_reached", tracker.blankStop)
 								out.overflowed = true
-								onOverflow()
+								if onStop != nil {
+									onStop()
+								}
 							} else if onDelta != nil {
 								onDelta(delta)
 							}
@@ -569,10 +724,16 @@ func readAntigravityTurnStream(
 				}
 			}
 		}
-		if out.overflowed || (stopOnResult && out.finalResult != nil) || readErr != nil {
+		if out.overflowed || out.toolLoopExceeded || (stopOnResult && out.finalResult != nil) || readErr != nil {
 			break
 		}
 	}
+	for _, idx := range stepUsageOrder {
+		out.stepUsage = out.stepUsage.add(stepUsageByIndex[idx])
+	}
+	out.stepUsage = out.stepUsage.add(unindexedStepUsage)
+	out.agentSteps = agentStepsCount()
+	out.toolSteps = len(seenToolSteps) + unindexedToolSteps
 	out.streamed = tracker.text()
 	return out
 }
@@ -588,9 +749,8 @@ func antigravityResultTooLarge(logger *slog.Logger, output string, maxChars int)
 
 // InvokeAntigravityModel runs one stateless, tool-disabled headless Antigravity
 // prompt against an isolated temporary Gemini directory without touching the
-// user's ~/.gemini/antigravity-cli store. When opts.OutputSchema is non-empty,
-// it enforces the schema natively via `--json-schema` and allows only the
-// internal `finish` tool in its PreToolUse hook.
+// user's ~/.gemini/antigravity-cli store. All tools are denied via a sealed
+// PreToolUse hook and internal multi-step loops are bounded deterministically.
 func InvokeAntigravityModel(
 	ctx context.Context,
 	profile Profile,
@@ -640,9 +800,8 @@ func invokeAntigravityModelAttempt(
 	if err != nil {
 		return Outcome{}, "", false, fmt.Errorf("locate Daemon executable for Antigravity model invoke hooks: %w", err)
 	}
-	structured := len(bytes.TrimSpace(opts.OutputSchema)) > 0
 	hooksDir := filepath.Join(opts.ScratchDir, "antigravity-hooks")
-	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, structured); err != nil {
+	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe); err != nil {
 		unlockAntigravityHookDir(hooksDir)
 		return Outcome{}, "", false, err
 	}
@@ -669,20 +828,11 @@ func invokeAntigravityModelAttempt(
 		return releaseErr
 	}
 
-	schemaPath := ""
-	if structured {
-		schemaPath = filepath.Join(opts.ScratchDir, "schema.json")
-		if err := privatefs.WriteFile(schemaPath, opts.OutputSchema, true); err != nil {
-			_ = releaseResources()
-			return Outcome{}, "", false, fmt.Errorf("write Antigravity output schema: %w", err)
-		}
-	}
-
 	logger := profile.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "text", opts.Model, opts.Effort, schemaPath, apiKeyFallback)
+	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "text", opts.Model, opts.Effort, apiKeyFallback)
 	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, profile.Env), opts.WorkDir, logger, args, nil)
 	if err != nil {
 		_ = releaseResources()
@@ -702,7 +852,7 @@ func invokeAntigravityModelAttempt(
 	}()
 
 	watcher := watchSessionCancel(ctx, func() {
-		proc.stop()
+		proc.terminate()
 	})
 	defer func() {
 		watcher.disarm()
@@ -718,7 +868,7 @@ func invokeAntigravityModelAttempt(
 
 	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
 	turnStream := readAntigravityTurnStream(reader, logger, opts.MaxOutputChars, false, opts.OnDelta, func() {
-		proc.stop()
+		proc.terminate()
 	})
 	if turnStream.model != "" {
 		reportedModel = turnStream.model
@@ -736,12 +886,7 @@ func invokeAntigravityModelAttempt(
 		usageModelKey = antigravityDefaultModel
 	}
 	attachUsage := func(out *Outcome, u *antigravityPrintUsage) {
-		var chosen antigravityPrintUsage
-		if u != nil && u.nonzero() {
-			chosen = *u
-		} else if stepUsage.nonzero() {
-			chosen = stepUsage
-		}
+		chosen := reconcileAntigravityUsage(u, stepUsage)
 		if chosen.nonzero() {
 			count := chosen.count()
 			out.Usage = map[string]TokenCount{usageModelKey: count}
@@ -767,6 +912,11 @@ func invokeAntigravityModelAttempt(
 	if overflowed {
 		out := failed("output_limited", "Antigravity background reply exceeds output limit")
 		out.Output = truncateBytes(streamed, antigravityModelPartialBytes)
+		attachUsage(&out, nil)
+		return out, reportedModel, false, nil
+	}
+	if turnStream.toolLoopExceeded {
+		out := failed("tool_loop", "Antigravity background call exceeded internal step limit")
 		attachUsage(&out, nil)
 		return out, reportedModel, false, nil
 	}
@@ -799,7 +949,7 @@ func invokeAntigravityModelAttempt(
 		return out, reportedModel, code == "authentication_required", nil
 	}
 
-	output, extractErr := extractAntigravityResultOutput(finalResult, structured, streamed)
+	output, extractErr := extractAntigravityResultOutput(finalResult, streamed)
 	if extractErr != nil {
 		out := failed("", extractErr.Error())
 		attachUsage(&out, finalResult.Usage)
@@ -810,6 +960,14 @@ func invokeAntigravityModelAttempt(
 		out.Output = truncateBytes(output, antigravityModelPartialBytes)
 		attachUsage(&out, finalResult.Usage)
 		return out, reportedModel, false, nil
+	}
+	if turnStream.agentSteps > 1 || turnStream.toolSteps > 0 {
+		logger.Warn(
+			"antigravity.model_invoke.multi_step",
+			"mode", "oneshot",
+			"agent_steps", turnStream.agentSteps,
+			"tool_steps", turnStream.toolSteps,
+		)
 	}
 
 	outcome = Outcome{

@@ -110,11 +110,15 @@ so `C:\Users\you\Desktop\Büro\pgsql` fails where `C:\pgsql` succeeds. Unpack th
 
 The EDB zip ships no `vector` extension, and its programs need the Visual C++
 runtime, which the installer adds and the zip does not. Build the extension with
-an x64 Native Tools Command Prompt for Visual Studio, which supplies both:
+an x64 Native Tools Command Prompt for Visual Studio. Follow [pgvector's
+Windows build instructions](https://github.com/pgvector/pgvector/tree/v1.0.0#windows)
+from the pgvector source directory, setting `PGROOT` to the PostgreSQL
+installation directory from above:
 
 ```bat
-nmake /F Makefile.win PG_CONFIG=C:\pgsql\bin\pg_config.exe
-nmake /F Makefile.win install PG_CONFIG=C:\pgsql\bin\pg_config.exe
+set "PGROOT=C:\pgsql"
+nmake /F Makefile.win
+nmake /F Makefile.win install
 ```
 
 Then create the cluster and the database:

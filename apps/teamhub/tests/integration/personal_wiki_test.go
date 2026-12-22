@@ -111,6 +111,7 @@ func TestPersonalWikiMarkdownSourceUploadAdmitsRefresh(t *testing.T) {
 	// would otherwise hold Close for the whole River stop budget.
 	t.Cleanup(func() { close(generator.release) })
 	suffix := strings.ReplaceAll(time.Now().UTC().Format("150405.000000000"), ".", "")
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
 	content := []byte("# Markdown Wiki source\n")
 	wikiID, sourceID, versionID := seedUnifiedWikiPublicAdmissionSource(t, env, alice, suffix, true,
 		"notes.md", "markdown", "text/markdown", content)
@@ -124,6 +125,9 @@ func TestPersonalWikiMarkdownSourceUploadAdmitsRefresh(t *testing.T) {
 	case request = <-generator.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("candidate generator did not receive markdown refresh")
+	}
+	if request.OutputLanguage != "zh-CN" {
+		t.Fatalf("nightly Wiki language=%q", request.OutputLanguage)
 	}
 	if len(request.Changes.Added) != 1 || request.Changes.Added[0].DocumentID != sourceID ||
 		request.Changes.Added[0].DocumentVersionID != versionID ||
@@ -173,6 +177,9 @@ func TestPersonalWikiRefreshRequestState(t *testing.T) {
 	close(generator.release)
 	released = true
 	wikiRevisionID := waitForUnifiedWikiRefreshSettlement(t, env, accepted.RefreshID)
+	// Only new evidence can make this Wiki stale. A language switch must not
+	// queue a refresh or change the published revision.
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
 	latestStatus, latest, latestBody := requestNightlyWikiRefresh(t, env, "2026-11-03")
 	if latestStatus != http.StatusOK || latest.Status != "already_latest" || latest.WikiID != wikiID {
 		t.Fatalf("already-latest status=%d body=%s", latestStatus, latestBody)

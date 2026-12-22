@@ -42,3 +42,16 @@ func TestParseClipsLongTextByRuneAndRejectsEmptyNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestQuickNotesLanguage(t *testing.T) {
+	const fallback = "meeting's own language"
+	if !strings.Contains(quickNotesInstructions(""), fallback) {
+		t.Fatal("unset preference should follow the transcript")
+	}
+	for _, language := range []string{"en", "zh-CN"} {
+		got := quickNotesInstructions(language)
+		if !strings.Contains(got, "title, section headings and all bullets in "+language+",") || strings.Contains(got, fallback) {
+			t.Fatalf("ambiguous instructions for %s: %s", language, got)
+		}
+	}
+}

@@ -80,7 +80,7 @@ existing durable record before writing. Maintain the record as a time series:
   existing durable fact became false. Only change lifecycle state when the new evidence explicitly supports that
   transition or an explicitly supplied staleness rule applies. Do not delete
   Wiki pages; lifecycle status is not permission to remove a page.
-- Recalculate the page `description` from the merged history.
+- Keep the page `description` verbatim unless a new fact changes what it describes.
   Recalculate freshness only when an explicit freshness rule is supplied;
   these details belong in the section bodies, not extra schema fields. Do not move a record backward because of weaker evidence.
 - Keep project progress in the client record as a dated status history or
@@ -165,9 +165,7 @@ replaces a detail line:
 
 When the evidence explicitly supports additional identity or contact details
 (such as `Email`, `Work Email`, `Phone`, `Mobile`, `Office`, `Department`, or
-`Location`), include them with concise English labels matching the list above
-so the list never mixes English and non-English labels; keep the values in the
-evidence's language. Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
+`Location`), keep the English labels and write values in the output language. Leave out a line the evidence does not support. Do not discard a named contact merely because the employer or formal role is absent when concrete collaboration supports the relationship.
 Never derive a person's name, job title, or responsibilities from an email
 address prefix. Omit unsupported details rather than filling a profile template.
 

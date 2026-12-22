@@ -2,7 +2,6 @@ package native
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
@@ -45,7 +43,7 @@ type AntigravityModelFailureError struct {
 func (e *AntigravityModelFailureError) Error() string { return e.Message }
 
 // AntigravityModelRuntime describes the installed Antigravity runtime for
-// resident structured model sessions.
+// resident model sessions.
 type AntigravityModelRuntime struct {
 	Executable      string
 	Version         string
@@ -57,14 +55,12 @@ type AntigravityModelRuntime struct {
 	Logger          *slog.Logger
 }
 
-// AntigravityModelCall is one structured turn in a resident Antigravity
-// session.
+// AntigravityModelCall is one turn in a resident Antigravity session.
 type AntigravityModelCall struct {
 	Session                   string
 	ExpectedSessionInstanceID string
 	Instructions              string
 	Input                     string
-	OutputSchema              json.RawMessage
 	Effort                    string
 	MaxOutputChars            int
 	// OnDelta, when non-nil, receives streamed reply text deltas as Antigravity
@@ -87,10 +83,10 @@ type AntigravityModelAnswer struct {
 }
 
 // AntigravityModelSessions manages resident headless `agy` processes
-// (`--input-format stream-json --output-format stream-json --json-schema`) for
-// structured calls that share a Session key. Turn 1 sends instructions and
-// input; later turns send only the new input on the same conversation so the
-// provider serves the unchanged prompt and schema prefix from cache.
+// (`--input-format stream-json --output-format stream-json`) for calls that
+// share a Session key. Turn 1 sends instructions and input; later turns send
+// only the new input on the same conversation so the provider serves the
+// unchanged prompt prefix from cache.
 type AntigravityModelSessions struct {
 	// Idle stops an unused session after this long without a call; zero uses
 	// ten minutes.
@@ -106,7 +102,6 @@ type AntigravityModelSessions struct {
 }
 
 type antigravityModelSession struct {
-	structured     bool
 	apiKeyFallback bool
 	opTemp         *localworkspace.OperationTemp
 	proc           *antigravityPrintProcess
@@ -120,10 +115,6 @@ type antigravityModelSession struct {
 
 func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call AntigravityModelCall) string {
 	digest := sha256.New()
-	modePart := "text"
-	if len(bytes.TrimSpace(call.OutputSchema)) > 0 {
-		modePart = "structured"
-	}
 	parts := []string{
 		runtime.Executable,
 		runtime.Version,
@@ -132,9 +123,7 @@ func antigravityModelSessionSignature(runtime AntigravityModelRuntime, call Anti
 		runtime.AuthFingerprint,
 		localworkspace.EnvLookup(runtime.Environment, "GEMINI_API_KEY"),
 		localworkspace.EnvLookup(runtime.Environment, "GOOGLE_API_KEY"),
-		modePart,
 		call.Instructions,
-		string(call.OutputSchema),
 		antigravityPrintEffort(call.Effort),
 	}
 	for _, part := range parts {
@@ -164,9 +153,9 @@ func (s *AntigravityModelSessions) poolConfig() modelSessionPoolConfig[*antigrav
 	}
 }
 
-// Run answers one structured call on its session's resident Antigravity
-// process, starting one when needed. Any failure, limit breach, or input-size
-// threshold retires the process so the next call starts fresh.
+// Run answers one structured or text turn on its session's resident
+// Antigravity process, starting one when needed. Any failure, limit breach, or
+// input-size threshold retires the process so the next call starts fresh.
 func (s *AntigravityModelSessions) Run(
 	ctx context.Context,
 	runtime AntigravityModelRuntime,
@@ -212,7 +201,13 @@ func (s *AntigravityModelSessions) Run(
 		cancelTriggered ||
 		strings.TrimSpace(answer.Text) == "" ||
 		totalInput >= s.maxInput()
-	answer.SessionRetained, answer.SessionInstanceID = s.pool.release(cfg, entry, shouldRetire, nil)
+	var stopRetire func(*antigravityModelSession)
+	if err != nil || cancelTriggered {
+		stopRetire = func(sess *antigravityModelSession) {
+			sess.terminate()
+		}
+	}
+	answer.SessionRetained, answer.SessionInstanceID = s.pool.release(cfg, entry, shouldRetire, stopRetire)
 	return answer, err
 }
 
@@ -266,9 +261,8 @@ func startAntigravityModelSession(
 		cleanupEarly("")
 		return nil, fmt.Errorf("locate Daemon executable for Antigravity model session hooks: %w", err)
 	}
-	structured := len(bytes.TrimSpace(call.OutputSchema)) > 0
 	hooksDir := filepath.Join(sessionDir, "antigravity-hooks")
-	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, structured); err != nil {
+	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe); err != nil {
 		cleanupEarly(hooksDir)
 		return nil, err
 	}
@@ -289,16 +283,7 @@ func startAntigravityModelSession(
 		})
 		return releaseErr
 	}
-	schemaPath := ""
-	if structured {
-		schemaPath = filepath.Join(sessionDir, "schema.json")
-		if err := privatefs.WriteFile(schemaPath, call.OutputSchema, true); err != nil {
-			_ = releaseResources()
-			_ = opTemp.Close()
-			return nil, fmt.Errorf("write Antigravity session schema: %w", err)
-		}
-	}
-	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "stream-json", runtime.Model, call.Effort, schemaPath, apiKeyFallback)
+	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "stream-json", runtime.Model, call.Effort, apiKeyFallback)
 	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, childEnv), runtime.Dir, runtime.Logger, args, nil)
 	if err != nil {
 		_ = releaseResources()
@@ -312,7 +297,6 @@ func startAntigravityModelSession(
 		reportedModel = runtime.Model
 	}
 	return &antigravityModelSession{
-		structured:     structured,
 		apiKeyFallback: apiKeyFallback,
 		opTemp:         opTemp,
 		proc:           proc,
@@ -322,13 +306,33 @@ func startAntigravityModelSession(
 }
 
 func (s *antigravityModelSession) stop() bool {
+	return s.stopWith(false)
+}
+
+func (s *antigravityModelSession) terminate() bool {
+	if s == nil {
+		return true
+	}
+	// Escalate any already-running graceful stop() immediately so cancel or
+	// abort never waits out stopTree's stdin-EOF grace behind stopOnce.
+	if s.proc != nil {
+		s.proc.escalateTerminate()
+	}
+	return s.stopWith(true)
+}
+
+func (s *antigravityModelSession) stopWith(immediate bool) bool {
 	if s == nil {
 		return true
 	}
 	s.stopOnce.Do(func() {
 		s.stopConfirmed = true
 		if s.proc != nil {
-			s.stopConfirmed = s.proc.stop()
+			if immediate {
+				s.stopConfirmed = s.proc.terminate()
+			} else {
+				s.stopConfirmed = s.proc.stop()
+			}
 			if s.stopConfirmed {
 				antigravityPrintResidents.forget(s.proc)
 			} else {
@@ -344,7 +348,7 @@ func (s *antigravityModelSession) stop() bool {
 
 func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityModelCall, logger *slog.Logger) (answer AntigravityModelAnswer, totalInput int64, cancelTriggered bool, err error) {
 	watcher := watchSessionCancel(ctx, func() {
-		s.stop()
+		s.terminate()
 	})
 	defer func() {
 		if watcher.disarm() {
@@ -368,7 +372,7 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	}
 
 	turnStream := readAntigravityTurnStream(s.reader, logger, call.MaxOutputChars, true, call.OnDelta, func() {
-		s.stop()
+		s.terminate()
 	})
 	cancelTriggered = watcher.disarm()
 	if turnStream.model != "" {
@@ -401,6 +405,12 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 		answer.Text = truncateBytes(streamed, antigravityModelPartialBytes)
 		return answer, totalInput, false, ErrAntigravityModelOutputLimit
 	}
+	if turnStream.toolLoopExceeded {
+		return answer, totalInput, false, &AntigravityModelFailureError{
+			FailureCode: "tool_loop",
+			Message:     "Antigravity background call exceeded internal step limit",
+		}
+	}
 	if finalResult == nil {
 		acpWait(s.proc.exited, antigravityExitWait)
 		answer.Text = truncateBytes(streamed, antigravityModelPartialBytes)
@@ -412,13 +422,21 @@ func (s *antigravityModelSession) runTurn(ctx context.Context, call AntigravityM
 	if !strings.EqualFold(finalResult.Status, "SUCCESS") {
 		return answer, totalInput, false, s.failureError(ctx, finalResult.Error, nil)
 	}
-	output, extractErr := extractAntigravityResultOutput(finalResult, s.structured, streamed)
+	output, extractErr := extractAntigravityResultOutput(finalResult, streamed)
 	if extractErr != nil {
 		return answer, totalInput, false, &AntigravityModelFailureError{Message: extractErr.Error()}
 	}
 	if antigravityResultTooLarge(logger, output, call.MaxOutputChars) {
 		answer.Text = truncateBytes(output, antigravityModelPartialBytes)
 		return answer, totalInput, false, ErrAntigravityModelOutputLimit
+	}
+	if turnStream.agentSteps > 1 || turnStream.toolSteps > 0 {
+		logger.Warn(
+			"antigravity.model_invoke.multi_step",
+			"mode", "session",
+			"agent_steps", turnStream.agentSteps,
+			"tool_steps", turnStream.toolSteps,
+		)
 	}
 	s.turns++
 	answer.Text = output
@@ -454,8 +472,9 @@ func (s *antigravityModelSession) failureError(ctx context.Context, resultErr st
 
 // antigravitySessionTurnUsage computes per-turn token usage. In stream-json
 // multi-turn mode, result.usage is cumulative across turns; subtracting prev
-// recovers this turn's delta, falling back to the turn's step_update sum when
-// result.usage is absent or non-monotonic.
+// recovers this turn's delta, reconciling against the turn's deduplicated
+// step_update sum when result.usage under-reports, is absent, or is
+// non-monotonic.
 func antigravitySessionTurnUsage(
 	finalResult *antigravityPrintResult,
 	prev, stepSum antigravityPrintUsage,
@@ -463,7 +482,7 @@ func antigravitySessionTurnUsage(
 	if finalResult != nil && finalResult.Usage != nil && finalResult.Usage.nonzero() {
 		cur := *finalResult.Usage
 		if !prev.nonzero() {
-			return cur
+			return reconcileAntigravityUsage(&cur, stepSum)
 		}
 		if cur.InputTokens >= prev.InputTokens &&
 			cur.OutputTokens >= prev.OutputTokens &&
@@ -478,9 +497,7 @@ func antigravitySessionTurnUsage(
 				CacheWriteTokens: cur.CacheWriteTokens - prev.CacheWriteTokens,
 				TotalTokens:      max(cur.TotalTokens-prev.TotalTokens, 0),
 			}
-			if delta.nonzero() || !stepSum.nonzero() {
-				return delta
-			}
+			return reconcileAntigravityUsage(&delta, stepSum)
 		}
 	}
 	return stepSum

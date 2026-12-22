@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/jobs"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // wikiRefreshFollowupWorker requests the next Personal Wiki refresh once a
@@ -280,19 +281,17 @@ func (d *WikiRefreshDispatcher) holdRefresh(ctx context.Context, refreshID strin
 }
 
 func (d *WikiRefreshDispatcher) loadStagingRefresh(ctx context.Context, refreshID string) (claimedWikiRefresh, bool, error) {
-	var claimed claimedWikiRefresh
-	var status string
-	err := d.pool.QueryRow(ctx, `SELECT id,tenant_id,generator_agent_actor_id,status,created_at
-		FROM document_wiki_refreshes WHERE id=$1`, refreshID).Scan(
-		&claimed.ID, &claimed.TenantID, &claimed.GeneratorAgentActorID, &status, &claimed.CreatedAt,
-	)
+	row, err := store.New(d.pool).GetWikiRefreshForDispatch(ctx, refreshID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claimedWikiRefresh{}, false, nil
 	}
 	if err != nil {
 		return claimedWikiRefresh{}, false, err
 	}
-	return claimed, status == "staging", nil
+	return claimedWikiRefresh{
+		ID: row.ID, TenantID: row.TenantID, GeneratorAgentActorID: row.GeneratorAgentActorID,
+		OutputLanguage: row.OutputLanguage, CreatedAt: row.CreatedAt.Time,
+	}, row.Status == "staging", nil
 }
 
 func (d *WikiRefreshDispatcher) refreshFinished(ctx context.Context, refreshID string) (bool, error) {

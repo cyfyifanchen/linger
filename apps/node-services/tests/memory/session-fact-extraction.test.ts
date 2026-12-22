@@ -14,9 +14,11 @@ import {
 } from "../../src/memory/session-fact-extraction.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
 import {
+  createRuntimeModelCall,
   ModelCallError,
   type ModelChain,
   type ModelChainSpec,
+  type RuntimeModelGateway,
 } from "../../src/runtime-model-call.js";
 
 const message = (at: string, text: string) => `## ${at} · Ann\n\n${text}`;
@@ -210,7 +212,12 @@ describe("Session fact extraction", () => {
   const batchOf = (...texts: string[]) =>
     texts.map((text, index) => ({
       window: factWindows(
-        chunkSource(message(`2026-05-24T0${index + 1}:00:00.000Z`, text)),
+        chunkSource(
+          message(
+            `2026-05-24T${String(index + 1).padStart(2, "0")}:00:00.000Z`,
+            text,
+          ),
+        ),
       )[0]!,
       index,
       total: texts.length,
@@ -239,6 +246,35 @@ describe("Session fact extraction", () => {
         workspace: unused,
       });
     };
+
+  it("sends speaker and uncertainty rules with the Room evidence", async () => {
+    const batch = batchOf(
+      'Message metadata: {"author_kind":"agent"}\n\nI suspect you prefer dark mode.',
+    );
+    const requests: RequestArgs[] = [];
+    await extractWindowBatch(
+      batch,
+      owner,
+      chainOf(async (request) => {
+        requests.push(request);
+        return {
+          windows: [{ window_sha256: batch[0]!.window.sha256, facts: [] }],
+        };
+      }),
+    );
+    expect(requests).toHaveLength(1);
+    const { instructions, input } = requests[0]!;
+    expect(instructions).toContain('identify the speaker in "what"');
+    expect(instructions).toContain("unless the user confirms it");
+    expect(instructions).toContain(
+      "The uploader is not necessarily the author",
+    );
+    expect(instructions).toContain("infer the speaker from nearby turns");
+    expect(instructions).toContain("only one speaker");
+    expect(instructions).toContain('unknown speaker in both "what" and "who"');
+    expect(input).toContain('"author_kind":"agent"');
+    expect(input).toContain("I suspect you prefer dark mode.");
+  });
 
   it("asks once for a window that repeats within a batch", async () => {
     const [window] = batchOf(
@@ -450,6 +486,235 @@ describe("Session fact extraction", () => {
         .map(({ what }) => what)
         .sort(),
     ).toEqual(["First", "Second"]);
+  });
+
+  it.each([0, 2])(
+    "keeps valid siblings when split window %i stays invalid",
+    async (bad) => {
+      const batch = batchOf("First", "Second", "Third", "Fourth");
+      const invalid = batch[bad]!.window.sha256;
+      const facts = await extractWindowBatch(
+        batch,
+        owner,
+        chainOf(async ({ input }) => {
+          if (input.includes(invalid))
+            throw new ModelCallError("invalid_output", "not valid JSON");
+          return {
+            windows: batch
+              .filter(({ window }) => input.includes(window.sha256))
+              .map(({ window, index }) => ({
+                window_sha256: window.sha256,
+                facts: index === 1 ? [] : [fact(String(index))],
+              })),
+          };
+        }),
+      );
+      expect([...facts.keys()]).toEqual(
+        batch
+          .filter((_, index) => index !== bad)
+          .map(({ window }) => window.sha256),
+      );
+      expect(facts.get(batch[1]!.window.sha256)).toEqual([]);
+    },
+  );
+
+  it("still rejects a batch when neither half produced valid output", async () => {
+    const invalid = new ModelCallError("invalid_output", "not valid JSON");
+    await expect(
+      extractWindowBatch(
+        batchOf("first", "second"),
+        owner,
+        chainOf(async () => {
+          throw invalid;
+        }),
+      ),
+    ).rejects.toBe(invalid);
+  });
+
+  // Exercise the real correction loop. A fake chain cannot count model attempts.
+  const runtime = (invokeModel: RuntimeModelGateway["invokeModel"]) =>
+    createRuntimeModelCall({
+      placements: async () => [
+        {
+          ...owner,
+          agentId: "agent",
+          computerId: "computer",
+          runtimeType: "pi",
+        },
+      ],
+      gateway: {
+        invokeModel,
+        supportsModelInvoke: () => true,
+        runtimeModels: () => [],
+        acquireModelCall: async () => ({
+          release() {},
+          borrow: () => ({ release() {} }),
+          suspend() {},
+          resume: async () => {},
+        }),
+      },
+    });
+
+  it("corrects only the original fact batch when every answer is invalid", async () => {
+    const batch = batchOf(
+      ...Array.from({ length: FACT_BATCH_WINDOWS }, (_, i) => String(i)),
+    );
+    const attempts: string[] = [];
+    const model = runtime(async (_, { queue }) => {
+      attempts.push(queue.key.split("/").at(-1)!);
+      return { outcome: "completed", text: "bad response", duration_ms: 1 };
+    });
+    await expect(
+      extractWindowBatch(batch, owner, model.chain),
+    ).rejects.toMatchObject({ kind: "invalid_output" });
+    expect(attempts.slice(0, 3)).toEqual(["first", "first", "first"]);
+    expect(attempts).toHaveLength(11);
+    expect(new Set(attempts).size).toBe(9);
+  });
+
+  it.each([
+    { capacity: 4, attempts: 11 },
+    { capacity: 2, attempts: 17 },
+  ])(
+    "keeps invalid-output splits bounded across overflows at capacity $capacity",
+    async ({ capacity, attempts }) => {
+      const batch = batchOf(...Array.from({ length: 16 }, (_, i) => String(i)));
+      let calls = 0;
+      const model = runtime(async (_, { input }) => {
+        calls++;
+        const items = batch.filter(({ window }) =>
+          input.includes(window.sha256),
+        );
+        if (items.length > capacity)
+          return { outcome: "context_too_long", duration_ms: 1 };
+        return { outcome: "completed", text: "bad response", duration_ms: 1 };
+      });
+      await expect(
+        extractWindowBatch(batch, owner, model.chain),
+      ).rejects.toMatchObject({ kind: "invalid_output" });
+      expect(calls).toBe(attempts);
+    },
+  );
+
+  it.each(["invalid_output", "context_too_long"])(
+    "splits oversized inputs immediately after the first half fails with %s",
+    async (failure) => {
+      const batch = batchOf("first", "second", "third", "fourth");
+      const calls: number[][] = [];
+      const model = runtime(async (_, { input }) => {
+        const items = batch.filter(({ window }) =>
+          input.includes(window.sha256),
+        );
+        calls.push(items.map(({ index }) => index));
+        if (
+          failure === "invalid_output" &&
+          items.every(({ index }) => index < 2)
+        )
+          return { outcome: "completed", text: "{}", duration_ms: 1 };
+        if (items.length > 1 || items[0]!.index < 2)
+          return { outcome: "context_too_long", duration_ms: 1 };
+        return {
+          outcome: "completed",
+          text: JSON.stringify({
+            windows: [{ window_sha256: items[0]!.window.sha256, facts: [] }],
+          }),
+          duration_ms: 1,
+        };
+      });
+      const facts = await extractWindowBatch(batch, owner, model.chain);
+      expect(calls).toEqual([[0, 1, 2, 3], [0, 1], [0], [1], [2, 3], [2], [3]]);
+      expect([...facts.keys()]).toEqual(
+        batch.slice(2).map(({ window }) => window.sha256),
+      );
+    },
+  );
+
+  it("stops at one distinct window when repeated input exceeds the context", async () => {
+    const [item] = batchOf("repeated");
+    let calls = 0;
+    const model = runtime(async () => {
+      calls++;
+      return { outcome: "context_too_long", duration_ms: 1 };
+    });
+    await expect(
+      extractWindowBatch(
+        Array.from({ length: FACT_BATCH_WINDOWS }, () => item!),
+        owner,
+        model.chain,
+      ),
+    ).rejects.toMatchObject({ runtimeOutcome: "context_too_long" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not split unrelated invalid requests", async () => {
+    const error = new ModelCallError("invalid_request", "invalid request");
+    const steps: string[] = [];
+    await expect(
+      extractWindowBatch(
+        batchOf("first", "second"),
+        owner,
+        chainOf(async ({ step }) => {
+          steps.push(step);
+          throw error;
+        }),
+      ),
+    ).rejects.toBe(error);
+    expect(steps).toEqual(["first"]);
+  });
+
+  it("still tries a healthy second half after the entire first half fails", async () => {
+    const batch = batchOf("first", "second", "third", "fourth");
+    const result = await extractWindowBatch(
+      batch,
+      owner,
+      chainOf(async ({ step }) => {
+        if (step !== "split-1")
+          throw new ModelCallError("invalid_output", "unreadable");
+        return {
+          windows: batch.slice(2).map(({ window }) => ({
+            window_sha256: window.sha256,
+            facts: [],
+          })),
+        };
+      }),
+    );
+    expect([...result.keys()]).toEqual(
+      batch.slice(2).map(({ window }) => window.sha256),
+    );
+  });
+
+  it.each(["split-0", "split-1"])(
+    "preserves the error from %s when the other half omits every window",
+    async (stepWithError) => {
+      const invalid = new ModelCallError("invalid_output", "invalid leaf");
+      await expect(
+        extractWindowBatch(
+          batchOf("first", "second"),
+          owner,
+          chainOf(async ({ step }) => {
+            if (step === "first")
+              throw new ModelCallError("invalid_output", "split required");
+            if (step === stepWithError) throw invalid;
+            return { windows: [] };
+          }),
+        ),
+      ).rejects.toBe(invalid);
+    },
+  );
+
+  it("propagates an offline failure during a split", async () => {
+    const offline = new ModelCallError("computer_offline", "offline");
+    await expect(
+      extractWindowBatch(
+        batchOf("first", "second"),
+        owner,
+        chainOf(async ({ step }) => {
+          if (step === "first")
+            throw new ModelCallError("invalid_output", "invalid");
+          throw offline;
+        }),
+      ),
+    ).rejects.toBe(offline);
   });
 
   it("lets an offline Computer fail the batch so every window waits", async () => {

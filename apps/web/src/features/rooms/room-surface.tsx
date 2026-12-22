@@ -72,6 +72,7 @@ import {
   tenantRoomsQueryKey,
 } from "./room-queries";
 import { selectAutoOpenMessageFile } from "./auto-open-message-file";
+import { useRecordPanelDocumentOpen } from "./use-record-panel-document-open";
 import { useRoomPanelSidebar } from "./use-room-panel-sidebar";
 import { useRoomPresence } from "./use-room-presence";
 import { readPanelTabState } from "./task-sidebar/panel-tab-store";
@@ -438,13 +439,23 @@ function RoomSurfaceContent({
     scope,
   });
 
+  const recordPanelOpen = useRecordPanelDocumentOpen();
+  const openRequestedTab = useCallback(
+    (input: OpenPanelTabInput) => {
+      openPanelTabFromRoom(input);
+      if (input.kind === "file" && input.documentId)
+        recordPanelOpen(input.documentId);
+    },
+    [openPanelTabFromRoom, recordPanelOpen],
+  );
+
   const roomOutletContext: RoomOutletContext = {
     prefetchPanel: prefetchRoomTaskSidebar,
     focusPanelMessageId: focusMessageId,
     lastAppliedRoomSeq,
     messagePresentations,
     openProfile,
-    openPanelTab: openPanelTabFromRoom,
+    openPanelTab: openRequestedTab,
     recordMessagePresentation,
     status: realtimeStatus,
   };

@@ -40,6 +40,7 @@ and aliases.
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
     raw/                                # index snapshots
+    user-memory-projection/              # publication receipt and staging for me/memory.md
 ```
 
 AnotherMe mounts the personal directory read-only. Meeting and knowledge pages are projected as readable files
@@ -181,7 +182,8 @@ Core configuration:
   and does not start without it. It also enables the Raw Chunk persistent index and search.
 - The full Raw Chunk reconciliation runs once at service start and then at the built-in interval.
 - Session facts: after Raw Chunk sync finishes an Agent (without blocking indexing), Memory extracts Session facts
-  into `memory_index.session_facts`, following Hindsight retain. Facts come from Room conversations, recording
+  into `memory_index.session_facts`, following Hindsight retain. A source that failed to index does not hold this back: facts are
+  extracted from every source's last indexed version, and the sync still reports the failure. Facts come from Room conversations, recording
   transcripts, Pocket Notes and imported mail; My pages, the Wiki, period reports and the Profile stay chunk-only.
   Mail is chosen by the `- Class:` line TeamHub writes into it: `self_sent`, `direct_inbound` and
   `system_notification` are extracted, and so is every message of a thread with a `self_sent` message; marketing,
@@ -191,11 +193,37 @@ Core configuration:
   process time zone, so a message sent just after midnight belongs to the Human's own day rather than the UTC one.
   Consecutive Chunks form
   windows of at most 3,000 characters, extracted with `apps/node-services/prompts/memory/facts/fact-extraction.md`
-  (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
+  (adapted from Hindsight's concise prompt) at low reasoning effort. When a window starts partway through a
+  Room message, Memory prepends the missing timestamp, author and message metadata only to the extraction
+  input. Within an attachment, only the attachment heading is restored, including after internal Markdown
+  headings. Attachment chunks keep the upload time and have no stored speaker. The document can identify
+  its own speaker in the fact text. Both extraction and storage use the first non-whitespace character
+  of the relevant chunk to locate the enclosing header. Room Raw escapes literal attachment markers in
+  message and document bodies. Identical pending windows with conflicting headers get no prefix.
+  Restored headers do not affect chunk boundaries, window content hashes or cached extractions.
+  For speech, the extractor names the speaker
+  in the fact text and preserves questions, guesses, confirmations and corrections. An assistant's guess can
+  match a keyword search and remains attributed to the assistant until the user confirms it. The speaker can
+  differ from the people listed in `who`. When a message lacks a name, the extractor can infer it from matching
+  author IDs or nearby dialogue in the same window if the evidence identifies a single speaker consistent with
+  the message's role. Otherwise it keeps the known role or leaves the speaker unknown.
+  This instruction applies when a window is extracted. It adds no time
+  offsets and leaves existing facts in unchanged windows alone.
+  Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
-  step, retry or correction. An answer still invalid after them is split into two halves, and windows whose facts drift into another
-  language are extracted once more; both are steps of the same chain (`first`, `split-<n>`, `<step>-drift`). Each
+  step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,
+  Memory splits the batch in two. Split calls skip invalid-output retries and retain the usual retries for
+  transient failures. If the first half fails outright with invalid output, the second half does not split
+  again for invalid output, even after it splits for context overflow. With no overflow, this limits
+  a 16-window batch with invalid answers throughout to 11 model attempts
+  across nine chain calls. Memory deduplicates windows by content hash before splitting. A Runtime
+  `context_too_long` result always splits a multi-window request immediately, even after a failed sibling.
+  An oversized single window stays pending. Memory stores
+  completed windows (even those with an empty fact list) and retries missing ones on the next sync. If a half
+  fails and neither half completes a window, Memory reports the failure. An offline Computer still fails the
+  batch. Windows whose facts drift into another
+  language are extracted once more. Both retries use the same chain (`first`, `split-<n>`, `<step>-drift`). Each
   sync keeps at most two batches on the queue at once. Backfill write transactions are short and share Memory's connection pool
   with recall. Windows are recorded by content hash in `memory_index.session_fact_windows`, so only new or changed
   windows are extracted and failed windows retry on the next sync; facts of unchanged windows are rebound to the
@@ -392,7 +420,7 @@ Memory does not normalize Documents: it reads My pages and imported mail as the 
 Documents whose indexed hash differs, `personal_document_markdown`. A My pages Document is dated by its Version; an
 imported mail message by the send time in its `- Timestamp:` header and named by its `# subject` line, because TeamHub
 stores every message at the time of the import (the Version time and file name are used only when the header has no
-readable time or subject). The normalizer TeamHub's job calls is
+readable time, a time outside the years 1000 to 9999, or no subject). The normalizer TeamHub's job calls is
 `apps/node-services/src/document-normalizer`, served by LLM Wiki in a restricted worker thread of this process. It
 converts PDF, DOC/DOCX, PPTX, XLSX, ODT/ODS/ODP, EPUB, EML/MHTML, Office templates and SVG into canonical Markdown.
 There is no OCR: a PDF gives only its text layer, so a scanned PDF has no text, and raster images are unsupported.
@@ -685,7 +713,7 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   Daily output is rewritten unchanged. Each person runs independently: scheduling isolates people and retries only
   those who failed; a manual `daily` without a subject keeps going after one person fails and reports the errors at
   the end.
-- The day read maintains memory.md in the same task as the Daily, before it: the day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. The checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); a sync that keeps failing leaves the last good version. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.
+- The day read maintains memory.md in the same task as the Daily, before it: the day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. The checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); if local publication fails after the Profile Revision is stored, the job retries the projection and its Memory revision marker without running the model again. Syncing the same Revision also restores a missing `memory.revision` marker so the Agent can mount Memory again. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.
 - Weekly on its set day (`weekly`): per AnotherMe, isolated and in parallel, each Subject with its own collection and
   prompt. It still waits for the same midnight's Daily task to succeed (when every AnotherMe fails, Daily still blocks
   Weekly). One person's Weekly failure does not interrupt others; when a person finishes, `timeline/weekly/<weekStart>.md`

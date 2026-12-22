@@ -33,7 +33,7 @@ Required root fields are exactly schema_version, revision, subject_id, language,
 | presentation | Localized headings/messages; required for non-English output |
 | sections | Localized connected reading layout covering all active blocks; use for substantive profiles |
 
-There is no evidence array, original-text field, item-level checkpoint, message locator, or raw-content archive. Field names, IDs, and enum values stay stable; all generated display text follows the user's language.
+There is no evidence array, original-text field, item-level checkpoint, message locator, or raw-content archive. Field names, IDs, and enum values stay stable; all display text in a revision follows the selected language.
 
 ### Source-level incremental boundaries
 
@@ -190,7 +190,7 @@ Do not copy the example date into a real profile; the helper sets actual update 
 
 ## Localized presentation
 
-English labels are built in. Other languages require an agent-supplied presentation object; the helper never silently falls back to English. Translate values, not keys. All narrative/source/conflict/change text must also be translated by the agent.
+English labels are built in. Other languages require an agent-supplied presentation object; the helper never silently falls back to English. Localize all display values in a substantive revision and keep keys stable.
 
 ~~~json
 {
@@ -217,7 +217,7 @@ English labels are built in. Other languages require an agent-supplied presentat
 }
 ~~~
 
-The module order is fixed by the renderer even if object key order differs. Localize section headings and content as well as all other prose; section keys and block IDs remain unchanged. Language-tag validation is syntactic, not proof of natural-language quality. Review the entire output for untranslated generated text; proper product/person/organization names may remain unchanged.
+The module order is fixed by the renderer even if object key order differs. Use the selected language for all section headings and prose in a revision. Preserve facts, proper names, section keys and block IDs. Language-tag validation is syntactic, not proof of natural-language quality.
 
 ## Save, check, and render
 

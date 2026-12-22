@@ -718,6 +718,26 @@ describe("Model call executions", () => {
 describe("Model chains", () => {
   afterEach(() => vi.useRealTimers());
   const owner = { tenantId: "tenant_1", ownerActorId: "alice" };
+  it("keeps timeout retries but stops at an empty answer when corrections are disabled", async () => {
+    vi.useFakeTimers();
+    const { modelCall, invokeModel } = setup({
+      outcomes: [{ outcome: "timed_out", duration_ms: 1 }, completed("")],
+    });
+    const result = modelCall.chain({ ...work, owner }, (chain) =>
+      chain.call({
+        step: "split",
+        input: "question",
+        schemaName: "answer",
+        outputSchema: schema,
+        retryInvalidOutput: false,
+      }),
+    );
+    const failed = result.catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await failed).toMatchObject({ kind: "invalid_output" });
+    expect(invokeModel).toHaveBeenCalledTimes(2);
+  });
+
   const lease = () => ({
     release: vi.fn(),
     borrow: () => ({ release: vi.fn() }),
@@ -1677,7 +1697,10 @@ describe("Structured model invoke outcomes and interactive-isolated background b
         placement: alice,
         input: "huge prompt",
       }),
-    ).rejects.toMatchObject({ kind: "invalid_request" });
+    ).rejects.toMatchObject({
+      kind: "invalid_request",
+      runtimeOutcome: "context_too_long",
+    });
     expect(invokeModel).toHaveBeenCalledTimes(1);
   });
 

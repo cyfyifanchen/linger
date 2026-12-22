@@ -174,7 +174,7 @@ export function userMemoryEditSchema() {
 }
 
 const sectionKeys = new Set<string>(USER_MEMORY_SECTIONS.map(({ key }) => key));
-/** Entries are English, like the Profile; a name may keep its own script. */
+/** Entries stay English regardless of Profile language. Names may keep their own script. */
 const mostlyCjk = (text: string) =>
   (text.match(
     /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu,

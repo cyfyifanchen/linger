@@ -23,6 +23,12 @@ import {
 } from "react";
 import { Link, useNavigate } from "react-router";
 
+import {
+  deleteLibraryFolder,
+  moveDestination,
+  updateLibraryPlacement,
+} from "./library-commands";
+import { folderMoveExclusions } from "./my-documents-tree-helpers";
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { writeDocumentLinkClipboard } from "@/features/rooms/files/document-clipboard-link";
@@ -274,15 +280,9 @@ function useSharedDocumentsTreeModel({
     if (!name) return;
     setError(null);
     try {
-      await teamHubData(
-        client.api.PATCH(
-          "/v0/tenants/{tenantId}/me/shared-document-folders/{folderId}",
-          {
-            params: { path: { tenantId, folderId: renaming.id } },
-            body: { name },
-          },
-        ),
-      );
+      await updateLibraryPlacement(client, tenantId, "shared", renaming.id, {
+        name,
+      });
       setRenaming(null);
       await refresh();
     } catch (cause) {
@@ -295,17 +295,15 @@ function useSharedDocumentsTreeModel({
     parentId: string,
   ) {
     setError(null);
-    const input =
-      parentId === "__root__"
-        ? ({ move_to_root: true } as const)
-        : { parent_id: parentId };
+    const input = moveDestination(parentId);
     try {
       if (node.node_kind === "folder") {
-        await teamHubData(
-          client.api.PATCH(
-            "/v0/tenants/{tenantId}/me/shared-document-folders/{folderId}",
-            { params: { path: { tenantId, folderId: node.id } }, body: input },
-          ),
+        await updateLibraryPlacement(
+          client,
+          tenantId,
+          "shared",
+          node.id,
+          input,
         );
       } else {
         await teamHubData(
@@ -330,12 +328,7 @@ function useSharedDocumentsTreeModel({
     setDeletingFolderId(folderId);
     setError(null);
     try {
-      await teamHubDone(
-        client.api.DELETE(
-          "/v0/tenants/{tenantId}/me/shared-document-folders/{folderId}",
-          { params: { path: { tenantId, folderId } } },
-        ),
-      );
+      await deleteLibraryFolder(client, tenantId, "shared", folderId);
       await refresh();
     } catch (cause) {
       setError(sharedTreeError(cause, t(m.folderNotDeleted)));
@@ -685,7 +678,7 @@ function renderSharedTreeLevel(input: {
       !source ||
       source.id === parentId ||
       (source.node_kind === "folder" &&
-        descendants(source.id, input.items).includes(parentId))
+        folderMoveExclusions(source.id, input.items).has(parentId))
     ) {
       return;
     }
@@ -966,11 +959,10 @@ function SharedMoveDialog({
   onMove: (parentId: string) => void;
 }) {
   const t = useT();
-  const invalid = new Set<string>(
+  const invalid =
     node.node_kind === "folder"
-      ? [node.id, ...descendants(node.id, items)]
-      : [],
-  );
+      ? folderMoveExclusions(node.id, items)
+      : undefined;
   return (
     <MoveFolderPickerDialog
       currentParentId={node.parent_id}
@@ -982,20 +974,6 @@ function SharedMoveDialog({
       rootLabel={t(m.sharedWithMe)}
     />
   );
-}
-
-function descendants(folderId: string, items: TeamHubDocumentPlacementNode[]) {
-  const result: string[] = [];
-  const pending = [folderId];
-  while (pending.length > 0) {
-    const parentId = pending.pop()!;
-    for (const item of items) {
-      if (item.node_kind !== "folder" || item.parent_id !== parentId) continue;
-      result.push(item.id);
-      pending.push(item.id);
-    }
-  }
-  return result;
 }
 
 function hasDragType(transfer: DataTransfer, type: string) {

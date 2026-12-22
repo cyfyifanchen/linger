@@ -44,8 +44,7 @@ and context continuity against the supplied existing project pages:
   write the complete updated project page.
 - If a matching project file exists, preserve its supported facts. Keep a
   section with `{"keep": true}` when this run's evidence adds or changes nothing
-  it describes; a section you write follows the current section rules,
-  reorganizing its existing facts as needed.
+  it describes. Keep earlier wording when adding facts to a section.
 
 ## Project Grouping Rules
 

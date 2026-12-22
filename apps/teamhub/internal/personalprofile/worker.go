@@ -122,10 +122,12 @@ func (s *Service) claim(ctx context.Context, generationID string, attempt int) (
 	claimed.sources = sources
 	if baseRevisionID != nil {
 		claimed.BaseRevisionID = *baseRevisionID
-		var baseline Document
-		if err = tx.QueryRow(ctx, `SELECT profile FROM personal_profile_revisions WHERE id=$1 AND tenant_id=$2 AND owner_actor_id=$3`, *baseRevisionID, claimed.TenantID, claimed.ActorID).Scan(&baseline); err != nil {
+		revision, loadErr := loadRawRevision(ctx, tx, claimed.TenantID, claimed.ActorID, *baseRevisionID)
+		if loadErr != nil {
 			return claimedGeneration{}, false, s.failGeneration(ctx, tx, claimed.ID, "BASE_PROFILE_MISSING", nil)
 		}
+		claimed.BaselineLanguage = revision.Language
+		baseline := revision.Profile
 		claimed.BaselineProfile = string(CanonicalJSON(baseline))
 		sanitizeLegacyDocument(&baseline)
 		claimed.PromptBaselineProfile = string(CanonicalJSON(baseline))
@@ -139,7 +141,7 @@ func (s *Service) claim(ctx context.Context, generationID string, attempt int) (
 type claimedGeneration struct {
 	SubjectDisplayName               string
 	ID, TenantID, ActorID, AccountID string
-	BaseRevisionID                   string
+	BaseRevisionID, BaselineLanguage string
 	// BaselineProfile is the stored base Document's canonical JSON for
 	// publication comparison, while PromptBaselineProfile is the sanitized copy
 	// passed to the generator so legacy upper bounds do not re-enter prompts.
@@ -208,7 +210,12 @@ func (s *Service) executeClaimedSources(ctx context.Context, claimed claimedGene
 	if s.generator == nil {
 		return s.finishFailed(ctx, claimed.ID, "PROFILE_GENERATOR_UNAVAILABLE")
 	}
+	language, err := s.OutputLanguage(ctx, claimed.TenantID, claimed.ActorID)
+	if err != nil {
+		return err
+	}
 	result, genErr := s.generator.Generate(ctx, GenerationRequest{
+		OutputLanguage: language, BaselineLanguage: claimed.BaselineLanguage,
 		TenantID: claimed.TenantID, OwnerActorID: claimed.ActorID, SubjectDisplayName: claimed.SubjectDisplayName,
 		PromptVersion: PromptVersion, BaselineProfile: claimed.PromptBaselineProfile, Documents: collected.profile,
 	})
@@ -239,7 +246,7 @@ func (s *Service) executeClaimedSources(ctx context.Context, claimed claimedGene
 	if result.Profile, genErr = NormalizeDocument(result.Profile); genErr != nil {
 		return s.finishFailed(ctx, claimed.ID, "INVALID_PROFILE_OUTPUT")
 	}
-	return s.finishSucceeded(ctx, claimed, result, collected.insight)
+	return s.finishSucceeded(ctx, claimed, result, collected.insight, language)
 }
 
 // Only admitted, nonempty content can support a Profile revision.
@@ -412,7 +419,7 @@ func importErrorCode(err error) string {
 	}
 }
 
-func (s *Service) finishSucceeded(ctx context.Context, claimed claimedGeneration, result GenerationResult, insight []InsightDocument) error {
+func (s *Service) finishSucceeded(ctx context.Context, claimed claimedGeneration, result GenerationResult, insight []InsightDocument, language string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -446,7 +453,9 @@ func (s *Service) finishSucceeded(ctx context.Context, claimed claimedGeneration
 	revisionID := currentID
 	if currentID == "" || string(CanonicalJSON(result.Profile)) != claimed.BaselineProfile {
 		var published bool
-		revisionID, published, err = publishRevision(ctx, tx, claimed.TenantID, claimed.ActorID, claimed.BaseRevisionID, result.Profile, claimed.ID, nil)
+		revisionID, published, err = publishRevision(ctx, tx, claimed.TenantID, claimed.ActorID, claimed.BaseRevisionID, result.Profile, revisionOptions{
+			promptVersion: PromptVersion, language: language, generationID: claimed.ID, syncMemory: true,
+		})
 		if err != nil {
 			return err
 		}

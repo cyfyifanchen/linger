@@ -150,6 +150,16 @@ func TestLiveKitCompletionKeepsSpeechAcrossStopBoundary(t *testing.T) {
 	if countRows(t, env, "SELECT count(*) FROM messages WHERE room_id=$1 AND author_actor_id='actor_acme_official'", direct.roomID) != 1 {
 		t.Fatal("completion must publish exactly one Room message")
 	}
+	// Opening meeting files directly must not crowd out an ordinary audio file.
+	for _, id := range []string{originals[1].DocumentID, originals[0].DocumentID, completed.DocumentID.String, completed.TranscriptDocumentID.String} {
+		if err := documents.RecordRecentOpen(ctx, "account_alice", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recent, err := documents.List(ctx, document.ListInput{AccountID: "account_alice", View: document.ViewRecent, Limit: 1})
+	if err != nil || len(recent.Items) != 1 || recent.Items[0].ID != originals[1].DocumentID || recent.HasMore {
+		t.Fatalf("meeting file in Recent: %+v err=%v", recent.Items, err)
+	}
 	// Ready meeting files disappear from BOTH Shared surfaces, without losing
 	// their original Document access or changing ownership/placements.
 	for _, endpoint := range []string{"/v0/library/documents?view=shared&limit=100", "/v0/tenants/" + capture.TenantID + "/me/shared-document-tree"} {

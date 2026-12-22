@@ -1,8 +1,16 @@
-import { assertDirectoryLock, withDirectoryLock } from "../filesystem-lock.js";
+import {
+  assertDirectoryLock,
+  canonicalRealDirectory,
+  canonicalRealFile,
+  hasFileIdentity,
+  UnsafeDirectoryError,
+  withDirectoryLock,
+} from "../filesystem-lock.js";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, type Dirent } from "node:fs";
+import { constants, type BigIntStats, type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isNodeError } from "@linger/service-kit";
 import {
   collectionSessionPath,
   pocketNoteSessionPath,
@@ -122,48 +130,10 @@ export async function readWorkspaceText(
   relativePath: string,
   maxBytes = MAX_SOURCE_BYTES,
 ): Promise<string | undefined> {
-  const parts = relativePath.split("/");
-  if (
-    parts.some(
-      (part) => !part || part === "." || part === ".." || part.includes("\\"),
-    )
-  )
-    return undefined;
-  try {
-    let current = workspaceRoot;
-    for (const part of ["", ...parts]) {
-      if (part) current = path.join(current, part);
-      const stat = await fs.lstat(current);
-      if (stat.isSymbolicLink()) return undefined;
-    }
-    const file = await fs.open(
-      current,
-      constants.O_RDONLY | constants.O_NOFOLLOW,
-    );
-    try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size > maxBytes) return undefined;
-      const buffer = Buffer.alloc(maxBytes + 1);
-      let size = 0;
-      while (size < buffer.length) {
-        const { bytesRead } = await file.read(
-          buffer,
-          size,
-          buffer.length - size,
-          size,
-        );
-        if (bytesRead === 0) break;
-        size += bytesRead;
-      }
-      if (size > maxBytes) return undefined;
-      return buffer.subarray(0, size).toString("utf8");
-    } finally {
-      await file.close();
-    }
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
+  const resolved = await resolveSafeWorkspacePath(workspaceRoot, relativePath);
+  if (resolved.status !== "ok") return undefined;
+  const read = await readSafeWorkspaceFile(resolved, maxBytes);
+  return read.status === "ok" ? read.text : undefined;
 }
 
 /** Trusted ingestion only: call after the corresponding Memory file has been applied. */
@@ -497,11 +467,11 @@ export function sessionSourceText(collection: SessionlyCollection): string {
 }
 
 /**
- * Only Session Raw's own message headings start a line with `## `, so a
- * message body cannot pose as another message and name its metadata.
+ * Reserve the Room message and attachment markers for the serializer. A
+ * literal heading in either body must not change the source of later text.
  */
 function escapeMessageHeadings(text: string): string {
-  return text.replace(/^## /gmu, "\\## ");
+  return text.replace(/^(?:## |### Attachment: )/gmu, "\\$&");
 }
 
 async function writeSessionSource(
@@ -561,7 +531,7 @@ async function writeSessionSource(
     },
   };
   const directory = sourceDirectory(source)!;
-  await ensureSafeDirectory(workspaceRoot, directory);
+  const targetDirectory = await ensureSafeDirectory(workspaceRoot, directory);
   const existing = await readRawManifest(workspaceRoot, directory);
   if (
     existing.present &&
@@ -570,17 +540,17 @@ async function writeSessionSource(
     throw new Error("Invalid Session source destination identity");
   }
   await atomicWrite(
-    path.join(workspaceRoot, directory, `${source.contentHash}.md`),
+    path.join(targetDirectory, `${source.contentHash}.md`),
     content,
   );
   // A separate manifest per source avoids lost updates between concurrent Rooms.
   await atomicWrite(
-    path.join(workspaceRoot, directory, "manifest.json"),
+    path.join(targetDirectory, "manifest.json"),
     JSON.stringify(source),
   );
   // Publish the verified manifest before removing old bytes.
   // Retain other dates and Rooms; this is version cleanup, not a history TTL.
-  await pruneSnapshots(workspaceRoot, directory, source.contentHash);
+  await pruneSnapshots(targetDirectory, source.contentHash);
 }
 
 async function writePocketNoteSource(
@@ -619,7 +589,7 @@ async function writePocketNoteSource(
     representationFormat: "markdown",
   };
   const directory = sourceDirectory(source)!;
-  await ensureSafeDirectory(workspaceRoot, directory);
+  const targetDirectory = await ensureSafeDirectory(workspaceRoot, directory);
   const existing = await readRawManifest(workspaceRoot, directory);
   if (
     existing.present &&
@@ -628,14 +598,14 @@ async function writePocketNoteSource(
     throw new Error("Invalid Pocket Note source destination identity");
   }
   await atomicWrite(
-    path.join(workspaceRoot, directory, `${source.contentHash}.md`),
+    path.join(targetDirectory, `${source.contentHash}.md`),
     text,
   );
   await atomicWrite(
-    path.join(workspaceRoot, directory, "manifest.json"),
+    path.join(targetDirectory, "manifest.json"),
     JSON.stringify(source),
   );
-  await pruneSnapshots(workspaceRoot, directory, source.contentHash);
+  await pruneSnapshots(targetDirectory, source.contentHash);
 }
 
 /**
@@ -872,47 +842,40 @@ async function readRawManifest(
   workspaceRoot: string,
   directory: string,
 ): Promise<{ present: boolean; source?: RawSource }> {
-  try {
-    let current = workspaceRoot;
-    // Distinguish a missing manifest from unsafe paths, malformed data or a
-    // broken publication (fail closed).
-    const parts = ["", ...directory.split("/"), "manifest.json"];
-    for (const [index, part] of parts.entries()) {
-      if (part) current = path.join(current, part);
-      const stat = await fs.lstat(current);
-      if (
-        stat.isSymbolicLink() ||
-        (index === parts.length - 1 ? !stat.isFile() : !stat.isDirectory())
-      ) {
-        return { present: true };
-      }
-    }
-    const text = await readWorkspaceText(
-      workspaceRoot,
-      `${directory}/manifest.json`,
-      16_000,
-    );
-    const source =
-      text === undefined ? undefined : parseRawManifest(text, directory);
-    return { present: true, ...(source ? { source } : {}) };
-  } catch (error) {
-    if (isMissing(error)) return { present: false };
-    throw error;
-  }
+  // Distinguish a missing manifest from unsafe paths, malformed data or a
+  // broken publication (fail closed).
+  const resolved = await resolveSafeWorkspacePath(
+    workspaceRoot,
+    `${directory}/manifest.json`,
+  );
+  if (resolved.status === "missing") return { present: false };
+  if (resolved.status !== "ok") return { present: true };
+  const read = await readSafeWorkspaceFile(resolved, 16_000);
+  if (read.status === "missing") return { present: false };
+  if (read.status !== "ok") return { present: true };
+  const source =
+    read.text === undefined
+      ? undefined
+      : parseRawManifest(read.text, directory);
+  return { present: true, ...(source ? { source } : {}) };
 }
 
 async function safeDirectoryEntries(
   workspaceRoot: string,
   directory: string,
 ): Promise<Dirent[]> {
+  const parts = directory.split("/");
+  if (
+    parts.some(
+      (part) => !part || part === "." || part === ".." || part.includes("\\"),
+    )
+  ) {
+    return [];
+  }
+  const resolved = await resolveSafeDirectory(workspaceRoot, parts);
+  if (resolved.status !== "ok") return [];
   try {
-    let current = workspaceRoot;
-    for (const part of ["", ...directory.split("/")]) {
-      if (part) current = path.join(current, part);
-      const stat = await fs.lstat(current);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
-    }
-    return (await fs.readdir(current, { withFileTypes: true })).sort(
+    return (await fs.readdir(resolved.path, { withFileTypes: true })).sort(
       (left, right) => left.name.localeCompare(right.name),
     );
   } catch (error) {
@@ -958,47 +921,62 @@ async function* rawManifestDirectories(
 }
 
 async function pruneSnapshots(
-  workspaceRoot: string,
-  directory: string,
+  canonicalDirectory: string,
   keepHash?: string,
 ): Promise<void> {
-  for (const entry of await safeDirectoryEntries(workspaceRoot, directory)) {
+  const verified = await validateReadDirectory(canonicalDirectory);
+  if (verified.status !== "ok") return;
+  let entries: Dirent[];
+  try {
+    entries = (await fs.readdir(verified.path, { withFileTypes: true })).sort(
+      (left, right) => left.name.localeCompare(right.name),
+    );
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  for (const entry of entries) {
     if (
       entry.isFile() &&
       /^[a-f0-9]{64}\.md$/u.test(entry.name) &&
       entry.name !== `${keepHash}.md`
     ) {
       assertDirectoryLock();
-      await fs.unlink(path.join(workspaceRoot, directory, entry.name));
+      await fs.unlink(path.join(verified.path, entry.name));
     }
   }
 }
 
-async function ensureSafeDirectory(
+export async function ensureSafeDirectory(
   root: string,
   relative: string,
-): Promise<void> {
+): Promise<string> {
   if (
-    relative.split("/").some((part) => !part || part === "." || part === "..")
+    relative
+      .split("/")
+      .some(
+        (part) => !part || part === "." || part === ".." || part.includes("\\"),
+      )
   )
     throw new Error("Invalid source directory");
-  if ((await fs.lstat(root)).isSymbolicLink())
-    throw new Error("Unsafe source workspace");
-  let current = root;
+  let current = await canonicalRealDirectory(root, "Unsafe source workspace");
   for (const part of relative.split("/")) {
-    current = path.join(current, part);
+    const next = path.join(current, part);
     try {
-      await fs.mkdir(current, { mode: 0o700 });
+      await fs.mkdir(next, { mode: 0o700 });
     } catch (error) {
       if (
         !(error instanceof Error && "code" in error && error.code === "EEXIST")
       )
         throw error;
     }
-    const stat = await fs.lstat(current);
-    if (!stat.isDirectory() || stat.isSymbolicLink())
-      throw new Error("Unsafe source directory");
+    current = await canonicalRealDirectory(
+      next,
+      "Unsafe source directory",
+      current,
+    );
   }
+  return current;
 }
 
 async function atomicWrite(target: string, content: string): Promise<void> {
@@ -1015,10 +993,137 @@ async function atomicWrite(target: string, content: string): Promise<void> {
   }
 }
 
+type SafeDirectoryResult =
+  | { readonly status: "ok"; readonly path: string }
+  | { readonly status: "missing" }
+  | { readonly status: "unsafe" };
+
+type SafeWorkspacePathResult =
+  | { readonly status: "ok"; readonly path: string; readonly stat: BigIntStats }
+  | { readonly status: "missing" }
+  | { readonly status: "unsafe" };
+
+async function validateReadDirectory(
+  candidate: string,
+  knownCanonicalParent?: string,
+): Promise<SafeDirectoryResult> {
+  try {
+    return {
+      status: "ok",
+      path: await canonicalRealDirectory(
+        candidate,
+        "Unsafe source read directory",
+        knownCanonicalParent,
+      ),
+    };
+  } catch (error) {
+    if (error instanceof UnsafeDirectoryError) return { status: "unsafe" };
+    if (isMissingPath(error)) return { status: "missing" };
+    if (isNodeError(error, "ELOOP")) return { status: "unsafe" };
+    throw error;
+  }
+}
+
+async function resolveSafeDirectory(
+  workspaceRoot: string,
+  parts: readonly string[],
+): Promise<SafeDirectoryResult> {
+  const root = await validateReadDirectory(workspaceRoot);
+  if (root.status !== "ok") return root;
+  let current = root.path;
+  for (const part of parts) {
+    const next = await validateReadDirectory(path.join(current, part), current);
+    if (next.status !== "ok") return next;
+    current = next.path;
+  }
+  return { status: "ok", path: current };
+}
+
+/** Resolve each directory segment top-down once and validate the leaf file against symlinks and reparse points. */
+async function resolveSafeWorkspacePath(
+  workspaceRoot: string,
+  relativePath: string,
+): Promise<SafeWorkspacePathResult> {
+  const parts = relativePath.split("/");
+  if (
+    parts.some(
+      (part) => !part || part === "." || part === ".." || part.includes("\\"),
+    )
+  ) {
+    return { status: "unsafe" };
+  }
+  const parent = await resolveSafeDirectory(workspaceRoot, parts.slice(0, -1));
+  if (parent.status !== "ok") return parent;
+  try {
+    const leaf = await canonicalRealFile(
+      path.join(parent.path, parts.at(-1)!),
+      "Unsafe source read file",
+      parent.path,
+    );
+    return { status: "ok", path: leaf.path, stat: leaf.stat };
+  } catch (error) {
+    if (error instanceof UnsafeDirectoryError) return { status: "unsafe" };
+    if (isMissingPath(error)) return { status: "missing" };
+    if (isNodeError(error, "ELOOP")) return { status: "unsafe" };
+    throw error;
+  }
+}
+
+async function readSafeWorkspaceFile(
+  resolved: Extract<SafeWorkspacePathResult, { readonly status: "ok" }>,
+  maxBytes: number,
+): Promise<
+  | { readonly status: "ok"; readonly text?: string }
+  | { readonly status: "missing" }
+  | { readonly status: "unsafe" }
+> {
+  try {
+    const file = await fs.open(
+      resolved.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW,
+    );
+    try {
+      const stat = await file.stat({ bigint: true });
+      const resolvedHasId = hasFileIdentity(resolved.stat);
+      const openHasId = hasFileIdentity(stat);
+      if (
+        !stat.isFile() ||
+        resolvedHasId !== openHasId ||
+        (resolvedHasId &&
+          openHasId &&
+          (stat.dev !== resolved.stat.dev || stat.ino !== resolved.stat.ino))
+      ) {
+        return { status: "unsafe" };
+      }
+      if (stat.size > BigInt(maxBytes)) return { status: "ok" };
+      const buffer = Buffer.alloc(maxBytes + 1);
+      let size = 0;
+      while (size < buffer.length) {
+        const { bytesRead } = await file.read(
+          buffer,
+          size,
+          buffer.length - size,
+          size,
+        );
+        if (bytesRead === 0) break;
+        size += bytesRead;
+      }
+      if (size > maxBytes) return { status: "ok" };
+      return { status: "ok", text: buffer.subarray(0, size).toString("utf8") };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (isMissingPath(error)) return { status: "missing" };
+    if (isNodeError(error, "ELOOP")) return { status: "unsafe" };
+    throw error;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  return isNodeError(error, "ENOENT") || isNodeError(error, "ENOTDIR");
+}
+
 function isMissing(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    ["ENOENT", "ENOTDIR", "ELOOP"].includes(String(error.code))
-  );
+  return isMissingPath(error) || isNodeError(error, "ELOOP");
 }

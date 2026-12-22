@@ -8,8 +8,10 @@
   The built-in guides (`guides/`, bundled in Web, never Documents or Wiki
   sources) are example pages: rows in the My pages root, below one's own
   pages (alone, above a bar that points to New and drops, while nothing is
-  owned), and covers at the end of Recent, after the Documents opened most
-  recently, so Recent always shows. Each guide reads at
+  owned). Recent shows up to twelve explicitly opened files from My pages or
+  Shared with me across folders, newest open first. Hide it when empty.
+  Guides, generated Wiki pages, imported mail and meeting files stay out.
+  A personal page used as a Wiki source remains eligible. Each guide reads at
   `/library/guides/:guideId`.
   An empty Shared with me root, and Meetings before the first meeting, show
   the same kind of bar saying where their items come from. The bars carry no
@@ -23,6 +25,19 @@
   `?folder=<placement id>` opens one Folder: a breadcrumb, then only its direct
   child Folders and Documents from that tab's tree. On My pages the New menu
   and file drops target the open Folder.
+- On desktop Web and in the Desktop shell, Home offers file selection and
+  folder menus. Touch-only browsers keep the original file links, single-file
+  actions and folder navigation. File icons remain links on hover and focus.
+  Only Select enters selection mode, replacing the icons of direct Documents
+  in the current folder with checkboxes. Shift uses the displayed sort order.
+  Changing Tenant, tab or folder clears the selection. Guides, Recent,
+  pending uploads, Meetings and folders are never batch targets.
+  Send one move or trash request for at most 500 Documents. Moving shared
+  Documents organizes private mappings. Trash requires delete permission
+  on every original and a single confirmation for the exact selection.
+  Keep stale confirmations visible and disabled even if a refresh empties
+  the folder. Refresh document caches using the IDs submitted for deletion.
+  Folder menus on Home support rename, move and empty-folder deletion.
 - Uploads (Import, Upload folder, file or folder drops) recreate dropped folder
   structure as personal Folders, then upload files sequentially. The pending
   queue lives in `library-upload-queue.ts` outside React state so it survives
@@ -44,8 +59,8 @@
   import/export, trash/restore, ancestor expansion, active reveal, scroll
   restoration, keyboard, and menu behavior behind the shared tree module.
 - Shared with me is a Binding-derived smart view of accessible Documents not
-  owned by the current Human. It never creates a Placement or masquerades as a
-  Folder. Copy to My Documents creates an independent Document through the
+  owned by the current Human. Its optional folder mappings are private to
+  that Human and never change ownership or access. Copy to My Documents creates an independent Document through the
   canonical Duplicate command and then opens the new identity.
 - Do not expose Favorite controls or views; TeamHub keeps no Favorite records
   or events.

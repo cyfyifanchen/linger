@@ -73,8 +73,9 @@ func TestHumanEditsOwnProfile(t *testing.T) {
 		return status, decoded
 	}
 
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
 	status, revision := replace(first, edited)
-	if status != http.StatusOK || revision["id"] == first {
+	if status != http.StatusOK || revision["id"] == first || revision["language"] != "en" {
 		t.Fatalf("edit=%d %v", status, revision)
 	}
 	second, _ := revision["id"].(string)

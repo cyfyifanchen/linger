@@ -130,7 +130,7 @@ func (w *captureQuickNotesWorker) Work(ctx context.Context, job *river.Job[Captu
 // Capture and tells the Room. Failures retry with stepped backoff; the last
 // attempt gives the notes up so the Message stops waiting for them.
 func (s *Service) writeCaptureQuickNotes(ctx context.Context, captureID string, lastAttempt bool) error {
-	session, err := s.queries.GetPendingCaptureQuickNotes(ctx, captureID)
+	pending, err := s.queries.GetPendingCaptureQuickNotes(ctx, captureID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -138,7 +138,8 @@ func (s *Service) writeCaptureQuickNotes(ctx context.Context, captureID string, 
 		return err
 	}
 	started := time.Now()
-	notes, err := s.composeCaptureQuickNotes(ctx, session)
+	session := pending.CaptureSession
+	notes, err := s.composeCaptureQuickNotes(ctx, session, pending.OutputLanguage)
 	if err != nil {
 		if !lastAttempt {
 			return err
@@ -154,7 +155,7 @@ func (s *Service) writeCaptureQuickNotes(ctx context.Context, captureID string, 
 	return s.settleCaptureQuickNotes(ctx, session, "ready", encoded, notes.Title)
 }
 
-func (s *Service) composeCaptureQuickNotes(ctx context.Context, session store.CaptureSession) (voicequicknotes.Notes, error) {
+func (s *Service) composeCaptureQuickNotes(ctx context.Context, session store.CaptureSession, outputLanguage string) (voicequicknotes.Notes, error) {
 	if s.quickNotes == nil {
 		return voicequicknotes.Notes{}, errors.New("no model writes recording quick notes")
 	}
@@ -162,7 +163,7 @@ func (s *Service) composeCaptureQuickNotes(ctx context.Context, session store.Ca
 	if err != nil {
 		return voicequicknotes.Notes{}, err
 	}
-	return s.quickNotes.Write(ctx, roomagent.ModelCallOwner{TenantID: session.TenantID, OwnerActorID: session.CreatedByActorID}, session.ID, transcript)
+	return s.quickNotes.Write(ctx, roomagent.ModelCallOwner{TenantID: session.TenantID, OwnerActorID: session.CreatedByActorID}, session.ID, transcript, outputLanguage)
 }
 
 func (s *Service) quickNotesTranscript(ctx context.Context, session store.CaptureSession) (string, error) {

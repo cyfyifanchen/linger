@@ -164,6 +164,21 @@ const desktopConfig = z.object({
     .refine(isUploadUrl)
     .optional()
     .catch(undefined),
+  // Optional self-hosted/dev override for one-time anonymous setup telemetry
+  // (docs/setup-telemetry.md). Invalid values are dropped safely.
+  setupTelemetryUrl: z.string().refine(isUploadUrl).optional().catch(undefined),
+  // App version recorded on first launch so the one-time anonymous setup
+  // telemetry prompt never triggers on first install and only becomes eligible
+  // after a subsequent update.
+  setupTelemetryBaselineVersion: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .catch(undefined),
+  // Permanently set to true as soon as the user interacts with the one-time
+  // setup telemetry prompt (Share, No thanks, Close, Esc, or backdrop).
+  setupTelemetryPrompted: z.boolean().optional().catch(undefined),
   // Persisted when a Windows NVIDIA driver update requires a reboot, so the
   // next launch after reboot can auto-recheck local models and surface a ready
   // notice for the model the person tried to unlock.
@@ -279,6 +294,19 @@ export function configuredUpdateFeedUrl(
   return (
     env.LINGER_UPDATE_FEED_URL?.trim() || config.updateFeedUrl || undefined
   );
+}
+
+/**
+ * Effective V2 update channel override from `LINGER_UPDATE_CHANNEL`, if valid.
+ * Kept inside the config boundary so callers do not read raw `process.env`.
+ */
+export function configuredUpdateChannelEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): DesktopConfig["updateChannel"] | undefined {
+  const raw = env.LINGER_UPDATE_CHANNEL?.trim();
+  return raw === "stable" || raw === "beta" || raw === "canary"
+    ? raw
+    : undefined;
 }
 
 /**

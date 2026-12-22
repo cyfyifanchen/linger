@@ -511,9 +511,12 @@
   streaming is unavailable, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls), and
   Antigravity (isolated headless `agy`
-  `--input-format text|stream-json --output-format stream-json` with native
-  `--json-schema`, `--gemini_dir`, a `PreToolUse` hook denying all tools except
-  `finish`, and resident `AntigravityModelSessions` reuse for streaming/multi-turn
+  `--input-format text|stream-json --output-format stream-json` without
+  `--json-schema`, embedding the JSON schema and a no-native-tools directive in
+  prompt-guided instructions for all structured calls, `--gemini_dir`, a
+  `PreToolUse` hook denying all tools, a 2-agent-step / 8-tool-step internal
+  tool-loop circuit breaker, per-step usage deduplication and reconciliation, and
+  resident `AntigravityModelSessions` reuse for streaming/multi-turn
   `SessionKey`-scoped structured or text calls), normalizing reasoning effort against that model,
   sharing a stable empty working directory across non-workspace calls, and
   calling `ensureLocalModel` for Pi library models on demand.

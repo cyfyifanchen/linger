@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
   useRef,
@@ -10,6 +10,7 @@ import { useNavigate } from "react-router";
 
 import { useDocumentAnchorLinks } from "@/components/document-anchor-links";
 import { documentDetailPath } from "@/features/rooms/files/document-detail-routes";
+import { documentQueryKey } from "@/features/rooms/room-queries";
 import { personalWikiDocumentsQueryKey } from "@/features/teamhub/document-queries";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
@@ -20,7 +21,16 @@ import { useT } from "@/i18n/use-translation";
 import { isWikiCitationHref } from "./wiki-citation-links";
 import { wikiMessages as m } from "./wiki.messages";
 
-type WikiDocument = Pick<TeamHubDocument, "id" | "tenant_id" | "from">;
+// Let the layout recognize the destination while TeamHub opens it. Directory
+// metadata must never overwrite a newer Document or skip revalidation.
+export function seedWikiDocumentQuery(
+  queryClient: QueryClient,
+  page: TeamHubDocument,
+) {
+  const key = documentQueryKey(page.tenant_id, page.id);
+  if (!queryClient.getQueryData(key))
+    queryClient.setQueryData(key, page, { updatedAt: 0 });
+}
 
 export function resolveWikiPageReference(reference: string, pageKey: string) {
   const value = reference.trim();
@@ -40,14 +50,14 @@ export function resolveWikiPageReference(reference: string, pageKey: string) {
 
 export async function findWikiPageDocument(
   client: Pick<TeamHubClient, "api">,
-  source: WikiDocument,
+  source: TeamHubDocument,
   wikiId: string,
   pageKey: string,
 ) {
   // Match the publisher's Markdown-file and directory-index resolution order.
   const primaryKey = pageKey.endsWith(".md") ? pageKey : `${pageKey}.md`;
   const indexKey = pageKey.endsWith(".md") ? undefined : `${pageKey}/index.md`;
-  const matchesPage = (item: WikiDocument, key: string) =>
+  const matchesPage = (item: TeamHubDocument, key: string) =>
     item.tenant_id === source.tenant_id &&
     item.from.some(
       (binding) =>
@@ -55,9 +65,9 @@ export async function findWikiPageDocument(
         binding.context_id === wikiId &&
         binding.page_key === key,
     );
-  if (matchesPage(source, primaryKey)) return source.id;
-  let indexDocumentId =
-    indexKey && matchesPage(source, indexKey) ? source.id : undefined;
+  if (matchesPage(source, primaryKey)) return source;
+  let indexDocument =
+    indexKey && matchesPage(source, indexKey) ? source : undefined;
 
   const seen = new Set<string>();
   let cursor: string | undefined;
@@ -71,11 +81,9 @@ export async function findWikiPageDocument(
       }),
     );
     const target = page.items.find((item) => matchesPage(item, primaryKey));
-    if (target) return target.id;
-    if (indexKey && !indexDocumentId) {
-      indexDocumentId = page.items.find((item) =>
-        matchesPage(item, indexKey),
-      )?.id;
+    if (target) return target;
+    if (indexKey && !indexDocument) {
+      indexDocument = page.items.find((item) => matchesPage(item, indexKey));
     }
     if (!page.page.has_more) break;
     cursor = page.page.next_cursor;
@@ -83,7 +91,7 @@ export async function findWikiPageDocument(
       throw new Error("Wiki directory could not be loaded. Please try again.");
     seen.add(cursor);
   } while (cursor);
-  if (indexDocumentId) return indexDocumentId;
+  if (indexDocument) return indexDocument;
   throw new Error(
     "This linked Wiki page is unavailable or you no longer have access.",
   );
@@ -91,7 +99,7 @@ export async function findWikiPageDocument(
 
 export function useWikiDocumentLinks(
   client: TeamHubClient,
-  document: WikiDocument | undefined,
+  document: TeamHubDocument | undefined,
   contentRef: RefObject<HTMLElement | null>,
 ) {
   const navigate = useNavigate();
@@ -156,7 +164,7 @@ export function useWikiDocumentLinks(
       .fetchQuery({
         queryKey: [
           ...personalWikiDocumentsQueryKey(document.tenant_id),
-          "link-target",
+          "link-document",
           binding.context_id,
           target.pageKey,
         ],
@@ -170,12 +178,13 @@ export function useWikiDocumentLinks(
         staleTime: 60_000,
         retry: false,
       })
-      .then((targetId) => {
+      .then((page) => {
         if (request.current !== currentRequest) return;
+        seedWikiDocumentQuery(queryClient, page);
         setPending(false);
         void navigate(
           documentDetailPath({
-            documentId: targetId,
+            documentId: page.id,
             tenantId: document.tenant_id,
           }) + target.hash,
         );

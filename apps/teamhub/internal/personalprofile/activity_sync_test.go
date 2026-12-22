@@ -222,10 +222,52 @@ func TestEnforceActivitySyncPreservationGuards(t *testing.T) {
 	}
 }
 
+func TestStyleUpdateTranslatesProtectedProseButKeepsVerifiedHistory(t *testing.T) {
+	input := ActivitySyncRequest{OutputLanguage: "zh-CN", BaselineLanguage: "en", BaselineProfile: validActivitySyncDoc(), HumanMessages: []StyleSampleMessage{{Text: "A sample."}}}
+	out := input.BaselineProfile
+	candidate := validActivitySyncDoc()
+	candidate.Preferences.Overview = "\u559c\u6b22\u7b80\u77ed\u7684\u6458\u8981\u3002"
+	candidate.Background.Timeline[0].Role = "\u5de5\u7a0b\u5e08"
+	modules := []string{"background", "preferences"}
+	same := input
+	same.OutputLanguage = same.BaselineLanguage
+	if err := applyReadOnlyTranslations(same, &out, candidate, modules); err != nil || out.Preferences.Overview != input.BaselineProfile.Preferences.Overview || out.Background.Timeline[0].Role != input.BaselineProfile.Background.Timeline[0].Role {
+		t.Fatalf("same-language update changed a protected module: %v", err)
+	}
+	legacy := input
+	legacy.BaselineLanguage = ""
+	if err := applyReadOnlyTranslations(legacy, &out, candidate, []string{"preferences"}); err != nil || out.Preferences.Overview != candidate.Preferences.Overview || out.Background.Timeline[0].Role != input.BaselineProfile.Background.Timeline[0].Role {
+		t.Fatalf("legacy update did not respect translated modules: %v", err)
+	}
+	out = input.BaselineProfile
+	// The model's list cannot suppress part of a known language switch.
+	if err := applyReadOnlyTranslations(input, &out, candidate, nil); err != nil {
+		t.Fatal(err)
+	}
+	if out.Preferences.Overview != candidate.Preferences.Overview || out.Background.Timeline[0].Role != candidate.Background.Timeline[0].Role {
+		t.Fatal("retained prose was not translated")
+	}
+	for _, change := range []func(*Document){
+		func(d *Document) { d.Background.Timeline[0].Organization = "Other" },
+		func(d *Document) { d.Background.Timeline[0].Period = "2010" },
+		func(d *Document) { d.Background.Timeline = nil },
+		func(d *Document) { d.Preferences.Overview = "" },
+		func(d *Document) { d.Preferences.Points = []Point{{Title: "Extra", Text: "Invented."}} },
+	} {
+		invalid := validActivitySyncDoc()
+		change(&invalid)
+		out = input.BaselineProfile
+		if err := applyReadOnlyTranslations(input, &out, invalid, modules); err == nil {
+			t.Fatal("accepted a structural or identity change as a translation")
+		}
+	}
+}
+
 func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	baseline := validActivitySyncDoc()
 	updated := validActivitySyncDoc()
 	updated.Background.Overview = "Ada is a Staff Engineer at Acme leading backend architecture."
+	updated.WritingStyle.Overview = "\u53e5\u5b50\u7b80\u77ed\uff0c\u7ed3\u6784\u6e05\u6670\u3002"
 
 	var gotSchemaName string
 	var gotInstructions string
@@ -248,9 +290,10 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"model": "test-model",
 			"output": map[string]any{
-				"changed":        true,
-				"change_summary": "Updated current company and role.",
-				"profile":        updated,
+				"changed":              true,
+				"change_summary":       "Updated current company and role.",
+				"translated_read_only": []string{"writing_style"},
+				"profile":              updated,
 			},
 		})
 	}))
@@ -265,6 +308,8 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 		TenantID:           "t1",
 		OwnerActorID:       "a1",
 		RevisionID:         "rev_1",
+		OutputLanguage:     "zh-CN",
+		BaselineLanguage:   "en",
 		SubjectDisplayName: "Ada",
 		BaselineProfile:    baseline,
 		MemoryDelta: []MemoryDeltaEdit{
@@ -276,6 +321,11 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	}
 	if gotSchemaName != "personal_profile_activity_sync" {
 		t.Fatalf("schema_name = %q, want personal_profile_activity_sync", gotSchemaName)
+	}
+	if !strings.Contains(gotInstructions, "selected output language is zh-CN") || !strings.Contains(gotInstructions, "translate the entire existing Profile into zh-CN") ||
+		!strings.Contains(gotInstructions, "write the entire Profile in the selected language") ||
+		strings.Contains(gotInstructions, "Write all Profile text in English") {
+		t.Fatal("activity sync did not use the owner's language")
 	}
 	if !strings.Contains(gotInstructions, "Personal Profile incremental activity sync") {
 		t.Fatalf("expected activity-sync.md instructions, got %q", gotInstructions[:min(80, len(gotInstructions))])
@@ -289,7 +339,7 @@ func TestHTTPGeneratorSyncFromActivity(t *testing.T) {
 	if parsedInput.Capacity.TargetBytes != ActivitySyncTargetBytes || parsedInput.Capacity.MaxBytes != ActivitySyncMaxBytes || parsedInput.Capacity.Compact {
 		t.Fatalf("unexpected capacity in model input: %+v", parsedInput.Capacity)
 	}
-	if !res.Changed || res.Profile.Background.Overview != updated.Background.Overview {
+	if !res.Changed || res.Profile.Background.Overview != updated.Background.Overview || res.Profile.WritingStyle.Overview != updated.WritingStyle.Overview {
 		t.Fatalf("unexpected sync result: %+v", res)
 	}
 }

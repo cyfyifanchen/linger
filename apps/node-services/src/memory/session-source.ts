@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecordingIdTitle } from "../meeting-title.js";
 import { walkFiles } from "./fs-utils.js";
 import type { SessionlyCollection } from "./types.js";
 import { assertDateString } from "./date.js";
@@ -6,22 +7,23 @@ import { assertDateString } from "./date.js";
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 export const SESSION_PATH_PATTERN =
   /^evidence\/(\d{4}-\d{2}-\d{2})\/sessions\/((?:recordings\/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63})\.md$/u;
-const GENERATED_RECORDING_ID_TITLE =
-  /^(?:recording\s+)?(?:capture|recording)_[A-Za-z0-9_-]+$/iu;
 
 /**
- * Returns a published Session page's title when it is human-readable, ignoring
- * legacy titles that only carry a recording or capture ID.
+ * New Sessions have a personal language and title. Untagged Sessions keep
+ * their historical Quick Notes title, including in timeline filenames.
  */
 export function readableMeetingSummaryTitle(
-  rawTitle: unknown,
+  fields: Readonly<Record<string, unknown>>,
   captureId: string,
+  quickNotesTitle?: string | null,
 ): string | undefined {
+  if (!fields.language && quickNotesTitle?.trim()) return undefined;
+  const rawTitle = fields.title;
   if (typeof rawTitle !== "string") return undefined;
   const normalized = rawTitle.replace(/\s+/gu, " ").trim();
   if (!normalized) return undefined;
   if (captureId && normalized.includes(captureId)) return undefined;
-  if (GENERATED_RECORDING_ID_TITLE.test(normalized)) return undefined;
+  if (isRecordingIdTitle(normalized, captureId)) return undefined;
   return normalized;
 }
 

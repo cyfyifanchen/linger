@@ -11,6 +11,7 @@ func (a *App) publicRoutes() []contractRoute {
 	session := a.requireSession()
 	idempotencyKeyRequired := a.requireValidIdempotencyKey
 	return []contractRoute{
+		route(http.MethodPut, "/v0/account/generation-language", nil, session, a.setAccountGenerationLanguage),
 		route(http.MethodPost, "/v0/account/email", nil, session, a.changeEmail),
 		route(http.MethodPost, "/v0/account/password", nil, session, a.changePassword),
 		route(http.MethodPost, "/v0/auth/login", nil, a.login),
@@ -72,7 +73,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/documents/:documentId/history", httpapi.ListDocumentHistoryParams{}, session, a.listDocumentHistory),
 		route(http.MethodPost, "/v0/documents/:documentId/history/:historyEntryId/restore", nil, session, a.restoreDocumentHistoryEntry),
 		route(http.MethodPost, "/v0/documents/:documentId/history/checkpoints", nil, session, a.createDocumentHistoryCheckpoint),
-		route(http.MethodPost, "/v0/documents/:documentId/open", nil, session, a.openDocument),
+		route(http.MethodPost, "/v0/documents/:documentId/open", httpapi.OpenDocumentParams{}, session, a.openDocument),
+		route(http.MethodPost, "/v0/documents/:documentId/recent-open", nil, session, a.recordDocumentRecentOpen),
 		route(http.MethodPost, "/v0/documents/:documentId/read-session-credentials", nil, session, a.createDocumentReadSessionCredential),
 		route(http.MethodPost, "/v0/documents/:documentId/restore", nil, session, a.restoreDocument),
 		route(http.MethodPost, "/v0/documents/:documentId/room-bindings/:roomId/remove", nil, session, a.removeDocumentFromRoom),
@@ -219,6 +221,8 @@ func (a *App) publicRoutes() []contractRoute {
 		route(http.MethodDelete, "/v0/tenants/:tenantId/me/document-folders/:placementId", nil, session, a.deleteMyDocumentFolder),
 		route(http.MethodPatch, "/v0/tenants/:tenantId/me/document-placements/:placementId", nil, session, a.updateMyDocumentPlacement),
 		route(http.MethodGet, "/v0/tenants/:tenantId/me/document-tree", nil, session, a.getMyDocumentTree),
+		route(http.MethodPost, "/v0/tenants/:tenantId/me/library/documents/move", nil, session, a.moveLibraryDocuments),
+		route(http.MethodPost, "/v0/tenants/:tenantId/me/library/documents/trash", nil, session, a.trashLibraryDocuments),
 		route(http.MethodDelete, "/v0/tenants/:tenantId/me/meetings/:captureSessionId", nil, session, a.hideMeeting),
 		route(http.MethodGet, "/v0/tenants/:tenantId/me/pocket-notes", httpapi.ListPocketNotesParams{}, session, a.listPocketNotes),
 		route(http.MethodDelete, "/v0/tenants/:tenantId/me/pocket-notes/:noteDate", nil, session, a.deletePocketNote),

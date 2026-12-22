@@ -29,6 +29,7 @@ export function useUnifiedDocumentPageModel(sidebar?: {
   const editorRef = useRef<RoomDocumentEditor | null>(null);
   const data = useUnifiedDocumentData({
     client,
+    inPanel: Boolean(sidebar),
     documentId,
     documentRuntimeUrl: route.documentRuntimeUrl,
     tenantId,
@@ -205,6 +206,7 @@ function useUnifiedDocumentPanels() {
  */
 function useUnifiedDocumentData({
   client,
+  inPanel,
   documentId,
   documentRuntimeUrl,
   tenantId,
@@ -212,6 +214,7 @@ function useUnifiedDocumentData({
   client: TeamHubClient;
   documentId: string;
   documentRuntimeUrl: string | undefined;
+  inPanel: boolean;
   tenantId: string;
 }) {
   const tree = useQuery({
@@ -234,6 +237,7 @@ function useUnifiedDocumentData({
     session,
   } = useRoomDocumentSession({
     client,
+    inPanel,
     documentId,
     documentRuntimeUrl,
     tenantId,

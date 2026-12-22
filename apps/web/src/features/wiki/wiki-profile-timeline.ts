@@ -43,7 +43,7 @@ export function sanitizeProfileText(text: string): string {
 
 // Strips legacy upper-bound qualifiers (≤ / <=) and collapses identical
 // start/end years (2018–2018 → 2018). Empty periods stay blank.
-export function formatTimelinePeriod(period: string): string {
+export function formatTimelinePeriod(period: string, t?: Translate): string {
   let formatted = period.trim();
   if (UPPER_BOUND_MARKER.test(formatted)) {
     formatted = formatted.replace(RANGE_UPPER_BOUND, "$1–");
@@ -58,7 +58,10 @@ export function formatTimelinePeriod(period: string): string {
   }
   const sameYear = SAME_YEAR_RANGE.exec(formatted);
   if (sameYear) return sameYear[1]!;
-  return formatted;
+  // Sorting uses the canonical period. Localize only the reader's label.
+  return t
+    ? formatted.replace(ONGOING_PERIOD, () => t(m.ongoingPeriod))
+    : formatted;
 }
 
 // Orders entries newest first, whatever order the model wrote: ongoing roles

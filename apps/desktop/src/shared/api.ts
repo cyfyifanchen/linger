@@ -148,6 +148,12 @@ export interface DesktopVersionInfo {
   };
 }
 
+export interface SetupTelemetryState {
+  readonly eligible: boolean;
+}
+
+export type SetupTelemetryDecision = "share" | "dismiss";
+
 // The updater's progress as the page sees it; the same states the tray shows.
 export type DesktopUpdateState =
   | { readonly kind: "idle" }
@@ -604,6 +610,12 @@ export interface LingerDesktopApi {
   readonly diagnostics: {
     save(): Promise<void>;
   };
+  // One-time post-update anonymous setup telemetry opt-in. Older desktop apps
+  // lack it, so the page skips prompting when absent.
+  readonly setupTelemetry?: {
+    getState(): Promise<SetupTelemetryState>;
+    respond(decision: SetupTelemetryDecision): Promise<void>;
+  };
   // macOS only.
   readonly permissions?: {
     act(step: DesktopPermissionStep): Promise<void>;
@@ -780,4 +792,6 @@ export const IPC = {
   skydiveSnapshotConsentGet: "skydive.snapshot.consent.get",
   skydiveSnapshotConsentSet: "skydive.snapshot.consent.set",
   skydiveDelegate: "skydive.delegate",
+  setupTelemetryState: "setup-telemetry.state",
+  setupTelemetryRespond: "setup-telemetry.respond",
 } as const;

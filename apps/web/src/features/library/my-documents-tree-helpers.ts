@@ -47,18 +47,23 @@ export function updateMyDocumentTreeCache(
   };
 }
 
-export function isFolderMoveCycle(
+/** All invalid move destinations, including the folder itself. */
+export function folderMoveExclusions(
   sourceId: string,
-  targetId: string,
-  items: TeamHubDocumentPlacementNode[],
+  items: readonly TeamHubDocumentPlacementNode[],
 ) {
-  const itemsById = new Map(items.map((item) => [item.id, item]));
-  let currentId: string | undefined = targetId;
-  while (currentId !== undefined) {
-    if (currentId === sourceId) return true;
-    currentId = itemsById.get(currentId)?.parent_id;
+  const children = new Map<string, string[]>();
+  for (const node of items) {
+    if (node.node_kind !== "folder" || !node.parent_id) continue;
+    const ids = children.get(node.parent_id) ?? [];
+    ids.push(node.id);
+    children.set(node.parent_id, ids);
   }
-  return false;
+  const excluded = new Set([sourceId]);
+  for (const id of excluded) {
+    for (const child of children.get(id) ?? []) excluded.add(child);
+  }
+  return excluded;
 }
 
 /**

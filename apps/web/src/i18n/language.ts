@@ -61,7 +61,34 @@ function createTranslation(
   };
 }
 
-let translation = createTranslation(SOURCE_LANGUAGE, undefined);
+export const sourceTranslation = createTranslation(SOURCE_LANGUAGE, undefined);
+let translation = sourceTranslation;
+const loadedTranslations = new Map<Language, Translation>();
+
+/** Document readers can reuse a loaded catalog before mounting the editor. */
+export function getLoadedTranslation(
+  language: Language,
+): Translation | undefined {
+  return language === SOURCE_LANGUAGE
+    ? sourceTranslation
+    : loadedTranslations.get(language);
+}
+
+/** Load a document's catalog without changing the interface or the account. */
+export async function loadTranslation(
+  language: Language,
+): Promise<Translation> {
+  if (language === SOURCE_LANGUAGE) return sourceTranslation;
+  const cached = loadedTranslations.get(language);
+  if (cached) return cached;
+  const catalog = await catalogLoaders[language]();
+  // Another reader may have finished the same import while we waited.
+  const loaded =
+    loadedTranslations.get(language) ?? createTranslation(language, catalog);
+  loadedTranslations.set(language, loaded);
+  return loaded;
+}
+
 // A newer choice wins when two catalogs are still loading.
 let latestRequest = 0;
 const listeners = new Set<() => void>();
@@ -104,12 +131,20 @@ export function storedLanguage(): Language | undefined {
 }
 
 /** Shows `language`; false when a newer choice took over while it loaded. */
-async function showLanguage(language: Language): Promise<boolean> {
+async function showLanguage(
+  language: Language,
+  save?: () => Promise<void>,
+): Promise<boolean> {
   const request = ++latestRequest;
-  const catalog =
-    language === SOURCE_LANGUAGE ? undefined : await catalogLoaders[language]();
+  const next = await loadTranslation(language);
   if (request !== latestRequest) return false;
-  translation = createTranslation(language, catalog);
+  // Save only after the catalog is ready. A failed save leaves both the
+  // interface and the remembered choice on the previous language.
+  if (save) {
+    await save();
+    if (request !== latestRequest) return false;
+  }
+  translation = next;
   if (typeof document !== "undefined") {
     document.documentElement.lang = language;
     loadHanFont([language, ...navigator.languages]);
@@ -124,8 +159,11 @@ async function showLanguage(language: Language): Promise<boolean> {
  * A newer choice made while the catalog loads, here or in another tab, wins:
  * this one is then neither shown nor remembered.
  */
-export async function setLanguage(language: Language) {
-  if (!(await showLanguage(language))) return;
+export async function setLanguage(
+  language: Language,
+  save?: () => Promise<void>,
+) {
+  if (!(await showLanguage(language, save))) return;
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
   } catch {
@@ -156,6 +194,7 @@ export async function restoreLanguage() {
 /** Puts the interface back to English between tests. */
 export function resetLanguageForTest() {
   latestRequest += 1;
-  translation = createTranslation(SOURCE_LANGUAGE, undefined);
+  translation = sourceTranslation;
+  loadedTranslations.clear();
   for (const listener of listeners) listener();
 }

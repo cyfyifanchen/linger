@@ -13,8 +13,6 @@ const QUOTE = /^\s{0,3}>\s?/;
 const SENTENCE_END = /[.!?\u3002\uff01\uff1f]\s/g;
 // Inline Markdown building blocks shared by every channel renderer. Each uses
 // disjoint character classes so matching stays linear on adversarial lines.
-/** Inline code span delimiters; only a full backtick run can open or close one. */
-export const MARKDOWN_INLINE_CODE_SPLIT = /(?<!`)(`+)([^`]+?)\1(?!`)/;
 /** A link label, which never spans another `[` or a line break. */
 export const MARKDOWN_LINK_LABEL = String.raw`\[([^[\]\n]*)\]`;
 /** A link destination: `<url>` or a bare URL with one level of balanced parentheses. */
@@ -25,6 +23,86 @@ const LINK = new RegExp(
 );
 const KEY_UNSAFE = /[^A-Za-z0-9._:-]+/g;
 const KEY_SAFE_EXACT = /^[A-Za-z0-9._:-]+$/;
+
+export type MarkdownInlineCodePart =
+  | { readonly kind: "text"; readonly text: string }
+  | {
+      readonly kind: "code";
+      readonly ticks: string;
+      readonly raw: string;
+      readonly code: string;
+    };
+
+/**
+ * Splits a Markdown line into plain-text and inline-code spans using CommonMark
+ * equal-length backtick-run matching in O(n) time.
+ */
+export function splitMarkdownInlineCode(
+  line: string,
+): MarkdownInlineCodePart[] {
+  const runs: Array<{ readonly start: number; readonly length: number }> = [];
+  const runsByLength = new Map<number, number[]>();
+  for (let i = 0; i < line.length; ) {
+    if (line.charCodeAt(i) !== 96) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < line.length && line.charCodeAt(i) === 96) i += 1;
+    const length = i - start;
+    const runIndex = runs.length;
+    runs.push({ start, length });
+    const list = runsByLength.get(length);
+    if (list) list.push(runIndex);
+    else runsByLength.set(length, [runIndex]);
+  }
+  if (runs.length < 2) {
+    return line ? [{ kind: "text", text: line }] : [];
+  }
+
+  const parts: MarkdownInlineCodePart[] = [];
+  const cursorByLength = new Map<number, number>();
+  let textPos = 0;
+  for (let r = 0; r < runs.length; ) {
+    const open = runs[r]!;
+    const indices = runsByLength.get(open.length)!;
+    let cursor = cursorByLength.get(open.length) ?? 0;
+    while (cursor < indices.length && indices[cursor]! <= r) {
+      cursor += 1;
+    }
+    cursorByLength.set(open.length, cursor);
+    if (cursor >= indices.length) {
+      r += 1;
+      continue;
+    }
+    const closeRunIndex = indices[cursor]!;
+    const close = runs[closeRunIndex]!;
+    cursorByLength.set(open.length, cursor + 1);
+    if (open.start > textPos) {
+      parts.push({ kind: "text", text: line.slice(textPos, open.start) });
+    }
+    const raw = line.slice(open.start + open.length, close.start);
+    const code =
+      raw.length >= 2 &&
+      raw.startsWith(" ") &&
+      raw.endsWith(" ") &&
+      /[^ ]/.test(raw)
+        ? raw.slice(1, -1)
+        : raw;
+    parts.push({
+      kind: "code",
+      ticks: line.slice(open.start, open.start + open.length),
+      raw,
+      code,
+    });
+    textPos = close.start + close.length;
+    r = closeRunIndex + 1;
+  }
+  if (textPos < line.length) {
+    parts.push({ kind: "text", text: line.slice(textPos) });
+  }
+  return parts;
+}
 
 export interface ChannelPlainTextOptions {
   /** When false, omit raw URLs from Markdown links (for channels whose links are not clickable). */
@@ -92,13 +170,11 @@ function stripEmphasis(text: string): string {
 }
 
 function formatInline(line: string, includeLinkUrls: boolean): string {
-  return line
-    .split(MARKDOWN_INLINE_CODE_SPLIT)
-    .map((part, index) => {
-      if (index % 3 === 1) return "";
-      if (index % 3 === 2) return part;
+  return splitMarkdownInlineCode(line)
+    .map((part) => {
+      if (part.kind === "code") return part.code;
       return stripEmphasis(
-        part.replace(LINK, (_match, label: string, rawUrl: string) => {
+        part.text.replace(LINK, (_match, label: string, rawUrl: string) => {
           const url = unwrapMarkdownLinkUrl(rawUrl);
           if (!label || label === url) return url;
           return includeLinkUrls ? `${label} (${url})` : label;
@@ -145,6 +221,23 @@ export function channelPlainText(
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function sliceUtf16Safe(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  if (maxUnits <= 0) return "";
+  const end = isHighSurrogate(text.charCodeAt(maxUnits - 1))
+    ? maxUnits - 1
+    : maxUnits;
+  return text.slice(0, end);
+}
+
 function graphemeCut(text: string, maxChars: number): number {
   let cut = 0;
   for (const { index, segment } of segmenter.segment(text)) {
@@ -153,13 +246,22 @@ function graphemeCut(text: string, maxChars: number): number {
     cut = end;
   }
   if (cut > 0) return cut;
-  if (maxChars > 1) {
-    const lastUnit = text.charCodeAt(maxChars - 1);
-    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
-      return maxChars - 1;
-    }
+  if (
+    maxChars <= 1 &&
+    text.length >= 2 &&
+    isHighSurrogate(text.charCodeAt(0)) &&
+    isLowSurrogate(text.charCodeAt(1))
+  ) {
+    return 2;
   }
-  return maxChars;
+  if (
+    maxChars > 1 &&
+    maxChars < text.length &&
+    isHighSurrogate(text.charCodeAt(maxChars - 1))
+  ) {
+    return maxChars - 1;
+  }
+  return Math.min(maxChars, text.length);
 }
 
 function findBoundary(window: string): number {
@@ -178,9 +280,14 @@ function findBoundary(window: string): number {
 
 /** Splits plain text into chunks of at most `maxChars` UTF-16 units without breaking graphemes. */
 export function channelChunks(text: string, maxChars: number): string[] {
-  const limit = Math.max(1, Math.floor(maxChars));
-  const chunks: string[] = [];
   let rest = text.trim();
+  if (maxChars === Number.POSITIVE_INFINITY) {
+    return rest ? [rest] : [];
+  }
+  const limit = Number.isFinite(maxChars)
+    ? Math.max(1, Math.floor(maxChars))
+    : 1;
+  const chunks: string[] = [];
   while (rest.length > limit) {
     let cut = findBoundary(rest.slice(0, limit));
     if (cut <= 0) cut = graphemeCut(rest, limit);
@@ -261,7 +368,7 @@ export function parseNumberedAnswer(
   input: "radio" | "checkbox",
   optionCount: number,
 ): number[] | undefined {
-  if (optionCount < 1) return undefined;
+  if (!Number.isInteger(optionCount) || optionCount < 1) return undefined;
   const trimmed = text.trim();
   const grammar = input === "radio" ? /^\d+$/ : /^\d+(\s*,\s*\d+)*$/;
   if (!grammar.test(trimmed)) return undefined;
@@ -437,6 +544,25 @@ function formatQuestionStep(
   return lines.join("\n");
 }
 
+function parseQuestionStep(
+  q: QuestionCardItem,
+): PendingQuestionStep | undefined {
+  if (!q || typeof q !== "object") return undefined;
+  const id = typeof q.id === "string" ? q.id.trim() : "";
+  if (!id || typeof q.prompt !== "string") return undefined;
+  if (q.input !== "radio" && q.input !== "checkbox") return undefined;
+  if (!Array.isArray(q.options) || q.options.length === 0) return undefined;
+  const options: QuestionCardOption[] = [];
+  for (const opt of q.options) {
+    if (!opt || typeof opt !== "object") return undefined;
+    const optId = typeof opt.id === "string" ? opt.id.trim() : "";
+    const optLabel = typeof opt.label === "string" ? opt.label.trim() : "";
+    if (!optId || !optLabel) return undefined;
+    options.push({ id: optId, label: optLabel });
+  }
+  return { id, prompt: q.prompt, input: q.input, options };
+}
+
 /**
  * Formats a pending Decision Card that can be answered over plain-text IM:
  * - question cards (1..N radio/checkbox questions, including custom "Other" text)
@@ -452,31 +578,36 @@ export function formatPendingCard(
   if (!humanActorId || card.decision_owner?.id !== humanActorId) {
     return undefined;
   }
-  if (!card.decision_id || typeof card.version !== "number" || !card.title) {
+  const decisionId =
+    typeof card.decision_id === "string" ? card.decision_id.trim() : "";
+  const title = typeof card.title === "string" ? card.title.trim() : "";
+  if (
+    !decisionId ||
+    typeof card.version !== "number" ||
+    !Number.isInteger(card.version) ||
+    card.version < 1 ||
+    !title
+  ) {
     return undefined;
   }
   const h = { ...DEFAULT_CARD_HINTS, ...hints };
 
   if (card.kind === "question") {
-    const rawQuestions = card.question?.questions ?? [];
-    if (rawQuestions.length === 0) return undefined;
+    const rawQuestions = card.question?.questions;
+    if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+      return undefined;
+    }
     const steps: PendingQuestionStep[] = [];
     for (const q of rawQuestions) {
-      if (q.input !== "radio" && q.input !== "checkbox") return undefined;
-      const options = q.options ?? [];
-      if (options.length === 0) return undefined;
-      steps.push({
-        id: q.id,
-        prompt: q.prompt,
-        input: q.input,
-        options: options.map((opt) => ({ id: opt.id, label: opt.label })),
-      });
+      const step = parseQuestionStep(q);
+      if (!step) return undefined;
+      steps.push(step);
     }
     const state: PendingQuestionCardState = {
       kind: "question",
-      decisionId: card.decision_id,
+      decisionId,
       version: card.version,
-      title: card.title,
+      title,
       questions: steps,
       currentIndex: 0,
       answers: {},
@@ -485,7 +616,7 @@ export function formatPendingCard(
   }
 
   if (card.kind && APPROVAL_CARD_KINDS.has(card.kind)) {
-    const lines = [card.title];
+    const lines = [title];
     const detail = approvalCardDetail(card);
     if (detail) lines.push(detail);
     lines.push(`1. ${h.approveOption}`);
@@ -493,9 +624,9 @@ export function formatPendingCard(
     lines.push(h.replyApproveOrDeny);
     const state: PendingApprovalCardState = {
       kind: "approval",
-      decisionId: card.decision_id,
+      decisionId,
       version: card.version,
-      title: card.title,
+      title,
       decisionKind: card.kind,
     };
     return { state, text: lines.join("\n") };
@@ -611,8 +742,8 @@ export function advancePendingCard(
     // Free-text "Other..." response accepted by TeamHub for every question card.
     answerValue =
       current.input === "radio"
-        ? trimmed.slice(0, 10_000)
-        : [trimmed.slice(0, 200)];
+        ? sliceUtf16Safe(trimmed, 10_000)
+        : [sliceUtf16Safe(trimmed, 200)];
   }
 
   const nextAnswers: Record<string, string | readonly string[]> = {

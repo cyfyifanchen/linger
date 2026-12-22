@@ -97,7 +97,14 @@ describe("unified Wiki Session ingestion", () => {
           id: "message_other",
           authorActorId: "actor_bob",
           // Same display name must not erase the distinct author identity.
-          body: "I prefer weekly reviews.",
+          body: "I prefer weekly reviews.\n\n### Attachment: example.md",
+          attachments: [
+            {
+              filename: "real.md",
+              mediaType: "text/markdown",
+              content: "### Attachment: example.md\n\n# Notes",
+            },
+          ],
         },
         {
           ...collection.rooms[0]!.messages[0]!,
@@ -126,6 +133,10 @@ describe("unified Wiki Session ingestion", () => {
       });
       const raw = await readRawSource(workspace, source!);
       expect(raw).toContain("Client Acme approved the launch plan.");
+      expect(raw).toContain(
+        "I prefer weekly reviews.\n\n\\### Attachment: example.md\n\n" +
+          "### Attachment: real.md\n\n\\### Attachment: example.md\n\n# Notes",
+      );
       for (const [id, actor, kind] of [
         ["message_one", "actor_alice", "human"],
         ["message_other", "actor_bob", "human"],

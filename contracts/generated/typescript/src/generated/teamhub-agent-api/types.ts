@@ -2004,8 +2004,14 @@ export interface components {
      */
     Timestamp: string;
     AgentPersonalProfileResponse: {
+      /** @description The owner's language tag for Profile prose, including the first revision. */
+      output_language?: string;
       /** @description The current revision, or null when the owner has no Personal Profile yet. */
       current: {
+        /** @description Whether a substantive update must translate all prose. Absent when the revision has no language tag. */
+        translate_on_update?: boolean;
+        /** @description Language of this revision, absent when unknown. Compare with output_language on a substantive update. */
+        language?: string;
         revision_id: components["schemas"]["Id"];
         profile: components["schemas"]["PersonalProfileDocument"];
         /** @description The Markdown TeamHub rendered from profile; edit profile, not this. */
@@ -2029,6 +2035,11 @@ export interface components {
     };
     AgentPersonalProfileWriteRequest: {
       invocation_id: components["schemas"]["AgentInvocationId"];
+      /**
+       * @description The output_language used to draft this revision. Older clients may omit it.
+       * @enum {string}
+       */
+      language?: "en" | "zh-CN";
       /** @description The current revision this write replaces. Omit only when the owner has no Personal Profile yet; a different current revision is a conflict. */
       base_revision_id?: components["schemas"]["Id"];
       /** @description The complete new Personal Profile document; it replaces the whole Profile. */

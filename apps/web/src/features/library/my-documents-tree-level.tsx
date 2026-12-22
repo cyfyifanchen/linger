@@ -44,7 +44,7 @@ import {
   type ExternalDocumentDrop,
   hasDragType,
   isExternalFileTransfer,
-  isFolderMoveCycle,
+  folderMoveExclusions,
   personalPlacementDragType,
 } from "./my-documents-tree-helpers";
 import { canRenameDocument } from "./use-document-rename";
@@ -193,7 +193,7 @@ function moveFromDrag(
     !source ||
     source.id === parentId ||
     (source.node_kind === "folder" &&
-      isFolderMoveCycle(source.id, parentId, input.items))
+      folderMoveExclusions(source.id, input.items).has(parentId))
   ) {
     return;
   }

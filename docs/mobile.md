@@ -206,8 +206,13 @@ draft title), Routines creation/deletion/manual runs, Feishu Mail setup checks
 and mail auto-reminders, Library document search, chat reactions, threads,
 forwarding and unconfirmed-input redelivery, Room management (rename, member
 removal, participation, Room Documents, `team-md`, tenant actors), meeting
-follow-up Q&A/deletion/transcript retry, and Personal Profile reading and
-editing (`GET /v0/tenants/{tenantId}/personal-profile`, `POST .../revisions`).
+follow-up Q&A/deletion/transcript retry, Personal Profile reading and editing
+(`GET /v0/tenants/{tenantId}/personal-profile`, `POST .../revisions`), and
+external IM channel management (`GET /v0/channels`, `PATCH`/`DELETE`
+`/v0/channels/{provider}`, `POST /v0/channels/{provider}/pairings`,
+`GET /v0/channels/pairings/{pairingId}`,
+`POST /v0/channels/pairings/{pairingId}/verify-code`, and
+`POST /v0/tenants/{tenantId}/another-me/channels/{channel}`).
 
 A phone answers every decision card kind. Two can only be declined there,
 because what they ask happens on the computer itself: `browser_connection`

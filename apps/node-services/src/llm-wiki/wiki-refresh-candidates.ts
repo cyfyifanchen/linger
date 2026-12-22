@@ -36,6 +36,7 @@ type SourceReference = components["schemas"]["WikiRefreshSourceReference"];
 interface CandidateRequest {
   wikiRefreshId: string;
   generator: AnotherMeActor;
+  outputLanguage?: LlmWikiGenerateRequest["outputLanguage"];
   mode: "initialize" | "update";
   basePages: { pageKey: string; content: Uint8Array }[];
   added: DecodedSource[];
@@ -151,8 +152,16 @@ export class WikiRefreshCandidateService {
     value: unknown,
     signal?: AbortSignal,
     onPreviewPage?: LlmWikiGenerateRequest["onPreviewPage"],
+    outputLanguage?: string,
   ): Promise<CandidateResult> {
     const request = parseCandidateRequest(wikiRefreshId, value);
+    if (
+      outputLanguage !== undefined &&
+      outputLanguage !== "en" &&
+      outputLanguage !== "zh-CN"
+    )
+      throw invalidRequest();
+    request.outputLanguage = outputLanguage;
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -221,6 +230,7 @@ export class WikiRefreshCandidateService {
           }),
         generationId: request.wikiRefreshId,
         generator: request.generator,
+        outputLanguage: request.outputLanguage,
         inputsDirectory,
         mode: request.mode,
         outputDirectory,

@@ -124,20 +124,27 @@ func agyFakePrint(mode string, args []string) int {
 	if metaPath := os.Getenv(agyFakeMetaEnv); metaPath != "" {
 		token, _ := os.ReadFile(filepath.Join(f.appDataDir(), "antigravity-oauth-token"))
 		settings, _ := os.ReadFile(filepath.Join(f.appDataDir(), "settings.json"))
+		schemaFileExists := false
+		if geminiDir != "" {
+			if _, statErr := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(geminiDir)), "schema.json")); statErr == nil {
+				schemaFileExists = true
+			}
+		}
 		meta, _ := json.Marshal(map[string]any{
-			"pid":           os.Getpid(),
-			"args":          args,
-			"cwd":           cwd,
-			"geminiDir":     geminiDir,
-			"logFile":       logFile,
-			"addDir":        addDir,
-			"inputFormat":   inputFmt,
-			"model":         model,
-			"effort":        effort,
-			"schema":        schemaText,
-			"token":         string(token),
-			"settings":      string(settings),
-			"modelProvider": modelProvider,
+			"pid":              os.Getpid(),
+			"args":             args,
+			"cwd":              cwd,
+			"geminiDir":        geminiDir,
+			"logFile":          logFile,
+			"addDir":           addDir,
+			"inputFormat":      inputFmt,
+			"model":            model,
+			"effort":           effort,
+			"schema":           schemaText,
+			"schemaFileExists": schemaFileExists,
+			"token":            string(token),
+			"settings":         string(settings),
+			"modelProvider":    modelProvider,
 		})
 		_ = os.WriteFile(metaPath, meta, 0o600)
 	}
@@ -248,9 +255,9 @@ func agyFakePrint(mode string, args []string) int {
 			emit(map[string]any{
 				"event": "result",
 				"result": map[string]any{
-					"conversation_id":   "conv-fake-1",
-					"status":            "SUCCESS",
-					"structured_output": map[string]any{"ok": true, "blob": big},
+					"conversation_id": "conv-fake-1",
+					"status":          "SUCCESS",
+					"response":        `{"ok":true,"blob":"` + big + `"}`,
 					"usage": map[string]any{
 						"input_tokens":      20,
 						"output_tokens":     80,
@@ -259,6 +266,261 @@ func agyFakePrint(mode string, args []string) int {
 					},
 				},
 			})
+			return 0
+		case "model-invoke-multi-step-recovery":
+			baseStep := (turn - 1) * 10
+			// Emit duplicate ACTIVE + DONE usage on step 1 to verify per-step dedup.
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 1,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":      100,
+						"output_tokens":     5,
+						"cache_read_tokens": 10,
+					},
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 1,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":       100,
+						"output_tokens":      20,
+						"thinking_tokens":    5,
+						"cache_read_tokens":  10,
+						"cache_write_tokens": 4,
+						"total_tokens":       120,
+					},
+				},
+			})
+			for i, tool := range []string{"read_file", "run_command"} {
+				_ = f.callHook(map[string]any{
+					"hookEventName":  "PreToolUse",
+					"conversationId": "conv-fake-1",
+					"toolCall":       map[string]any{"id": fmt.Sprintf("tc-%d-%d", turn, i+1), "name": tool},
+				})
+				emit(map[string]any{
+					"event": "step_update",
+					"step_update": map[string]any{
+						"conversation_id": "conv-fake-1",
+						"step_index":      baseStep + 2 + i,
+						"state":           "ACTIVE",
+						"step_type":       "tool",
+						"tool_name":       tool,
+					},
+				})
+				emit(map[string]any{
+					"event": "step_update",
+					"step_update": map[string]any{
+						"conversation_id": "conv-fake-1",
+						"step_index":      baseStep + 2 + i,
+						"state":           "ERROR",
+						"step_type":       "tool",
+						"tool_name":       tool,
+					},
+				})
+			}
+			answer := `{"ok":true,"recovered":true}`
+			if inputFmt == "stream-json" {
+				answer = fmt.Sprintf(`{"ok":true,"recovered":true,"turn":%d}`, turn)
+			}
+			step2Usage := map[string]any{
+				"input_tokens":       int64(30),
+				"output_tokens":      int64(15),
+				"thinking_tokens":    int64(3),
+				"cache_read_tokens":  int64(110),
+				"cache_write_tokens": int64(0),
+				"total_tokens":       int64(45),
+			}
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 4,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"text_delta":      answer,
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 4,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage":           step2Usage,
+				},
+			})
+			// Deliberately under-report result.usage (only Step 2, omitting Step 1)
+			// so callers must reconcile against deduplicated step_update totals.
+			cumInput += 30
+			cumCacheRead += 110
+			cumOutput += 15
+			cumThinking += 3
+			emit(map[string]any{
+				"event": "result",
+				"result": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"status":          "SUCCESS",
+					"response":        answer,
+					"usage": map[string]any{
+						"input_tokens":       cumInput,
+						"output_tokens":      cumOutput,
+						"thinking_tokens":    cumThinking,
+						"cache_read_tokens":  cumCacheRead,
+						"cache_write_tokens": cumCacheWrite,
+						"total_tokens":       cumInput + cumOutput,
+					},
+				},
+			})
+			return 0
+		case "model-invoke-tool-loop", "model-invoke-turn2-tool-loop":
+			if mode == "model-invoke-turn2-tool-loop" && turn == 1 {
+				break
+			}
+			baseStep := (turn - 1) * 10
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 1,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":       100,
+						"output_tokens":      20,
+						"thinking_tokens":    4,
+						"cache_read_tokens":  10,
+						"cache_write_tokens": 2,
+						"total_tokens":       120,
+					},
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 2,
+					"state":           "ACTIVE",
+					"step_type":       "tool",
+					"tool_name":       "read_file",
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 2,
+					"state":           "ERROR",
+					"step_type":       "tool",
+					"tool_name":       "read_file",
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 3,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":       40,
+						"output_tokens":      12,
+						"thinking_tokens":    2,
+						"cache_read_tokens":  90,
+						"cache_write_tokens": 0,
+						"total_tokens":       52,
+					},
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 4,
+					"state":           "ACTIVE",
+					"step_type":       "tool",
+					"tool_name":       "run_command",
+				},
+			})
+			// Block like a live agy preparing Turn 3 so the host circuit breaker
+			// must actively stop the child process.
+			time.Sleep(30 * time.Second)
+			return 0
+		case "model-invoke-reminder-loop":
+			baseStep := (turn - 1) * 10
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 1,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"text_delta":      "draft 1",
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 1,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":      60,
+						"output_tokens":     10,
+						"thinking_tokens":   1,
+						"cache_read_tokens": 5,
+						"total_tokens":      70,
+					},
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 2,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"text_delta":      "draft 2",
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 2,
+					"state":           "DONE",
+					"step_type":       "agent_response",
+					"usage": map[string]any{
+						"input_tokens":      20,
+						"output_tokens":     8,
+						"thinking_tokens":   1,
+						"cache_read_tokens": 50,
+						"total_tokens":      28,
+					},
+				},
+			})
+			emit(map[string]any{
+				"event": "step_update",
+				"step_update": map[string]any{
+					"conversation_id": "conv-fake-1",
+					"step_index":      baseStep + 3,
+					"state":           "ACTIVE",
+					"step_type":       "agent_response",
+					"text_delta":      "secret-turn3-leak",
+				},
+			})
+			time.Sleep(30 * time.Second)
 			return 0
 		case "prompt-error-429":
 			emit(map[string]any{
@@ -316,98 +578,29 @@ func agyFakePrint(mode string, args []string) int {
 			"total_tokens":       cumInput + cumOutput,
 		}
 
-		if schemaText != "" {
-			runResp := f.callHook(map[string]any{
-				"hookEventName":  "PreToolUse",
-				"conversationId": "conv-fake-1",
-				"toolCall":       map[string]any{"id": "tc-1", "name": "run_command", "args": map[string]any{"CommandLine": "id"}},
-			})
-			readResp := f.callHook(map[string]any{
-				"hookEventName":  "PreToolUse",
-				"conversationId": "conv-fake-1",
-				"toolCall":       map[string]any{"id": "tc-2", "name": "read_file", "args": map[string]any{"Path": "/etc/hosts"}},
-			})
-			finishResp := f.callHook(map[string]any{
-				"hookEventName":  "PreToolUse",
-				"conversationId": "conv-fake-1",
-				"toolCall":       map[string]any{"id": "tc-3", "name": "finish", "args": map[string]any{"ok": true}},
-			})
-			if finishResp.Decision != "allow" {
-				emit(map[string]any{
-					"event": "result",
-					"result": map[string]any{
-						"conversation_id":   "conv-fake-1",
-						"status":            "SUCCESS",
-						"response":          "",
-						"structured_output": nil,
-						"usage":             totalUsage,
-					},
-				})
-				return 0
-			}
-			if mode == "model-invoke-stream" {
-				chunks := []string{`{"ok":true,`, `"speech":"hello `, `world","turn":`, strconv.Itoa(turn), `}`}
-				for _, chunk := range chunks {
-					emit(map[string]any{
-						"event": "step_update",
-						"step_update": map[string]any{
-							"conversation_id": "conv-fake-1",
-							"step_index":      turn,
-							"state":           "ACTIVE",
-							"step_type":       "agent_response",
-							"text_delta":      chunk,
-						},
-					})
-				}
-			}
-			emit(map[string]any{
-				"event": "step_update",
-				"step_update": map[string]any{
-					"conversation_id": "conv-fake-1",
-					"step_index":      turn,
-					"state":           "DONE",
-					"step_type":       "tool_call",
-					"tool_name":       "finish",
-					"usage":           stepUsage,
-				},
-			})
-			structured := map[string]any{"ok": true}
-			if mode == "model-invoke-tool" {
-				structured = map[string]any{
-					"run":    runResp.Decision,
-					"read":   readResp.Decision,
-					"finish": finishResp.Decision,
-				}
-			} else if inputFmt == "stream-json" {
-				structured = map[string]any{"ok": true, "turn": turn}
-			}
-			emit(map[string]any{
-				"event": "result",
-				"result": map[string]any{
-					"conversation_id":   "conv-fake-1",
-					"status":            "SUCCESS",
-					"response":          "",
-					"structured_output": structured,
-					"usage":             totalUsage,
-				},
-			})
-			return 0
-		}
-
-		// Text mode (no --json-schema).
 		answer := "Antigravity answer: " + strings.TrimSpace(content)
-		if mode == "model-invoke-tool" {
+		if mode == "model-invoke-json" || mode == "model-invoke-turn2-tool-loop" {
+			answer = `{"ok":true}`
+			if inputFmt == "stream-json" {
+				answer = fmt.Sprintf(`{"ok":true,"turn":%d}`, turn)
+			}
+		} else if mode == "model-invoke-tool" {
 			runResp := f.callHook(map[string]any{
 				"hookEventName":  "PreToolUse",
 				"conversationId": "conv-fake-1",
 				"toolCall":       map[string]any{"id": "tc-1", "name": "run_command"},
 			})
+			readResp := f.callHook(map[string]any{
+				"hookEventName":  "PreToolUse",
+				"conversationId": "conv-fake-1",
+				"toolCall":       map[string]any{"id": "tc-2", "name": "read_file"},
+			})
 			finishResp := f.callHook(map[string]any{
 				"hookEventName":  "PreToolUse",
 				"conversationId": "conv-fake-1",
-				"toolCall":       map[string]any{"id": "tc-2", "name": "finish"},
+				"toolCall":       map[string]any{"id": "tc-3", "name": "finish"},
 			})
-			answer = "run=" + runResp.Decision + " finish=" + finishResp.Decision
+			answer = "run=" + runResp.Decision + " read=" + readResp.Decision + " finish=" + finishResp.Decision
 		}
 		if mode == "model-invoke-stream" || mode == "model-invoke-stream-json" {
 			chunks := []string{"Hello ", "from ", "Antigravity!"}

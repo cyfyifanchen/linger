@@ -161,7 +161,8 @@ func TestAntigravityRunHookFailsOpenAndSupportsDenyTools(t *testing.T) {
 	out.Reset()
 	code = AntigravityRunHook(strings.NewReader(`{"hookEventName":"PreToolUse","toolCall":{"name":"run_command"}}`), &out, antigravityHookDenyToolsArg, nil)
 	var denyResp AntigravityHookResponse
-	if code != 0 || json.Unmarshal(out.Bytes(), &denyResp) != nil || denyResp.Decision != "deny" || denyResp.Reason == "" {
+	if code != 0 || json.Unmarshal(out.Bytes(), &denyResp) != nil || denyResp.Decision != "deny" ||
+		!strings.Contains(denyResp.Reason, "Do not call any tools") {
 		t.Fatalf("deny-tools hook code=%d out=%q", code, out.String())
 	}
 

@@ -92,11 +92,13 @@ func TestAgentPersonalProfileWritesOwnerProfileWithRevisionCAS(t *testing.T) {
 		return id
 	}
 
-	if status, body := show("", ""); status != http.StatusOK || body["current"] != nil {
+	alice := env.login("alice", alicePassword)
+	setGenerationLanguage(t, env, alice, "en", false)
+	if status, body := show("", ""); status != http.StatusOK || body["current"] != nil || body["output_language"] != "en" {
 		t.Fatalf("show without a Profile: %d %v", status, body)
 	}
 	first := profileDocument(" Alice ", "Likes concise updates.")
-	status, created := write("a", map[string]any{"profile": first})
+	status, created := write("a", map[string]any{"profile": first, "language": "en"})
 	revisionID, _ := created["revision_id"].(string)
 	if status != http.StatusOK || revisionID == "" || created["markdown"] != nil {
 		t.Fatalf("first write: %d %v", status, created)
@@ -105,19 +107,27 @@ func TestAgentPersonalProfileWritesOwnerProfileWithRevisionCAS(t *testing.T) {
 	current, _ := shown["current"].(map[string]any)
 	profile, _ := current["profile"].(map[string]any)
 	markdown, _ := current["markdown"].(string)
-	if status != http.StatusOK || current["revision_id"] != revisionID || profile["name"] != "Alice" ||
+	if status != http.StatusOK || current["revision_id"] != revisionID || current["language"] != "en" || current["translate_on_update"] != false || profile["name"] != "Alice" ||
 		!strings.HasPrefix(markdown, "# Alice\n\n## Background\n\n### Timeline\n\n- 2019–Present · Acme\n  Engineer\n  - Owns billing") ||
 		!strings.Contains(markdown, "## Preferences\n\nLikes concise updates.") {
 		t.Fatalf("show after write: %d %v", status, shown)
+	}
+	// Switching the next write's language must not rewrite the current Profile.
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
+	status, switched := show("", "")
+	unchanged, _ := switched["current"].(map[string]any)
+	if status != http.StatusOK || switched["output_language"] != "zh-CN" || unchanged["revision_id"] != revisionID ||
+		unchanged["language"] != "en" || unchanged["translate_on_update"] != true || unchanged["markdown"] != markdown || revisions() != 1 {
+		t.Fatalf("language switch changed the published Profile: %d %v", status, switched)
 	}
 	// The shown document is the editable form: writing it back changes nothing.
 	if status, body := write("c", map[string]any{"profile": profile, "base_revision_id": revisionID}); status != http.StatusOK || body["revision_id"] != revisionID || revisions() != 1 {
 		t.Fatalf("identical write: %d %v revisions=%d", status, body, revisions())
 	}
-	if status, replay := write("a", map[string]any{"profile": first}); status != http.StatusOK || replay["revision_id"] != revisionID || revisions() != 1 {
+	if status, replay := write("a", map[string]any{"profile": first, "language": "en"}); status != http.StatusOK || replay["revision_id"] != revisionID || revisions() != 1 {
 		t.Fatalf("replay: %d %v revisions=%d", status, replay, revisions())
 	}
-	if status, body := write("a", map[string]any{"profile": profileDocument("Alice", "More.")}); status != http.StatusConflict || agentProfileErrorCode(body) != "idempotency_conflict" {
+	if status, body := write("a", map[string]any{"profile": profileDocument("Alice", "More."), "language": "en"}); status != http.StatusConflict || agentProfileErrorCode(body) != "idempotency_conflict" {
 		t.Fatalf("reused invocation: %d %v", status, body)
 	}
 	for _, stale := range []map[string]any{
@@ -175,11 +185,32 @@ func TestAgentPersonalProfileWritesOwnerProfileWithRevisionCAS(t *testing.T) {
 		}
 	}
 	// Rejected writes stored no receipt, so their key still accepts a new write.
-	status, updated := write("d", map[string]any{"profile": profileDocument("Alice", "Prefers mornings."), "base_revision_id": revisionID})
+	if status, _ := write("d", map[string]any{"profile": profileDocument("Alice", "Prefers mornings."), "language": "unsupported", "base_revision_id": revisionID}); status != http.StatusBadRequest {
+		t.Fatalf("invalid language accepted: %d", status)
+	}
+	// A new selection made while drafting must not retag the in-flight result.
+	setGenerationLanguage(t, env, alice, "en", false)
+	status, updated := write("d", map[string]any{"profile": profileDocument("Alice", "\u559c\u6b22\u65e9\u6668\u3002"), "base_revision_id": revisionID, "language": "zh-CN"})
 	if status != http.StatusOK || updated["revision_id"] == revisionID || currentID() != updated["revision_id"] || revisions() != 2 {
 		t.Fatalf("second revision: %d %v revisions=%d", status, updated, revisions())
 	}
 
+	_, shown = show("", "")
+	current, _ = shown["current"].(map[string]any)
+	if current["language"] != "zh-CN" || shown["output_language"] != "en" || current["translate_on_update"] != true {
+		t.Fatalf("in-flight language: %v", shown)
+	}
+	// A legacy client may finish an English draft after the owner selects Chinese.
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
+	status, legacy := write("e", map[string]any{"profile": profileDocument("Alice", "Prefers mornings."), "base_revision_id": updated["revision_id"]})
+	if status != http.StatusOK || legacy["revision_id"] == updated["revision_id"] || revisions() != 3 {
+		t.Fatalf("legacy write: %d %v", status, legacy)
+	}
+	_, shown = show("", "")
+	current, _ = shown["current"].(map[string]any)
+	if current["revision_id"] != legacy["revision_id"] || shown["output_language"] != "zh-CN" || current["language"] != nil || current["translate_on_update"] != nil {
+		t.Fatalf("legacy revision must not guess a language: %v", shown)
+	}
 	const taskID = "task_profile_alter_ego"
 	seedTaskActivityParticipant(t, env, taskID, roomID)
 	if status, body := show("task", taskID); status != http.StatusOK || body["current"] == nil {
@@ -243,7 +274,7 @@ func TestAgentProfileRecordsOnlyReportedOwnedSourceApps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	input := map[string]any{"invocation_id": profileInvocation("9"), "profile": profileDocument("Alice", "A profile."), "source_apps": []string{"gmail", "github"}}
+	input := map[string]any{"invocation_id": profileInvocation("9"), "profile": profileDocument("Alice", "A profile."), "language": "en", "source_apps": []string{"gmail", "github"}}
 	status, created := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", input)
 	if status != http.StatusOK {
 		t.Fatalf("write: %d %v", status, created)
@@ -268,20 +299,21 @@ func TestAgentProfileRecordsOnlyReportedOwnedSourceApps(t *testing.T) {
 	if status, replay := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", input); status != http.StatusOK || replay["revision_id"] != created["revision_id"] {
 		t.Fatalf("source replay: %d %v", status, replay)
 	}
-	if status, body := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", map[string]any{"invocation_id": profileInvocation("9"), "profile": profileDocument("Alice", "A profile."), "source_apps": []string{"gmail"}}); status != http.StatusConflict || agentProfileErrorCode(body) != "idempotency_conflict" {
+	if status, body := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", map[string]any{"invocation_id": profileInvocation("9"), "profile": profileDocument("Alice", "A profile."), "language": "en", "source_apps": []string{"gmail"}}); status != http.StatusConflict || agentProfileErrorCode(body) != "idempotency_conflict" {
 		t.Fatalf("changed source replay: %d %v", status, body)
 	}
 	if status, body := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", map[string]any{"invocation_id": profileInvocation("8"), "base_revision_id": created["revision_id"], "profile": profileDocument("Alice", "Updated."), "source_apps": []string{"not-owned"}}); status != http.StatusBadRequest {
 		t.Fatalf("unknown source: %d %v", status, body)
 	}
-	status, cleared := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", map[string]any{"invocation_id": profileInvocation("7"), "base_revision_id": created["revision_id"], "profile": profileDocument("Alice", "A profile."), "source_apps": []string{}})
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
+	status, cleared := agentProfilePost(t, env, token, "personal-profile/revisions", "", "", map[string]any{"invocation_id": profileInvocation("7"), "base_revision_id": created["revision_id"], "profile": profileDocument("Alice", "A profile."), "language": "zh-CN", "source_apps": []string{}})
 	if status != http.StatusOK || cleared["revision_id"] == created["revision_id"] {
 		t.Fatalf("changed sources: %d %v", status, cleared)
 	}
 	status, shown = agentProfilePost(t, env, token, "personal-profile/query", "", "", map[string]any{})
 	current, _ = shown["current"].(map[string]any)
 	apps, ok := current["source_apps"].([]any)
-	if status != http.StatusOK || !ok || len(apps) != 0 {
+	if status != http.StatusOK || !ok || len(apps) != 0 || current["language"] != "en" || current["translate_on_update"] != true {
 		t.Fatalf("empty sources: %d %v", status, shown)
 	}
 }

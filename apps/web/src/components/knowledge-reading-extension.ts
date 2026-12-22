@@ -1,4 +1,4 @@
-import { createExtension } from "@blocknote/core";
+import { createExtension, type ExtensionOptions } from "@blocknote/core";
 import {
   ENTITY_EMPTY_HIDEABLE_SECTIONS,
   ENTITY_SECTIONS,
@@ -8,7 +8,12 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 import { documentEditorMessages } from "@/features/rooms/documents/document-editor.messages";
-import { subscribeToLanguage, translate } from "@/i18n/language";
+import {
+  subscribeToLanguage,
+  translate,
+  type Translate,
+  sourceTranslation,
+} from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
 import { headingAnchorSlug } from "./document-headings";
@@ -119,16 +124,14 @@ function isEntityHeading(value: string): value is EntityHeading {
   return Object.hasOwn(entityHeadingMessages, value);
 }
 
-function localizeEntityHeading(title: string): string {
+function localizeEntityHeading(title: string, t: Translate): string {
   const trimmed = title.trim();
-  return isEntityHeading(trimmed)
-    ? translate(entityHeadingMessages[trimmed])
-    : trimmed;
+  return isEntityHeading(trimmed) ? t(entityHeadingMessages[trimmed]) : trimmed;
 }
 
-function localizeBasicInfoField(label: string): string {
+function localizeBasicInfoField(label: string, t: Translate): string {
   const message = basicInfoFieldMessages[label.trim().toLowerCase()];
-  return message ? translate(message) : label;
+  return message ? t(message) : label;
 }
 
 const initialExpanded: Readonly<Record<ExpandableSectionKey, boolean>> = {
@@ -143,69 +146,75 @@ const initialExpanded: Readonly<Record<ExpandableSectionKey, boolean>> = {
  * History / Open Items / Closed Items entries are hidden, never removed, so
  * the collaborative Y.Doc and stored Markdown keep their provenance.
  */
-export const createKnowledgeReadingExtension = createExtension(() => {
-  const focusTracker: FocusTracker = { target: null };
-  return {
-    key: KNOWLEDGE_READING_EXTENSION_KEY,
-    prosemirrorPlugins: [
-      new Plugin<ReadingState>({
-        key: readingKey,
-        state: {
-          init: (_, state) => ({
-            expanded: initialExpanded,
-            itemsTab: "open",
-            decorations: readingDecorations(
-              state.doc,
-              initialExpanded,
-              "open",
-              focusTracker,
-            ),
-          }),
-          apply: (tr, value, _, state) => {
-            const meta = tr.getMeta(readingKey) as ReadingMeta | undefined;
-            if (!meta && !tr.docChanged) return value;
-            const expanded = meta?.toggleSection
-              ? {
-                  ...value.expanded,
-                  [meta.toggleSection]: !value.expanded[meta.toggleSection],
-                }
-              : value.expanded;
-            const itemsTab = meta?.itemsTab ?? value.itemsTab;
-            return {
-              expanded,
-              itemsTab,
+export const createKnowledgeReadingExtension = createExtension(
+  ({ options }: ExtensionOptions<{ pageT: Translate } | undefined>) => {
+    const pageT = options?.pageT ?? sourceTranslation.t;
+    const focusTracker: FocusTracker = { target: null };
+    return {
+      key: KNOWLEDGE_READING_EXTENSION_KEY,
+      prosemirrorPlugins: [
+        new Plugin<ReadingState>({
+          key: readingKey,
+          state: {
+            init: (_, state) => ({
+              expanded: initialExpanded,
+              itemsTab: "open",
               decorations: readingDecorations(
                 state.doc,
+                initialExpanded,
+                "open",
+                focusTracker,
+                pageT,
+              ),
+            }),
+            apply: (tr, value, _, state) => {
+              const meta = tr.getMeta(readingKey) as ReadingMeta | undefined;
+              if (!meta && !tr.docChanged) return value;
+              const expanded = meta?.toggleSection
+                ? {
+                    ...value.expanded,
+                    [meta.toggleSection]: !value.expanded[meta.toggleSection],
+                  }
+                : value.expanded;
+              const itemsTab = meta?.itemsTab ?? value.itemsTab;
+              return {
                 expanded,
                 itemsTab,
-                focusTracker,
-              ),
-            };
+                decorations: readingDecorations(
+                  state.doc,
+                  expanded,
+                  itemsTab,
+                  focusTracker,
+                  pageT,
+                ),
+              };
+            },
           },
-        },
-        props: {
-          decorations: (state) => readingKey.getState(state)?.decorations,
-        },
-        view: (editorView) => {
-          const unsubscribe = subscribeToLanguage(() => {
-            if (!editorView.isDestroyed) {
-              editorView.dispatch(
-                editorView.state.tr.setMeta(readingKey, { refresh: true }),
-              );
-            }
-          });
-          return { destroy: unsubscribe };
-        },
-      }),
-    ],
-  };
-});
+          props: {
+            decorations: (state) => readingKey.getState(state)?.decorations,
+          },
+          view: (editorView) => {
+            const unsubscribe = subscribeToLanguage(() => {
+              if (!editorView.isDestroyed) {
+                editorView.dispatch(
+                  editorView.state.tr.setMeta(readingKey, { refresh: true }),
+                );
+              }
+            });
+            return { destroy: unsubscribe };
+          },
+        }),
+      ],
+    };
+  },
+);
 
 function readingDecorations(
   doc: ProseMirrorNode,
   expanded: Readonly<Record<ExpandableSectionKey, boolean>>,
   itemsTab: ItemsTab,
   focusTracker: FocusTracker,
+  pageT: Translate,
 ): DecorationSet {
   const decorations: Decoration[] = [];
   doc.descendants((node, pos) => {
@@ -224,7 +233,7 @@ function readingDecorations(
     return false;
   });
   decorations.push(
-    ...sectionDecorations(doc, expanded, itemsTab, focusTracker),
+    ...sectionDecorations(doc, expanded, itemsTab, focusTracker, pageT),
   );
   return DecorationSet.create(doc, decorations);
 }
@@ -247,6 +256,7 @@ function sectionDecorations(
   expanded: Readonly<Record<ExpandableSectionKey, boolean>>,
   itemsTab: ItemsTab,
   focusTracker: FocusTracker,
+  pageT: Translate,
 ): Decoration[] {
   const group = doc.firstChild;
   if (!group) return [];
@@ -268,8 +278,8 @@ function sectionDecorations(
   const decorations: Decoration[] = [];
   if (combinedItems && openSection && closedSection) {
     const tabPos = Math.min(openSection.heading.pos, closedSection.heading.pos);
-    const openLabel = localizeEntityHeading(openSection.title);
-    const closedLabel = localizeEntityHeading(closedSection.title);
+    const openLabel = localizeEntityHeading(openSection.title, pageT);
+    const closedLabel = localizeEntityHeading(closedSection.title, pageT);
     const tabListLabel = translate(km.itemsTabListLabel);
     decorations.push(
       Decoration.widget(
@@ -307,22 +317,24 @@ function sectionDecorations(
       (isKnowledgeOpenItemsHeading(section.title) ||
         isKnowledgeClosedItemsHeading(section.title));
     if (!skipHeadingLocalization) {
-      decorations.push(...localizeHeadingBlock(section.heading, section.title));
+      decorations.push(
+        ...localizeHeadingBlock(section.heading, section.title, pageT),
+      );
     }
 
     if (section.title.trim() === ENTITY_SECTIONS.projectSummary) {
-      decorations.push(...decorateProjectSummary(section.entries));
+      decorations.push(...decorateProjectSummary(section.entries, pageT));
       continue;
     }
 
     if (isKnowledgeBasicInfoHeading(section.title)) {
-      decorations.push(...decorateBasicInfo(section.entries));
+      decorations.push(...decorateBasicInfo(section.entries, pageT));
       continue;
     }
 
     if (isKnowledgeProjectDirectionsHeading(section.title)) {
       decorations.push(
-        ...decorateProjectDirections(section.entries, section.level),
+        ...decorateProjectDirections(section.entries, section.level, pageT),
       );
       continue;
     }
@@ -389,9 +401,10 @@ function isDecoratedSectionHeading(title: string): boolean {
 function localizeHeadingBlock(
   heading: BlockEntry,
   title: string,
+  t: Translate,
 ): Decoration[] {
   const trimmed = title.trim();
-  const localized = localizeEntityHeading(trimmed);
+  const localized = localizeEntityHeading(trimmed, t);
   if (localized === trimmed) return [];
   const content = heading.node.firstChild;
   if (!content?.isTextblock || content.content.size === 0) return [];
@@ -449,7 +462,10 @@ function localizeInlinePrefix(
   ];
 }
 
-function decorateProjectSummary(entries: readonly BlockEntry[]): Decoration[] {
+function decorateProjectSummary(
+  entries: readonly BlockEntry[],
+  t: Translate,
+): Decoration[] {
   const decorations: Decoration[] = [];
   for (const entry of entries) {
     const content = entry.node.firstChild;
@@ -458,12 +474,7 @@ function decorateProjectSummary(entries: readonly BlockEntry[]): Decoration[] {
     const match = currentGoalPrefixPattern.exec(text);
     if (!match) continue;
     decorations.push(
-      ...localizeInlinePrefix(
-        entry,
-        match,
-        translate(km.metaCurrentGoal),
-        "goal",
-      ),
+      ...localizeInlinePrefix(entry, match, t(km.metaCurrentGoal), "goal"),
     );
   }
   return decorations;
@@ -490,7 +501,10 @@ function parseTopLevelSections(blocks: readonly BlockEntry[]): ParsedSection[] {
   return sections;
 }
 
-function decorateBasicInfo(entries: readonly BlockEntry[]): Decoration[] {
+function decorateBasicInfo(
+  entries: readonly BlockEntry[],
+  t: Translate,
+): Decoration[] {
   const decorations: Decoration[] = [];
   for (const entry of entries) {
     const content = entry.node.firstChild;
@@ -501,7 +515,7 @@ function decorateBasicInfo(entries: readonly BlockEntry[]): Decoration[] {
     if (!match) continue;
     const label = match[1]!;
     const textStart = entry.pos + 2;
-    const localized = localizeBasicInfoField(label);
+    const localized = localizeBasicInfoField(label, t);
     decorations.push(addBlockClass(entry, "knowledge-kv-item"));
     if (localized.toLowerCase() !== label.trim().toLowerCase()) {
       decorations.push(
@@ -528,6 +542,7 @@ function decorateBasicInfo(entries: readonly BlockEntry[]): Decoration[] {
 function decorateProjectDirections(
   entries: readonly BlockEntry[],
   sectionLevel: number,
+  t: Translate,
 ): Decoration[] {
   const decorations: Decoration[] = [];
   const groups: Array<{ heading: BlockEntry; body: BlockEntry[] }> = [];
@@ -564,12 +579,7 @@ function decorateProjectDirections(
         const rawKey = metaMatch[1]!.toLowerCase();
         const message = rawKey === "owner" ? km.metaOwner : km.metaOutcome;
         decorations.push(
-          ...localizeInlinePrefix(
-            item,
-            metaMatch,
-            translate(message),
-            "dir-meta",
-          ),
+          ...localizeInlinePrefix(item, metaMatch, t(message), "dir-meta"),
         );
       }
     }

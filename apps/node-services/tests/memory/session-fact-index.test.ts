@@ -6,7 +6,13 @@ import {
   memoryLogger,
   setMemoryLogger,
 } from "../../src/memory/run-telemetry.js";
-import type { extractWindowBatch } from "../../src/memory/session-fact-extraction.js";
+import { chunkSource } from "../../src/memory/search/chunks.js";
+import {
+  type extractWindowBatch,
+  FACT_WINDOW_CHARS,
+  factBatchMessage,
+  factWindows,
+} from "../../src/memory/session-fact-extraction.js";
 import {
   factChunk,
   factContext,
@@ -29,7 +35,11 @@ function syncHarness() {
     sql: sql as unknown as postgres.Sql,
     extract,
   });
-  function sync(agentId: string, contents = ["A private source sentence."]) {
+  function sync(
+    agentId: string,
+    contents = ["A private source sentence."],
+    origin = "pocket_note",
+  ) {
     sql.mockResolvedValueOnce(
       contents.map((content, ordinal) => ({
         id: `${agentId}_${ordinal}`,
@@ -39,7 +49,7 @@ function syncHarness() {
         active_sha256: "a".repeat(64),
         content,
         date: "2026-09-29",
-        origin_kind: "pocket_note",
+        origin_kind: origin,
         mail_class: null,
         replied: false,
       })),
@@ -69,6 +79,164 @@ describe("Session fact window queue", () => {
     expect(result.windows).toBe(4);
     expect(result).toMatchObject({ extracted: queued.length, failed: 0 });
   });
+});
+
+describe("Room attribution at extraction boundaries", () => {
+  const title = "## 2026-09-29T07:00:00.000Z · Bob\n\n";
+  const metadata =
+    'Message metadata: {"message_id":"m2","author_actor_id":"a2","author_kind":"agent"}\n\n';
+  const body = "I suspect you prefer dark mode.";
+  // Fill the first window up to the desired paragraph boundary.
+  function split(left: string, right: string) {
+    const first = "## 2026-09-29T01:00:00.000Z · Ann\n\nEarlier message.";
+    return (
+      first.padEnd(FACT_WINDOW_CHARS - left.length - 2, "x") +
+      "\n\n" +
+      left +
+      right
+    );
+  }
+
+  it.each([
+    ["whole header", title + metadata, body],
+    ["title only", title, metadata + body],
+    ["nothing", "", title + metadata + body],
+  ])("restores %s without changing the window", async (_, left, right) => {
+    const { sync, extract } = syncHarness();
+    const source = split(left, right);
+    const windows = factWindows(chunkSource(source));
+    expect(windows[1]?.text).toBe(right);
+    await sync("agent_a", [source], "room");
+    const batch = extract.mock.calls[0]![0];
+    expect(batch.map(({ window }) => window)).toEqual(windows);
+    expect(batch[1]!.eventDate?.toISOString()).toBe("2026-09-29T07:00:00.000Z");
+    expect(factBatchMessage([batch[1]!]).split("\nContent:\n")[1]).toBe(
+      title + metadata + body,
+    );
+  });
+
+  it("keeps an intact heading after leading blank lines", async () => {
+    const { sync, extract } = syncHarness();
+    const right = "\n\n" + title + metadata + body;
+    await sync("agent_a", [split("", right)], "room");
+    const item = extract.mock.calls[0]![0][1]!;
+    expect(item.eventDate?.toISOString()).toBe("2026-09-29T07:00:00.000Z");
+    expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(right);
+  });
+
+  it("restores the author before an indented heading in the message body", async () => {
+    const { sync, extract } = syncHarness();
+    const right = "  ## Notes\n\n" + body;
+    await sync("agent_a", [split(title + metadata, right)], "room");
+    const item = extract.mock.calls[0]![0][1]!;
+    expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(
+      title + metadata + right,
+    );
+  });
+
+  it("does not repeat earlier paragraphs or mistake body text for metadata", async () => {
+    const { sync, extract } = syncHarness();
+    const prior =
+      title +
+      metadata +
+      'Earlier text.\n\nMessage metadata: {"author_kind":"human"}\n\n';
+    await sync("agent_a", [split(prior, body)], "room");
+    const item = extract.mock.calls[0]![0][1]!;
+    expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(
+      title + metadata + body,
+    );
+  });
+
+  it("does not attribute an attachment to its uploader", async () => {
+    const { sync, extract } = syncHarness();
+    const attachment = "### Attachment: notes.txt\n\n" + body;
+    await sync("agent_a", [split(title + metadata, attachment)], "room");
+    const item = extract.mock.calls[0]![0][1]!;
+    expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(attachment);
+  });
+
+  it.each(["# Report", "### Section"])(
+    "keeps the attachment across %s and its continuation windows",
+    async (heading) => {
+      const { sync, extract } = syncHarness();
+      const attachment = "### Attachment: notes.md";
+      const content =
+        title +
+        metadata +
+        attachment +
+        "\n\n" +
+        "a".repeat(2400) +
+        "\n\n" +
+        heading +
+        "\n\n" +
+        "x".repeat(2700) +
+        "\n\n" +
+        body.repeat(20);
+      const windows = factWindows(chunkSource(content));
+      await sync("agent_a", [content], "room");
+      const batch = extract.mock.calls[0]![0];
+      expect(batch.map(({ window }) => window)).toEqual(windows);
+      expect(batch).toHaveLength(3);
+      for (const item of batch.slice(1)) {
+        expect(item.eventDate?.toISOString()).toBe("2026-09-29T07:00:00.000Z");
+        expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(
+          attachment + "\n\n" + item.window.text,
+        );
+      }
+    },
+  );
+
+  it("uses the latest attachment only until the next Room message", async () => {
+    const { sync, extract } = syncHarness();
+    const first = title + metadata + "### Attachment: a.md\n\n# A\n\n";
+    const last = "### Attachment: b.md";
+    const next = title.replace("Bob", "Sam").replace("07:", "09:");
+    const content =
+      first +
+      last +
+      "\n\n" +
+      "a".repeat(2400) +
+      "\n\n" +
+      "# B\n\n" +
+      "x".repeat(2750) +
+      "\n\n" +
+      next +
+      "y".repeat(500);
+    await sync("agent_a", [content], "room");
+    const batch = extract.mock.calls[0]![0];
+    expect(batch[1]!.messageHeader).toBe(last);
+    expect(batch[2]!.messageHeader).toBeUndefined();
+    expect(batch[2]!.window.text).toBe(next + "y".repeat(500));
+    expect(batch[2]!.eventDate?.toISOString()).toBe("2026-09-29T09:00:00.000Z");
+  });
+
+  it("does not share one author's header across identical window texts", async () => {
+    const { sync, extract } = syncHarness();
+    await sync(
+      "agent_a",
+      [
+        split(title + metadata, body),
+        split(title.replace("Bob", "Sam") + metadata.replace("a2", "a3"), body),
+      ],
+      "room",
+    );
+    const copies = extract.mock.calls[0]![0].filter(
+      ({ window }) => window.text === body,
+    );
+    expect(copies).toHaveLength(2);
+    for (const item of copies)
+      expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(body);
+  });
+
+  it.each(["recording", "pocket_note", "mail"])(
+    "does not infer a Room author for %s",
+    async (origin) => {
+      const { sync, extract } = syncHarness();
+      await sync("agent_a", [split(title + metadata, body)], origin);
+      const item = extract.mock.calls[0]![0][1]!;
+      expect(factBatchMessage([item]).split("\nContent:\n")[1]).toBe(body);
+    },
+  );
 });
 
 describe("Session fact store failures", () => {

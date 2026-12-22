@@ -11,7 +11,13 @@
   they reuse the shared BlockNote visual language but do not become Room
   Documents or bypass Wiki source versioning.
 - A Wiki page is a read-only Markdown file Document: open it with the file preview and the knowledge presentation, never a collaboration session.
-- Knowledge reading presentation (`knowledge-reading-extension.ts`, `knowledge-document.css`, `read-only-markdown-presentation.ts`, and `room-document-knowledge-presentation.ts`) shares the Profile typography scale (`28px` title, `18px` H2 and Open/Closed item tabs, `14px` body, subheadings, attributes, relations, items, and dates) in unified dark body ink with compact refined bullet lists and no section divider rules: `Change Log` and empty entity sections (`None observed.`) are hidden from readers without mutating stored Markdown or collaborative Y.Docs; `Project Directions` strips the raw `Direction:` prefix and aligns `Last updated` on the heading row; non-empty `Open Items` + `Closed Items` combine into a text-only tab switcher ordered newest first and showing the newest five entries until View more (matching `Interaction History`); and fixed English entity section headings, `Basic Info` template keys, and `Owner:` / `Outcome:` / `Current goal:` labels localize to the active UI language (`knowledge-reading.messages.ts`) on display only without changing stored Markdown.
+- Knowledge reading presentation (`knowledge-reading-extension.ts`, `knowledge-document.css`, `read-only-markdown-presentation.ts`, and `room-document-knowledge-presentation.ts`) shares the Profile typography scale (`28px` title, `18px` H2 and Open/Closed item tabs, `14px` body, subheadings, attributes, relations, items, and dates) in unified dark body ink with compact refined bullet lists and no section divider rules: `Change Log` and empty entity sections (`None observed.`) are hidden from readers without mutating stored Markdown or collaborative Y.Docs; `Project Directions` strips the raw `Direction:` prefix and aligns `Last updated` on the heading row; non-empty `Open Items` + `Closed Items` combine into a text-only tab switcher ordered newest first and showing the newest five entries until View more (matching `Interaction History`). Use the page frontmatter `language` to localize canonical section headings, Basic Info keys, metadata and tab titles from the Web catalogs. Keep the English markers for missing or unsupported tags. Interface controls such as View more still follow the interface language.
+- Keep the reading pane stationary when switching Wiki documents. Use the same
+  delayed skeleton while opening a published page, loading its file preview
+  and waiting for a missing language catalog. Mount the reader with the page
+  labels ready and reuse loaded catalogs synchronously on later pages.
+  Directory clicks and inline links seed the destination's metadata for layout
+  only. Opening a page still requires TeamHub to authorize the read.
 - Web observes generation state. It does not call LLM Wiki directly or orchestrate compilation.
 
 - Wiki navigation owns Profile, Timeline, Projects, Topics, People, and Companies. Timeline, People
@@ -31,7 +37,8 @@
   finished entries from most recent to oldest) in a Swiss editorial two-column
   grid showing only period, organization (with `· place` when present), and
   role, omitting `description` and `details` on display while keeping the
-  stored profile and editor Markdown intact. When entries carry a structured
+  stored profile and editor Markdown intact. Render the ongoing period marker
+  in the interface language while sorting by the canonical period. When entries carry a structured
   `kind` (`employment` / `education`), `Employment` and `Education` render as
   separate borderless sections (bold `14px` ink subheadings with no horizontal
   dividers, only showing sections that have entries); legacy untyped timelines

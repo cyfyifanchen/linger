@@ -546,6 +546,7 @@ describe("owner profile commands", () => {
         await write.normalize(
           args({
             "--base-revision": "personal_profile_revision_one",
+            "--language": "zh-CN",
             "--file": "profile.json",
           }),
           reader,
@@ -553,6 +554,7 @@ describe("owner profile commands", () => {
       ).input,
     ).toEqual({
       base_revision_id: "personal_profile_revision_one",
+      language: "zh-CN",
       profile: personalProfileDocument,
     });
     const inline = JSON.stringify(personalProfileDocument);
@@ -810,6 +812,14 @@ describe("profile command text output", () => {
       "No Personal Profile yet. Write one with teamhub personal-profile write (omit --base-revision).",
     );
   });
+  it("shows the output language before a first Profile exists", () => {
+    expect(
+      renderBusinessResult("personal-profile show", {
+        current: null,
+        output_language: "zh-CN",
+      }),
+    ).toContain("Output language: zh-CN");
+  });
   it("renders the current Personal Profile as its editable JSON document", () => {
     const profile = {
       ...personalProfileDocument,
@@ -817,7 +827,10 @@ describe("profile command text output", () => {
     };
     expect(
       renderBusinessResult("personal-profile show", {
+        output_language: "en",
         current: {
+          language: "zh-CN",
+          translate_on_update: true,
           revision_id: "revision_one",
           profile,
           markdown: "# rendered",
@@ -825,7 +838,7 @@ describe("profile command text output", () => {
         },
       }),
     ).toBe(
-      `Revision: revision_one\nCreated at: 2026-10-30T00:00:00Z\nSource apps: unknown\nProfile (edit this JSON and write the complete document back):\n${JSON.stringify(profile, null, 2)}`,
+      `Output language: en\nRevision: revision_one\nRevision language: zh-CN\nTranslate the entire Profile on the next substantive update.\nCreated at: 2026-10-30T00:00:00Z\nSource apps: unknown\nProfile (edit this JSON and write the complete document back):\n${JSON.stringify(profile, null, 2)}`,
     );
   });
   it("renders a published Personal Profile revision", () => {

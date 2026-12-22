@@ -153,6 +153,11 @@ describe("useRoomDocumentSession lifecycle", () => {
     await waitFor(() => expect(fakes.open).toHaveBeenCalledTimes(3));
     expect(fakes.destroy).toHaveBeenCalledTimes(2);
     expect(result.current.document?.id).toBe("document-two");
+    expect(
+      openDocument.mock.calls.map(([request]) =>
+        request.query.get("background"),
+      ),
+    ).toEqual([null, "true", null]);
     expect(server.requestsTo("GET", "/v0/documents/{documentId}")).toHaveLength(
       0,
     );
@@ -226,6 +231,11 @@ describe("useRoomDocumentSession lifecycle", () => {
 
     result.current.resyncSession();
     await waitFor(() => expect(openDocument).toHaveBeenCalledTimes(2));
+    expect(
+      server
+        .requestsTo("POST", "/v0/documents/{documentId}/open")
+        .map((request) => new URL(request.url).searchParams.get("background")),
+    ).toEqual([null, "true"]);
     await waitFor(() => expect(fakes.open).toHaveBeenCalledTimes(2));
     expect(fakes.destroy).toHaveBeenCalledOnce();
   });
@@ -332,6 +342,7 @@ describe("useRoomDocumentSession lifecycle", () => {
         useRoomDocumentSession({
           client,
           documentId: "file-one",
+          inPanel: true,
           documentRuntimeUrl: "wss://runtime.test",
           tenantId: "tenant-one",
         }),
@@ -340,6 +351,9 @@ describe("useRoomDocumentSession lifecycle", () => {
 
     await waitFor(() =>
       expect(result.current.currentVersion).toEqual(currentVersion),
+    );
+    expect(openDocument.mock.calls[0]?.[0].query.get("background")).toBe(
+      "true",
     );
     expect(clear).not.toHaveBeenCalled();
     act(() => result.current.resyncSession());

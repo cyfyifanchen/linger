@@ -473,16 +473,18 @@ func quoteAntigravityHookArgForOS(goos, value string) string {
 
 // AntigravityRunHook is the `antigravity-hook` subcommand invoked by `agy`: it
 // forwards hook stdin to endpointURL and writes the JSON response to stdout,
-// denies every tool call when invoked with `--deny-tools`, or allows only the
-// structured-output `finish` tool while denying all others when invoked with
-// `--deny-tools-allow-finish`. File changes require a successful path check.
-// Other hooks fail open so a forwarding failure cannot wedge the turn.
+// denies every tool call when invoked with `--deny-tools`, or handles legacy
+// `--deny-tools-allow-finish` hooks written before an in-place upgrade. File
+// changes require a successful path check. Other hooks fail open so a
+// forwarding failure cannot wedge the turn.
 func AntigravityRunHook(stdin io.Reader, stdout io.Writer, endpointURL string, environment map[string]string) int {
 	if endpointURL == antigravityHookDenyToolsArg {
 		_, _ = io.Copy(io.Discard, io.LimitReader(stdin, maxAntigravityHookBytes))
-		_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Tools are disabled for this model invocation."}`+"\n")
+		_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Tools are disabled for this model invocation. Do not call any tools; reply directly with your final answer."}`+"\n")
 		return 0
 	}
+	// Preserve --deny-tools-allow-finish for in-place binary upgrade
+	// compatibility with hooks.json files written by an older Daemon.
 	if endpointURL == antigravityHookDenyToolsAllowFinishArg {
 		input, readErr := io.ReadAll(io.LimitReader(stdin, maxAntigravityHookBytes+1))
 		if readErr == nil && len(input) <= maxAntigravityHookBytes {

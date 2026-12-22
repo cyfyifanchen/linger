@@ -2,6 +2,7 @@ package typedcard
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,15 +36,19 @@ func (StoppedTaskApprovalsArgs) InsertOpts() river.InsertOpts {
 // task send tells the AlterEgo what changed. Connection and Document access
 // cards are left to run their course.
 func (s *Service) ExpireStoppedTaskApprovals(ctx context.Context, tenantID, taskID string) error {
+	resultJSON, err := json.Marshal(decisionStoredResult{OutcomeCode: OutcomeCodeStoppedByUser})
+	if err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp()
+	rows, err := tx.Query(ctx, `UPDATE decisions SET status='expired', finished_at=clock_timestamp(), result=$3::jsonb
  WHERE tenant_id=$1 AND alter_ego_task_id=$2 AND status='pending'
   AND kind NOT IN ('connection_auth','provider_key','browser_connection','computer_permission','search_key','web_site_auth')
- RETURNING decider_actor_id, message_id`, tenantID, taskID)
+ RETURNING decider_actor_id, message_id`, tenantID, taskID, resultJSON)
 	if err != nil {
 		return err
 	}

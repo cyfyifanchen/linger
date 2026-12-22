@@ -3278,6 +3278,70 @@ describe("Room Message timeline cards", () => {
     expect(screen.getByRole("alert")).not.toHaveTextContent(failure.detail);
   });
 
+  it.each([
+    ["2026-08-14T00:00:00Z", false],
+    ["2026-08-14T00:00:01Z", false],
+    ["2026-08-14T00:01:00Z", true],
+  ] as const)(
+    "places a failed Run relative to a reply at %s",
+    (created_at, before) => {
+      const onOpenAgentActivity = vi.fn();
+      const message = { ...ordinaryAgentMessage(), created_at };
+      renderTimeline(message, {
+        onOpenAgentActivity,
+        runStatuses: [runStatus({ status: "aborted" })],
+        runtimePresentationEventsByRunStatusId: {
+          "run-status-1": [runtimeTerminalStatusRecord("2", "failed")],
+        },
+      });
+
+      const alert = screen.getByRole("alert");
+      expect(
+        Boolean(
+          alert.compareDocumentPosition(messageRow(message)) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ).toBe(before);
+      fireEvent.click(within(alert).getByRole("button"));
+      expect(onOpenAgentActivity).toHaveBeenCalledWith(
+        "agent-1",
+        "run-status-1",
+        "run-status-1",
+      );
+    },
+  );
+
+  it("keeps Resend reachable before a later human message", () => {
+    const message = {
+      ...ordinaryHumanMessage(),
+      created_at: "2026-08-14T00:01:00Z",
+    };
+    renderTimeline(message, {
+      redeliverRoomRun: vi.fn(),
+      runStatuses: [runStatus({ status: "aborted" })],
+      runtimePresentationEventsByRunStatusId: {
+        "run-status-1": [
+          {
+            ...runtimeTerminalStatusRecord("2", "failed"),
+            event: {
+              type: "status.changed",
+              status: "stopped",
+              outcome: "failed",
+              unconfirmed_input_ids: ["follow-up"],
+            },
+          },
+        ],
+      },
+    });
+    const resend = screen.getByRole("button", {
+      name: "Resend unconfirmed follow-up to Codex",
+    });
+    expect(
+      resend.compareDocumentPosition(messageRow(message)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("shows a failed Run whose Agent awaits a decision card in the dock instead of the timeline", () => {
     const failed = {
       "run-status-1": [
@@ -4794,6 +4858,9 @@ function renderTimeline(
     messageFilePreview?: ComponentProps<
       typeof MessageTimeline
     >["messageFilePreview"];
+    redeliverRoomRun?: ComponentProps<
+      typeof MessageTimeline
+    >["redeliverRoomRun"];
     runStatuses?: TeamHubRunStatus[];
     runtimePresentationEventsByRunStatusId?: Readonly<
       Record<string, readonly TeamHubRuntimePresentationEventRecord[]>

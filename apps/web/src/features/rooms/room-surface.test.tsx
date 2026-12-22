@@ -42,8 +42,10 @@ import {
   teamHubIdentityQueryOptions,
   tenantActorsQueryOptions,
 } from "./room-queries";
+import { useRoomOutletContext } from "./room-connectivity";
 import { RoomSurface } from "./room-surface";
 import {
+  closePanelTab,
   openPanelTab,
   setActivePanelTab,
 } from "./task-sidebar/panel-tab-store";
@@ -436,6 +438,7 @@ describe("RoomSurface command availability", () => {
 
   it("auto-opens a previewable Agent file in the sidebar and switches to it while keeping earlier tabs", async () => {
     const runtime = surfaceRuntime();
+    const recordOpen = listenForRecentOpens(runtime);
     const htmlDoc = await seedRoomUpload(runtime, "bike-html", {
       file: new File(["<h1>Bike</h1>"], "bike.html", { type: "text/html" }),
       representationFormat: "html",
@@ -546,6 +549,21 @@ describe("RoomSurface command availability", () => {
     expect(
       within(sidebar).getByRole("tab", { name: "bike.html" }),
     ).toHaveAttribute("aria-selected", "false");
+    expect(recordOpen).not.toHaveBeenCalled();
+    fireEvent.click(within(sidebar).getByRole("tab", { name: "bike.html" }));
+    await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(1));
+    expect(recordOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { documentId: htmlDoc.id } }),
+    );
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: "Close bike.html" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(sidebar).getByRole("tab", { name: "summary.html" }),
+      ).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(recordOpen).toHaveBeenCalledTimes(1);
   });
 
   it("does not auto-open the sidebar for a non-previewable Agent zip or a Human html file", async () => {
@@ -1350,8 +1368,77 @@ describe("RoomSurface command availability", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("opens Documents as a folder browser instead of a picker dialog", async () => {
-    await renderRoomSurface("room-all", "");
+  it("records a file opened from chat even when its tab is already mounted", async () => {
+    const runtime = surfaceRuntime();
+    const recordOpen = listenForRecentOpens(runtime);
+    const documentId = "document-top-level-architecture";
+    function ChatFile() {
+      const { openPanelTab } = useRoomOutletContext();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            openPanelTab({
+              kind: "file",
+              documentId,
+              title: "top-level-architecture.svg",
+              previewCurrentVersion: true,
+            })
+          }
+        >
+          Open attachment
+        </button>
+      );
+    }
+    await renderRoomSurface("room-all", "", runtime, <ChatFile />);
+    const file = await screen.findByRole("button", { name: "Open attachment" });
+    fireEvent.click(file);
+    await screen.findByRole("tab", { name: /top-level-architecture.svg/ });
+    await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(1));
+    fireEvent.click(file);
+    await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(2));
+    expect(recordOpen).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { documentId } }),
+    );
+  });
+
+  it("records only the files actually restored when the closed stack changes outside React", async () => {
+    const runtime = surfaceRuntime();
+    const recordOpen = listenForRecentOpens(runtime);
+    await renderRoomSurface("room-all", "", runtime);
+    await openPanelLauncher();
+    const scope = {
+      accountId: "account-jenny",
+      tenantId: "tenant-northstar",
+      roomId: "room-all",
+    };
+    // Another window closes two files without updating this render.
+    const first = "document-top-level-architecture";
+    const second = "document-room-agent-flow";
+    for (const documentId of [first, second]) {
+      openPanelTab(scope, { kind: "file", documentId, title: documentId });
+      closePanelTab(scope, panelTabKey("file", { documentId }));
+    }
+    // Repeat before React renders again, including one press on an empty stack.
+    act(() => {
+      for (let i = 0; i < 3; i++)
+        fireEvent.keyDown(window, { key: "t", metaKey: true, shiftKey: true });
+    });
+    await waitFor(() => expect(recordOpen).toHaveBeenCalledTimes(2));
+    expect(recordOpen).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ params: { documentId: second } }),
+    );
+    expect(recordOpen).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ params: { documentId: first } }),
+    );
+  });
+
+  it("records a file selected in the Documents folder browser", async () => {
+    const runtime = surfaceRuntime();
+    const recordOpen = listenForRecentOpens(runtime);
+    await renderRoomSurface("room-all", "", runtime);
 
     const sidebar = await openPanelLauncher();
     fireEvent.click(within(sidebar).getByRole("button", { name: "Documents" }));
@@ -1376,8 +1463,24 @@ describe("RoomSurface command availability", () => {
       }),
     ).toBeVisible();
     expect(within(sidebar).getByRole("tab", { name: /Files/ })).toBeVisible();
+    expect(recordOpen).toHaveBeenCalledTimes(1);
+    expect(recordOpen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { documentId: "document-top-level-architecture" },
+      }),
+    );
   });
 });
+
+function listenForRecentOpens(runtime: TestTeamHubRuntime) {
+  const recordOpen = vi.fn(() => new Response(null, { status: 204 }));
+  runtime.server.on(
+    "POST",
+    "/v0/documents/{documentId}/recent-open",
+    recordOpen,
+  );
+  return recordOpen;
+}
 
 async function openPanelLauncher() {
   const room = await screen.findByRole("region", { name: "Room all" });

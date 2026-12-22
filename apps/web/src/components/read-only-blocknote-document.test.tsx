@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scrollToDocumentAnchor } from "./document-anchor-links";
 import { extractRenderedDocumentHeadings } from "./document-headings";
 import { ReadOnlyBlockNoteDocument } from "./read-only-blocknote-document";
+import * as language from "@/i18n/language";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import { serveMermaidRuntime } from "@/test/mermaid-runtime";
 
@@ -298,12 +299,96 @@ describe("ReadOnlyBlockNoteDocument", () => {
     ).not.toBeVisible();
   });
 
-  it("localizes fixed English entity headings, Basic Info keys, and metadata labels when switching to zh-CN", async () => {
+  it("preserves the stored Wiki headings across language switches and reopening", async () => {
+    const page = (
+      <ReadOnlyBlockNoteDocument
+        ariaLabel="English page"
+        presentation="knowledge"
+        markdown={[
+          "## Basic Info",
+          "",
+          "- Organization: Alpha",
+          "",
+          "## Open Items",
+          "",
+          "- Follow up.",
+          "",
+          "## Closed Items",
+          "",
+          "- Done.",
+        ].join("\n")}
+      />
+    );
+    const mounted = render(page);
+    await act(async () => {
+      await setLanguage("zh-CN");
+    });
+    expect(screen.getByText("Basic Info")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Open Items (1)" })).toBeVisible();
+    mounted.unmount();
+    render(page);
+    expect(screen.getByText("Basic Info")).toBeVisible();
+    expect(screen.getByText("Organization: Alpha")).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Closed Items (1)" })).toBeVisible();
+  });
+
+  const localizedPage = (
+    <ReadOnlyBlockNoteDocument
+      ariaLabel="Project page"
+      presentation="knowledge"
+      markdown={
+        '---\n{"type":"Project","language":"zh-CN"}\n---\n\n## Basic Info\n\n- Organization: Alpha'
+      }
+    />
+  );
+
+  it("waits for the page catalog before mounting the editor", async () => {
+    render(localizedPage);
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(await screen.findByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
+    expect(language.getLanguage()).toBe("en");
+  });
+
+  it("opens another page in the same language with its localized headings on the first render", async () => {
+    const first = render(localizedPage);
+    const heading = "\u57fa\u672c\u4fe1\u606f";
+    expect(await screen.findByText(heading)).toBeVisible();
+    first.unmount();
+
+    render(
+      <ReadOnlyBlockNoteDocument
+        ariaLabel="Another project"
+        presentation="knowledge"
+        markdown={
+          "---\nlanguage: zh-CN\n---\n\n## Basic Info\n\n- Organization: Beta"
+        }
+      />,
+    );
+    expect(screen.getByText(heading)).toBeVisible();
+    expect(screen.getByText("Beta", { exact: false })).toBeVisible();
+  });
+
+  it("falls back to source labels on a catalog error and retries on reopening", async () => {
+    vi.spyOn(language, "loadTranslation").mockRejectedValueOnce(
+      new Error("Offline"),
+    );
+    const first = render(localizedPage);
+    expect(await screen.findByText("Basic Info")).toBeVisible();
+    first.unmount();
+    render(localizedPage);
+    expect(await screen.findByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
+  });
+
+  it("renders fixed markers using the stored language across interface changes", async () => {
     const view = render(
       <ReadOnlyBlockNoteDocument
         ariaLabel="Localized page"
         presentation="knowledge"
         markdown={[
+          "---",
+          '{"type":"Project","language":"zh-CN"}',
+          "---",
+          "",
           "## Basic Info",
           "",
           "- Organization: SimplexAI",
@@ -326,13 +411,15 @@ describe("ReadOnlyBlockNoteDocument", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("tab", { name: /Open Items \(1\)/u }),
-    ).toBeVisible();
-
+    expect(await screen.findByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();
     await act(async () => {
       await setLanguage("zh-CN");
     });
+    await act(async () => {
+      await setLanguage("en");
+    });
+    expect(view.container).toHaveTextContent("SimplexAI");
+    expect(view.container).toHaveTextContent("Verify audio reconnect.");
 
     // Basic Info -> \u57fa\u672c\u4fe1\u606f, Organization -> \u7ec4\u7ec7, Email -> \u90ae\u7bb1
     expect(screen.getByText("\u57fa\u672c\u4fe1\u606f")).toBeVisible();

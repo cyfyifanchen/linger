@@ -112,6 +112,19 @@ describe("inline Markdown stays linear on adversarial lines", () => {
     expect(channelPlainText("Run ``npm test`` and **ship** it")).toBe(
       "Run npm test and ship it",
     );
+    expect(channelPlainText("Run `` echo `hi` `` and **keep**")).toBe(
+      "Run echo `hi` and keep",
+    );
+    expect(channelPlainText("Keep ` ` and ``   `` and ` a` and ``foo`")).toBe(
+      "Keep   and     and  a and ``foo`",
+    );
+  });
+
+  it("handles alternating backtick runs in linear time without quadratic scanning", () => {
+    const line = "` `` ".repeat(25_000);
+    const start = performance.now();
+    channelPlainText(line);
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });
 
@@ -138,6 +151,28 @@ describe("channelChunks", () => {
 
     const paragraphs = channelText("First paragraph.\n\nSecond paragraph.", 20);
     expect(paragraphs).toEqual(["First paragraph.", "Second paragraph."]);
+
+    const nanChunks = channelChunks("alpha\nbeta", Number.NaN);
+    expect(nanChunks.length).toBeGreaterThan(1);
+    for (const chunk of nanChunks) {
+      expect(chunk.length).toBe(1);
+    }
+    expect(channelChunks("alpha beta", Number.POSITIVE_INFINITY)).toEqual([
+      "alpha beta",
+    ]);
+
+    const pairAtOne = channelChunks("\u{1F600}\u{1F600}", 1);
+    expect(pairAtOne).toEqual(["\u{1F600}", "\u{1F600}"]);
+    for (const chunk of pairAtOne) {
+      expect(() => encodeURIComponent(chunk)).not.toThrow();
+    }
+
+    expect(channelChunks("ab", 0)).toEqual(["a", "b"]);
+    expect(channelChunks("ab", Number.NEGATIVE_INFINITY)).toEqual(["a", "b"]);
+    const zwjAtOne = channelChunks("\u{1F468}\u200D\u{1F4BB}", 1);
+    for (const chunk of zwjAtOne) {
+      expect(() => encodeURIComponent(chunk)).not.toThrow();
+    }
   });
 });
 
@@ -150,6 +185,11 @@ describe("parseNumberedAnswer", () => {
     expect(parseNumberedAnswer("0", "radio", 3)).toBeUndefined();
     expect(parseNumberedAnswer("4", "radio", 3)).toBeUndefined();
     expect(parseNumberedAnswer("hello", "radio", 3)).toBeUndefined();
+    expect(parseNumberedAnswer("999", "radio", Number.NaN)).toBeUndefined();
+    expect(
+      parseNumberedAnswer("999", "radio", Number.POSITIVE_INFINITY),
+    ).toBeUndefined();
+    expect(parseNumberedAnswer("1", "radio", 1.5)).toBeUndefined();
   });
 });
 
@@ -294,6 +334,125 @@ describe("multi-question, Other, and approval cards", () => {
     expect(advancePendingCard(formatted!.state, "what does it run?")).toEqual({
       action: "passthrough",
     });
+  });
+
+  it("rejects malformed decision cards and preserves surrogate pairs when truncating checkbox free text", () => {
+    const baseQuestionCard = {
+      kind: "question",
+      status: "pending",
+      title: "Pick",
+      decision_id: "dec_1",
+      version: 1,
+      decision_owner: { id: "act_h" },
+      question: {
+        questions: [
+          {
+            id: "q1",
+            prompt: "Choose",
+            input: "checkbox",
+            options: [{ id: "o1", label: "One" }],
+          },
+        ],
+      },
+    };
+
+    expect(
+      formatPendingCard(
+        {
+          ...baseQuestionCard,
+          question: {
+            questions: [
+              {
+                id: "q1",
+                prompt: undefined as unknown as string,
+                input: "radio",
+                options: [{ id: "o1", label: "One" }],
+              },
+            ],
+          },
+        },
+        "act_h",
+      ),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard({ ...baseQuestionCard, version: 0 }, "act_h"),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard({ ...baseQuestionCard, version: 1.5 }, "act_h"),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard({ ...baseQuestionCard, version: -1 }, "act_h"),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard({ ...baseQuestionCard, title: "   " }, "act_h"),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard({ ...baseQuestionCard, decision_id: "   " }, "act_h"),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard(
+        {
+          ...baseQuestionCard,
+          question: {
+            questions: [
+              {
+                id: "   ",
+                prompt: "Choose",
+                input: "checkbox",
+                options: [{ id: "o1", label: "One" }],
+              },
+            ],
+          },
+        },
+        "act_h",
+      ),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard(
+        {
+          ...baseQuestionCard,
+          question: {
+            questions: [
+              {
+                id: "q1",
+                prompt: "Choose",
+                input: "checkbox",
+                options: [{ id: " ", label: "One" }],
+              },
+            ],
+          },
+        },
+        "act_h",
+      ),
+    ).toBeUndefined();
+    expect(
+      formatPendingCard(
+        {
+          ...baseQuestionCard,
+          question: {
+            questions: [
+              {
+                id: "q1",
+                prompt: "Choose",
+                input: "checkbox",
+                options: [{ id: "o1", label: "  " }],
+              },
+            ],
+          },
+        },
+        "act_h",
+      ),
+    ).toBeUndefined();
+
+    const valid = formatPendingCard(baseQuestionCard, "act_h");
+    expect(valid).toBeDefined();
+    const borderReply = `${"a".repeat(199)}\u{1F600}tail`;
+    const result = advancePendingCard(valid!.state, borderReply);
+    expect(result.action).toBe("submit_question");
+    if (result.action !== "submit_question") throw new Error("expected submit");
+    const saved = (result.answers.q1 as string[])[0]!;
+    expect(saved.length).toBeLessThanOrEqual(200);
+    expect(() => encodeURIComponent(saved)).not.toThrow();
   });
 
   it("suppresses localhost links and card placeholder bodies", () => {

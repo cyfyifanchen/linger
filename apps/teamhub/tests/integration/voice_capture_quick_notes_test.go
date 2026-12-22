@@ -35,13 +35,17 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 			return
 		}
 		var request struct {
-			Kind  string `json:"kind"`
-			Input string `json:"input"`
+			Instructions string `json:"instructions"`
+			Kind         string `json:"kind"`
+			Input        string `json:"input"`
 		}
 		if err = json.Unmarshal(body, &request); err != nil || request.Kind != "meeting_notes" {
 			t.Errorf("model call kind=%q err=%v", request.Kind, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if !strings.Contains(request.Instructions, "title, section headings and all bullets in zh-CN") {
+			t.Errorf("missing creator language on quick notes request")
 		}
 		marker := "always fails"
 		if strings.Contains(request.Input, "fails once") {
@@ -62,6 +66,7 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 	env, alice, _ := newVoiceServiceEnv(t, func(cfg *config.Config) {
 		cfg.NodeServicesURL = agentService.URL
 	}, starting(app.JobQueue))
+	setGenerationLanguage(t, env, alice, "zh-CN", false)
 	q := store.New(env.pool)
 	direct := requestDirectRoom(alice, env.server.URL, "actor_acme_official")
 	if direct.err != nil || (direct.status != http.StatusCreated && direct.status != http.StatusOK) {

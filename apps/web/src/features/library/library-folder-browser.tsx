@@ -1,5 +1,5 @@
 import { ArrowRight01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -8,10 +8,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useTranslation, useT } from "@/i18n/use-translation";
 import { formatLocale } from "@/i18n/language";
 import { dateTimeFormat, formatUpdatedAt } from "@/lib/date-format";
-import type {
-  TeamHubDocumentPlacementNode,
-  TeamHubDocumentTreeSummary,
-} from "@/features/teamhub/teamhub-types";
+import type { TeamHubDocumentPlacementNode } from "@/features/teamhub/teamhub-types";
 
 import type { PendingDocumentUpload } from "./library-upload-queue";
 import { libraryMessages as m } from "./library.messages";
@@ -26,36 +23,6 @@ const folderDateOptions = {
   month: "short",
   year: "numeric",
 } as const;
-
-/** Folders and Documents placed directly in one My pages folder (root when undefined). */
-export function folderChildren(
-  items: readonly TeamHubDocumentPlacementNode[],
-  folderId: string | undefined,
-) {
-  const folders: LibraryFolder[] = [];
-  const documents: TeamHubDocumentTreeSummary[] = [];
-  for (const item of items) {
-    if (item.parent_id !== folderId) continue;
-    if (item.node_kind === "folder") folders.push(item);
-    else documents.push(item.document);
-  }
-  return { documents, folders };
-}
-
-/** The folder and its ancestors, outermost first; empty when the folder is gone. */
-export function folderTrail(
-  items: readonly TeamHubDocumentPlacementNode[],
-  folderId: string | undefined,
-) {
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const trail: LibraryFolder[] = [];
-  let current = folderId ? byId.get(folderId) : undefined;
-  while (current?.node_kind === "folder") {
-    trail.unshift(current);
-    current = current.parent_id ? byId.get(current.parent_id) : undefined;
-  }
-  return trail;
-}
 
 export function LibraryFolderBreadcrumb({
   onOpen,
@@ -102,12 +69,14 @@ export function LibraryFolderBreadcrumb({
 }
 
 export function LibraryFolderRow({
+  actions,
   editedInline = false,
   folder,
   onOpen,
 }: {
   /** Say when it was last edited under its name, with no date column. */
   editedInline?: boolean;
+  actions: ReactNode;
   folder: LibraryFolder;
   onOpen: (folderId: string) => void;
 }) {
@@ -152,7 +121,7 @@ export function LibraryFolderRow({
           </time>
         </div>
       )}
-      <span aria-hidden="true" />
+      {actions}
     </div>
   );
 }
@@ -200,14 +169,16 @@ export function LibraryUploadSummary({
   );
 }
 
-export function NewFolderDialog({
+export function FolderNameDialog({
+  rename = false,
   defaultName,
   onCancel,
-  onCreate,
+  onSave,
 }: {
+  rename?: boolean;
   defaultName: string;
   onCancel: () => void;
-  onCreate: (name: string) => Promise<void>;
+  onSave: (name: string) => Promise<void>;
 }) {
   const t = useT();
   const [name, setName] = useState(defaultName);
@@ -221,12 +192,12 @@ export function NewFolderDialog({
     setPending(true);
     setError(null);
     try {
-      await onCreate(trimmed);
+      await onSave(trimmed);
     } catch (createError) {
       setError(
         createError instanceof Error
           ? createError.message
-          : t(m.folderNotCreated),
+          : t(rename ? m.folderNotRenamed : m.folderNotCreated),
       );
       setPending(false);
     }
@@ -246,7 +217,7 @@ export function NewFolderDialog({
             onClick={() => void submit()}
             tone="primary"
           >
-            {t(m.create)}
+            {t(rename ? commonMessages.save : m.create)}
           </Button>
         </>
       }
@@ -254,7 +225,7 @@ export function NewFolderDialog({
         if (!pending) onCancel();
       }}
       size="sm"
-      title={t(m.newFolder)}
+      title={t(rename ? m.renameFolder : m.newFolder)}
     >
       <form className="px-5 py-4" onSubmit={(event) => void submit(event)}>
         <label className="block text-sm font-medium text-app-body">

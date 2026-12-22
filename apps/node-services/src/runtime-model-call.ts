@@ -179,6 +179,9 @@ export interface ModelChainTextRequest extends ModelPrompt {
 
 export interface ModelChainCallRequest
   extends ModelChainTextRequest, ModelOutputSpec {
+  /** Set false when the chain handles invalid answers itself. Transient
+   * failures still use the kind's retry policy. */
+  readonly retryInvalidOutput?: boolean;
   /** As on ModelCallRequest: the chain's calls that name one session
    * continue one Runtime thread, so each sends only what is new. */
   readonly sessionKey?: string;
@@ -285,6 +288,7 @@ export type ModelCallErrorKind =
   | "failed";
 
 export type ModelCallRuntimeOutcome =
+  | "context_too_long"
   | "runtime_unavailable"
   | "auth_required"
   | "runtime_incompatible"
@@ -305,7 +309,7 @@ export class ModelCallError extends Error {
   readonly statefulSession?: boolean;
   /** Live retained resident session instance ID when statefulSession is true. */
   readonly sessionInstanceId?: string;
-  /** The Daemon's structured outcome when kind is runtime_unavailable. */
+  /** The Daemon's structured outcome when the error kind alone is ambiguous. */
   readonly runtimeOutcome?: ModelCallRuntimeOutcome;
   /** The Daemon stopped the call because its connection closed, it began
    * shutting down, or the caller cancelled it; the Runtime did not fail. */
@@ -601,6 +605,7 @@ interface CallRequest {
   readonly timeoutMs?: number;
   readonly maxOutputChars?: number;
   readonly schemaName?: string;
+  readonly retryInvalidOutput?: boolean;
   readonly outputSchema?: Readonly<Record<string, unknown>>;
   readonly normalize?: ModelOutputSpec["normalize"];
   readonly formatSchemaError?: ModelOutputSpec["formatSchemaError"];
@@ -749,6 +754,7 @@ function callId(call: CallRequest): string {
         file.path,
         sha256Hex(file.content_base64),
       ]),
+      ...(call.retryInvalidOutput === false ? [false] : []),
     ]),
   );
   return sha256Hex(JSON.stringify([call.target, call.key, content]));
@@ -1364,7 +1370,7 @@ async function executeCall(
           ...(statefulSession ? { statefulSession: true } : {}),
           ...(sessionInstanceId ? { sessionInstanceId } : {}),
         };
-      if (attempt >= attempts)
+      if (attempt >= attempts || call.retryInvalidOutput === false)
         throw new ModelCallError(
           "invalid_output",
           `Model output for ${call.schemaName} was rejected: ${problem}`,
@@ -1382,7 +1388,12 @@ async function executeCall(
       if (!(error instanceof ModelCallError)) throw error;
       // It queues again at once behind the work it yielded to.
       if (error.kind === "yielded") continue;
-      if (!retryableKinds.has(error.kind) || attempt >= attempts) throw error;
+      if (
+        !retryableKinds.has(error.kind) ||
+        attempt >= attempts ||
+        (error.kind === "invalid_output" && call.retryInvalidOutput === false)
+      )
+        throw error;
       attempt += 1;
       await sleep(
         entry.fastRetry ? LOCAL_RETRY_DELAY_MS : RETRY_DELAY_MS,
@@ -1733,7 +1744,10 @@ async function runModelChain<T>(
       call: async ({ step: name, ...call }) =>
         answer.structured(
           await step(
-            (key) => structuredCall({ ...call, ...inChain, key }),
+            (key) => ({
+              ...structuredCall({ ...call, ...inChain, key }),
+              retryInvalidOutput: call.retryInvalidOutput,
+            }),
             name,
           ),
         ),
@@ -1809,6 +1823,7 @@ function outcomeFailure(
       return new ModelCallError(
         "invalid_request",
         `Model invocation prompt exceeded the model context window${reason}`,
+        { runtimeOutcome: outcome.outcome },
       );
     case "timed_out":
       return new ModelCallError(

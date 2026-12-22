@@ -2,7 +2,7 @@
 
 The supplied Personal Profile Skill and references define the extraction, retention,
 language, composition, and incremental-update rules. They are included in full.
-This adapter changes only the host input/output and persistence method.
+This adapter defines the host input/output, language selection and persistence method.
 
 This is a server-side execution with no filesystem, Python, browser, connector,
 or interactive tools. The host has already collected the authorized source scope.
@@ -27,8 +27,8 @@ revision; do not create local state, candidate files, archives, or scheduled
 tasks. Return the complete merged document on updates, including unaffected
 supported content. `BASELINE_PROFILE` is the existing derived document as the
 same JSON object, not independent evidence. An absent baseline means initial
-extraction. If new information changes nothing, return the existing document
-unchanged.
+extraction. If new information changes nothing, return the existing document unchanged
+in its original language.
 
 ## Published document fields (override the Skill's User-facing output)
 
@@ -132,13 +132,12 @@ unresolved contradictions or coverage limits out rather than guessing. When a
 baseline lacks supported content for a field, leave it empty rather than
 inventing it.
 
-The output language is always English. This is an explicit output-language
-request that overrides the Skill's language contract: write all profile text in
-English even when the sources, the baseline, or the subject's own writing are
-in another language, and translate a non-English baseline into English while
-keeping its facts. Analyze source writing in its original language, and keep
-names in the spelling the subject uses. The `account` fields follow the same
-rule except for proper names. Use `SUBJECT_DISPLAY_NAME` when supplied as the
+When new evidence warrants an update, merge the supported changes and
+translate all retained prose into the selected output language. Keep text
+already in that language verbatim unless a correction is warranted. Include
+point titles, details, timeline prose and newly filled account descriptions.
+Keep all verified facts, dates, uncertainty and user edits. Analyze source
+writing in its original language. Use `SUBJECT_DISPLAY_NAME` when supplied as the
 verified account name.
 
 The response schema also contains `account`: name, bio, and organization. These

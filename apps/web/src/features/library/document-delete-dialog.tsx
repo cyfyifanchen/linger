@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { commonMessages } from "@/i18n/common.messages";
@@ -20,14 +21,46 @@ export function DocumentDeleteDialog({
 }) {
   const t = useT();
   return (
+    <LibraryDeleteDialog
+      description={t(m.deleteDocumentBody, { title })}
+      heading={t(m.deleteDocumentTitle)}
+      error={error}
+      pending={pending}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+export function LibraryDeleteDialog({
+  children,
+  description,
+  heading,
+  error,
+  pending,
+  onCancel,
+  onConfirm,
+  disabled,
+}: {
+  children?: ReactNode;
+  description: string;
+  heading: string;
+  error?: string | null;
+  pending: boolean;
+  disabled?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  return (
     <ModalDialog
       closeOnBackdrop={!pending}
-      description={t(m.deleteDocumentBody, { title })}
+      description={description}
       onClose={() => {
         if (!pending) onCancel();
       }}
       size="sm"
-      title={t(m.deleteDocumentTitle)}
+      title={heading}
       footer={
         <>
           <Button disabled={pending} onClick={onCancel} tone="secondary">
@@ -35,6 +68,7 @@ export function DocumentDeleteDialog({
           </Button>
           <Button
             data-voice-risk="never"
+            disabled={disabled}
             loading={pending}
             onClick={onConfirm}
             tone="danger"
@@ -44,6 +78,7 @@ export function DocumentDeleteDialog({
         </>
       }
     >
+      {children}
       {error ? (
         <p className="px-5 py-4 text-sm text-app-danger" role="alert">
           {error}

@@ -171,6 +171,25 @@ describe("read-only Document chunk ingestion", () => {
     );
   });
 
+  it("keeps the import time when the mail's send year is out of range", async () => {
+    for (const stamp of [
+      "Mon, 01 Jan 0900 00:00:00 +0000",
+      "Sat, 01 Jan 20000 00:00:00 +0000",
+    ]) {
+      const message = `# Old invoice\n\n- Timestamp: ${stamp}\n\nBody.\n`;
+      const test = fixture(
+        false,
+        [{ ...document, origin_kind: "mail", folder_path: "" }],
+        message,
+      );
+      await syncMyPagesChunkSources(test.options);
+      expect(test.ingest).toHaveBeenCalledWith(
+        expect.objectContaining({ date: "2026-09-30", title: "Old invoice" }),
+        message,
+      );
+    }
+  });
+
   it("reads the mail header only from imported mail", async () => {
     const page = "# My notes\n\n- Timestamp: Thu, 2 Jul 2026 15:30:00 +0800\n";
     const test = fixture(false, [document], page);
@@ -259,5 +278,16 @@ describe("mail header", () => {
     expect(mailHeader("# Subject\n\n- Timestamp: unknown\n")).toEqual({
       title: "Subject",
     });
+    for (const stamp of [
+      "Mon, 01 Jan 0900 00:00:00 +0000",
+      "Sat, 01 Jan 20000 00:00:00 +0000",
+      "0000-01-01T00:00:00Z",
+      "-000001-01-01T00:00:00Z",
+      // Year 9999 in UTC, 10000 in the suite's zone.
+      "Fri, 31 Dec 9999 20:00:00 +0000",
+    ])
+      expect(mailHeader(`# Subject\n\n- Timestamp: ${stamp}\n`)).toEqual({
+        title: "Subject",
+      });
   });
 });

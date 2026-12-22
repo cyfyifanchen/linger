@@ -101,8 +101,8 @@ func TestUnifiedDocumentServiceOwnerReadsLibraryAndVersions(t *testing.T) {
 	ownerRecent, err := service.List(ctx, document.ListInput{
 		AccountID: "account_document_a", View: document.ViewRecent, Limit: 50,
 	})
-	if err != nil || len(ownerRecent.Items) != 1 || ownerRecent.Items[0].ID != "document_human_a" || ownerRecent.HasMore {
-		t.Fatalf("successful Get did not record the recent open=%#v error=%v", ownerRecent, err)
+	if err != nil || len(ownerRecent.Items) != 0 || ownerRecent.HasMore {
+		t.Fatalf("metadata read changed Recent=%#v error=%v", ownerRecent, err)
 	}
 	shared, err := service.Get(ctx, "account_document_a", "document_agent_shared")
 	if err != nil {
@@ -136,6 +136,34 @@ func TestUnifiedDocumentServiceOwnerReadsLibraryAndVersions(t *testing.T) {
 		if len(viewPage.Items) != 1 || viewPage.Items[0].ID != wantID {
 			t.Fatalf("view %s page=%#v want %s", view, viewPage, wantID)
 		}
+	}
+	open := func(id string) {
+		t.Helper()
+		if _, err := service.Open(ctx, document.IssueCollaborationCredentialInput{
+			AccountID: "account_document_a", DocumentID: id, ExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open("document_human_a")
+	unfiledRecent, err := service.List(ctx, document.ListInput{
+		AccountID: "account_document_a", View: document.ViewRecent, Limit: 50,
+	})
+	if err != nil || len(unfiledRecent.Items) != 0 {
+		t.Fatalf("unfiled document in Recent: %#v error=%v", unfiledRecent, err)
+	}
+	// A personal page remains eligible even when the Wiki also reads it.
+	if _, err := db.ExecContext(ctx, `INSERT INTO document_placements(
+		id,tenant_id,scope_kind,owner_human_actor_id,node_kind,document_id,sort_key
+	) VALUES('recent_my_page','tenant_document_a','personal','actor_human_a','document','document_human_a','a');
+	INSERT INTO document_context_bindings(id,tenant_id,document_id,binding_kind,wiki_id,status,role)
+	VALUES('recent_source','tenant_document_a','document_human_a','wiki_source','wiki_document_a','active','editor')`); err != nil {
+		t.Fatal(err)
+	}
+	open("document_human_a")
+	open("document_agent_shared")
+	if _, err := service.Get(ctx, "account_document_a", "document_human_a"); err != nil {
+		t.Fatal(err)
 	}
 	recent, err := service.List(ctx, document.ListInput{
 		AccountID: "account_document_a", View: document.ViewRecent, Limit: 1,
@@ -220,7 +248,7 @@ func TestUnifiedDocumentServiceOwnerReadsLibraryAndVersions(t *testing.T) {
 		t.Fatalf("deleted Room name still matched=%#v error=%v", deletedRoomSearch, err)
 	}
 
-	// My pages visibility does not revoke direct access or change search and Recent.
+	// Imported mail remains directly readable and searchable outside Recent.
 	importedSearch, err := service.Search(ctx, document.SearchInput{
 		AccountID: "account_document_a", Query: "imported-mail-source", Limit: 50,
 	})
@@ -230,10 +258,16 @@ func TestUnifiedDocumentServiceOwnerReadsLibraryAndVersions(t *testing.T) {
 	if _, err := service.Get(ctx, "account_document_a", "document_imported_mail"); err != nil {
 		t.Fatalf("imported source direct read: %v", err)
 	}
+	open("document_imported_mail")
+	// A pre-existing row must not take a slot even on a one-item page.
+	if _, err := db.ExecContext(ctx, `INSERT INTO document_recent_opens(tenant_id,document_id,last_opened_at)
+		VALUES('tenant_document_a','document_imported_mail',clock_timestamp())`); err != nil {
+		t.Fatal(err)
+	}
 	importedRecent, err := service.List(ctx, document.ListInput{
 		AccountID: "account_document_a", View: document.ViewRecent, Limit: 1,
 	})
-	if err != nil || len(importedRecent.Items) != 1 || importedRecent.Items[0].ID != "document_imported_mail" {
+	if err != nil || len(importedRecent.Items) != 1 || importedRecent.Items[0].ID != "document_agent_shared" {
 		t.Fatalf("opened imported source Recent=%#v error=%v", importedRecent, err)
 	}
 }
@@ -2274,6 +2308,20 @@ func TestUnifiedDocumentCreateBlankPublicHTTP(t *testing.T) {
 	decode(t, treeBody, &tree)
 	if len(tree.Items) != 1 || tree.Items[0].DocumentID != created.ID {
 		t.Fatalf("created Document placement tree=%+v", tree.Items)
+	}
+	// Mounting or renewing a panel session does not signal a user selection.
+	path := "/v0/documents/" + created.ID
+	if status, _, body := env.request(alice, http.MethodPost, path+"/open?background=true", nil, ""); status != http.StatusOK {
+		t.Fatalf("background open status=%d body=%s", status, body)
+	}
+	if countRows(t, env, "SELECT count(*) FROM document_recent_opens WHERE document_id=$1", created.ID) != 0 {
+		t.Fatal("background session recorded a recent open")
+	}
+	if status, _, body := env.request(alice, http.MethodPost, path+"/recent-open", nil, ""); status != http.StatusNoContent {
+		t.Fatalf("panel selection status=%d body=%s", status, body)
+	}
+	if countRows(t, env, "SELECT count(*) FROM document_recent_opens WHERE document_id=$1", created.ID) != 1 {
+		t.Fatal("explicit panel selection missing from Recent")
 	}
 	status, _, ownerFolderBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/me/document-folders", map[string]any{
 		"name": "Owner Folder " + suffix,

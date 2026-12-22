@@ -121,13 +121,16 @@ func TestPersonalProfileActivitySyncColdStartAndDurableWatermarks(t *testing.T) 
 		t.Fatalf("expected 0 jobs enqueued after advancing cold-start watermark, got %d", available)
 	}
 
+	if _, err := pool.Exec(ctx, `UPDATE accounts SET generation_language='zh-CN' WHERE id='account_alice'`); err != nil {
+		t.Fatal(err)
+	}
 	// 2. Cold-start tentative daily edit with changed=false advances watermark
 	// without creating a Profile Revision or spinning on the next sweep.
 	insertUserMemoryRevision(t, pool, 2, "daily",
 		`{"profile":[{"text":"alice","date":"2026-12-01"}],"interests":[{"text":"Mentions hiking","date":"2026-12-02"}]}`,
 		"# Memory\n\n## Interests\n- Mentions hiking [2026-12-02]\n", nil)
 	handler = func(req personalprofile.ActivitySyncRequest) (personalprofile.ActivitySyncResult, error) {
-		if req.RevisionID != "" || len(req.MemoryDelta) != 1 || req.MemoryDelta[0].Text != "Mentions hiking" {
+		if req.OutputLanguage != "zh-CN" || req.RevisionID != "" || len(req.MemoryDelta) != 1 || req.MemoryDelta[0].Text != "Mentions hiking" {
 			t.Fatalf("unexpected cold-start request: revision=%q delta=%+v", req.RevisionID, req.MemoryDelta)
 		}
 		return personalprofile.ActivitySyncResult{Changed: false, Profile: req.BaselineProfile}, nil
@@ -181,14 +184,17 @@ func TestPersonalProfileActivitySyncColdStartAndDurableWatermarks(t *testing.T) 
 	if err := runJobsOnce(ctx, pool, register, "personal_profile.activity_sync"); err != nil {
 		t.Fatal(err)
 	}
-	var newRevID, promptVersion string
+	var newRevID, promptVersion, language string
 	if err := pool.QueryRow(ctx, `
-		SELECT c.revision_id, r.prompt_version
+		SELECT c.revision_id, r.prompt_version, r.language
 		FROM personal_profile_currents c
 		JOIN personal_profile_revisions r ON r.id = c.revision_id
 		WHERE c.tenant_id='tenant_acme' AND c.owner_actor_id='actor_acme_alice'
-	`).Scan(&newRevID, &promptVersion); err != nil {
+	`).Scan(&newRevID, &promptVersion, &language); err != nil {
 		t.Fatal(err)
+	}
+	if language != "zh-CN" {
+		t.Fatalf("cold-start revision language = %q", language)
 	}
 	if promptVersion != personalprofile.ActivitySyncPromptVersion {
 		t.Fatalf("prompt_version = %q, want %q", promptVersion, personalprofile.ActivitySyncPromptVersion)
@@ -269,6 +275,9 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 	// - Because rev_2 (human-edit-v1) exists after rev_1, v3.base_profile_revision_id
 	//   MUST remain rev_1 (never swallow pending rev_2 memory_sync).
 	handler = func(req personalprofile.ActivitySyncRequest) (personalprofile.ActivitySyncResult, error) {
+		if req.BaselineLanguage != "" || req.OutputLanguage != "en" {
+			t.Fatalf("legacy baseline %q -> %q", req.BaselineLanguage, req.OutputLanguage)
+		}
 		if len(req.MemoryDelta) != 1 || req.MemoryDelta[0].Text != "Joined Acme" {
 			t.Fatalf("expected only Joined Acme after subtracting profile echo, got %+v", req.MemoryDelta)
 		}
@@ -322,6 +331,9 @@ func TestPersonalProfileActivitySyncGuardsSnapshotDiffAndConcurrentChain(t *test
 	}
 	clearActivitySyncCooldown(t, pool)
 	handler = func(req personalprofile.ActivitySyncRequest) (personalprofile.ActivitySyncResult, error) {
+		if req.BaselineLanguage != "en" || req.OutputLanguage != "en" {
+			t.Fatalf("tagged baseline %q -> %q", req.BaselineLanguage, req.OutputLanguage)
+		}
 		if len(req.MemoryDelta) != 0 || len(req.HumanMessages) != personalprofile.StyleWeeklyMinCount {
 			t.Fatalf("expected style-only run with %d messages, got delta=%d msgs=%d",
 				personalprofile.StyleWeeklyMinCount, len(req.MemoryDelta), len(req.HumanMessages))

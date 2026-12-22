@@ -596,6 +596,24 @@ func (e AgentMessageTreeResourceStatus) Valid() bool {
 	}
 }
 
+// Defines values for AgentPersonalProfileWriteRequestLanguage.
+const (
+	En   AgentPersonalProfileWriteRequestLanguage = "en"
+	ZhCN AgentPersonalProfileWriteRequestLanguage = "zh-CN"
+)
+
+// Valid indicates whether the value is a known member of the AgentPersonalProfileWriteRequestLanguage enum.
+func (e AgentPersonalProfileWriteRequestLanguage) Valid() bool {
+	switch e {
+	case En:
+		return true
+	case ZhCN:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentPresentationSequencePause.
 const (
 	Brief   AgentPresentationSequencePause = "brief"
@@ -2635,12 +2653,18 @@ type AgentPersonalProfileQueryRequest = map[string]interface{}
 type AgentPersonalProfileResponse struct {
 	// Current The current revision, or null when the owner has no Personal Profile yet.
 	Current *AgentPersonalProfileRevision `json:"current"`
+
+	// OutputLanguage The owner's language tag for Profile prose, including the first revision.
+	OutputLanguage *string `json:"output_language,omitempty"`
 }
 
 // AgentPersonalProfileRevision The current revision, or null when the owner has no Personal Profile yet.
 type AgentPersonalProfileRevision struct {
 	// CreatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	CreatedAt Timestamp `json:"created_at"`
+
+	// Language Language of this revision, absent when unknown. Compare with output_language on a substantive update.
+	Language *string `json:"language,omitempty"`
 
 	// Markdown The Markdown TeamHub rendered from profile; edit profile, not this.
 	Markdown string `json:"markdown"`
@@ -2651,6 +2675,9 @@ type AgentPersonalProfileRevision struct {
 	// RevisionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RevisionId Id        `json:"revision_id"`
 	SourceApps *[]string `json:"source_apps,omitempty"`
+
+	// TranslateOnUpdate Whether a substantive update must translate all prose. Absent when the revision has no language tag.
+	TranslateOnUpdate *bool `json:"translate_on_update,omitempty"`
 }
 
 // AgentPersonalProfileWriteRequest defines model for AgentPersonalProfileWriteRequest.
@@ -2661,12 +2688,18 @@ type AgentPersonalProfileWriteRequest struct {
 	// InvocationId Stable SHA-256 operation identity derived by the CLI from the Agent identity, command, and caller operation ID. Credential rotation and Runtime restarts do not change it.
 	InvocationId AgentInvocationId `json:"invocation_id"`
 
+	// Language The output_language used to draft this revision. Older clients may omit it.
+	Language *AgentPersonalProfileWriteRequestLanguage `json:"language,omitempty"`
+
 	// Profile The structured Personal Profile. Text fields are plain text: no line may start with "#", and scripts and images are rejected. Individual modules may be empty, while at least one module must carry content. TeamHub renders the Markdown (omitting empty modules). Invalid documents are rejected with profile_document_invalid or profile_module_empty and an issue naming the field.
 	Profile PersonalProfileDocument `json:"profile"`
 
 	// SourceApps App keys actually used as evidence for this complete Profile; omit when unknown.
 	SourceApps *[]string `json:"source_apps,omitempty"`
 }
+
+// AgentPersonalProfileWriteRequestLanguage The output_language used to draft this revision. Older clients may omit it.
+type AgentPersonalProfileWriteRequestLanguage string
 
 // AgentPersonalProfileWriteResponse defines model for AgentPersonalProfileWriteResponse.
 type AgentPersonalProfileWriteResponse struct {

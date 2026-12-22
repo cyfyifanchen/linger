@@ -18,6 +18,30 @@ func TestGoogleCalendarImportsExplicitlyZonedLocalTimes(t *testing.T) {
 		wantError        bool
 	}{
 		{
+			name:             "cancelled event falls back to calendar-local update date",
+			calendarTimeZone: "Asia/Shanghai",
+			eventJSON:        `{"id":"event","status":"cancelled","updated":"2026-12-06T16:30:00Z","created":"2026-12-05T08:00:00Z"}`,
+			wantDay:          "2026-12-07",
+		},
+		{
+			name:             "cancelled event falls back to calendar-local creation date",
+			calendarTimeZone: "America/New_York",
+			eventJSON:        `{"id":"event","status":"cancelled","created":"2026-12-07T01:00:00Z"}`,
+			wantDay:          "2026-12-06",
+		},
+		{
+			name:             "missing calendar timezone keeps the UTC fallback date",
+			calendarTimeZone: "",
+			eventJSON:        `{"id":"event","status":"cancelled","updated":"2026-12-06T16:30:00Z"}`,
+			wantDay:          "2026-12-06",
+		},
+		{
+			name:             "Local calendar timezone rejected on fallback date",
+			calendarTimeZone: "Local",
+			eventJSON:        `{"id":"event","status":"cancelled","updated":"2026-12-06T16:30:00Z"}`,
+			wantError:        true,
+		},
+		{
 			name:             "local start",
 			calendarTimeZone: "UTC",
 			eventJSON:        `{"id":"event","status":"confirmed","start":{"dateTime":"2026-12-07T00:30:00","timeZone":"Asia/Shanghai"}}`,

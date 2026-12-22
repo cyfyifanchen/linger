@@ -731,6 +731,8 @@ it("prepares real executable launchers and reuses verified warm dependencies ent
       },
     ]),
   );
+  vi.stubEnv("GOROOT", undefined);
+  vi.stubEnv("GOBIN", undefined);
   vi.stubEnv("GOPROXY", "");
   const archives: Record<string, string> = {};
   async function archive(name: string, files: Record<string, string>) {

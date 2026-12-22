@@ -106,6 +106,13 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
   credentials via `secretbox`, interactive pairing, and inbound/outbound Another
   Me routing), and the older feature packages.
+- `internal/document` owns Library batch moves and trash. The caller supplies
+  one view, the expected folder (omitted for root), and 1–500 unique Document
+  IDs. Recheck the entire selection in a single transaction. Personal moves
+  lock Document rows first, then acquire the full set of Document event locks
+  in canonical order before writing placement events. Moving in Shared
+  with me only changes the Human's private mappings. Trashing affects the
+  originals and must use the same lifecycle as single-Document trash.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.
@@ -769,6 +776,28 @@ registrable domain)` in `web_site_authorizations` (migration `00928`):
   header, and defers River background workers until the fence file is cleared so
   pre-commit rollbacks can restore a consistent database snapshot with zero
   lost writes.
+- `PUT /v0/account/generation-language` saves an explicit interface language
+  for the signed-in Account. A restored device choice only fills an unset
+  preference. Profile supplements, activity sync and Another Me's
+  `personal-profile show` use the owner's choice (English by default).
+  Wiki dispatch sends the Wiki owner's explicit choice to Node Services in
+  `X-Linger-Output-Language`. An unset preference leaves Wiki generation in
+  the source language. Changing the setting starts no jobs or revisions.
+  Each generated Profile revision records its output language separately from
+  the Account setting. A substantive update preserves unaffected prose if the
+  tags match and translates the full Profile if they differ. For an untagged
+  revision the same call infers the baseline language. The Agent reads
+  `current.language` and `current.translate_on_update` and echoes the selected
+  `output_language` on write. Changed prose from older clients that omit this
+  tag stays untagged until a later update can infer its language.
+  Human Markdown edits, timeline backfills and
+  source-only writes preserve the prior tag. No existing revisions are retagged.
+  Activity sync permits translation of read-only modules while preserving
+  their structure and verified timeline identities. `memory.md` stays English.
+  Only new Wiki pages and personal meeting summaries take the owner's current
+  setting. Published pages keep their language on subsequent updates.
+  Shared Quick Notes use the recording creator's setting at generation time
+  for the title, headings and bullets, falling back to the meeting language.
 - Temporary legacy Personal Profile timeline backfill
   (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
   online Another Me owners whose current revision has untyped timeline entries

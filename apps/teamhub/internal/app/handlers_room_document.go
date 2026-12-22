@@ -23,11 +23,19 @@ func (a *App) createRoomDocument(c *gin.Context) {
 	c.JSON(http.StatusCreated, documentModel(result.Document))
 }
 
+func (a *App) recordDocumentRecentOpen(c *gin.Context) {
+	err := a.documents.RecordRecentOpen(c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("documentId"))
+	if !a.writeUnifiedDocumentError(c, "record Document open", err) {
+		c.Status(http.StatusNoContent)
+	}
+}
+
 func (a *App) openDocument(c *gin.Context) {
+	params := contractParams[httpapi.OpenDocumentParams](c)
 	principal := currentPrincipal(c)
 	opened, err := a.documents.Open(c.Request.Context(), document.IssueCollaborationCredentialInput{
 		AccountID: principal.Session.AccountID, DocumentID: c.Param("documentId"),
-		ExpiresAt: principal.Session.ExpiresAt.Time,
+		ExpiresAt: principal.Session.ExpiresAt.Time, Background: params.Background != nil && *params.Background,
 	})
 	c.Header("Cache-Control", "private, no-store")
 	if a.writeUnifiedDocumentError(c, "open Document", err) {

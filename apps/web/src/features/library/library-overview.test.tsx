@@ -122,7 +122,7 @@ describe("Library Home", () => {
     expect(router.state.location.search).toBe("");
   });
 
-  it("lists canonical recently updated Documents as page sketches", async () => {
+  it("lists canonical recently opened Documents as page sketches", async () => {
     const runtime = createDocumentTestRuntime();
 
     renderHome(runtime);

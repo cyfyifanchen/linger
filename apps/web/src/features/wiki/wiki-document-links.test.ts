@@ -100,7 +100,7 @@ describe("Wiki page references", () => {
         "wiki-jenny",
         "projects/lev8.md",
       ),
-    ).resolves.toBe("linked-project");
+    ).resolves.toEqual(target);
     expect(list).toHaveBeenCalledTimes(2);
     const request = list.mock.calls[1]?.[0];
     expect(request?.params).toEqual({ tenantId: document.tenant_id });
@@ -113,10 +113,11 @@ describe("Wiki page references", () => {
   it.each(["projects/lev8.md", "projects/lev8/index.md"])(
     "opens an extensionless link to %s in the same Wiki",
     async (pageKey) => {
-      const source = { id: "source", tenant_id: "tenant", from: [] };
+      const runtime = createTestTeamHubRuntime();
+      const source = seedRoomDocument(runtime, "wiki-source");
       const target = {
+        ...source,
         id: "target",
-        tenant_id: "tenant",
         from: [
           {
             binding_kind: "wiki_page" as const,
@@ -125,7 +126,6 @@ describe("Wiki page references", () => {
           },
         ],
       };
-      const runtime = createTestTeamHubRuntime();
       serveWikiDocuments(runtime).mockResolvedValue({
         items: [
           { ...target, id: "wrong-tenant", tenant_id: "other" },
@@ -145,15 +145,16 @@ describe("Wiki page references", () => {
       });
       await expect(
         findWikiPageDocument(runtime.client, source, "wiki", "projects/lev8"),
-      ).resolves.toBe("target");
+      ).resolves.toEqual(target);
     },
   );
 
   it("prefers the Markdown page over a directory index on an earlier directory page", async () => {
-    const source = { id: "source", tenant_id: "tenant", from: [] };
+    const runtime = createTestTeamHubRuntime();
+    const source = seedRoomDocument(runtime, "wiki-source");
     const target = {
+      ...source,
       id: "page",
-      tenant_id: "tenant",
       from: [
         {
           binding_kind: "wiki_page" as const,
@@ -162,7 +163,6 @@ describe("Wiki page references", () => {
         },
       ],
     };
-    const runtime = createTestTeamHubRuntime();
     const list = serveWikiDocuments(runtime)
       .mockResolvedValueOnce({
         items: [
@@ -177,14 +177,14 @@ describe("Wiki page references", () => {
       .mockResolvedValueOnce({ items: [target], page: { has_more: false } });
     await expect(
       findWikiPageDocument(runtime.client, source, "wiki", "projects/lev8"),
-    ).resolves.toBe("page");
+    ).resolves.toEqual(target);
     expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("uses the current page for self-links and fails explicitly for missing pages or broken pagination", async () => {
+    const runtime = createTestTeamHubRuntime();
     const source = {
-      id: "person",
-      tenant_id: "tenant",
+      ...seedRoomDocument(runtime, "person"),
       from: [
         {
           binding_kind: "wiki_page" as const,
@@ -193,7 +193,6 @@ describe("Wiki page references", () => {
         },
       ],
     };
-    const runtime = createTestTeamHubRuntime();
     const { client } = runtime;
     const list = serveWikiDocuments(runtime).mockResolvedValue({
       items: [],
@@ -201,10 +200,10 @@ describe("Wiki page references", () => {
     });
     await expect(
       findWikiPageDocument(client, source, "wiki", "people/person.md"),
-    ).resolves.toBe("person");
+    ).resolves.toBe(source);
     await expect(
       findWikiPageDocument(client, source, "wiki", "people/person"),
-    ).resolves.toBe("person");
+    ).resolves.toBe(source);
     expect(list).not.toHaveBeenCalled();
     await expect(
       findWikiPageDocument(client, source, "wiki", "missing.md"),

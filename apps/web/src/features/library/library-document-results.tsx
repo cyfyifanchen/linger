@@ -27,6 +27,8 @@ import { formatDateTime, formatUpdatedAt } from "@/lib/date-format";
 
 import { documentFileName } from "./document-display-name";
 import { documentSourceLabels } from "./document-source-label";
+import { LibraryFolderMenu, type FolderAction } from "./library-folder-actions";
+import type { LibrarySelection } from "./use-library-selection";
 import { type LibraryFolder, LibraryFolderRow } from "./library-folder-browser";
 import type { LibrarySection } from "./library-sidebar";
 import type { PendingDocumentUpload } from "./library-upload-queue";
@@ -42,7 +44,7 @@ export type LibraryRowDocument = TeamHubDocumentTreeSummary &
   Partial<Pick<TeamHubDocument, "from">>;
 
 /**
- * The most recently updated Documents as one row of cards above the tabs, so
+ * The most recently opened Documents as one row of cards above the tabs, so
  * the file a reader was just in is one click away.
  */
 export function RecentDocumentCards({
@@ -50,14 +52,11 @@ export function RecentDocumentCards({
   error,
   pending,
   tenantId,
-  trailing,
 }: {
   documents: TeamHubDocument[];
   error: Error | null;
   pending: boolean;
   tenantId: string;
-  /** Cards after the opened Documents: the guides. */
-  trailing?: ReactNode;
 }) {
   const translation = useTranslation();
   const { t } = translation;
@@ -65,8 +64,7 @@ export function RecentDocumentCards({
   // it comes back after loading or an error.
   const shown = !pending && !error;
   const carousel = useCarouselEdges(shown ? documents.length : -1);
-  // Nothing opened and nothing to follow: the row would only say so.
-  if (!pending && !error && documents.length === 0 && !trailing) return null;
+  if (shown && documents.length === 0) return null;
   const arrow = buttonClassName({ size: "icon" });
   return (
     <section aria-label={t(m.recent)} className="workspace-recent">
@@ -119,7 +117,6 @@ export function RecentDocumentCards({
               </article>
             );
           })}
-          {trailing}
         </div>
       )}
     </section>
@@ -241,6 +238,8 @@ export function LibraryDocumentResults({
   documentActions,
   pending,
   pendingUploads,
+  selection,
+  onFolderAction,
   section,
   tenantId,
 }: {
@@ -250,6 +249,8 @@ export function LibraryDocumentResults({
   /** Shown in place of the empty message when there is nothing at all. */
   examples?: ReactNode;
   folders: readonly LibraryFolder[];
+  selection: LibrarySelection | null;
+  onFolderAction: (action: FolderAction) => void;
   onCopy: (document: LibraryRowDocument) => void;
   onOpenFolder: (folderId: string) => void;
   documentActions: (
@@ -300,6 +301,13 @@ export function LibraryDocumentResults({
         <LibraryFolderRow
           editedInline={own}
           folder={folder}
+          actions={
+            selection ? (
+              <LibraryFolderMenu folder={folder} onAction={onFolderAction} />
+            ) : (
+              <span aria-hidden="true" />
+            )
+          }
           key={folder.id}
           onOpen={onOpenFolder}
         />
@@ -350,6 +358,7 @@ export function LibraryDocumentResults({
           document={document}
           key={document.id}
           actions={documentActions(document)}
+          selection={selection}
           onCopyToMyDocuments={
             section === "shared-with-me" && document.capabilities.duplicate
               ? () => onCopy(document)
@@ -372,6 +381,7 @@ function exactTime(iso: string, translation: Translation) {
 
 function DocumentRow({
   context,
+  selection,
   document,
   editedInline,
   actions,
@@ -379,6 +389,7 @@ function DocumentRow({
   tenantId,
 }: {
   context: string;
+  selection: LibrarySelection | null;
   editedInline: boolean;
   document: LibraryRowDocument;
   actions: RoomDocumentMenuActions;
@@ -388,7 +399,26 @@ function DocumentRow({
   const t = useT();
   const fileName = documentFileName(document);
   return (
-    <div className="workspace-file-row">
+    <div
+      className="workspace-file-row"
+      data-selecting={selection?.active || undefined}
+      data-selected={selection?.ids.has(document.id) || undefined}
+    >
+      {selection?.active ? (
+        <label className="library-file-check">
+          <input
+            type="checkbox"
+            aria-label={t(m.selectFile, { name: fileName })}
+            checked={selection.ids.has(document.id)}
+            onChange={(event) =>
+              selection.toggle(
+                document.id,
+                (event.nativeEvent as MouseEvent).shiftKey,
+              )
+            }
+          />
+        </label>
+      ) : null}
       <Link
         aria-label={fileName}
         className="workspace-file-name"

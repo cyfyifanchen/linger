@@ -51,7 +51,10 @@ const FACT_MAIL_CLASSES = [
 /** The header lines TeamHub writes into imported mail Markdown. */
 const MAIL_CLASS_LINE = "\n- Class: ([a-z_]+)\n";
 const MAIL_THREAD_LINE = "\n- Thread ID: `([^`\n]+)`\n";
-const MESSAGE_HEADING = /^## (\d{4}-\d{2}-\d{2}T\S+) · (.+)$/gmu;
+// Room Raw escapes these markers in both message bodies and attached documents.
+// Markdown headings within an attachment can reset the chunk's heading path.
+const ROOM_HEADER =
+  /^## (\d{4}-\d{2}-\d{2}T\S+) · (.+)$(?:\r?\n\r?\nMessage metadata: \{[^\r\n]*\}$)?|^### Attachment: .*$/gmu;
 
 /** The contract's model-visible Session fact with its Raw read handle. */
 export type SessionFactHit = NonNullable<
@@ -182,18 +185,36 @@ function eventMatch(sql: postgres.Sql, bounds: { from: string; to: string }) {
       AND version.manifest->>'date' BETWEEN ${bounds.from} AND ${bounds.to}))`;
 }
 
-/** The Room message heading (`## <ISO time> · <author>`) that contains an offset. */
+/** The enclosing Room message supplies the upload time, never an attachment's author. */
 export function messageAt(
   content: string,
   offset: number,
-): { mentionedAt: string; speaker: string } | undefined {
-  let found: { mentionedAt: string; speaker: string } | undefined;
-  for (const match of content.matchAll(MESSAGE_HEADING)) {
+): { mentionedAt: string; speaker: string | null } | undefined {
+  const section = roomSectionAt(content, offset);
+  if (!section) return undefined;
+  return { mentionedAt: section.mentionedAt, speaker: section.speaker };
+}
+
+function roomSectionAt(content: string, offset: number) {
+  let mentionedAt: string | undefined;
+  let header: RegExpExecArray | undefined;
+  for (const match of content.matchAll(ROOM_HEADER)) {
     if (match.index > offset) break;
-    if (Number.isFinite(Date.parse(match[1]!)))
-      found = { mentionedAt: match[1]!, speaker: match[2]!.trim() };
+    if (match[1]) {
+      if (!Number.isFinite(Date.parse(match[1]))) continue;
+      mentionedAt = match[1];
+    }
+    header = match;
   }
-  return found;
+  if (!header || !mentionedAt) return undefined;
+  return { header, mentionedAt, speaker: header[2]?.trim() ?? null };
+}
+
+// A chunk can begin with blank lines before the next message heading.
+function contentStart(chunk: SourceChunk): number {
+  return (
+    chunk.start + (chunk.content.length - chunk.content.trimStart().length)
+  );
 }
 
 /**
@@ -316,6 +337,9 @@ export class SessionFactIndex {
     );
     // Pending windows by owner: a batch runs on one owner's Agent Runtime.
     const pending = new Map<string, PendingWindow[]>();
+    // Extraction shares one answer per content hash. Only supply a header
+    // when all pending occurrences agree on it.
+    const headers = new Map<string, string | undefined>();
     for (const source of sources) {
       const chunks = chunkSource(source.content);
       const windows = factWindows(chunks);
@@ -337,7 +361,13 @@ export class SessionFactIndex {
       // once, under the (source, window_sha256) key.
       const queued = new Set<string>();
       windows.forEach((window, index) => {
-        if (done.has(window.sha256) || queued.has(window.sha256)) return;
+        if (done.has(window.sha256)) return;
+        const { eventDate, messageHeader } = windowMetadata(source, window);
+        if (!headers.has(window.sha256))
+          headers.set(window.sha256, messageHeader);
+        else if (headers.get(window.sha256) !== messageHeader)
+          headers.set(window.sha256, undefined);
+        if (queued.has(window.sha256)) return;
         queued.add(window.sha256);
         const list = pending.get(owner) ?? [];
         list.push({
@@ -346,7 +376,7 @@ export class SessionFactIndex {
             window,
             index,
             total: windows.length,
-            eventDate: eventDate(source, window),
+            eventDate,
             context: factContext(source),
           },
         });
@@ -376,7 +406,10 @@ export class SessionFactIndex {
       let extracted: Map<string, ExtractedFact[]>;
       try {
         extracted = await this.#extract(
-          batch.map(({ item }) => item),
+          batch.map(({ item }) => ({
+            ...item,
+            messageHeader: headers.get(item.window.sha256),
+          })),
           { tenantId, ownerActorId },
         );
       } catch (error) {
@@ -480,7 +513,7 @@ export class SessionFactIndex {
     await this.#sql.begin(async (sql) => {
       for (const [ordinal, fact] of facts.entries()) {
         const chunk = factChunk(fact, window.chunks);
-        const message = roomMessageAt(source, chunk.start);
+        const message = roomMessageAt(source, contentStart(chunk));
         const id = `msf_${createHash("sha256")
           .update(`${source.id}:${window.sha256}:${ordinal}`)
           .digest("hex")
@@ -686,15 +719,29 @@ function roomMessageAt(
     : undefined;
 }
 
-/** Hindsight's Event Date: the first message time of the window, else the source date. */
-function eventDate(
+/** Restore only the missing part of the enclosing message or attachment header. */
+function windowMetadata(
   source: Pick<FactSource, "origin_kind" | "content" | "date">,
   window: FactWindow,
-): Date | undefined {
-  const at = roomMessageAt(source, window.chunks[0]!.start + 1)?.mentionedAt;
-  if (at) return new Date(at);
+): Pick<FactBatchWindow, "eventDate" | "messageHeader"> {
+  const first = window.chunks[0]!;
+  const section =
+    source.origin_kind === "room"
+      ? roomSectionAt(source.content, contentStart(first))
+      : undefined;
+  if (section) {
+    const { header, mentionedAt } = section;
+    const eventDate = new Date(mentionedAt);
+    if (header.index >= first.start) return { eventDate };
+    const messageHeader = header[0]
+      .slice(0, first.start - header.index)
+      .trimEnd();
+    return { eventDate, messageHeader };
+  }
   // A source dated by its day, such as mail, starts at that day's local midnight.
-  return source.date
-    ? new Date(localDateWindow(source.date).startIso)
-    : undefined;
+  return {
+    eventDate: source.date
+      ? new Date(localDateWindow(source.date).startIso)
+      : undefined,
+  };
 }

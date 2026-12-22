@@ -19,6 +19,17 @@
   knowledge through TeamHub and Memory.
 - Run bounded Wiki model tasks on the owner’s Agent Runtime. Route candidate entities, write meeting and entity pages, and validate the complete candidate locally before returning it. Never spawn a model CLI or call a model API from the service.
 - Render structured page proposals with the registered schema and generate directory indexes deterministically.
+- `X-Linger-Output-Language` selects the language of new pages, including
+  meeting titles, notes and action items. Without it, follow the source.
+  Persist `language` in page frontmatter. Use it for all future prose and
+  field values on that page, even in a batch containing other languages. When a
+  legacy page next needs a write, the model infers its language from the
+  existing prose in the same proposal. Keep existing wording and headings,
+  canonical names, paths, JSON keys and item IDs stable. Only replace a Session
+  title if it is a recording ID. Store headings and template field names as
+  canonical English markers from `@linger/knowledge-format/sections`. Web
+  localizes them using the page tag. Switching languages never
+  schedules a backfill or a read-time translation.
 - Contact identity introductions and relationship narratives, and Project
   direction arrays, are authored as structured fields or kept as they are on an
   existing page. Render them to
@@ -68,7 +79,12 @@
   `wiki-server.ts` mounts the routes.
 - `wiki-refresh-candidates.ts` materializes a request (`wiki-session-source.ts`
   renders a Session's input and citations), `wiki-initialization.ts`
-  bisects a rejected generation within its run and time budget and reports
+  isolates blamed routed Session sources once per accepted progress point
+  (falling back to binary halving if the healthy retry still fails) or bisects
+  a rejected generation within its run and time budget, skips bisection on
+  fatal page-less validation failures, aborts early on systemic consecutive
+  skips (failing closed when no run succeeded, and failing closed with
+  `WIKI_OPERATION_RETRYABLE` on zero-progress budget exhaustion), and reports
   the sources it never ran as deferred,
   `agent-wiki-backend.ts` generates with the memory Agent (`src/memory-agent.ts`):
   routing over candidate entities, meeting Session pages, one consolidation

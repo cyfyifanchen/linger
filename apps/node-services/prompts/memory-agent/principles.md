@@ -42,5 +42,6 @@ adds only its own rules.
 
 ## Language
 
-- Write values in the main language of the evidence, unless the object type
-  fixes the language. Keep field names, section names and JSON keys as given.
+- Follow the output language specified by the task or object type. Otherwise
+  use the main language of the evidence. Keep field names, section names and
+  JSON keys as given.

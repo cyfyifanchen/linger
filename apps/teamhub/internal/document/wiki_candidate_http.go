@@ -97,8 +97,13 @@ func (g *HTTPWikiCandidateGenerator) GenerateWikiCandidates(
 		_ = writer.CloseWithError(err)
 		finished <- err
 	}()
+	params := &nodeservicesinternal.GenerateWikiRefreshCandidatesParams{}
+	if request.OutputLanguage != "" {
+		language := nodeservicesinternal.GenerateWikiRefreshCandidatesParamsXLingerOutputLanguage(request.OutputLanguage)
+		params.XLingerOutputLanguage = &language
+	}
 	response, err := g.client.GenerateWikiRefreshCandidatesWithBody(
-		ctx, request.RefreshID, "application/json", reader,
+		ctx, request.RefreshID, params, "application/json", reader,
 		func(_ context.Context, httpRequest *http.Request) error {
 			httpRequest.ContentLength = probe.count
 			if request.SavePreview != nil {

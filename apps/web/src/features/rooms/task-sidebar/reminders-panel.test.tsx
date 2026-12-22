@@ -43,6 +43,19 @@ function createReminder(): TeamHubRoutine {
   };
 }
 
+function onceReminder(
+  name: string,
+  runAt: string,
+  timezone: string,
+): TeamHubRoutine {
+  return {
+    ...createReminder(),
+    name,
+    cadence: { kind: "once", timezone, run_at: runAt },
+    next_run_at: runAt,
+  };
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
@@ -270,23 +283,200 @@ describe("RemindersPanel", () => {
       false,
     );
     const dialog = await openRoutine(/Daily brief/);
+    expect(within(dialog).getByText(/Next/)).toBeInTheDocument();
     fireEvent.change(within(dialog).getByLabelText("Name (optional)"), {
       target: { value: "Morning update" },
     });
     fireEvent.click(within(dialog).getByRole("combobox", { name: "Mention" }));
     fireEvent.click(await screen.findByRole("option", { name: "None" }));
+    expect(within(dialog).getByText(/Next/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(updateRoutine).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.objectContaining({
-            name: "Morning update",
-            mention_actor_id: null,
-          }),
-          params: { routineId: reminder.id },
-        }),
-      ),
+    await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(1));
+    expect(sentBody(updateRoutine, 0)).toEqual({
+      expected_revision: reminder.revision,
+      name: "Morning update",
+      instruction: reminder.instruction,
+      mention_actor_id: null,
+    });
+    expect(updateRoutine.mock.calls[0]?.[0].params).toEqual({
+      routineId: reminder.id,
+    });
+  });
+
+  const unchangedScheduleCases: {
+    label: string;
+    routine: () => TeamHubRoutine;
+    field: "name" | "instruction";
+  }[] = [
+    {
+      label: "instruction of a daily routine",
+      routine: () => createReminder(),
+      field: "instruction",
+    },
+    {
+      label: "name of an hourly routine",
+      routine: () => ({
+        ...createReminder(),
+        name: "Hourly sweep",
+        instruction: "Check the queue",
+        cadence: { kind: "every_n_hours", timezone: "UTC", interval_hours: 4 },
+      }),
+      field: "name",
+    },
+    {
+      label: "one-off start time with seconds",
+      routine: () =>
+        onceReminder(
+          "Once with seconds",
+          "2027-01-20T06:30:45Z",
+          "Asia/Shanghai",
+        ),
+      field: "instruction",
+    },
+    {
+      label: "one-off repeated fall-back hour",
+      routine: () =>
+        onceReminder(
+          "Fall-back reminder",
+          "2027-11-07T06:30:00Z",
+          "America/New_York",
+        ),
+      field: "instruction",
+    },
+    {
+      label: "legacy local timezone",
+      routine: () => ({
+        ...createReminder(),
+        name: "Legacy zone",
+        cadence: { kind: "daily", timezone: "localtime", hour: 9, minute: 0 },
+      }),
+      field: "instruction",
+    },
+  ];
+
+  it.each(unchangedScheduleCases)(
+    "omits cadence and enabled when editing only the $label",
+    async ({ routine: makeRoutine, field }) => {
+      const routine = makeRoutine();
+      const updateRoutine = vi.fn<TestRouteHandler>(() => routine);
+      renderPanel({ listRoomRoutines: list([routine]), updateRoutine }, false);
+      const dialog = await openRoutine(new RegExp(`^${routine.name}`));
+      fireEvent.change(
+        within(dialog).getByLabelText(
+          field === "name" ? "Name (optional)" : "Instruction",
+        ),
+        {
+          target: {
+            value: field === "name" ? "Updated name" : "Updated instruction",
+          },
+        },
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(1));
+      expect(sentBody(updateRoutine, 0)).toEqual({
+        expected_revision: routine.revision,
+        name: field === "name" ? "Updated name" : routine.name,
+        instruction:
+          field === "instruction" ? "Updated instruction" : routine.instruction,
+        mention_actor_id: null,
+      });
+    },
+  );
+
+  it("keeps the Next preview until the time changes and restores it when reverted", async () => {
+    const reminder = createReminder();
+    const updateRoutine = vi.fn<TestRouteHandler>(() => reminder);
+    renderPanel({ listRoomRoutines: list([reminder]), updateRoutine }, false);
+    const dialog = await openRoutine(/Daily brief/);
+    const summary = within(dialog).getByText(/Next/).textContent;
+    const setHour = (value: string) =>
+      fireEvent.change(within(dialog).getByLabelText("Hour"), {
+        target: { value },
+      });
+    fireEvent.change(within(dialog).getByLabelText("Instruction"), {
+      target: { value: "Updated brief" },
+    });
+    expect(within(dialog).getByText(/Next/).textContent).toBe(summary);
+    setHour("14");
+    expect(within(dialog).queryByText(/Next/)).toBeNull();
+    setHour("09");
+    expect(within(dialog).getByText(/Next/).textContent).toBe(summary);
+    setHour("14");
+    expect(within(dialog).queryByText(/Next/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(1));
+    expect(sentBody(updateRoutine, 0)).toEqual({
+      expected_revision: reminder.revision,
+      name: reminder.name,
+      instruction: "Updated brief",
+      cadence: { kind: "daily", timezone: "UTC", hour: 14, minute: 0 },
+      mention_actor_id: null,
+    });
+  });
+
+  it("omits enabled when the interval changes and hides Next", async () => {
+    const reminder: TeamHubRoutine = {
+      ...createReminder(),
+      name: "Hourly sweep",
+      instruction: "Check the queue",
+      cadence: {
+        kind: "every_n_hours",
+        timezone: "UTC",
+        interval_hours: 4,
+      },
+    };
+    const updateRoutine = vi.fn<TestRouteHandler>(() => reminder);
+    renderPanel({ listRoomRoutines: list([reminder]), updateRoutine }, false);
+    const dialog = await openRoutine(/Hourly sweep/);
+    expect(within(dialog).getByText(/Next/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "6h" }));
+    expect(within(dialog).queryByText(/Next/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updateRoutine).toHaveBeenCalledTimes(1));
+    const body = sentBody(updateRoutine, 0) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      expected_revision: reminder.revision,
+      name: "Hourly sweep",
+      instruction: "Check the queue",
+      cadence: { kind: "every_n_hours", interval_hours: 6 },
+      mention_actor_id: null,
+    });
+    expect(body).not.toHaveProperty("enabled");
+  });
+
+  it("hides Next for an invalid schedule and preserves the validation error", async () => {
+    const reminder: TeamHubRoutine = {
+      ...createReminder(),
+      cadence: {
+        kind: "weekly",
+        timezone: "UTC",
+        hour: 9,
+        minute: 0,
+        weekdays: ["monday"],
+      },
+    };
+    const updateRoutine = vi.fn<TestRouteHandler>();
+    renderPanel({ listRoomRoutines: list([reminder]), updateRoutine }, false);
+    const dialog = await openRoutine(/Daily brief/);
+    const summary = within(dialog).getByText(/Next/).textContent;
+    const monday = () =>
+      within(dialog).getByRole("checkbox", { name: "Monday" });
+    fireEvent.click(monday());
+    expect(within(dialog).queryByText(/Next/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Choose at least one weekday.",
     );
+    expect(updateRoutine).not.toHaveBeenCalled();
+    fireEvent.click(monday());
+    expect(within(dialog).getByText(/Next/).textContent).toBe(summary);
+  });
+
+  it("does not show Next for a disabled routine", async () => {
+    const reminder = { ...createReminder(), enabled: false };
+    renderPanel({ listRoomRoutines: list([reminder]) }, false);
+    const dialog = await openRoutine(/Daily brief/);
+    expect(within(dialog).queryByText(/Next/)).toBeNull();
   });
 
   it("preserves the name and target when editing an Agent's routine", async () => {

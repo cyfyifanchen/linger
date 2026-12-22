@@ -188,15 +188,18 @@ interface MailHeader {
 /**
  * The subject and send time TeamHub writes at the top of an imported message
  * (`# <subject>` and `- Timestamp: <Date header>`). Either is absent when the
- * message has none or its time cannot be read.
+ * message has none or its time cannot be read; so is a time whose local date
+ * is outside the four-digit years a source date holds.
  */
 export function mailHeader(markdown: string): MailHeader {
   // The subject is the first line; a body heading never stands in for it.
   const title = /^# ([^\n]+)/u.exec(markdown)?.[1]?.trim();
   const stamp = /^- Timestamp: (.+)$/mu.exec(markdown)?.[1]?.trim();
   const sentAt = stamp ? new Date(stamp) : undefined;
+  // The year of the local day the Source is dated by; NaN for no date.
+  const year = sentAt?.getFullYear();
   return {
     ...(title ? { title } : {}),
-    ...(sentAt && Number.isFinite(sentAt.getTime()) ? { sentAt } : {}),
+    ...(year !== undefined && year >= 1000 && year <= 9999 ? { sentAt } : {}),
   };
 }

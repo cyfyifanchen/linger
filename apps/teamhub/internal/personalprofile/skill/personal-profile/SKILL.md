@@ -49,13 +49,13 @@ The retention rule applies to copies created by this Skill, not to deleting the 
 
 ## Language contract
 
-Use English instructions and transient English extraction observations. Deliver all generated profile text in the user's language.
+Use English instructions and transient English extraction observations. Write the complete updated profile in the selected language.
 
 1. Follow an explicit output-language request; otherwise use the user's own current conversational language. Source documents, quotations, filenames, and an automatically supplied English launch prompt do not override it.
 2. For mixed requests, use the dominant conversational language. If unclear, use the latest established conversational language, then the existing profile language. Ask only if still materially ambiguous; do not silently default to English.
 3. Analyze source writing in its original language. Do not infer its writing features from a translation.
-4. Localize the title, module headings, summary, all observations, source overviews, conflict questions/options, and coverage/change notes. Do not append English headings by default. Proper product and organization names may remain unchanged.
-5. Keep field names and generated local IDs stable. A language change changes presentation, not facts, authority, or the identity of an insight. Do not re-read sources solely to translate derived understanding.
+4. When new evidence warrants a revision, translate retained prose into the selected language without losing facts or changing verified identities.
+5. Keep field names and generated local IDs stable. A language change alone requires no source reads, edits or new revision.
 6. Do not display or store original excerpts or their translations in any language.
 
 ## Subject name and narrative voice
@@ -88,7 +88,7 @@ For the first profile, evaluate depth and continuity before delivery, not after 
 
 ## Module order
 
-Use this order everywhere, including extraction coverage, saved presentations, and rendered output. Translate the headings into the user's language.
+Use this order everywhere, including extraction coverage, saved presentations, and rendered output. Localize headings in the selected language.
 
 Use neutral, third-person-compatible titles and headings, without first-person pronouns or possessives. Apply this to the profile title, module labels, and topical subheadings in every output language. The established internal keys remain unchanged; they are not headings to translate literally. Refresh legacy presentation labels in existing state rather than letting them override the current heading convention.
 
@@ -208,6 +208,6 @@ Read [State and tools](references/state-and-tools.md). The helper stores schema 
 - Any sparse result reflects inspected content or an identified limit, not an arbitrary length cap or excessive filtering.
 - Claims are grounded, attributable, contextual, and non-duplicative; unsupported modules remain honest.
 - User confirmations remain authoritative; the summary adds no new claims.
-- Language, source summaries, saved state, and rendered output are consistent. The subject is named consistently; no second-person narration about the subject remains.
+- All revised profile prose follows the selected language, including retained content. The subject is named consistently; no second-person narration about the subject remains.
 
 Review [Acceptance scenarios](references/acceptance-scenarios.md) after changing extraction rules. Match the deliverable to the request: a Skill-only revision updates reusable instructions and its package; a request to repair an existing profile also requires revising that authorized profile and inspecting its reading flow. Do not treat a screenshot reference as permission to assert its claims or rerun private-source extraction. Local tests validate storage and presentation, not discovery quality or the specificity and continuity of the portrait.

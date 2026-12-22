@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useKnowledgeTranslation } from "@/components/use-knowledge-translation";
 import { ReadOnlyBlockNoteDocumentLoader } from "@/components/read-only-blocknote-document-loader";
 import { Button } from "@/components/ui/button";
+import { DocumentBodySkeleton } from "@/features/rooms/documents/document-body-skeleton";
 import { ArtifactContentRendererLoader } from "@/features/rooms/files/artifact-content-renderer-loader";
 import {
   downloadArtifactPreview,
@@ -64,6 +66,9 @@ export function MeetingReader({
 }) {
   const t = useT();
   const meeting = entry.meeting!;
+  const pageT = useKnowledgeTranslation(
+    meeting.summary_ready ? entry.content : "",
+  );
   const [deleting, setDeleting] = useState(false);
   const tab: MeetingTab =
     file === "summary" || file === "transcript"
@@ -82,7 +87,7 @@ export function MeetingReader({
   const displayName =
     generatedTitle ??
     (whenLabel ? t(m.meetingNamed, { when: whenLabel }) : entry.title);
-  // The Session page's H1 is a generated recording ID, not a reader title.
+  // The reader already shows the resolved title. Legacy H1s may be recording IDs.
   const summaryMarkdown = useMemo(
     () => entry.content.replace(/^#[ \t]+[^\n]*\n?/mu, ""),
     [entry.content],
@@ -165,7 +170,7 @@ export function MeetingReader({
             </button>
           ))}
         </div>
-        {tab === "summary" && meeting.summary_ready ? (
+        {tab === "summary" && meeting.summary_ready && pageT ? (
           <div className="pb-1.5">
             <Button
               size="compact"
@@ -177,10 +182,10 @@ export function MeetingReader({
                   title: heading,
                   whenLabel,
                   labels: {
-                    nextSteps: t(meetingsExtrasMessages.nextSteps),
+                    nextSteps: pageT(meetingsExtrasMessages.nextSteps),
                     formatMeta: (meta) =>
-                      t(meetingsExtrasMessages.nextStepMeta, { meta }),
-                    metaSeparator: t(
+                      pageT(meetingsExtrasMessages.nextStepMeta, { meta }),
+                    metaSeparator: pageT(
                       meetingsExtrasMessages.nextStepMetaSeparator,
                     ),
                   },
@@ -206,7 +211,9 @@ export function MeetingReader({
       >
         {tab === "summary" ? (
           <>
-            {meeting.summary_ready ? (
+            {!pageT ? (
+              <DocumentBodySkeleton />
+            ) : meeting.summary_ready ? (
               <>
                 {/* One reading surface: the table of contents reads every
                     heading inside it, the card's included. */}
@@ -235,16 +242,25 @@ export function MeetingReader({
                         title={block.title}
                       />
                     ) : block.kind === "topics" ? (
-                      <MeetingOverviewCard key={index} topics={block.topics} />
+                      <MeetingOverviewCard
+                        pageT={pageT}
+                        key={index}
+                        topics={block.topics}
+                      />
                     ) : block.kind === "nextSteps" ? (
-                      <MeetingNextSteps key={index} steps={block.steps} />
+                      <MeetingNextSteps
+                        pageT={pageT}
+                        key={block.kind}
+                        steps={block.steps}
+                      />
                     ) : (
                       <MeetingOutcomes
-                        key={index}
+                        pageT={pageT}
+                        key={block.title}
                         outcomes={block.outcomes}
                         title={
                           block.title === TODO_LIST_TITLE
-                            ? t(meetingsExtrasMessages.todoList)
+                            ? pageT(meetingsExtrasMessages.todoList)
                             : block.title
                         }
                       />

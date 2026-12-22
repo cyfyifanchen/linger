@@ -42,6 +42,15 @@ func (s *Service) trashOnce(ctx context.Context, input TrashDocumentInput) error
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := trashDocumentTx(ctx, tx, input); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Both single and batch deletions must revoke access and enqueue the
+// disconnection in the transaction that changes the Document status.
+func trashDocumentTx(ctx context.Context, tx pgx.Tx, input TrashDocumentInput) error {
 	tenantID, actorID, documentStatus, err := lockTrashRequester(ctx, tx, input.AccountID, input.DocumentID)
 	if err != nil {
 		return err
@@ -79,7 +88,7 @@ func (s *Service) trashOnce(ctx context.Context, input TrashDocumentInput) error
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func suspendDocumentBindingsForTrash(

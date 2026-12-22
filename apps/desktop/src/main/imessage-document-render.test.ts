@@ -33,6 +33,7 @@ describe("imessage-document-render", () => {
       '<a href="https://en.wikipedia.org/wiki/Kyoto_(city)">Kyoto</a>',
     );
     expect(html).toContain('<a href="https://example.com/my_file_v2">spec</a>');
+    expect(html).toContain("<code>a`b</code>");
     expect(html).toContain("<strong>bold</strong>");
     expect(html).toContain("<em>em</em>");
     expect(html).toContain("<del>old</del>");
