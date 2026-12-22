@@ -211,9 +211,20 @@ func TestLoadedModelRuntimeUpgrade(t *testing.T) {
 	if got.ContextWindow != 32768 || got.RunContextWindow(262144) != 32768 || got.Concurrency != 2 || !got.StreamingSchema {
 		t.Fatalf("runtime not applied: %+v", got)
 	}
+	spec := row["pi_spec"].(map[string]any)
+	for _, protocol := range []string{"openai-responses", "anthropic-messages"} {
+		spec["api"] = protocol
+		row["model_runtime"] = json.RawMessage(strings.Replace(string(data), "openai-chat", protocol, 1))
+		if got := refresh(); got.ContextWindow != 32768 || got.Concurrency != 2 {
+			t.Fatalf("matching %s runtime was ignored: %+v", protocol, got)
+		}
+	}
+	spec["api"] = "openai-completions"
 	for _, bad := range []string{
 		strings.Replace(string(data), testLoadID, strings.Repeat("a", 32), 1),
 		strings.Replace(string(data), "model-runtime/v1", "model-runtime/v9", 1),
+		strings.Replace(string(data), "openai-chat", "openai-responses", 1),
+		strings.Replace(string(data), "openai-chat", "unknown", 1),
 		strings.Replace(string(data), testModel, "another", 1),
 		strings.Replace(string(data), "32768", "-1", 1),
 		strings.Replace(string(data), "room_warmup", "unrecognized", 1),

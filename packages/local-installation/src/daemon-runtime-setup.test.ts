@@ -14,13 +14,6 @@ describe("installRuntimeWithDaemon", () => {
       runtime: "antigravity",
       harnessRoot: "/tmp/linger/runtime/harness",
       daemonExecutable: "/opt/linger/linger-computer-daemon",
-      tool: {
-        python: "/opt/localmodels/bin/python3",
-        moduleDirectory: "/opt/localmodels/kit",
-        stateDirectory: "/tmp/linger/runtime/localmodels/state",
-        baseDirectory: "/tmp/linger/runtime/localmodels/models",
-      },
-      nodeExecutable: "/opt/node/bin/node",
       platform: "darwin",
       onEvent: (event) => events.push(event),
       run: async (_exe, args, opts) => {
@@ -62,16 +55,6 @@ describe("installRuntimeWithDaemon", () => {
       "--harness-root",
       "/tmp/linger/runtime/harness",
       "--jsonl",
-      "--python",
-      "/opt/localmodels/bin/python3",
-      "--module-dir",
-      "/opt/localmodels/kit",
-      "--state-dir",
-      "/tmp/linger/runtime/localmodels/state",
-      "--base-dir",
-      "/tmp/linger/runtime/localmodels/models",
-      "--node",
-      "/opt/node/bin/node",
     ]);
     expect(result).toEqual({
       installed: true,

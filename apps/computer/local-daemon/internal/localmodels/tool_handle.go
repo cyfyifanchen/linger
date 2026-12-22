@@ -148,8 +148,10 @@ func cloneTool(tool *Tool) *Tool {
 // DeferInference parks an installed Kit before the daemon starts background
 // inventory. A local action can activate it without a download or restart.
 func (h *ToolHandle) DeferInference() {
-	h.pending = h.state.Load()
-	h.Swap(nil)
+	if installed := h.state.Load(); installed != nil && installed.tool != nil {
+		h.pending = installed
+		h.SwapWithOrigin(nil, installed.origin)
+	}
 }
 
 // activate serializes local actions across all libraries. Only an explicit
@@ -173,9 +175,19 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 	if candidate == nil && (!allowInstall || !canUpdate) {
 		return nil
 	}
+	if canUpdate {
+		if err := u.lockOp(ctx, true); err != nil {
+			return err
+		}
+		defer u.releaseOp()
+		if h.Current() != nil {
+			h.pending = nil
+			return nil
+		}
+	}
 	if canUpdate && (candidate == nil || !supportsInferenceKit(candidate.tool.VersionFromDisk())) {
 		// First install and upgrade share the signed verification and rollback path.
-		if _, err := u.Apply(ctx, KitApplyOptions{}); err != nil {
+		if _, err := u.applyLocked(ctx, KitApplyOptions{}); err != nil {
 			return err
 		}
 		if h.Current() == nil {
@@ -184,15 +196,6 @@ func (h *ToolHandle) activate(ctx context.Context, allowInstall bool) error {
 		h.pending = nil
 		u.Start(u.ctx)
 		return nil
-	}
-	if canUpdate {
-		if err := u.acquireOp(); err != nil {
-			return err
-		}
-		defer u.releaseOp()
-		if h.Current() != nil {
-			return nil
-		}
 	}
 	use, err := PrepareInferenceKit(ctx, candidate.tool.Python, candidate.tool.ModuleDirectory)
 	if err != nil {

@@ -5,6 +5,16 @@
     "antigravity": "1.5.20"
   },
   "artifacts": {
+    "codex/win32-arm64": [
+      {
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-win32-arm64.tgz",
+        "algorithm": "sha512",
+        "digest": "9246af0c7b4092435a62d3bb781c3821d05b13f3ec58ff84ce9f495dcaff981bbf09cec47afcc5548542dec658bd6b05f71bafca3214bfd08a78dd0b534f8df5",
+        "maxBytes": 268435456,
+        "format": "tar",
+        "executable": "package/vendor/aarch64-pc-windows-msvc/bin/codex.exe"
+      }
+    ],
     "codex/win32-x64": [
       {
         "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-win32-x64.tgz",

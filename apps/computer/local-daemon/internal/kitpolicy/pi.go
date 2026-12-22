@@ -4,10 +4,8 @@ package kitpolicy
 
 import (
 	"encoding/json"
-	"maps"
 	"regexp"
 	"slices"
-	"strings"
 )
 
 // Compat contains the Pi options owned by the Kit. No headers, credentials or URLs cross here.
@@ -26,36 +24,6 @@ type Adapter struct {
 	UIBudgetField string             `json:"ui_budget_field,omitempty"`
 }
 
-type view struct {
-	Adapter Adapter
-}
-
-type preset struct {
-	Views map[string]view
-}
-
-// View selects a fully resolved Kit record. Effort order has no wire significance.
-func (p *Policy) View(control string, efforts []string, implicit bool) view {
-	profile, ok := p.Profiles[control]
-	if !ok {
-		profile = p.Profiles[""]
-	}
-	keys := make([]string, 0, len(efforts))
-	for _, level := range efforts {
-		if level == "off" {
-			level = "none"
-		}
-		if level == "none" || slices.Contains(p.Levels, level) {
-			keys = append(keys, level)
-		}
-	}
-	if len(keys) == 0 && !implicit {
-		return profile.Views["-"]
-	}
-	slices.Sort(keys)
-	return profile.Views[strings.Join(slices.Compact(keys), ",")]
-}
-
 // Policy is the immutable projection of one Kit.
 type Policy struct {
 	MessagesTokenCountEngines []string            `json:"messages_token_count_engines"`
@@ -65,7 +33,6 @@ type Policy struct {
 	StreamFields              json.RawMessage     `json:"stream_fields"`
 	Schema                    string              `json:"schema"`
 	Levels                    []string            `json:"levels"`
-	Profiles                  map[string]preset   `json:"profiles"`
 	EngineNames               map[string]string   `json:"engine_names"`
 }
 
@@ -111,22 +78,6 @@ func (p *Policy) Decode(raw json.RawMessage, efforts []string) *Adapter {
 		return nil
 	}
 	return &a
-}
-
-// Preset returns a private copy so Pi callers can add request-specific options.
-func Preset(control string, efforts []string, implicit bool) Adapter {
-	return Current().View(control, efforts, implicit).copyAdapter()
-}
-
-func (v view) copyAdapter() Adapter {
-	a := v.Adapter
-	if a.Compat == nil {
-		return Adapter{}
-	}
-	compat := *a.Compat
-	a.Compat = &compat
-	a.Levels = maps.Clone(a.Levels)
-	return a
 }
 
 // Family accepts canonical Kit labels and never infers a backend from an address.

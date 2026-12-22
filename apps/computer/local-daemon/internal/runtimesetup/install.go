@@ -123,18 +123,9 @@ func (m *Manager) reportInstallFailure(runtimeKind string, gen uint64, isUpdate 
 	slog.Warn("runtime_setup.install_failed", "runtime", runtimeKind, "update", isUpdate, "error", redact.Text(err.Error()))
 	code := "RUNTIME_INSTALL_FAILED"
 	prefix := "Installation failed: "
-	retryable := true
 	if isUpdate {
 		code = "RUNTIME_UPDATE_FAILED"
 		prefix = "Update failed: "
-	}
-	var harnessErr *localmodels.HarnessError
-	if errors.As(err, &harnessErr) {
-		if harnessErr.Code != "" {
-			code = harnessErr.Code
-		}
-		retryable = harnessErr.Retryable
-		prefix = ""
 	}
 	m.updateJob(runtimeKind, gen, wire.RuntimeSetupStatus{
 		Runtime: runtimeKind,
@@ -142,7 +133,7 @@ func (m *Manager) reportInstallFailure(runtimeKind string, gen uint64, isUpdate 
 		Error: &wire.AgentRunnerError{
 			Code:      code,
 			Message:   prefix + truncateMessage(redact.Text(err.Error()), 240),
-			Retryable: retryable,
+			Retryable: true,
 		},
 	})
 }
@@ -204,30 +195,6 @@ func (m *Manager) runInstall(
 			return m.opts.UpdateRunner(ctx, runtimeKind, updateExecutable, env)
 		}
 		return m.opts.InstallRunner(ctx, runtimeKind, env, onProgress)
-	}
-	if tool := m.currentTool(); tool != nil && tool.Installed() {
-		progressFn := func(progress localmodels.HarnessProgress) {
-			if onProgress != nil {
-				onProgress(progress.Completed, progress.Total)
-			}
-		}
-		var err error
-		if isUpdate {
-			_, err = tool.UpdateHarness(ctx, env, m.opts.HarnessRoot, runtimeKind, m.opts.NodeExecutable, progressFn)
-		} else {
-			_, err = tool.InstallHarness(ctx, env, m.opts.HarnessRoot, runtimeKind, m.opts.NodeExecutable, progressFn)
-		}
-		if err == nil {
-			return nil
-		}
-		var harnessErr *localmodels.HarnessError
-		if errors.As(err, &harnessErr) && harnessErr.UnsupportedRuntime {
-			// Older localmodels kits during rolling upgrades may not include newly
-			// added runtimes such as Antigravity yet; fall back to the official installer.
-			slog.Warn("runtime_setup.harness_unsupported_fallback", "runtime", runtimeKind, "error", harnessErr.Message)
-			return m.runFallbackInstall(ctx, runtimeKind, isUpdate, updateExecutable, env)
-		}
-		return err
 	}
 	if m.opts.HarnessRoot != "" {
 		return localmodels.InstallSubscriptionRuntime(ctx, m.opts.HarnessRoot, runtimeKind, env, onProgress)

@@ -751,15 +751,16 @@
 - Both Desktop Setup / Linger Installer (`linger-computer-daemon runtime-setup install|login --jsonl`)
   and Web Settings → Computers (`execute` `runtime_setup` over Runner Gateway)
   run through one Go engine: `internal/runtimesetup` (`Manager`, `oauth_flows.go`)
-  and `internal/localmodels` (`Tool.InstallHarness`, `ResolveRuntimePathsWithBundled`).
+  and `internal/localmodels` (`InstallSubscriptionRuntime`, `ResolveRuntimePathsWithBundled`).
 - For subscription setup and updates the Daemon verifies and installs native
   binaries under the instance's harness root. No Kit, Python or global
   installer runs. Preserve byte progress, the installation lock, npm mirror
   fallback and the previous installation on verification failure. Check the
   staged binary's version before publishing a new version directory. Reuse
-  a matching owned runtime, including an existing Kit installation. Never
-  overwrite an existing version directory. An explicit
-  legacy Kit invocation can still request harness installation. Standalone
+  a matching owned runtime, including an existing Kit installation. Repair
+  a missing or broken executable only after verifying the replacement and
+  rechecking ownership. Preserve unknown directories and sibling files.
+  Accept legacy Kit flags without invoking Python. Standalone
   Computers without a managed root can use the official installer.
   Refresh `internal/localmodels/subscription-lock.json` with the `versions`
   and `artifacts` fields of the release's `localmodels/runtime-lock.json`.

@@ -5,7 +5,6 @@ import {
   resolveDaemonExecutable,
 } from "./daemon-executable.js";
 import type { InstallerEvent } from "./events.js";
-import type { LocalmodelsComputerTool } from "./localmodels-computer.js";
 import type { DaemonProbeRuntimeKind } from "./daemon-runtime-probe.js";
 import { runProcess } from "./process.js";
 
@@ -69,8 +68,6 @@ export interface DaemonRuntimeSetupEvent {
 export interface DaemonRuntimeInstallOptions {
   readonly runtime: DaemonProbeRuntimeKind;
   readonly harnessRoot: string;
-  readonly tool?: LocalmodelsComputerTool;
-  readonly nodeExecutable?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly daemonExecutable?: string;
   readonly platform?: NodeJS.Platform;
@@ -139,25 +136,6 @@ export async function installRuntimeWithDaemon(
     path.resolve(options.harnessRoot),
     "--jsonl",
   ];
-  if (options.tool) {
-    args.push(
-      "--python",
-      options.tool.python,
-      "--module-dir",
-      options.tool.moduleDirectory,
-      "--state-dir",
-      options.tool.stateDirectory,
-    );
-    if (options.tool.baseDirectory) {
-      args.push("--base-dir", options.tool.baseDirectory);
-    }
-  }
-  if (
-    options.nodeExecutable &&
-    isAbsoluteForPlatform(options.nodeExecutable, platform)
-  ) {
-    args.push("--node", options.nodeExecutable);
-  }
 
   let buffer = "";
   let finalResult: DaemonRuntimeInstallResult | undefined;

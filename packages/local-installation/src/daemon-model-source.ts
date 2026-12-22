@@ -25,8 +25,7 @@ const UNSUPPORTED_MODEL_SOURCE_SUBCOMMAND =
 
 /**
  * Delegates stateless model-source operations (`status`, `check`, `models`,
- * `apply`) to `linger-computer-daemon model-source ...`. BYOK probes use the
- * selected native Kit. Returns `null` when no compatible
+ * `apply`) to `linger-computer-daemon model-source ...`. BYOK probes use the provider API directly. Returns `null` when no compatible
  * daemon executable is available in this environment.
  */
 export async function runDaemonModelSource(

@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -72,7 +71,7 @@ func validatePolicy(p *Policy) error {
 	if p.RoomWarmupEngines == nil || p.PrefetchExclusions == nil {
 		return errors.New("missing Kit engine capabilities")
 	}
-	if p.Schema != "localmodels.inference-policy/v1" || len(p.Levels) == 0 || len(p.Levels) > 8 || p.Profiles[""].Views == nil {
+	if p.Schema != "localmodels.inference-policy/v1" || len(p.Levels) == 0 || len(p.Levels) > 8 {
 		return errors.New("invalid Kit inference policy")
 	}
 	if !p.Catalog.valid() {
@@ -82,29 +81,12 @@ func validatePolicy(p *Policy) error {
 	if len(p.StreamFields) > 4096 || json.Unmarshal(p.StreamFields, &fields) != nil || len(fields["usage"]) == 0 || len(fields["progress"]) == 0 {
 		return errors.New("invalid Kit stream fields")
 	}
-	levels := append([]string{"none"}, p.Levels...)
-	for _, profile := range p.Profiles {
-		// Check every possible lookup before publication, including the empty managed profile.
-		for mask := -1; mask < 1<<len(levels); mask++ {
-			var keys []string
-			for index, level := range levels {
-				if mask&(1<<index) != 0 {
-					keys = append(keys, level)
-				}
-			}
-			slices.Sort(keys)
-			key := strings.Join(keys, ",")
-			if mask < 0 {
-				key = "-"
-			}
-			a := profile.Views[key].Adapter
-			if a.Schema != "localmodels.pi-adapter/v1" || a.Compat == nil || a.Compat.SupportsDeveloperRole == nil || len(a.Levels) < len(p.Levels) {
-				return errors.New("invalid Kit inference profile")
-			}
+	for i, level := range p.Levels {
+		if !token.MatchString(level) || level == "off" || level == "none" || slices.Contains(p.Levels[:i], level) {
+			return errors.New("invalid Kit reasoning level")
 		}
 	}
 	return nil
-
 }
 
 // Action is a request proposal. The transport owns the destination, credential,

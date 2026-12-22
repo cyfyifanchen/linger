@@ -57,7 +57,7 @@ func InstallSubscriptionRuntime(ctx context.Context, root, kind string, env map[
 	}
 	client := newKitHTTPClient(env)
 	defer client.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, harnessApplyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	item := entries[0]
 	urls := []string{item.URL}
@@ -82,13 +82,21 @@ func (a subscriptionArtifact) install(ctx context.Context, client *http.Client, 
 	}
 	defer privatefs.ReleaseLock(lock)
 	target := filepath.Join(parent, version)
-	if _, err := os.Lstat(target); err == nil {
-		// Version directories are immutable. Reuse an owned, working installation
-		// (including a Kit installation), never retire an unknown or broken tree.
+	installed := filepath.Join(target, filepath.FromSlash(a.Executable))
+	info, err := os.Lstat(target)
+	if err == nil {
 		if !a.owns(target) {
 			return errors.New("refusing to replace an unrelated runtime directory")
 		}
-		return verifySubscriptionVersion(ctx, filepath.Join(target, filepath.FromSlash(a.Executable)), version)
+		if err := checkRuntimeParents(target, a.Executable); err != nil {
+			return err
+		}
+		if verifySubscriptionVersion(ctx, installed, version) == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -116,7 +124,9 @@ func (a subscriptionArtifact) install(ctx context.Context, client *http.Client, 
 	executable := filepath.Join(tree, filepath.FromSlash(a.Executable))
 	switch a.Format {
 	case "binary":
-		err = os.Rename(archive, executable)
+		if err = os.MkdirAll(filepath.Dir(executable), 0700); err == nil {
+			err = os.Rename(archive, executable)
+		}
 	case "tar":
 		_, err = extractKitTarball(archive, tree)
 	default:
@@ -148,7 +158,37 @@ func (a subscriptionArtifact) install(ctx context.Context, client *http.Client, 
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if info != nil {
+		// Repair only the verified executable. Keep the owner's marker and
+		// all other files in a shared or legacy installation intact.
+		current, err := os.Lstat(target)
+		if err != nil || !os.SameFile(info, current) || !a.owns(target) {
+			return errors.New("runtime directory changed during repair")
+		}
+		if err := checkRuntimeParents(target, a.Executable); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(installed), 0700); err != nil {
+			return err
+		}
+		return privatefs.ReplaceFile(executable, installed)
+	}
 	return privatefs.PublishDirectory(tree, target)
+}
+
+// Check each existing parent before probing or repairing a nested vendor binary.
+func checkRuntimeParents(dir, executable string) error {
+	parts := strings.Split(executable, "/")
+	for _, part := range parts[:len(parts)-1] {
+		dir = filepath.Join(dir, part)
+		if err := privatefs.CheckPath(dir, "directory", false); err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (a subscriptionArtifact) owns(target string) bool {

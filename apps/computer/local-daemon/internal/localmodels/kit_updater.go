@@ -362,7 +362,7 @@ type KitUpdater struct {
 	mu              sync.Mutex
 	closed          bool
 	started         bool
-	opBusy          bool
+	opDone          chan struct{}
 	statusSeq       uint64
 	status          KitUpdateStatus
 	candidate       *verifiedKitCandidate
@@ -1288,6 +1288,10 @@ func (u *KitUpdater) Apply(ctx context.Context, opts KitApplyOptions) (KitUpdate
 		return u.Status(), err
 	}
 	defer u.releaseOp()
+	return u.applyLocked(ctx, opts)
+}
+
+func (u *KitUpdater) applyLocked(ctx context.Context, opts KitApplyOptions) (KitUpdateStatus, error) {
 	opCtx, cancelOp := u.bindOperationContext(ctx)
 	defer cancelOp()
 
@@ -3143,25 +3147,49 @@ func (u *KitUpdater) acquireKitUpdateLock(ctx context.Context) (func(), error) {
 }
 
 func (u *KitUpdater) acquireOp() error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.disabled {
-		return ErrKitUpdateDisabled
+	return u.lockOp(context.Background(), false)
+}
+
+// An explicit local activation needs the outcome of an in-flight update.
+// Independent update commands still report contention immediately.
+func (u *KitUpdater) lockOp(ctx context.Context, wait bool) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		u.mu.Lock()
+		done := u.opDone
+		switch {
+		case u.disabled:
+			u.mu.Unlock()
+			return ErrKitUpdateDisabled
+		case u.closed:
+			u.mu.Unlock()
+			return context.Canceled
+		case done == nil:
+			u.opDone = make(chan struct{})
+			u.wg.Add(1)
+			u.mu.Unlock()
+			return nil
+		}
+		u.mu.Unlock()
+		if !wait {
+			return ErrKitUpdateInProgress
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-u.ctx.Done():
+			return u.ctx.Err()
+		}
 	}
-	if u.closed {
-		return context.Canceled
-	}
-	if u.opBusy {
-		return ErrKitUpdateInProgress
-	}
-	u.opBusy = true
-	u.wg.Add(1)
-	return nil
 }
 
 func (u *KitUpdater) releaseOp() {
 	u.mu.Lock()
-	u.opBusy = false
+	close(u.opDone)
+	u.opDone = nil
 	u.mu.Unlock()
 	u.wg.Done()
 }

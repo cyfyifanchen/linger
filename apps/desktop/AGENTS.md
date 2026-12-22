@@ -1565,8 +1565,9 @@ building a package.
   the daemon knew the tool gains it. Managed local setup and fast resume
   wait for a usable Kit before Ready. A persisted source takes precedence over
   the original setup choice. Subscription and BYOK need no local Kit or Python
-  for discovery, activation or resume. Do not stage or repair a Kit for these
-  sources. Preserve existing local library paths even for an older Kit
+  for discovery, activation or resume. These sources never trigger a new Kit
+  installation. Include an independently installed local library or speech Kit
+  in Desktop update planning, even when the active chat source is remote. Preserve existing local library paths even for an older Kit
   during offline resume. Subscription repairs must use and retain the same
   instance account profile as discovery. Local deployments require Kit
   `0.2.7rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon

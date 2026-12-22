@@ -1,0 +1,57 @@
+{
+  "schema": "localmodels.inference-policy/v1",
+  "catalog": {
+    "engines": {
+      "llama.cpp": "llama.cpp",
+      "polystrata": "PolyStrata",
+      "strata": "Strata",
+      "mlx": "MLX"
+    },
+    "legacy_engines": ["llama.cpp", "polystrata", "strata"],
+    "recommendation_reasons": [
+      "polystrata_engine",
+      "high_fidelity_compact_quant",
+      "near_lossless_quant",
+      "hybrid_gpu_ram_offload",
+      "fits_low_vram",
+      "smaller_footprint",
+      "long_context",
+      "best_quality_for_hardware",
+      "prefix_cache"
+    ]
+  },
+  "stream_fields": {
+    "usage": {
+      "event": "timings",
+      "cached": "cache_n",
+      "uncached": "prompt_n"
+    },
+    "progress": {
+      "stage": "stage",
+      "queued": "queued",
+      "prefilling": "prefilling",
+      "cached": "cached_tokens",
+      "total": "prefill_total",
+      "done": "prefill_done",
+      "percent": "percent"
+    }
+  },
+  "levels": ["minimal", "low", "medium", "high", "xhigh", "max"],
+  "engine_names": {
+    "strata": "polystrata",
+    "polystrata": "polystrata",
+    "strata-poly": "polystrata",
+    "llama.cpp": "llama.cpp",
+    "llama-cpp": "llama.cpp",
+    "llama": "llama.cpp",
+    "llamacpp": "llama.cpp",
+    "mlx": "mlx",
+    "mlx-lm": "mlx",
+    "splash": "splash"
+  },
+  "prefetch_exclusions": {
+    "windows": ["polystrata"]
+  },
+  "room_warmup_engines": ["polystrata"],
+  "messages_token_count_engines": ["polystrata"]
+}

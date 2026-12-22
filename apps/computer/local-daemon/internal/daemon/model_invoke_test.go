@@ -1385,49 +1385,46 @@ func TestModelInvokeManagedSchemaThinking(t *testing.T) {
 
 	for _, tc := range []struct {
 		id              string
-		thinkingControl string
+		canDisable      bool
 		efforts         []string
 		requestedEffort string
 		wantEffort      string
 	}{
 		{
 			id:              "managed-local-qwen-with-none-disables-medium",
-			thinkingControl: "qwen_chat_template",
+			canDisable:      true,
 			efforts:         []string{"none", "low", "medium", "high"},
 			requestedEffort: "medium",
 			wantEffort:      "none",
 		},
 		{
 			id:              "managed-local-qwen-without-none-preserves-medium",
-			thinkingControl: "qwen_chat_template",
 			efforts:         []string{"low", "medium", "high"},
 			requestedEffort: "medium",
 			wantEffort:      "medium",
 		},
 		{
 			id:              "managed-local-reasoning-effort-with-none-disables-high",
-			thinkingControl: "reasoning_effort_none",
+			canDisable:      true,
 			efforts:         []string{"none", "low", "medium", "high"},
 			requestedEffort: "high",
 			wantEffort:      "none",
 		},
 		{
 			id:              "managed-local-reasoning-effort-without-none-preserves-high",
-			thinkingControl: "reasoning_effort_none",
 			efforts:         []string{"low", "high", "xhigh"},
 			requestedEffort: "high",
 			wantEffort:      "high",
 		},
 		{
 			id:              "managed-local-empty-efforts-preserves-low",
-			thinkingControl: "reasoning_effort_none",
 			efforts:         nil,
 			requestedEffort: "low",
 			wantEffort:      "low",
 		},
 	} {
 		library.mu.Lock()
-		adapter := kitpolicy.Preset(tc.thinkingControl, tc.efforts, false)
+		adapter := kitpolicy.Adapter{CanDisable: tc.canDisable}
 		library.piSpecs[normalizedLocal] = localmodels.DirectPiModelSpec{
 			PiModel: normalizedLocal, Efforts: tc.efforts, Adapter: &adapter,
 		}

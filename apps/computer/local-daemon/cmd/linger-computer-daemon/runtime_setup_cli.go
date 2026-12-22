@@ -51,10 +51,6 @@ type runtimeSetupCLIArgs struct {
 	runtimeKind string
 	harnessRoot string
 	stateDir    string
-	pythonPath  string
-	moduleDir   string
-	baseDir     string
-	nodePath    string
 	executable  string
 	method      string
 }
@@ -144,7 +140,7 @@ func (t *runtimeSetupCLIDiagTracker) snapshot() provider.RuntimeDiagnostic {
 }
 
 // runRuntimeSetupCLI runs stateless headless runtime install or OAuth login
-// using the exact same runtimesetup.Manager and localmodels harness pipeline as
+// using the exact same runtimesetup.Manager and native subscription installer as
 // the resident daemon, so Desktop Setup and Linger Installer share one engine
 // with Web Settings.
 func runRuntimeSetupCLI(
@@ -175,10 +171,10 @@ func parseRuntimeSetupCLIArgs(args []string) (runtimeSetupCLIArgs, error) {
 	flags.StringVar(&parsed.runtimeKind, "runtime", "", "runtime kind (codex, claude, antigravity)")
 	flags.StringVar(&parsed.harnessRoot, "harness-root", "", "managed harness root directory")
 	flags.StringVar(&parsed.stateDir, "state-dir", "", "localmodels state directory")
-	flags.StringVar(&parsed.pythonPath, "python", "", "localmodels python executable")
-	flags.StringVar(&parsed.moduleDir, "module-dir", "", "localmodels module directory")
-	flags.StringVar(&parsed.baseDir, "base-dir", "", "localmodels models base directory")
-	flags.StringVar(&parsed.nodePath, "node", "", "bundled Node.js executable")
+	// Older clients send Kit paths. Managed subscription installs are always native.
+	for _, name := range []string{"python", "module-dir", "base-dir", "node"} {
+		flags.String(name, "", "accepted for older clients")
+	}
 	flags.StringVar(&parsed.executable, "executable", "", "explicit runtime executable path")
 	flags.StringVar(&parsed.method, "method", "", "login method for codex (browser or device)")
 	flags.BoolVar(&asJSONL, "jsonl", true, "emit newline-delimited JSON events")
@@ -198,10 +194,6 @@ func parseRuntimeSetupCLIArgs(args []string) (runtimeSetupCLIArgs, error) {
 	for name, val := range map[string]string{
 		"--harness-root": parsed.harnessRoot,
 		"--state-dir":    parsed.stateDir,
-		"--python":       parsed.pythonPath,
-		"--module-dir":   parsed.moduleDir,
-		"--base-dir":     parsed.baseDir,
-		"--node":         parsed.nodePath,
 		"--executable":   parsed.executable,
 	} {
 		trimmed := strings.TrimSpace(val)
@@ -211,30 +203,12 @@ func parseRuntimeSetupCLIArgs(args []string) (runtimeSetupCLIArgs, error) {
 	}
 	parsed.harnessRoot = strings.TrimSpace(parsed.harnessRoot)
 	parsed.stateDir = strings.TrimSpace(parsed.stateDir)
-	parsed.pythonPath = strings.TrimSpace(parsed.pythonPath)
-	parsed.moduleDir = strings.TrimSpace(parsed.moduleDir)
-	parsed.baseDir = strings.TrimSpace(parsed.baseDir)
-	parsed.nodePath = strings.TrimSpace(parsed.nodePath)
 	parsed.executable = strings.TrimSpace(parsed.executable)
 	parsed.method = strings.TrimSpace(parsed.method)
 	if parsed.harnessRoot == "" && parsed.stateDir != "" {
 		parsed.harnessRoot = localmodels.HarnessRoot(parsed.stateDir)
 	}
 	return parsed, nil
-}
-
-func resolveRuntimeSetupCLIToolHandle(parsed runtimeSetupCLIArgs, environment map[string]string) *localmodels.ToolHandle {
-	if parsed.pythonPath == "" || parsed.moduleDir == "" {
-		return nil
-	}
-	configured := &localmodels.Tool{
-		Python:          parsed.pythonPath,
-		ModuleDirectory: parsed.moduleDir,
-		StateDirectory:  parsed.stateDir,
-		BaseDirectory:   parsed.baseDir,
-	}
-	handle, _ := resolveStartupLocalModelsTool(configured, environment, false)
-	return handle
 }
 
 func makeRuntimeSetupDiscoveryResolver(parsed runtimeSetupCLIArgs, environment map[string]string) func() provider.DiscoveryOptions {
@@ -318,9 +292,7 @@ func runRuntimeSetupCLIWithDeps(
 	doneCh := make(chan wire.RuntimeSetupStatus, 1)
 	var manager *runtimesetup.Manager
 	manager = runtimesetup.New(runtimesetup.Options{
-		ToolHandle:              resolveRuntimeSetupCLIToolHandle(parsed, environment),
 		HarnessRoot:             parsed.harnessRoot,
-		NodeExecutable:          parsed.nodePath,
 		ResolveEnvironment:      func() map[string]string { return computerconfig.RuntimeEnvironment(environment, "") },
 		ResolveDiscoveryOptions: resolveOpts,
 		CurrentExecutable:       tracker.executable,

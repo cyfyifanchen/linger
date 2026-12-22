@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { useT } from "@/i18n/use-translation";
 
@@ -47,5 +49,27 @@ export function VoiceSourceSwitch({
       onChange={onChange}
       value={value}
     />
+  );
+}
+
+export function VoiceSettingsLink({
+  children,
+  tenantId,
+  setupComputerId,
+}: {
+  children: ReactNode;
+  tenantId: string;
+  setupComputerId?: string;
+}) {
+  const page = setupComputerId
+    ? `models?computer=${encodeURIComponent(setupComputerId)}&tab=local`
+    : "computers";
+  return (
+    <Link
+      className="font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      to={`/t/${encodeURIComponent(tenantId)}/settings/${page}`}
+    >
+      {children}
+    </Link>
   );
 }

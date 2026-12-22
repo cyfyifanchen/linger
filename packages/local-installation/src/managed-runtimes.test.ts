@@ -19,6 +19,7 @@ import {
   inspectRuntimeDescriptors,
   prepareRuntime,
   runtimeEnvironmentFromDescriptors,
+  runtimeBinding,
 } from "./managed-runtimes.js";
 import { saveRuntimeProfile, readRuntimeProfile } from "./runtime-profile.js";
 import { atomicPrivate, privateDirectory } from "./instance.js";
@@ -1557,7 +1558,6 @@ it("rejects a failed Pi probe even when an explicit path is set", async () => {
 });
 
 it("keeps the host login for orphan files and incomplete managed profiles", async () => {
-  const { runtimeBinding } = await import("./managed-runtimes.js");
   const { home } = await fixture();
   const dir = path.join(home, "runtime/harness/runtime/codex");
   await privateDirectory(dir);
@@ -1576,3 +1576,23 @@ it("keeps the host login for orphan files and incomplete managed profiles", asyn
     CODEX_HOME: dir,
   });
 });
+
+it.each([
+  ["win32", "aarch64-pc-windows-msvc", "codex.exe"],
+  ["darwin", "aarch64-apple-darwin", "codex"],
+] as const)(
+  "binds a native Codex installation on %s",
+  async (platform, target, name) => {
+    const { home } = await fixture();
+    const tools = path.join(home, "runtime/harness/tools/codex");
+    await privateDirectory(path.join(tools, "0.172.0"));
+    const bin = path.join(tools, "0.171.0/package/vendor", target, "bin");
+    await privateDirectory(bin);
+    const executable = path.join(bin, name);
+    await atomicPrivate(executable, "fixture");
+    expect(await runtimeBinding(home, "codex", platform, {})).toMatchObject({
+      installed: true,
+      executable,
+    });
+  },
+);

@@ -5,7 +5,6 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -39,6 +38,7 @@ import {
   voiceModelCapabilityLabels,
   voiceModelSummary,
 } from "./voice-model-choice";
+import { VoiceSettingsLink } from "./voice-settings-layout";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -516,9 +516,9 @@ export function VoiceLocalModelsSection({
             message={m.unavailableNoComputerBody}
             tags={{
               link: (text: ReactNode) => (
-                <ComputersSettingsLink tenantId={tenantId}>
+                <VoiceSettingsLink tenantId={tenantId}>
                   {text}
-                </ComputersSettingsLink>
+                </VoiceSettingsLink>
               ),
             }}
           />
@@ -580,9 +580,9 @@ export function VoiceLocalModelsSection({
             message={m.unavailableOfflineBody}
             tags={{
               link: (text: ReactNode) => (
-                <ComputersSettingsLink tenantId={tenantId}>
+                <VoiceSettingsLink tenantId={tenantId}>
                   {text}
-                </ComputersSettingsLink>
+                </VoiceSettingsLink>
               ),
             }}
             values={{ name: resolvedComputerName || t(m.tabLocal) }}
@@ -617,9 +617,16 @@ export function VoiceLocalModelsSection({
             message={message}
             tags={{
               link: (text: ReactNode) => (
-                <ComputersSettingsLink tenantId={tenantId}>
+                <VoiceSettingsLink
+                  tenantId={tenantId}
+                  setupComputerId={
+                    view.reason?.code === "TOOL_NOT_INSTALLED"
+                      ? computerId
+                      : undefined
+                  }
+                >
                   {text}
-                </ComputersSettingsLink>
+                </VoiceSettingsLink>
               ),
             }}
           />
@@ -657,9 +664,9 @@ export function VoiceLocalModelsSection({
             message={m.unavailableOfflineBody}
             tags={{
               link: (text: ReactNode) => (
-                <ComputersSettingsLink tenantId={tenantId}>
+                <VoiceSettingsLink tenantId={tenantId}>
                   {text}
-                </ComputersSettingsLink>
+                </VoiceSettingsLink>
               ),
             }}
             values={{ name: resolvedComputerName || t(m.tabLocal) }}
@@ -1036,22 +1043,5 @@ function UnavailableCard({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function ComputersSettingsLink({
-  children,
-  tenantId,
-}: {
-  children: ReactNode;
-  tenantId: string;
-}) {
-  return (
-    <Link
-      className="font-medium text-foreground underline underline-offset-2 hover:text-app-info"
-      to={`/t/${tenantId}/settings/computers`}
-    >
-      {children}
-    </Link>
   );
 }

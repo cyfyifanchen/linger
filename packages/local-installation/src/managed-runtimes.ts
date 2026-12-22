@@ -435,6 +435,22 @@ export async function discoverManagedRuntimeExecutable(
         const nested = path.join(toolDir, version, "bin", name);
         if (await isExistingFile(nested)) return nested;
       }
+      if (runtime === "codex") {
+        const vendor = path.join(toolDir, version, "package", "vendor");
+        const targets = await readdir(vendor, { withFileTypes: true }).catch(
+          () => [],
+        );
+        for (const target of targets) {
+          if (!target.isDirectory() || target.name.startsWith(".")) continue;
+          const candidate = path.join(
+            vendor,
+            target.name,
+            "bin",
+            platform === "win32" ? "codex.exe" : "codex",
+          );
+          if (await isExistingFile(candidate)) return candidate;
+        }
+      }
     }
   } catch {
     // Managed tools directory absent or unreadable.
@@ -884,7 +900,7 @@ export async function installNativeRuntime(
   const effectiveOptions: RuntimePreparationOptions =
     effectiveEnv !== undefined ? { ...options, env: effectiveEnv } : options;
 
-  // Without a tool the daemon uses its native subscription installer.
+  // Subscription setup uses the same native installer as the running daemon.
   if (isDaemonRuntimeSetupRuntime(runtime)) {
     const binding = await runtimeBinding(
       options.home,
@@ -897,7 +913,6 @@ export async function installNativeRuntime(
     const daemonResult = await installViaDaemon({
       runtime,
       harnessRoot: root(options.home),
-      nodeExecutable: process.execPath,
       env: { ...process.env, ...effectiveEnv, ...binding.environment },
       daemonExecutable: dependencies.daemonExecutable,
       platform: options.platform,

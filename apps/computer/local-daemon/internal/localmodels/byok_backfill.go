@@ -61,7 +61,7 @@ func (m *ModelSource) scheduleByokBackfill(snapshot ByokCredentials, gen uint64)
 	m.bgWG.Add(1)
 	go func() {
 		defer m.bgWG.Done()
-		detected := probeByokSchema(ctx, m.httpClient, endpoint, "")
+		detected := probeByokSchema(ctx, m.httpClient, endpoint, endpoint.requestEffort())
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if m.closed || m.byokGeneration != gen {

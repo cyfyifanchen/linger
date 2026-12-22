@@ -135,10 +135,12 @@ func (spec DirectPiModelSpec) piAdapter() kitpolicy.Adapter {
 	if spec.Adapter != nil {
 		return *spec.Adapter
 	}
-	a := kitpolicy.Preset("", normalizedLocalEfforts(spec.Efforts), false)
-	if spec.API != "" && spec.API != "openai-completions" {
-		a.Compat = nil
+	api := spec.API
+	if api == "" {
+		api = "openai-completions"
 	}
+	a := standardPiAdapter(api, "", kitpolicy.Current().Levels, normalizedLocalEfforts(spec.Efforts))
+	a.Schema = "localmodels.pi-adapter/v1"
 	return a
 }
 

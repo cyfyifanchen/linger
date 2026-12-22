@@ -1,6 +1,5 @@
 import { Delete02Icon, Download01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode } from "react";
-import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -22,6 +21,7 @@ import {
   voiceModelCapabilityLabels,
   voiceModelSummary,
 } from "./voice-model-choice";
+import { VoiceSettingsLink } from "./voice-settings-layout";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   formatDownloadLiveAnnouncement,
@@ -102,7 +102,7 @@ export function VoiceTtsModelRow({
           message={m.ttsUnavailableNoComputerBody}
           tags={{
             link: (text: ReactNode) => (
-              <ComputersLink tenantId={tenantId}>{text}</ComputersLink>
+              <VoiceSettingsLink tenantId={tenantId}>{text}</VoiceSettingsLink>
             ),
           }}
         />
@@ -154,7 +154,7 @@ export function VoiceTtsModelRow({
           message={m.ttsUnavailableOfflineBody}
           tags={{
             link: (text: ReactNode) => (
-              <ComputersLink tenantId={tenantId}>{text}</ComputersLink>
+              <VoiceSettingsLink tenantId={tenantId}>{text}</VoiceSettingsLink>
             ),
           }}
           values={{ name: resolvedName }}
@@ -187,7 +187,14 @@ export function VoiceTtsModelRow({
           message={ttsUnavailableMessage(code)}
           tags={{
             link: (text: ReactNode) => (
-              <ComputersLink tenantId={tenantId}>{text}</ComputersLink>
+              <VoiceSettingsLink
+                tenantId={tenantId}
+                setupComputerId={
+                  code === "TOOL_NOT_INSTALLED" ? computerId : undefined
+                }
+              >
+                {text}
+              </VoiceSettingsLink>
             ),
           }}
         />
@@ -424,23 +431,6 @@ function TtsUnavailableRow({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function ComputersLink({
-  children,
-  tenantId,
-}: {
-  children: ReactNode;
-  tenantId: string;
-}) {
-  return (
-    <Link
-      className="font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      to={`/t/${encodeURIComponent(tenantId)}/settings/computers`}
-    >
-      {children}
-    </Link>
   );
 }
 

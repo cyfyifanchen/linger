@@ -11,24 +11,12 @@ import (
 	"time"
 )
 
-// piAPIForByokProtocol maps a BYOK wire protocol to Pi's native provider API.
-func piAPIForByokProtocol(protocol string) string {
-	switch protocol {
-	case "openai-responses":
-		return "openai-responses"
-	case "anthropic":
-		return "anthropic-messages"
-	default:
-		return "openai-completions"
-	}
-}
-
 // DirectPiByokTarget determines whether Pi can call creds directly without an
 // intermediate path-rewriting proxy. Standard OpenAI and Anthropic paths map
 // directly; non-standard custom endpoints (for example a custom chat path or
 // an Anthropic endpoint without /v1 before /messages) return direct=false.
 func DirectPiByokTarget(creds ByokCredentials) (baseURL, api string, direct bool) {
-	api = piAPIForByokProtocol(creds.Protocol)
+	api = piAPIForProtocol(creds.Protocol)
 	switch creds.Protocol {
 	case "openai-chat":
 		if creds.Endpoint == "/chat/completions" {

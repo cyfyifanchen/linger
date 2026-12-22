@@ -8022,6 +8022,20 @@ describe("LocalServerModule after a restart", () => {
     );
   }
 
+  it.each(["byok", "subscription"] as const)(
+    "maintains an installed Kit independently of %s chat",
+    async (mode) => {
+      const f = fixture({}, enrolled);
+      savedModelSource(f.home, mode);
+      expect(await f.module.maintainsLocalModels()).toBe(false);
+      const tools = path.join(f.home, "tools", "localmodels");
+      mkdirSync(tools, { recursive: true });
+      writeFileSync(path.join(tools, "bundled.json"), "{}");
+      expect(await f.module.maintainsLocalModels()).toBe(true);
+      expect(await f.module.usesLocalModels()).toBe(false);
+    },
+  );
+
   function withPreviousKit(f: ReturnType<typeof fixture>) {
     const previous = path.join(f.home, "tools", "localmodels", "1".repeat(64));
     const python = path.join(previous, "python3");
@@ -9329,7 +9343,8 @@ describe("LocalServerModule after a restart", () => {
     );
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
-    saveModelSource(customHome, "local");
+    saveModelSource(customHome, "byok");
+    expect(await f.module.maintainsLocalModels(customHome)).toBe(true);
     await f.module.prepareUpdateTool(staged, new AbortController().signal);
     expect(kitFetchCalls).toBe(0);
     expect(existsSync(path.join(toolsRoot, tool.sha256, "tool.json"))).toBe(
@@ -9496,6 +9511,14 @@ describe("LocalServerModule after a restart", () => {
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
       ).rejects.toThrow("A verified LocalModels Kit is required");
+      const tools = path.join(f.home, "tools", "localmodels");
+      mkdirSync(tools, { recursive: true });
+      writeFileSync(path.join(tools, "bundled.json"), "{}");
+      saveModelSource(f.home, "subscription");
+      await expect(
+        f.module.prepareUpdateTool(staged, new AbortController().signal),
+      ).rejects.not.toThrow("A verified LocalModels Kit is required");
+      saveModelSource(f.home, "local");
 
       const preStaged = path.join(
         f.home,

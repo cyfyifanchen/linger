@@ -250,8 +250,9 @@ func run(args []string) (resultErr error) {
 	}
 	if selected := localModelsToolHandle.Current(); selected != nil && startupKitRes.Tool != nil && startupKitRes.Tool.ModuleDirectory == selected.ModuleDirectory {
 		reconcileStartupLocalModelsConfig(absoluteConfig, localModelsTool, startupKitRes)
-	} else {
-		// A failed startup candidate cannot serve as the rollback baseline.
+	} else if selected != nil || startupKitRes.Tool == nil || !startupKitRes.Tool.Installed() {
+		// Retain a parked installation, but never use a failed startup
+		// candidate as the rollback baseline.
 		bundledLocalModelsTool = nil
 	}
 	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
@@ -308,10 +309,8 @@ func run(args []string) (resultErr error) {
 	// The Pi catalog merge needs no Library: until one has read the library,
 	// the remembered entries stand in, so the first discovery and the hello
 	// already list the models a quit unloaded.
-	var piCatalog *localmodels.PiCatalog
-	if computer.LocalModels != nil {
-		piCatalog = localmodels.NewPiCatalog(filepath.Join(computer.StateDirectory, "local-models"))
-	}
+	// The owner can install the Kit after this daemon has started.
+	piCatalog := localmodels.NewPiCatalog(filepath.Dir(jobDir))
 	currentDiscoveryOptions := func() provider.DiscoveryOptions {
 		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, toolInstallation)
 		return provider.DiscoveryOptions{
@@ -605,13 +604,8 @@ func run(args []string) (resultErr error) {
 		}
 		return catalogs
 	}
-	nodeExecutable := ""
-	if toolInstallation != nil {
-		nodeExecutable = toolInstallation.NodePath
-	}
 	runtimeSetup := runtimesetup.New(runtimesetup.Options{
 		HarnessRoot:             localmodels.HarnessRoot(localModelsStateDir),
-		NodeExecutable:          nodeExecutable,
 		ResolveEnvironment:      currentProviderEnvironment,
 		ResolveDiscoveryOptions: currentDiscoveryOptions,
 		CurrentExecutable: func(runtimeKind string) string {
@@ -1241,13 +1235,9 @@ func buildDaemonKitUpdaterOptions(
 		UpdateComputerConfig: updateConfig,
 		FeedBaseURL:          strings.TrimSpace(feedBaseURL),
 		UpdateChannel:        computer.LocalModelsUpdateChannel,
-		// Unified 3+1 update convergence: when managed by Desktop (desktop config
-		// present), Desktop's BundleUpdater is the sole update decision source via
-		// signed Schema 3 app-manifest.json. Disable KitUpdater's independent
-		// periodic v4/stable polling and background auto-apply in Desktop mode
-		// while preserving standalone headless daemon polling, zero-upload HTTP
-		// hardening, isolated smoke/migrate checks, manual CLI commands, and
-		// ApplyUnified hot-swaps.
+		// Desktop owns ongoing updates through the signed app manifest.
+		// Explicit setup and recovery can still bootstrap a missing or
+		// incompatible Kit through the signed installer.
 		DisableAutoCheck:      desktopManaged,
 		DisableAutoUpdate:     desktopManaged,
 		PrepareInference:      localmodels.PrepareInferenceKit,

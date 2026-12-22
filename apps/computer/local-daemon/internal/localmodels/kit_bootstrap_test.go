@@ -341,6 +341,35 @@ func TestVoiceRequestsActivateDeferredKit(t *testing.T) {
 	}
 }
 
+func TestDeferredKitWaitsForUnifiedUpdate(t *testing.T) {
+	opts, requests := signedBootstrapOptions(t)
+	h := NewToolHandleWithOrigin(&Tool{ModuleDirectory: "parked"}, KitOriginActive)
+	h.DeferInference()
+	if h.ActiveOrigin() != KitOriginActive {
+		t.Fatal("lost parked Kit origin")
+	}
+	opts.ToolHandle = h
+	u := NewKitUpdater(opts)
+	defer u.Close()
+	if err := u.acquireOp(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	err := h.activate(ctx, false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		u.releaseOp()
+		t.Fatalf("activation waiting on update returned %v", err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- h.activate(t.Context(), false) }()
+	h.SwapWithOrigin(&Tool{ModuleDirectory: "replacement"}, KitOriginActive)
+	u.releaseOp()
+	if err := <-result; err != nil || h.Current().ModuleDirectory != "replacement" || requests.Load() != 0 {
+		t.Fatalf("did not use the completed update: %v", err)
+	}
+}
+
 func TestDeferredKitRefreshesAllLibraries(t *testing.T) {
 	opts, requests := signedBootstrapOptions(t)
 	python, module := kitfixture.Paths(t)

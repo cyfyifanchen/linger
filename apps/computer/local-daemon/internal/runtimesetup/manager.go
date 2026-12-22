@@ -1,5 +1,5 @@
 // Package runtimesetup installs or updates supported subscription coding CLIs
-// (Codex, Claude Code, and Antigravity) using the pinned localmodels harness
+// (Codex, Claude Code, and Antigravity) using the pinned native subscription
 // pipeline (with official installer fallback for standalone CLI Computers) and
 // drives their web OAuth sign-in flows without requiring the user to open a
 // terminal.
@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -47,16 +46,9 @@ type ActRequest struct {
 // Options configures a Manager for one Local Computer Daemon or headless setup
 // invocation.
 type Options struct {
-	// ToolHandle dynamically resolves the active verified localmodels kit
-	// (including live kit upgrades swapped in-process by KitUpdater). When nil
-	// or empty, Manager falls back to official installer commands.
-	ToolHandle *localmodels.ToolHandle
-	// HarnessRoot is the target root directory for pinned harness binaries.
-	// Defaults to localmodels.HarnessRoot(tool.StateDirectory) when empty.
+	// HarnessRoot is the private installation root. Standalone Computers
+	// without one use the official installer.
 	HarnessRoot string
-	// NodeExecutable is an optional bundled Node.js executable passed to
-	// `localmodels harness plan --node`.
-	NodeExecutable string
 	// OnEvent receives status transitions and download byte progress updates.
 	OnEvent func(wire.RuntimeSetupStatus)
 	// ResolveEnvironment returns the current runtime environment map.
@@ -80,7 +72,7 @@ type Options struct {
 	// InstallRunner overrides the installer in tests.
 	InstallRunner func(ctx context.Context, runtimeKind string, env map[string]string, onProgress func(completed, total int64)) error
 	// UpdateRunner overrides the in-place updater command in tests when updating
-	// an incompatible installation without a localmodels kit.
+	// an incompatible installation without a managed root.
 	UpdateRunner func(ctx context.Context, runtimeKind, executable string, env map[string]string) error
 	// LoginStarter overrides the OAuth starter in tests.
 	LoginStarter func(ctx context.Context, runtimeKind, executable, method string, env map[string]string) (*OAuthSession, error)
@@ -101,8 +93,7 @@ type runtimeJob struct {
 // Manager coordinates background install, update, and OAuth login jobs per
 // managed runtime.
 type Manager struct {
-	opts       Options
-	toolHandle *localmodels.ToolHandle
+	opts Options
 
 	mu   sync.Mutex
 	jobs map[string]*runtimeJob
@@ -112,17 +103,9 @@ type Manager struct {
 // New creates a Manager for supported runtime setup flows.
 func New(opts Options) *Manager {
 	return &Manager{
-		opts:       opts,
-		toolHandle: opts.ToolHandle,
-		jobs:       make(map[string]*runtimeJob),
+		opts: opts,
+		jobs: make(map[string]*runtimeJob),
 	}
-}
-
-func (m *Manager) currentTool() *localmodels.Tool {
-	if m.toolHandle == nil {
-		return nil
-	}
-	return m.toolHandle.Current()
 }
 
 // Close cancels any running setup or OAuth helper processes.

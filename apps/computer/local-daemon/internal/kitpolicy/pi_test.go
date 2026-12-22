@@ -2,12 +2,18 @@ package kitpolicy
 
 import (
 	"encoding/json"
+	"maps"
 	"testing"
 )
 
 func TestAdapterBoundaries(t *testing.T) {
 	efforts := []string{"low", "none"}
-	base := Preset("", efforts, false)
+	base := Adapter{Schema: "localmodels.pi-adapter/v1", Compat: &Compat{SupportsDeveloperRole: new(bool)}, Levels: map[string]*string{}}
+	for _, level := range Current().Levels {
+		base.Levels[level] = nil
+	}
+	low, none := "low", "none"
+	base.Levels["low"], base.Levels["off"] = &low, &none
 	base.UIBudgetField = "fixture_budget_tokens"
 	decode := func(a Adapter) *Adapter {
 		t.Helper()
@@ -45,7 +51,10 @@ func TestAdapterBoundaries(t *testing.T) {
 	if Current().Decode(incomplete, efforts) != nil {
 		t.Fatal("accepted missing can_disable")
 	}
-	other := Preset("", []string{"high"}, false)
+	other := base
+	other.Levels = maps.Clone(base.Levels)
+	high := "high"
+	other.Levels["high"], other.Levels["low"], other.Levels["off"] = &high, nil, nil
 	if decode(other) != nil {
 		t.Fatal("accepted mismatched effort levels")
 	}
@@ -57,26 +66,5 @@ func TestAdapterBoundaries(t *testing.T) {
 	delete(base.Levels, "low")
 	if decode(base) != nil {
 		t.Fatal("accepted missing level")
-	}
-	if Preset("", efforts, false).Levels["low"] == nil {
-		t.Fatal("mutated a shared Kit preset")
-	}
-}
-
-func TestKitProfiles(t *testing.T) {
-	if len(Current().Profiles) == 0 || len(Current().Levels) == 0 {
-		t.Fatal("incomplete native contract")
-	}
-	for control, profile := range Current().Profiles {
-		if profile.Views[""].Adapter.Compat == nil {
-			t.Fatalf("missing compat %q", control)
-		}
-		for _, efforts := range [][]string{{"low"}, {"none", "medium"}, {"none"}, nil} {
-			a := Preset(control, efforts, false)
-			raw, _ := json.Marshal(a)
-			if Current().Decode(raw, efforts) == nil || a.UIBudgetField != "" {
-				t.Fatalf("invalid native preset %s", raw)
-			}
-		}
 	}
 }

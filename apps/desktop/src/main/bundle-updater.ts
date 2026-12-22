@@ -77,7 +77,7 @@ export interface BundleUpdaterOptions {
    * bundle checks stay idle and never download local backend/web bundles.
    */
   readonly isLocalMode?: () => Promise<boolean> | boolean;
-  readonly usesLocalModels?: () => Promise<boolean>;
+  readonly maintainsLocalModels?: () => Promise<boolean>;
   readonly defaultInfra?: ReleaseInfraPaths;
   readonly fetch?: typeof fetch;
   readonly publicKey?: string;
@@ -756,8 +756,8 @@ export class BundleUpdaterModule implements Module {
       !lmArtifact ||
       !lmBundle ||
       !lmTargetChanged ||
-      (this.#options.usesLocalModels &&
-        !(await this.#options.usesLocalModels()))
+      (this.#options.maintainsLocalModels &&
+        !(await this.#options.maintainsLocalModels()))
     ) {
       return {
         lmTargetChanged,

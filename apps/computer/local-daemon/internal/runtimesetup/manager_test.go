@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -133,103 +131,6 @@ func TestManagerInstallProgressAndWebOAuthLifecycle(t *testing.T) {
 	if refreshed.Load() < 2 {
 		t.Fatalf("refreshed=%d want >= 2", refreshed.Load())
 	}
-}
-
-func TestManagerInstallUsesLocalmodelsHarnessAndStreamsProgress(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not available")
-	}
-	root := t.TempDir()
-	harnessRoot := filepath.Join(root, "harness")
-	stateDir := filepath.Join(root, "localmodels", "state")
-	moduleDir := filepath.Join(root, "kit")
-	pkgDir := filepath.Join(moduleDir, "localmodels")
-	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	fakeExe := filepath.Join(harnessRoot, "tools", "antigravity", "1.5.20", "agy")
-	script := `import json, pathlib, sys
-args = sys.argv[1:]
-if args[:2] == ["harness", "plan"]:
-    rt = args[args.index("--runtime") + 1]
-    out = pathlib.Path(args[args.index("--out") + 1])
-    doc = {"schema": "localmodels.harness-plan/v1", "id": "b" * 64, "runtime": rt}
-    out.write_text(json.dumps(doc), encoding="utf-8")
-    print(json.dumps(doc))
-    sys.exit(0)
-if args[:2] == ["harness", "apply"]:
-    plan = json.loads(pathlib.Path(args[2]).read_text(encoding="utf-8"))
-    print(json.dumps({"kind": "progress", "unit": "bytes", "completed": 500, "total": 1000}), flush=True)
-    exe = pathlib.Path(r"""` + fakeExe + `""")
-    exe.parent.mkdir(parents=True, exist_ok=True)
-    exe.write_text("#!/bin/sh\n", encoding="utf-8")
-    print(json.dumps({"schema": "localmodels.harness-status/v1", "runtimes": [{"runtime": plan["runtime"], "installed": True, "executable": str(exe)}]}), flush=True)
-    sys.exit(0)
-sys.exit(2)
-`
-	if err := os.WriteFile(filepath.Join(pkgDir, "__init__.py"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "__main__.py"), []byte(script), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var discovered atomic.Value
-	discovered.Store("not_installed")
-	var progressSeen atomic.Bool
-
-	manager := New(Options{
-		ToolHandle: localmodels.NewToolHandle(&localmodels.Tool{
-			Python:          python,
-			ModuleDirectory: moduleDir,
-			StateDirectory:  stateDir,
-		}),
-		HarnessRoot: harnessRoot,
-		OnEvent: func(status wire.RuntimeSetupStatus) {
-			if status.Progress != nil && status.Progress.Completed == 500 && status.Progress.Total != nil && *status.Progress.Total == 1000 {
-				progressSeen.Store(true)
-			}
-		},
-		ResolveEnvironment: func() map[string]string {
-			return map[string]string{"HOME": root, "PATH": os.Getenv("PATH")}
-		},
-		CurrentStatus: func(string) string {
-			return discovered.Load().(string)
-		},
-		RefreshDiagnostics: func(context.Context) {
-			if _, statErr := os.Stat(fakeExe); statErr == nil {
-				discovered.Store("authentication_required")
-			}
-		},
-	})
-	defer manager.Close()
-
-	if _, err := manager.Act(context.Background(), ActRequest{Runtime: "antigravity", Action: "install"}); err != nil {
-		t.Fatalf("install err=%v", err)
-	}
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		status, err := manager.Act(context.Background(), ActRequest{Runtime: "antigravity", Action: "status"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Phase == "installed" {
-			if !progressSeen.Load() {
-				t.Fatal("expected byte progress event from localmodels harness apply")
-			}
-			return
-		}
-		if status.Phase == "failed" {
-			t.Fatalf("unexpected failure: %+v", status.Error)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for harness install to finish")
 }
 
 func TestManagerSubmitCodeAndCodexMethodSwitch(t *testing.T) {
@@ -1000,22 +901,6 @@ func TestManagerConcurrentLoginCancelsPreviousStartupWithoutOverwriting(t *testi
 	current, err := manager.Act(context.Background(), ActRequest{Runtime: "codex", Action: "status"})
 	if err != nil || current.Phase != "awaiting_oauth" || current.UserCode != "NEW2-9999" {
 		t.Fatalf("current status = %+v err=%v, want second login preserved", current, err)
-	}
-}
-
-func TestManagerReadsSwappedToolHandle(t *testing.T) {
-	initial := &localmodels.Tool{Python: "/old/python", ModuleDirectory: "/old/kit"}
-	upgraded := &localmodels.Tool{Python: "/new/python", ModuleDirectory: "/new/kit"}
-	handle := localmodels.NewToolHandle(initial)
-	manager := New(Options{ToolHandle: handle})
-	defer manager.Close()
-
-	if got := manager.currentTool(); got == nil || *got != *initial {
-		t.Fatalf("initial currentTool = %+v, want %+v", got, initial)
-	}
-	handle.Swap(upgraded)
-	if got := manager.currentTool(); got == nil || *got != *upgraded {
-		t.Fatalf("post-swap currentTool = %+v, want %+v", got, upgraded)
 	}
 }
 

@@ -44,7 +44,7 @@ func TestRuntimeSetupCLIInstallStreamsProgressAndResult(t *testing.T) {
 	var out bytes.Buffer
 	code := runRuntimeSetupCLIWithDeps(
 		context.Background(),
-		[]string{"install", "--runtime", "antigravity", "--harness-root", filepath.Join(dir, "harness"), "--jsonl"},
+		[]string{"install", "--runtime", "antigravity", "--harness-root", filepath.Join(dir, "harness"), "--python", filepath.Join(dir, "missing-python"), "--module-dir", dir, "--jsonl"},
 		map[string]string{"HOME": dir},
 		nil,
 		&out,

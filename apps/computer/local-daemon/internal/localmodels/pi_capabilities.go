@@ -204,7 +204,7 @@ func (c *ByokCredentials) PiCapabilities() PiCapabilities {
 	if c == nil {
 		return PiCapabilities{}
 	}
-	return c.piCapabilities(c.BaseURL+c.Path, piAPIForByokProtocol(c.Protocol))
+	return c.piCapabilities(c.BaseURL+c.Path, piAPIForProtocol(c.Protocol))
 }
 
 func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities {
@@ -222,7 +222,7 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 		// Pi only sends the mapped off value for reasoning models.
 		Reasoning: true,
 		Vision:    true,
-		Adapter:   standardPiAdapter(piAPI, piBaseURL, efforts),
+		Adapter:   standardPiAdapter(piAPI, piBaseURL, byokLevels, efforts),
 	}
 	if c.Protocol != "openai-chat" {
 		return caps
@@ -233,11 +233,13 @@ func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities
 }
 
 // Pi uses null to disable an unadvertised level and an omitted off for its default.
-func standardPiAdapter(api, baseURL string, efforts []string) kitpolicy.Adapter {
+func standardPiAdapter(api, baseURL string, levels, efforts []string) kitpolicy.Adapter {
 	a := kitpolicy.Adapter{Levels: make(map[string]*string)}
-	for _, level := range byokLevels {
+	var hasLevel bool
+	for _, level := range levels {
 		if slices.Contains(efforts, level) {
 			a.Levels[level] = &level
+			hasLevel = true
 		} else {
 			a.Levels[level] = nil
 		}
@@ -245,7 +247,7 @@ func standardPiAdapter(api, baseURL string, efforts []string) kitpolicy.Adapter 
 	if slices.Contains(efforts, "none") {
 		none := "none"
 		a.Levels["off"] = &none
-	} else if len(efforts) > 0 {
+	} else if hasLevel {
 		a.Levels["off"] = nil
 	}
 	if api == "openai-completions" {
@@ -258,4 +260,18 @@ func standardPiAdapter(api, baseURL string, efforts []string) kitpolicy.Adapter 
 		}
 	}
 	return a
+}
+
+// piAPIForProtocol maps the provider wire format to the corresponding Pi API.
+func piAPIForProtocol(protocol string) string {
+	switch protocol {
+	case "openai-chat":
+		return "openai-completions"
+	case "openai-responses":
+		return "openai-responses"
+	case "anthropic", "anthropic-messages":
+		return "anthropic-messages"
+	default:
+		return ""
+	}
 }

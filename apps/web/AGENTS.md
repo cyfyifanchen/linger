@@ -163,7 +163,9 @@ tool completions and the next call, until a narrative beat or Run stop.
   tab is one Computer's model library as TeamHub last stored it. On
   `TOOL_NOT_INSTALLED`, an explicit owner refresh activates a dormant Kit
   or requests the first signed installation. Keep setup busy after acceptance
-  until the next reported snapshot. The Computer
+  until the next reported snapshot. Voice links missing local speech or TTS tools
+  to this tab with `?computer=<id>&tab=local` without switching the active source.
+  The Computer
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool

@@ -38,6 +38,7 @@ type ByokCredentials struct {
 	ContextWindow         uint64   `json:"context_window"`
 	ExplicitContextWindow bool     `json:"explicit_context_window"`
 	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
+	LevelsOnly            bool     `json:"reasoning_levels_only,omitempty"`
 	Concurrency           uint64   `json:"concurrency,omitempty"`
 	// Retain saved capacity across metadata refreshes. New endpoints never probe it.
 	LegacySlots uint64 `json:"probed_slots,omitempty"`
@@ -126,6 +127,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ContextWindow         uint64 `json:"context_window"`
 		ExplicitContextWindow *bool  `json:"explicit_context_window"`
 		SupportedEfforts      any    `json:"supported_efforts"`
+		LevelsOnly            bool   `json:"reasoning_levels_only"`
 		Concurrency           uint64 `json:"concurrency"`
 
 		LegacySlots json.RawMessage `json:"probed_slots"`
@@ -197,6 +199,7 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ContextWindow:         window,
 		ExplicitContextWindow: explicitWindow,
 		SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
+		LevelsOnly:            doc.LevelsOnly,
 		Concurrency:           min(doc.Concurrency, maxByokConcurrency),
 		LegacySlots:           legacySlots,
 

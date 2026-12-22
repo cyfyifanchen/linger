@@ -61,6 +61,8 @@ func main(){fmt.Println("runtime 1.2.3")}
 			}
 			if kind == "codex" {
 				name = "package/vendor/test/bin/" + name
+			} else if kind == "claude" {
+				name = "bin/" + name
 			}
 			data := binary
 			item := subscriptionArtifact{Algorithm: "sha256", Format: "binary", Executable: name, MaxBytes: int64(len(binary)) + 1024, Digest: fmt.Sprintf("%x", sha256.Sum256(data))}
@@ -138,6 +140,24 @@ func main(){fmt.Println("runtime 1.2.3")}
 			if err := install("1.2.3"); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(exe, []byte("broken"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := item.install(t.Context(), server.Client(), urls[:1], parent, "1.2.3", nil); err == nil {
+				t.Fatal("unexpected repair from unavailable source")
+			}
+			if previous, err := os.ReadFile(exe); err != nil || string(previous) != "broken" {
+				t.Fatal("failed repair changed the original")
+			}
+			if err := install("1.2.3"); err != nil {
+				t.Fatalf("repair corrupted executable: %v", err)
+			}
+			if previous, err := os.ReadFile(sentinel); err != nil || string(previous) != "keep" {
+				t.Fatal("repair removed unrelated files")
+			}
 			if err := os.Remove(filepath.Join(target, "linger-runtime.digest")); err != nil {
 				t.Fatal(err)
 			}
@@ -147,6 +167,12 @@ func main(){fmt.Println("runtime 1.2.3")}
 			}
 			if err := install("1.2.3"); err != nil {
 				t.Fatalf("reuse Kit runtime: %v", err)
+			}
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+			if err := install("1.2.3"); err != nil {
+				t.Fatalf("repair missing legacy executable: %v", err)
 			}
 			item.Digest = "bad"
 			if err := install("2.0.0"); err == nil {

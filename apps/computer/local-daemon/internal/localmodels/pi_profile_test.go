@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1242,7 +1243,16 @@ func TestWriteByokPiProfileSupportedEfforts(t *testing.T) {
 }
 
 func testPiAdapter(efforts []string, control string) *kitpolicy.Adapter {
-	a := kitpolicy.Preset(control, efforts, false)
+	a := standardPiAdapter("openai-completions", "", kitpolicy.Current().Levels, efforts)
+	a.Schema = "localmodels.pi-adapter/v1"
+	a.CanDisable = control != piThinkingControlNone && slices.Contains(efforts, "none")
+	if control == piThinkingControlQwenChatTemplate {
+		a.Compat.SupportsReasoningEffort = new(bool)
+		a.Compat.ThinkingFormat = "qwen-chat-template"
+		if a.CanDisable {
+			delete(a.Levels, "off")
+		}
+	}
 	return &a
 }
 

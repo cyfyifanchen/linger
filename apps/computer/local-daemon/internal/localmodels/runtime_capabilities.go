@@ -66,7 +66,7 @@ func (spec *DirectPiModelSpec) applyModelRuntime(row *wire.LocalModel, raw json.
 	if limits.Window < 1 || limits.Window > maxWireInteger || limits.Degraded == nil ||
 		(limits.Concurrency != nil && (*limits.Concurrency == 0 || *limits.Concurrency > maxLocalModelConcurrency)) ||
 		opts.PrefixWarmup == nil || opts.RoomWarmup == nil || opts.ConversationCache == nil || opts.PrefillProgress == nil ||
-		api.Protocol != "openai-chat" || spec.API != "openai-completions" || api.Vision == nil ||
+		spec.API == "" || piAPIForProtocol(api.Protocol) != spec.API || api.Vision == nil ||
 		api.Efforts == nil || !slices.Equal(api.Efforts, spec.Efforts) {
 		return
 	}

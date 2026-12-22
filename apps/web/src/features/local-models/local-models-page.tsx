@@ -512,7 +512,10 @@ function ComputerModels({
     tenantId,
   ]);
   const status = source.data?.status;
-  const [tab, setTab] = useState<ModelsPageTab | null>(null);
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState<ModelsPageTab | null>(
+    params.get("tab") === "local" ? "local" : null,
+  );
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
   const shownTab: ModelsPageTab =

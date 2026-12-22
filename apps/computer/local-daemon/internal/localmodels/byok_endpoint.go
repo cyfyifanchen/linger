@@ -46,6 +46,7 @@ type ByokEndpoint struct {
 	ContextWindow         uint64
 	ExplicitContextWindow bool
 	SupportedEfforts      []string
+	LevelsOnly            bool
 	Concurrency           uint64
 	legacySlots           uint64
 	Private               bool
@@ -189,6 +190,7 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 		ContextWindow:         c.ContextWindow,
 		ExplicitContextWindow: c.ExplicitContextWindow,
 		SupportedEfforts:      c.SupportedEfforts,
+		LevelsOnly:            c.LevelsOnly,
 		Concurrency:           c.Concurrency,
 		legacySlots:           c.LegacySlots,
 		Private:               private,
@@ -246,6 +248,7 @@ func ResolveByokEndpoint(stateDir string, input *wire.ByokConfigInput, requireIn
 	if target.matches(saved) {
 		target.ContextWindow = saved.ContextWindow
 		target.SupportedEfforts = saved.SupportedEfforts
+		target.LevelsOnly = saved.LevelsOnly
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {

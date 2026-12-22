@@ -17,9 +17,6 @@ func TestKitExportMatchesCheckout(t *testing.T) {
 	if *kitfixture.Checkout == "" {
 		t.Skip("supply -kit-checkout to compare the Kit fixtures")
 	}
-	if kitpolicy.Current().Profiles[""].Views[""].Adapter.Compat == nil {
-		t.Fatal("missing profile")
-	}
 	fixture := func(root string, name string) []byte {
 		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
@@ -53,9 +50,15 @@ func TestOfflinePolicyMatchesKit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(offline, live.Policy) {
-		t.Fatal("regenerate offline.json.gz from the paired Kit")
+	snapshot, err := json.Marshal(offline)
+	if err != nil {
+		t.Fatal(err)
 	}
+	export, err := json.Marshal(live.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compareJSON(t, "offline.json", snapshot, export)
 	if err := kitpolicy.Inspect(t.Context(), map[string]any{"op": "room_warmup"}, nil, nil); err == nil {
 		t.Fatal("the offline snapshot must not authorize live probes")
 	}

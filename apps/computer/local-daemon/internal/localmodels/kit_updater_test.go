@@ -1868,7 +1868,7 @@ func TestKitUpdaterCloseCancelsAndWaitsForInFlightApply(t *testing.T) {
 
 	updater.Close()
 	updater.mu.Lock()
-	busy := updater.opBusy
+	busy := updater.opDone != nil
 	updater.mu.Unlock()
 	if busy {
 		t.Fatal("Close() returned before in-flight Apply released updater op")

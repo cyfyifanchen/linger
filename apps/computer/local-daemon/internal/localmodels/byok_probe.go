@@ -30,7 +30,6 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	if window == 0 {
 		window = defaultByokContextWindow
 	}
-	effort := byokRequestEffort(endpoint.SupportedEfforts)
 	// Reserve at least half of the remaining budget for the connection check.
 	listBudget := byokModelListTimeout
 	if deadline, ok := ctx.Deadline(); ok {
@@ -41,17 +40,18 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		listed, err := fetchByokListedModels(listCtx, client, endpoint)
 		cancel()
 		if err == nil {
-			foundWindow, foundEfforts, connectionEffort := byokListedModelMetadata(listed, endpoint.ModelID)
+			foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(listed, endpoint.ModelID)
 			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
 				window = foundWindow
 			}
 			if len(foundEfforts) > 0 {
 				endpoint.SupportedEfforts = foundEfforts
-				effort = connectionEffort
+				endpoint.LevelsOnly = levelsOnly
 			}
 		}
 	}
 
+	effort := endpoint.requestEffort()
 	if err := checkByokConnection(ctx, client, endpoint, effort); err != nil {
 		return ByokCredentials{}, err
 	}
@@ -72,6 +72,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ContextWindow:                window,
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
 		SupportedEfforts:             endpoint.SupportedEfforts,
+		LevelsOnly:                   endpoint.LevelsOnly,
 		Concurrency:                  endpoint.Concurrency,
 		LegacySlots:                  endpoint.legacySlots,
 		NativeJSONSchema:             nativeJSONSchema,
@@ -122,7 +123,7 @@ func checkByokConnection(ctx context.Context, client *http.Client, endpoint Byok
 type byokListedModel struct {
 	Item             wire.ByokModelListModelsItem
 	SupportedEfforts []string
-	ConnectionEffort string
+	LevelsOnly       bool
 }
 
 // ListByokModels queries the endpoint's /models address and returns the sorted
@@ -189,24 +190,26 @@ func extractByokListedModels(doc map[string]any) []byokListedModel {
 			}
 		}
 		var efforts []string
-		var connection string
+		var levelsOnly bool
 		for _, key := range []string{"supported_reasoning_efforts", "reasoning_efforts", "reasoning_levels", "supported_reasoning_levels"} {
 			if efforts = sanitizeByokEfforts(row[key]); len(efforts) > 0 {
 				// A level list alone does not establish support for the effort parameter.
-				if !strings.HasSuffix(key, "_levels") {
-					connection = byokRequestEffort(efforts)
-				}
+				levelsOnly = strings.HasSuffix(key, "_levels")
 				break
 			}
 		}
-		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts, ConnectionEffort: connection})
+		models = append(models, byokListedModel{Item: item, SupportedEfforts: efforts, LevelsOnly: levelsOnly})
 	}
 	return models
 }
 
 var byokLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
-func byokRequestEffort(efforts []string) string {
+func (e ByokEndpoint) requestEffort() string {
+	if e.LevelsOnly {
+		return ""
+	}
+	efforts := e.SupportedEfforts
 	if slices.Contains(efforts, "none") {
 		return "none"
 	}
@@ -244,7 +247,7 @@ func sanitizeByokEfforts(raw any) []string {
 	return efforts
 }
 
-func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string, connectionEffort string) {
+func byokListedModelMetadata(rows []byokListedModel, target string) (window uint64, efforts []string, levelsOnly bool) {
 	// Provider prefixes are part of the model ID. Only a unique full ID can
 	// stand in for a case-sensitive match.
 	match := slices.IndexFunc(rows, func(row byokListedModel) bool { return row.Item.ID == target })
@@ -254,19 +257,19 @@ func byokListedModelMetadata(rows []byokListedModel, target string) (window uint
 				continue
 			}
 			if match >= 0 {
-				return 0, nil, ""
+				return 0, nil, false
 			}
 			match = i
 		}
 	}
 	if match < 0 {
-		return 0, nil, ""
+		return 0, nil, false
 	}
 	row := rows[match]
 	if row.Item.ContextWindow != nil {
 		window = *row.Item.ContextWindow
 	}
-	return window, row.SupportedEfforts, row.ConnectionEffort
+	return window, row.SupportedEfforts, row.LevelsOnly
 }
 
 // CanonicalReasoningEffort normalizes a reasoning effort name to lowercase and

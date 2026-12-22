@@ -859,6 +859,58 @@ func (m *ModelSource) waitByokBackfill() {
 	m.bgWG.Wait()
 }
 
+func TestByokBackfillReusesConnectionEffort(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		want any
+	}{
+		{"reasoning_efforts", "low"}, {"reasoning_levels", nil},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			var probes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, `{"data":[{"id":"demo","`+tc.key+`":["high","low"]}]}`)
+					return
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				if got := body["reasoning_effort"]; got != tc.want {
+					t.Errorf("effort = %v, want %v", got, tc.want)
+				}
+				if body["response_format"] != nil {
+					probes.Add(1)
+				}
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+			}))
+			defer server.Close()
+			creds, err := probeByokUpstream(t.Context(), server.Client(), ByokEndpoint{Protocol: "openai-chat", BaseURL: server.URL, Private: true, Path: "/v1", Endpoint: "/chat/completions", ModelID: "demo"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := SaveByokCredentials(dir, creds); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := LoadByokCredentials(dir)
+			if err != nil || saved == nil {
+				t.Fatalf("reload credentials: %v", err)
+			}
+			ms := NewModelSource(ModelSourceOptions{StateDirectory: dir, HTTPClient: server.Client()})
+			defer ms.Close()
+			ms.scheduleByokBackfill(*saved, ms.byokGeneration)
+			ms.waitByokBackfill()
+			if probes.Load() == 0 {
+				t.Fatal("missing schema probe")
+			}
+		})
+	}
+}
+
 func TestByokBackfillSingleflightTransientRetryAndPublicGuard(t *testing.T) {
 	t.Run("public_endpoint_never_receives_props_or_backfill_requests", func(t *testing.T) {
 		var outgoing atomic.Int32

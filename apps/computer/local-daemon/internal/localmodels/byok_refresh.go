@@ -75,7 +75,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	listCtx, cancel := context.WithTimeout(ctx, byokModelListTimeout)
 	defer cancel()
 	rows, _ := fetchByokListedModels(listCtx, client, endpoint)
-	foundWindow, foundEfforts, _ := byokListedModelMetadata(rows, endpoint.ModelID)
+	foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(rows, endpoint.ModelID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || m.byokGeneration != expectedGen || ctx.Err() != nil {
@@ -91,7 +91,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 		return false
 	}
 	windowChanged := !updated.ExplicitContextWindow && foundWindow > 0 && foundWindow != updated.ContextWindow
-	effortsChanged := startup && len(foundEfforts) > 0 && !slices.Equal(updated.SupportedEfforts, foundEfforts)
+	effortsChanged := startup && len(foundEfforts) > 0 && (updated.LevelsOnly != levelsOnly || !slices.Equal(updated.SupportedEfforts, foundEfforts))
 	if !windowChanged && !effortsChanged {
 		return false
 	}
@@ -100,6 +100,7 @@ func (m *ModelSource) refreshByokMetadataWithGen(ctx context.Context, expectedGe
 	}
 	if effortsChanged {
 		updated.SupportedEfforts = foundEfforts
+		updated.LevelsOnly = levelsOnly
 	}
 	_, err = m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 		if err := ctx.Err(); err != nil {
