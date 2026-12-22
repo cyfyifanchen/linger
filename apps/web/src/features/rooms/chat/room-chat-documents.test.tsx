@@ -1,3 +1,6 @@
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IndexeddbPersistence } from "y-indexeddb";
+import * as Y from "yjs";
 import { defineGlobalProperty } from "@/test/global-properties";
 import {
   showDocument,
@@ -27,6 +30,8 @@ import {
   deleteRoomDocumentLocalCopies,
   registerOpenDocumentSession,
   reportOpenDocumentSaveState,
+  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
+  roomDocumentLocalCopyName,
 } from "../documents/room-document-local-copies";
 import { writeRoomComposerDraft } from "../room-drafts";
 import * as documentRoutePreload from "../documents/document-route-preload";
@@ -1342,6 +1347,201 @@ describe("Room Chat", () => {
     expect(within(email).getByRole("button", { name: "Send" })).toBeDisabled();
     expect(postCount).toBe(0);
     unregister();
+  });
+
+  it("checks IndexedDB on cold start without opening the side panel: locks unsaved offline drafts and enables saved drafts only after verification", async () => {
+    const idb = new IDBFactory();
+    vi.stubGlobal("indexedDB", idb);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    try {
+      const runtime = createTestTeamHubRuntime();
+      const actorId = runtime.seed.identity.actors[0]!.id;
+      const dirtyDoc = seedRoomDocument(runtime, "room-chat-cold-dirty");
+      const cleanDoc = seedRoomDocument(runtime, "room-chat-cold-clean");
+      const failDoc = seedRoomDocument(runtime, "room-chat-cold-idb-error");
+
+      // Seed real IndexedDB databases as left behind before a cold restart.
+      const dirtyYDoc = new Y.Doc();
+      const dirtyDb = new IndexeddbPersistence(
+        roomDocumentLocalCopyName({
+          actorId,
+          documentId: dirtyDoc.id,
+          schemaVersion: 1,
+          stateHashVersion: 1,
+        }),
+        dirtyYDoc,
+      );
+      await dirtyDb.whenSynced;
+      dirtyYDoc.getText("draft").insert(0, "unsaved offline body");
+      await dirtyDb.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+      await dirtyDb.destroy();
+      dirtyYDoc.destroy();
+
+      const cleanYDoc = new Y.Doc();
+      const cleanDb = new IndexeddbPersistence(
+        roomDocumentLocalCopyName({
+          actorId,
+          documentId: cleanDoc.id,
+          schemaVersion: 1,
+          stateHashVersion: 1,
+        }),
+        cleanYDoc,
+      );
+      await cleanDb.whenSynced;
+      cleanYDoc.getText("draft").insert(0, "already saved history");
+      await cleanDb.destroy();
+      cleanYDoc.destroy();
+
+      let postCount = 0;
+      runtime.server.on(
+        "GET",
+        "/v0/documents/{documentId}/mail",
+        ({ params }) => {
+          if (params.documentId === dirtyDoc.id) {
+            return {
+              can_edit: true,
+              source_digest: `sha256:${"e".repeat(64)}`,
+              status: "draft" as const,
+              subject: "Dirty cold draft",
+              to: "alice@acme.com",
+            };
+          }
+          if (params.documentId === cleanDoc.id) {
+            return {
+              can_edit: true,
+              source_digest: `sha256:${"f".repeat(64)}`,
+              status: "draft" as const,
+              subject: "Clean cold draft",
+              to: "alice@acme.com",
+            };
+          }
+          return {
+            can_edit: true,
+            source_digest: `sha256:${"1".repeat(64)}`,
+            status: "draft" as const,
+            subject: "Error cold draft",
+            to: "alice@acme.com",
+          };
+        },
+      );
+      runtime.server.on("POST", "/v0/documents/{documentId}/mail", () => {
+        postCount += 1;
+        return {
+          can_edit: true,
+          source_digest: `sha256:${"f".repeat(64)}`,
+          status: "sent" as const,
+          subject: "Clean cold draft",
+          to: "alice@acme.com",
+        };
+      });
+
+      // Hold indexedDB.databases() to verify Send stays disabled BEFORE the
+      // local marker check completes.
+      const realDatabases = idb.databases.bind(idb);
+      let releaseDatabases!: () => void;
+      const databasesGate = new Promise<void>((resolve) => {
+        releaseDatabases = resolve;
+      });
+      const databasesSpy = vi
+        .spyOn(idb, "databases")
+        .mockImplementation(async () => {
+          await databasesGate;
+          return realDatabases();
+        });
+
+      const queryClient = testQueryClient();
+      await renderRoomChat(runtime, queryClient);
+      await screen.findByText(/Reviewed the checklist/);
+      appendCommittedMessage(queryClient, {
+        ...message("message-cold-dirty", "Dirty cold draft"),
+        segments: [
+          {
+            content: "Dirty cold draft",
+            document_id: dirtyDoc.id,
+            presentation: "canvas",
+            type: "document",
+          },
+        ],
+      });
+      appendCommittedMessage(queryClient, {
+        ...message("message-cold-clean", "Clean cold draft"),
+        segments: [
+          {
+            content: "Clean cold draft",
+            document_id: cleanDoc.id,
+            presentation: "canvas",
+            type: "document",
+          },
+        ],
+      });
+
+      const emailCards = await waitFor(() => {
+        const cards = screen.getAllByRole("region", { name: "Email" });
+        expect(cards).toHaveLength(2);
+        return cards;
+      });
+      const dirtyCard = emailCards.find((card) =>
+        card.textContent?.includes("Dirty cold draft"),
+      )!;
+      const cleanCard = emailCards.find((card) =>
+        card.textContent?.includes("Clean cold draft"),
+      )!;
+
+      // Before the IndexedDB check finishes, BOTH cards disable Send.
+      await waitFor(() => expect(databasesSpy).toHaveBeenCalled());
+      expect(
+        within(dirtyCard).getByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+      expect(
+        within(cleanCard).getByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+
+      // Release IndexedDB check: dirty card locks with reopen notice; clean
+      // card with saved history unlocks Send (without ever opening editor).
+      releaseDatabases();
+      await waitFor(() => {
+        expect(within(dirtyCard).getByRole("status")).toHaveTextContent(
+          "Unsaved changes — reopen draft to finish saving",
+        );
+        expect(
+          within(cleanCard).getByRole("button", { name: "Send" }),
+        ).toBeEnabled();
+      });
+      expect(
+        within(dirtyCard).getByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+      expect(within(cleanCard).queryByRole("status")).toBeNull();
+      expect(postCount).toBe(0);
+
+      // Failing IndexedDB probe must fail closed (Send stays disabled).
+      databasesSpy.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+      appendCommittedMessage(queryClient, {
+        ...message("message-cold-error", "Error cold draft"),
+        segments: [
+          {
+            content: "Error cold draft",
+            document_id: failDoc.id,
+            presentation: "canvas",
+            type: "document",
+          },
+        ],
+      });
+      const errorCard = await waitFor(() => {
+        const found = screen
+          .getAllByRole("region", { name: "Email" })
+          .find((card) => card.textContent?.includes("Error cold draft"));
+        expect(found).toBeDefined();
+        return found!;
+      });
+      await waitFor(() =>
+        expect(getMailCanvasPersistenceStatus(failDoc.id)).toBe("checking"),
+      );
+      expect(
+        within(errorCard).getByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("warms only the Document surface chunk once a Document card is shown", async () => {

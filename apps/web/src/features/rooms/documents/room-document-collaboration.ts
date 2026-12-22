@@ -8,14 +8,13 @@ import * as Y from "yjs";
 import {
   registerOpenDocumentSession,
   reportOpenDocumentSaveState,
+  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
 import {
   RoomDocumentSaveTracker,
   type RoomDocumentSaveSnapshot,
 } from "./room-document-save-tracker";
-
-const UNSAVED_LOCAL_CHANGES_KEY = "linger:unsaved_local_changes";
 
 export interface RoomDocumentCollaborationUser {
   actorId: string;
@@ -75,7 +74,8 @@ export async function openRoomDocumentSession(input: {
     try {
       await persistence.whenSynced;
       restoredUnsavedLocalChanges =
-        (await persistence.get(UNSAVED_LOCAL_CHANGES_KEY)) === "1";
+        (await persistence.get(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY)) ===
+        "1";
       if (document.getXmlFragment("prosemirror").length > 0) {
         const { recoverRoomDocumentPastedMedia } =
           await import("./room-document-markdown-paste");
@@ -164,9 +164,9 @@ export async function openRoomDocumentSession(input: {
     markerWriteChain = markerWriteChain
       .then(async () => {
         if (hasUnsaved) {
-          await persistence.set(UNSAVED_LOCAL_CHANGES_KEY, "1");
+          await persistence.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
         } else {
-          await persistence.del(UNSAVED_LOCAL_CHANGES_KEY);
+          await persistence.del(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY);
         }
       })
       .catch(() => {

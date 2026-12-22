@@ -14,9 +14,11 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { translate, type Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
+import { teamHubIdentityQueryOptions } from "../../room-queries";
 import type { RoomDocumentEditor } from "../room-document-comment-schema";
 import {
   getDocumentPersistenceSnapshot,
+  probePersistedDocumentUnsavedChanges,
   subscribeDocumentPersistence,
 } from "../room-document-local-copies";
 import { type CanvasDocument, canvasText } from "./canvas-document";
@@ -26,6 +28,7 @@ import { mailCanvasAppName } from "./canvas-targets";
 export type MailCanvasState = components["schemas"]["MailCanvasState"];
 
 export type MailCanvasPersistenceStatus =
+  | "checking"
   | "saved"
   | "saving"
   | "unsaved_closed"
@@ -228,7 +231,9 @@ export function getMailCanvasPersistenceStatus(
   if (collab.hasOpenUnsavedChanges) return "saving";
   if (collab.closedWithUnsavedChanges) return "unsaved_closed";
   if (collab.dirtyGeneration > collab.savedGeneration) return "saving";
-  if (collab.savedGeneration === 0) return "saved";
+  if (collab.savedGeneration === 0) {
+    return collab.persistedCopyChecked ? "saved" : "checking";
+  }
   const record = mailDigestRecords.get(documentId);
   if (record && record.epoch === collab.epoch) {
     if (record.confirmedGeneration >= collab.savedGeneration) return "saved";
@@ -306,6 +311,7 @@ function useMailCanvasDigestSync(client: TeamHubClient, documentId: string) {
   useEffect(() => {
     ensureMailCanvasDigestFresh(client, queryClient, documentId);
   }, [client, collab, documentId, queryClient]);
+  return collab;
 }
 
 /**
@@ -331,7 +337,7 @@ export function useMailCanvasPersistenceStatus(
       [documentId],
     ),
     () => getMailCanvasPersistenceStatus(documentId),
-    () => "saved",
+    () => "checking",
   );
 }
 
@@ -349,7 +355,8 @@ export function useMailCanvasSend(
 ) {
   const t = useT();
   const queryClient = useQueryClient();
-  useMailCanvasDigestSync(client, documentId);
+  const collab = useMailCanvasDigestSync(client, documentId);
+  const identity = useQuery(teamHubIdentityQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
   const mail = useQuery(mailCanvasQueryOptions(client, documentId));
   const persistenceStatus: MailCanvasPersistenceStatus =
@@ -372,6 +379,27 @@ export function useMailCanvasSend(
   const account =
     accounts.find((connection) => connection.id === chosen) ?? accounts[0];
   const status = mail.data?.status;
+  const actorIdsKey = identity.data
+    ? [...new Set(identity.data.actors.map((actor) => actor.id))]
+        .sort()
+        .join(",")
+    : "";
+  const needsLocalCopyCheck =
+    mail.data?.can_edit === true &&
+    (status === "draft" || status === "failed" || status === "unknown");
+  useEffect(() => {
+    if (!needsLocalCopyCheck || actorIdsKey === "") return;
+    void probePersistedDocumentUnsavedChanges({
+      actorIds: actorIdsKey.split(","),
+      documentId,
+    }).catch(() => undefined);
+  }, [
+    actorIdsKey,
+    collab.epoch,
+    collab.persistedCopyChecked,
+    documentId,
+    needsLocalCopyCheck,
+  ]);
   const refresh = useCallback(
     () =>
       void queryClient.invalidateQueries({
@@ -453,7 +481,7 @@ export function useMailCanvasSend(
         ? t(canvasMessages.unsavedEditsReopen)
         : showDigestRefreshError
           ? t(canvasMessages.digestRefreshFailed)
-          : !saved
+          : persistenceStatus === "saving"
             ? t(canvasMessages.saving)
             : undefined;
   return {

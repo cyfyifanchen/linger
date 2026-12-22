@@ -4,11 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 
+import { getMailCanvasPersistenceStatus } from "./canvas/canvas-mail-send";
 import { openRoomDocumentSession } from "./room-document-collaboration";
 import {
   deleteRoomDocumentLocalCopies,
   getDocumentPersistenceSnapshot,
   hasUnsavedRoomDocumentChanges,
+  probePersistedDocumentUnsavedChanges,
+  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
 
@@ -84,6 +87,72 @@ describe("Room Document local copies", () => {
       getDocumentPersistenceSnapshot("document-cold-idb")
         .closedWithUnsavedChanges,
     ).toBe(false);
+  });
+
+  it("probes IndexedDB cold-start unsaved markers without opening an editor and isolates actors", async () => {
+    const dirtyId = "document-probe-dirty";
+    const dirtyDoc = new Y.Doc();
+    const dirtyPersistence = new IndexeddbPersistence(
+      copyName("actor-a", dirtyId),
+      dirtyDoc,
+    );
+    await dirtyPersistence.whenSynced;
+    dirtyDoc.getText("draft").insert(0, "unsaved offline body");
+    await dirtyPersistence.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+    await dirtyPersistence.destroy();
+    dirtyDoc.destroy();
+
+    expect(getDocumentPersistenceSnapshot(dirtyId).persistedCopyChecked).toBe(
+      false,
+    );
+    expect(getMailCanvasPersistenceStatus(dirtyId)).toBe("checking");
+
+    // Another actor must not be locked by actor-a's local copy.
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        actorIds: ["actor-b"],
+        documentId: dirtyId,
+      }),
+    ).toBe(false);
+    expect(getMailCanvasPersistenceStatus(dirtyId)).toBe("saved");
+
+    // Current actor-a detects the persisted unsaved marker and locks Send.
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        actorIds: ["actor-a"],
+        documentId: dirtyId,
+      }),
+    ).toBe(true);
+    expect(getDocumentPersistenceSnapshot(dirtyId)).toMatchObject({
+      closedWithUnsavedChanges: true,
+      persistedCopyChecked: true,
+    });
+    expect(getMailCanvasPersistenceStatus(dirtyId)).toBe("unsaved_closed");
+
+    // Clean draft with saved IndexedDB history (no unsaved marker).
+    const cleanId = "document-probe-clean-history";
+    const cleanDoc = new Y.Doc();
+    const cleanPersistence = new IndexeddbPersistence(
+      copyName("actor-a", cleanId),
+      cleanDoc,
+    );
+    await cleanPersistence.whenSynced;
+    cleanDoc.getText("draft").insert(0, "saved history");
+    await cleanPersistence.destroy();
+    cleanDoc.destroy();
+
+    expect(getMailCanvasPersistenceStatus(cleanId)).toBe("checking");
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        actorIds: ["actor-a"],
+        documentId: cleanId,
+      }),
+    ).toBe(false);
+    expect(getDocumentPersistenceSnapshot(cleanId)).toMatchObject({
+      closedWithUnsavedChanges: false,
+      persistedCopyChecked: true,
+    });
+    expect(getMailCanvasPersistenceStatus(cleanId)).toBe("saved");
   });
 
   it("deletes one Document's copies and keeps other Documents and actors", async () => {
