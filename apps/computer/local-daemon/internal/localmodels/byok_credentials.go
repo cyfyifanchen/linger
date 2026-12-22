@@ -39,6 +39,8 @@ type ByokCredentials struct {
 	ExplicitContextWindow bool     `json:"explicit_context_window"`
 	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
 	Concurrency           uint64   `json:"concurrency,omitempty"`
+	// Retain saved capacity across metadata refreshes. New endpoints never probe it.
+	LegacySlots uint64 `json:"probed_slots,omitempty"`
 
 	NativeJSONSchema             string `json:"native_json_schema,omitempty"`
 	NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version,omitempty"`
@@ -46,8 +48,8 @@ type ByokCredentials struct {
 	KeySaved bool `json:"key_saved"`
 }
 
-// EffectiveConcurrency returns the operator-configured BYOK concurrency when
-// set, or zero for automatic scheduling.
+// EffectiveConcurrency prefers a manual limit, then a saved legacy limit.
+// Zero leaves scheduling to the runtime.
 func (c *ByokCredentials) EffectiveConcurrency() uint64 {
 	if c == nil {
 		return 0
@@ -55,7 +57,7 @@ func (c *ByokCredentials) EffectiveConcurrency() uint64 {
 	if c.Concurrency >= minByokConcurrency {
 		return min(c.Concurrency, maxByokConcurrency)
 	}
-	return 0
+	return c.LegacySlots
 }
 
 // RequestURL returns the concrete upstream URL where inference requests go.
@@ -126,6 +128,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		SupportedEfforts      any    `json:"supported_efforts"`
 		Concurrency           uint64 `json:"concurrency"`
 
+		LegacySlots json.RawMessage `json:"probed_slots"`
+
 		NativeJSONSchema             string `json:"native_json_schema"`
 		NativeJSONSchemaProbeVersion int    `json:"native_json_schema_probe_version"`
 	}
@@ -175,7 +179,12 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 	if window == 0 || window > maxByokContextWindow {
 		window = defaultByokContextWindow
 	}
-	concurrency := min(doc.Concurrency, maxByokConcurrency)
+	var legacySlots uint64
+	if len(doc.LegacySlots) > 0 {
+		if err := json.Unmarshal(doc.LegacySlots, &legacySlots); err != nil || legacySlots > maxByokConcurrency {
+			legacySlots = 0
+		}
+	}
 
 	creds := &ByokCredentials{
 		Schema:                byokCredentialsSchema,
@@ -188,7 +197,8 @@ func LoadByokCredentials(stateDir string) (*ByokCredentials, error) {
 		ContextWindow:         window,
 		ExplicitContextWindow: explicitWindow,
 		SupportedEfforts:      sanitizeByokEfforts(doc.SupportedEfforts),
-		Concurrency:           concurrency,
+		Concurrency:           min(doc.Concurrency, maxByokConcurrency),
+		LegacySlots:           legacySlots,
 
 		NativeJSONSchema:             normalizePiNativeJSONSchema(doc.NativeJSONSchema),
 		NativeJSONSchemaProbeVersion: max(0, doc.NativeJSONSchemaProbeVersion),

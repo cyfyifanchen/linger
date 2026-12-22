@@ -953,6 +953,49 @@ func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
 	}
 }
 
+func TestByokSavedConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		slots        any
+		manual, want uint64
+	}{
+		{"automatic", 4, 0, 4},
+		{"manual priority", 4, 3, 3},
+		{"invalid", -1, 0, 0},
+		{"out of range", 33, 0, 0},
+		{"malformed", "4", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := writePrivateJSON(filepath.Join(state, byokCredentialsFileName), map[string]any{
+				"schema": byokCredentialsSchema, "protocol": "openai-chat", "base_url": "http://127.0.0.1:8080",
+				"path": "/v1", "endpoint": "/chat/completions", "model_id": "demo",
+				"probed_slots": tc.slots, "concurrency": tc.manual,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			creds, err := LoadByokCredentials(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := creds.PiCapabilities().Concurrency; got != tc.want {
+				t.Fatalf("runtime concurrency = %d, want %d", got, tc.want)
+			}
+			if got := ByokSummaryFrom(creds).Concurrency; (got == nil) != (tc.manual == 0) || got != nil && *got != tc.manual {
+				t.Fatal("summary must only expose the manual limit")
+			}
+			creds.ContextWindow = 32768
+			if err := SaveByokCredentials(state, *creds); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := LoadByokCredentials(state)
+			if err != nil || saved.EffectiveConcurrency() != tc.want {
+				t.Fatalf("metadata refresh changed the limit: %v", err)
+			}
+		})
+	}
+}
+
 func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 	stateDir := t.TempDir()
 	u64 := func(v uint64) *uint64 { return &v }
@@ -997,6 +1040,7 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 		APIKey:      ep.APIKey,
 		ModelID:     ep.ModelID,
 		Concurrency: ep.Concurrency,
+		LegacySlots: 6,
 		KeySaved:    true,
 	}
 	if err := SaveByokCredentials(stateDir, creds); err != nil {
@@ -1014,6 +1058,11 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 		t.Fatalf("ByokSummary.Concurrency = %v, want 4", summary.Concurrency)
 	}
 
+	reused, err := ResolveByokEndpoint(stateDir, nil, false, true)
+	if err != nil || reused.legacySlots != 6 {
+		t.Fatalf("reselecting a saved endpoint lost its capacity: %v", err)
+	}
+
 	// Omitting Concurrency resets it back to auto (0).
 	clearedEp, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
 		BaseURL:  "http://127.0.0.1:8080",
@@ -1025,8 +1074,8 @@ func TestResolveByokEndpointConcurrencyValidationAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveByokEndpoint clear concurrency error: %v", err)
 	}
-	if clearedEp.Concurrency != 0 {
-		t.Fatalf("clearedEp.Concurrency = %d, want 0", clearedEp.Concurrency)
+	if clearedEp.Concurrency != 0 || clearedEp.legacySlots != 0 {
+		t.Fatal("explicit save did not clear saved limits")
 	}
 }
 

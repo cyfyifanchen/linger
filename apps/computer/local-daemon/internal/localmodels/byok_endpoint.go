@@ -47,6 +47,7 @@ type ByokEndpoint struct {
 	ExplicitContextWindow bool
 	SupportedEfforts      []string
 	Concurrency           uint64
+	legacySlots           uint64
 	Private               bool
 }
 
@@ -189,6 +190,7 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 		ExplicitContextWindow: c.ExplicitContextWindow,
 		SupportedEfforts:      c.SupportedEfforts,
 		Concurrency:           c.Concurrency,
+		legacySlots:           c.LegacySlots,
 		Private:               private,
 	}, nil
 }

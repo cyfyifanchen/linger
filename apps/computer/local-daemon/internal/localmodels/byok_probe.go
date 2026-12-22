@@ -73,6 +73,7 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 		ExplicitContextWindow:        endpoint.ExplicitContextWindow,
 		SupportedEfforts:             endpoint.SupportedEfforts,
 		Concurrency:                  endpoint.Concurrency,
+		LegacySlots:                  endpoint.legacySlots,
 		NativeJSONSchema:             nativeJSONSchema,
 		NativeJSONSchemaProbeVersion: byokSchemaVersion(nativeJSONSchema),
 		KeySaved:                     endpoint.APIKey != "",

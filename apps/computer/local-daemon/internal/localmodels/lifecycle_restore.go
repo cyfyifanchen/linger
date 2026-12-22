@@ -116,7 +116,7 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 // catalogs are republished in-place without restarting the Daemon.
 func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	tool := l.currentTool()
-	if tool == nil && opts.ModelSource != nil && hasLocalDeployments(opts.ModelSource.stateDir) {
+	if tool == nil && opts.ModelSource != nil && hasWorkloadToRestore(opts.ModelSource.stateDir) {
 		if err := l.toolHandle.activate(ctx, false); err != nil {
 			return RestoreResult{}, err
 		}
@@ -162,23 +162,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 	resumeFileModels, hasResumeRecord := ReadResumeLocalModels(stateDir)
 	explicitlyEmptyResume := hasResumeRecord && len(resumeFileModels) == 0
 
-	scan := readDiskModelRecords(stateDir)
-	records := scan.records
-	if scan.fromRuntimeIndex {
-		fallback := scanLibraryModelFiles(stateDir)
-		records = mergeDiskRecords(records, fallback.records)
-		scan.dirExists = scan.dirExists || fallback.dirExists
-		scan.hadParseErrors = scan.hadParseErrors || fallback.hadParseErrors
-	}
-	scan.records = records
-
-	var onDiskLoaded []string
-	for _, rec := range records {
-		if rec.State == "loaded" {
-			onDiskLoaded = append(onDiskLoaded, rec.ID)
-		}
-	}
-
+	scan := readLifecycleModelRecords(stateDir)
 	overlay := ReadOverlay(stateDir)
 	savedPlanModelID := readSavedPlanModelID(stateDir)
 	isLocalSource := (overlay != nil && overlay.Mode == "local") || (overlay == nil && savedPlanModelID != "")
@@ -187,7 +171,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 		savedRuntimeModel = overlay.RuntimeModel
 	}
 
-	wantedModelIDs := uniqueValidModelIDs(append(append([]string(nil), resumeFileModels...), onDiskLoaded...))
+	wantedModelIDs := uniqueValidModelIDs(append(append([]string(nil), resumeFileModels...), scan.loadedModelIDs()...))
 	if len(wantedModelIDs) == 0 {
 		if explicitlyEmptyResume {
 			// Preserve explicit empty resume-models.json (`[]`) across Daemon
@@ -197,7 +181,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 			return RestoreResult{}, nil
 		}
 		if isLocalSource {
-			if candidate := matchFallbackRestoreModel(records, savedRuntimeModel, savedPlanModelID); candidate != "" {
+			if candidate := matchFallbackRestoreModel(scan.records, savedRuntimeModel, savedPlanModelID); candidate != "" {
 				wantedModelIDs = []string{candidate}
 			} else if !scan.dirExists && (IsLocalRuntimeModel(savedRuntimeModel) || savedPlanModelID != "") {
 				snap := l.Refresh(ctx)

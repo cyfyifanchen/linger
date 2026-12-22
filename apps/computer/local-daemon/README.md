@@ -638,15 +638,17 @@ a Run the Daemon can load the downloaded model that the Agent names.
   installation paths for signed updates. Standalone Computers can recover
   through the updater. Desktop requires a compatible Kit before marking a
   local deployment's shell update ready.
-- With a nonlocal source and no deployment records, keep an installed Kit
-  inactive. When no Kit is installed, only an explicit local selection or
+- With a nonlocal source, downloaded but idle models do not activate or
+  upgrade an installed Kit. Resume requests, loaded models and independent
+  speech or TTS workloads still qualify for startup restoration. When no Kit
+  is installed, only an explicit local selection or
   owner-requested library refresh can start the first signed install. Passive
   inventory never installs a Kit. Desktop shares the instance's existing
   tools directory, state and model data across restarts.
   An explicit local library, speech or TTS action activates an installed Kit or
   requests a signed upgrade. Preserve startup restoration for independent
-  local deployments regardless of the selected chat source. Never infer
-  a deployment from an empty models directory.
+  local deployments regardless of the selected chat source. A saved local
+  plan still works when no model source has been recorded.
 - `internal/kitpolicy` loads `localmodels.inference/v1` from the selected Kit.
   It decodes the candidate's live status with that candidate's policy, then
   publishes the verified policy and tool before syncing Pi. Activation and
@@ -806,7 +808,10 @@ limits outside the user turn. `byok_schema.go` checks standard structured
 output at save time. `byok_backfill.go` retries missing legacy private
 results in the background with one in-flight check per saved configuration,
 backoff and a credential check before saving. No Kit policy, engine metadata,
-server properties or private reasoning budgets participate.
+server properties or private reasoning budgets participate. With no manual
+concurrency, an existing `probed_slots` value from 1 to 32 remains effective
+when reusing saved credentials. An explicit save without a concurrency
+limit returns to automatic scheduling. No new slot probes run.
 
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.

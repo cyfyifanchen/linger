@@ -473,13 +473,7 @@ func collectPreStopResumableModels(stateDir string, lib *Library) (resumable []s
 		resumable = append(resumable, id)
 	}
 	if stateDir != "" {
-		scan := readDiskModelRecords(stateDir)
-		records := scan.records
-		if scan.fromRuntimeIndex {
-			fallback := scanLibraryModelFiles(stateDir)
-			records = mergeDiskRecords(records, fallback.records)
-		}
-		for _, rec := range records {
+		for _, rec := range readLifecycleModelRecords(stateDir).records {
 			hasAny = true
 			if rec.State == "loaded" || rec.State == "starting" || rec.State == "loading" {
 				add(rec.ID)

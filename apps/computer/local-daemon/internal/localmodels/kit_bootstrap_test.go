@@ -185,7 +185,7 @@ func TestInstalledKitActivatesOnlyOnLocalAction(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(state, "library", "models"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if hasLocalDeployments(state) {
+	if hasWorkloadToRestore(state) {
 		t.Fatal("empty directory is not a deployment")
 	}
 	h := NewToolHandleWithOrigin(&Tool{Python: python, ModuleDirectory: module, StateDirectory: state}, KitOriginActive)
@@ -217,16 +217,67 @@ func TestInstalledKitUpgradeOnLocalAction(t *testing.T) {
 	opts.ToolHandle = NewToolHandle(&Tool{Python: filepath.Join(t.TempDir(), "old"), ModuleDirectory: module, StateDirectory: opts.StateDirectory})
 	opts.ToolHandle.DeferInference()
 	opts.PrepareInference = func(context.Context, string, string) (*kitpolicy.Prepared, error) { return kitpolicy.Snapshot(), nil }
+	opts.DisableAutoCheck = true
+	opts.Library = New(Options{ToolHandle: opts.ToolHandle, JobDirectory: t.TempDir()})
+	defer opts.Library.Close()
 	u := NewKitUpdater(opts)
 	defer u.Close()
-	if requests.Load() != 0 {
-		t.Fatal("upgrade on subscription login")
+	state := opts.StateDirectory
+	models := filepath.Join(state, "library", "models")
+	if err := os.MkdirAll(models, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeDiskModelJSON(t, models, "qwen.json", map[string]any{"schema": "localmodels.library-model/v2", "id": testModel, "state": "idle", "pi_model": testPiModel})
+	if err := WriteResumeLocalModels(state, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []storedModelSourceFile{{Mode: "byok", Runtime: "pi"}, {Mode: "subscription", Runtime: "codex"}} {
+		if err := WriteModelSourceState(state, source); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := opts.Library.RestoreOnStartup(t.Context(), RestoreOptions{ModelSource: &ModelSource{stateDir: state}}); err != nil {
+			t.Fatal(err)
+		}
+		if requests.Load() != 0 || opts.ToolHandle.Current() != nil {
+			t.Fatalf("%s startup upgraded or activated the Kit for an idle model", source.Mode)
+		}
 	}
 	if err := opts.ToolHandle.activate(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() == 0 || opts.ToolHandle.Current() == nil {
 		t.Fatal("local selection did not recover the Kit")
+	}
+}
+
+func TestDeferredKitRestoreSelection(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	models := filepath.Join(state, "library", "models")
+	if err := os.MkdirAll(models, 0700); err != nil {
+		t.Fatal(err)
+	}
+	record := map[string]any{"schema": "localmodels.library-model/v2", "id": testModel, "state": "idle"}
+	writeDiskModelJSON(t, models, "qwen.json", record)
+	if hasWorkloadToRestore(state) {
+		t.Fatal("an idle download must not activate the Kit")
+	}
+	if err := writePrivateJSON(PlanFile(state), map[string]string{"model_id": testModel}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasWorkloadToRestore(state) {
+		t.Fatal("missing legacy local plan")
+	}
+	if err := WriteModelSourceState(state, storedModelSourceFile{Mode: "byok", Runtime: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if hasWorkloadToRestore(state) {
+		t.Fatal("a saved plan must not override the current source")
+	}
+	writeRuntimeIndex(t, state, map[string]any{"schema": runtimeIndexSchemaV1, "models": []any{}})
+	record["state"] = "loaded"
+	writeDiskModelJSON(t, models, "qwen.json", record)
+	if !hasWorkloadToRestore(state) {
+		t.Fatal("partial runtime index hid an independently loaded model")
 	}
 }
 
@@ -248,7 +299,7 @@ func TestInstalledKitRestoresIndependentWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeDiskModelJSON(t, models, "qwen.json", map[string]any{"schema": "localmodels.library-model/v2", "id": testModel, "state": "idle", "pi_model": testPiModel})
-	if err := WriteResumeLocalModels(state, nil); err != nil {
+	if err := WriteResumeLocalModels(state, []string{testModel}); err != nil {
 		t.Fatal(err)
 	}
 	lib.StartStartupRestore(t.Context(), opts)

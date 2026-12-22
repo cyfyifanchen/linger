@@ -395,6 +395,29 @@ func readDiskModelRecords(stateDir string) diskScanResult {
 	return scanLibraryModelFiles(stateDir)
 }
 
+// A partial runtime index can omit independently loaded models. Lifecycle
+// decisions need the full inventory, with the index winning for duplicate IDs.
+func readLifecycleModelRecords(stateDir string) diskScanResult {
+	scan := readDiskModelRecords(stateDir)
+	if scan.fromRuntimeIndex {
+		fallback := scanLibraryModelFiles(stateDir)
+		scan.records = mergeDiskRecords(scan.records, fallback.records)
+		scan.dirExists = scan.dirExists || fallback.dirExists
+		scan.hadParseErrors = scan.hadParseErrors || fallback.hadParseErrors
+	}
+	return scan
+}
+
+func (scan diskScanResult) loadedModelIDs() []string {
+	var ids []string
+	for _, rec := range scan.records {
+		if rec.State == "loaded" {
+			ids = append(ids, rec.ID)
+		}
+	}
+	return ids
+}
+
 // scanLibraryModelFiles scans $LOCALMODELS_STATE/library/models/*.json directly
 // in Go without spawning Python. Partial, corrupt, symlinked, or invalid
 // entries are skipped safely without failing sibling records.
@@ -920,15 +943,22 @@ func probeFastLoopbackHealth(ctx context.Context, healthURL string) bool {
 	return gatewayAnswers(probeCtx, healthURL)
 }
 
-// hasLocalDeployments checks saved workloads independently of the active chat source.
-func hasLocalDeployments(state string) bool {
+// Downloaded models alone must not activate or upgrade a deferred Kit.
+func hasWorkloadToRestore(state string) bool {
 	if state == "" {
 		return false
 	}
-	if ids, _ := ReadResumeLocalModels(state); len(ids) > 0 {
+	ids, hasResume := ReadResumeLocalModels(state)
+	if len(ids) > 0 {
 		return true
 	}
-	if len(readDiskModelRecords(state).records) > 0 {
+	scan := readLifecycleModelRecords(state)
+	if len(scan.loadedModelIDs()) > 0 {
+		return true
+	}
+	// Older local installs can have a selected plan but no model-source.json.
+	if !hasResume && len(scan.records) > 0 && ReadOverlay(state) == nil &&
+		matchFallbackRestoreModel(scan.records, "", readSavedPlanModelID(state)) != "" {
 		return true
 	}
 	for _, kind := range []string{sidecarKindSpeech, sidecarKindTts} {
