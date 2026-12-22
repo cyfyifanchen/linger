@@ -91,6 +91,7 @@ func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
 // These fields sit at depth 0, so they shadow the embedded wire fields.
 type libraryModel struct {
 	wire.LocalModel
+	PiSpec                   json.RawMessage `json:"pi_spec"`
 	CompatState              json.RawMessage `json:"compat_state"`
 	Storage                  json.RawMessage `json:"storage"`
 	FitsNow                  json.RawMessage `json:"fits_now"`
@@ -269,14 +270,15 @@ func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot
 		if model.State != "loaded" {
 			model.Endpoint = nil
 		} else {
-			var extra struct {
-				PiSpec *DirectPiModelSpec `json:"pi_spec"`
+			spec, valid := parseOptionalPiSpec(entry.PiSpec)
+			if !valid || spec != nil && !spec.Vision {
+				model.Vision = false
 			}
-			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
+			if spec != nil {
 				if model.Engine != "" {
-					extra.PiSpec.Engine = model.Engine
+					spec.Engine = model.Engine
 				}
-				specs = append(specs, *extra.PiSpec)
+				specs = append(specs, *spec)
 			}
 		}
 		// concurrency_probing is owned by the Daemon's post-load probe and

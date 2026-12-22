@@ -1193,7 +1193,10 @@ func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceSta
 	m.settingsSyncMu.Lock()
 	defer func() {
 		if m.settingsSyncMissed.Swap(false) && m.library != nil {
-			_, _, _ = SyncLocalPiProfile(m.stateDir, m.library.Specs(), "")
+			piProfileMu.Lock()
+			overlay := ReadOverlay(m.stateDir)
+			_, _, _ = syncLocalPiProfileLocked(m.stateDir, m.library.Specs(), "", overlay != nil && overlay.Mode == "byok", true)
+			piProfileMu.Unlock()
 		}
 		m.settingsSyncMu.Unlock()
 	}()
@@ -1258,9 +1261,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		case "byok":
 			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
 		case "local":
-			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
-				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
-			})
+			return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 		default:
 			return wire.ModelSourceStatus{}, &ModelSourceError{
 				Code:    "MODEL_SOURCE_INVALID",
@@ -1479,7 +1480,11 @@ func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	piDir, runtimeModel, err := WriteByokPiProfile(m.stateDir, creds, piBaseURL, piAPI)
+	// A Run repairing a local entry must see the new default and source
+	// mode together when it decides which Pi settings to preserve.
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	piDir, runtimeModel, err := writeByokPiProfileLocked(m.stateDir, creds, piBaseURL, piAPI, true)
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
@@ -1519,25 +1524,36 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	var snapshot wire.LocalModelsSnapshot
 	var specs []DirectPiModelSpec
 	preferredPiModel := ""
-	if m.library != nil {
-		if localModelID != "" {
-			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
+	if l := m.library; l != nil {
+		// A cold explicit selection can use the single verified disk load.
+		// For a warm or ambiguous set, ask the kit for current membership.
+		l.mu.Lock()
+		cold := localModelID != "" && l.current == nil
+		l.mu.Unlock()
+		diskOnly := false
+		if cold {
+			if err := l.EnsureLoadedByID(ctx, localModelID); err != nil {
 				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
 			}
+			l.mu.Lock()
+			load := l.piInstances[localModelID]
+			var provider string
+			if l.current == nil && load != nil && len(l.specs) == 1 && load.matches(l.specs[0]) && !l.admissionBlockedLocked(localModelID) {
+				provider = l.specs[0].Provider
+			}
+			l.mu.Unlock()
+			diskOnly = provider != "" && m.singleDiskLoad(localModelID, provider)
 		}
-		var fastOK bool
-		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
-		if !fastOK {
-			snapshot = m.library.Refresh(ctx)
+		if !diskOnly {
+			snapshot = l.refresh(ctx, cold)
 			if !snapshot.Available {
 				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
 			}
-			// Clear any missed-sync marker set by our own Refresh above before
-			// snapshotting Specs() so unlock does not rewrite models.json twice.
-			m.settingsSyncMissed.Store(false)
-			specs = m.library.Specs()
-		} else {
-			m.settingsSyncMissed.Store(false)
+			if localModelID != "" && !snapshotHasLoadedModel(snapshot, localModelID) {
+				if err := l.EnsureLoadedByID(ctx, localModelID); err != nil {
+					return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+				}
+			}
 		}
 	} else {
 		var readErr error
@@ -1554,23 +1570,72 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 				return wire.ModelSourceStatus{}, readErr
 			}
 		}
-	}
-
-	if localModelID != "" && preferredPiModel == "" {
 		for _, row := range snapshot.Models {
-			if row.ID == localModelID && row.PiModel != "" {
+			if localModelID != "" && row.ID == localModelID {
 				preferredPiModel = row.PiModel
 				break
 			}
 		}
 	}
+	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		piProfileMu.Lock()
+		defer piProfileMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		if l := m.library; l != nil {
+			l.mu.Lock()
+			specs = slices.Clone(l.specs)
+			busy := l.closed || l.stoppingCount > 0
+			for id, load := range l.piInstances {
+				if l.admissionBlockedLocked(id) {
+					busy = true
+				}
+				if id == localModelID && slices.ContainsFunc(specs, load.matches) {
+					preferredPiModel = load.piModel
+				}
+			}
+			l.mu.Unlock()
+			if busy || (localModelID != "" && preferredPiModel == "") {
+				return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_FAILED", Message: "The local model selection changed. Try again.", Retryable: true}
+			}
+		}
+		return m.materializeLocalLocked(specs, preferredPiModel, previousPaths)
+	})
+}
+
+// A cold admission verifies one target. Replacing the whole profile also
+// requires ruling out siblings that need their own live capability check.
+func (m *ModelSource) singleDiskLoad(id, provider string) bool {
+	scan := readDiskModelRecords(m.stateDir)
+	if scan.hadParseErrors {
+		return false
+	}
+	for name := range readManagedPiModels(ManagedPiDir(m.stateDir)) {
+		if name != provider && isManagedLocalPiProvider(name) {
+			return false
+		}
+	}
+	found := false
+	for _, rec := range scan.records {
+		if rec.State == "loaded" {
+			if rec.ID != id || found {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func (m *ModelSource) materializeLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
 	creds, _ := LoadByokCredentials(m.stateDir)
 	if creds != nil {
 		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
-			_, _, _ = SyncByokProviderOnly(m.stateDir, *creds, piBaseURL, piAPI)
+			_, _, _ = writeByokPiProfileLocked(m.stateDir, *creds, piBaseURL, piAPI, false)
 		}
 	}
-	piDir, activePiModel, err := syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
+	piDir, activePiModel, err := syncLocalPiProfileLocked(m.stateDir, specs, preferredPiModel, false, true)
 	if err != nil {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:      CodeToolFailed,

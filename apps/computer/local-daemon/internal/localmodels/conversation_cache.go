@@ -15,16 +15,27 @@ type PiModelInstance struct {
 	id, piModel, endpoint string
 }
 
+// A disk probe establishes identity only. The last status verdict stays
+// with that load even if an index temporarily restricts its active profile.
+type loadedPiModel struct {
+	PiModelInstance
+	liveVision *bool
+}
+
+func (load *loadedPiModel) matches(spec DirectPiModelSpec) bool {
+	return sameLocalPiModel(load.piModel, canonicalSpecPiModel(spec)) && load.endpoint == normalizeEndpointURL(spec.BaseURL)
+}
+
 func (l *Library) observePiModelLocked(id, piModel, endpoint string) {
 	piModel = NormalizeLocalPiModel(piModel)
 	endpoint = validatedLoopbackURL(endpoint)
-	if !ValidModelID(id) || !strings.HasPrefix(piModel, localPiProviderPrefix) || endpoint == "" {
+	if !ValidModelID(id) || !IsLocalRuntimeModel(piModel) || endpoint == "" {
 		delete(l.piInstances, id)
 		return
 	}
-	next := PiModelInstance{id, piModel, endpoint}
-	if current := l.piInstances[id]; current == nil || *current != next {
-		l.piInstances[id] = &next
+	next := PiModelInstance{id, piModel, normalizeEndpointURL(endpoint)}
+	if current := l.piInstances[id]; current == nil || current.PiModelInstance != next {
+		l.piInstances[id] = &loadedPiModel{PiModelInstance: next}
 	}
 }
 
@@ -39,7 +50,7 @@ func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 	}
 	for id, instance := range l.piInstances {
 		if instance.piModel == piModel && !l.isUnloadingLocked(id) && !l.isEngineRestartingLocked(id) {
-			return instance
+			return &instance.PiModelInstance
 		}
 	}
 	return nil

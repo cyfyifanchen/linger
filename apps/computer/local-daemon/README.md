@@ -295,20 +295,18 @@ before a Run, the downloaded model that Run's Agent names.
   queued `status.changed` events for `retrying_model` and `compacting_context`
   when `runner.welcome` advertises `prestart_runtime_stages`. Replay to an Agent
   Service without that feature sends `status: "working"` without a stage.
-  A model no row of the last readable snapshot
-  names (a BYOK or non-library model) costs no tool call and no wait; before the
-  first snapshot completes, non-local selectors (`!IsLocalRuntimeModel`) also
-  return immediately with zero Python calls. Once the installer lock wait below
-  has ended, a cached loaded model whose loopback engine `/health` answers 200
-  (300ms timeout, no proxy) returns immediately. On a cold cache
-  (`l.current == nil`), an untrusted post-settle cache (`settleWaited == true`),
-  or a non-loaded cached row, the Daemon reads on-disk runtime metadata directly
+  A non-library selector, including BYOK, costs no tool call or installer wait.
+  For a managed local selector, the Daemon checks the selected loopback
+  endpoint (300ms timeout, no proxy) and verifies the Pi profile before
+  returning ready. Cold and cached admissions both consult runtime metadata
   in Go (`library_disk.go`, skipping symlinks, path traversal, corrupt JSON, and
   non-loopback endpoints): preferring `$LOCALMODELS_STATE/runtime-index.json`
   (`schema == "localmodels.runtime-index/v1"`, using its validated loopback
   `health_url` or deriving `/health` from `base_url`) and falling back seamlessly
   to scanning `$LOCALMODELS_STATE/library/models/*.json` when absent, malformed,
-  or missing the target model (`<= 0.1.0.dev103`). A `loaded` record whose
+  or missing the target model (`<= 0.1.0.dev103`). An inconclusive disk lookup
+  falls back to a bounded status read, including after an unavailable snapshot.
+  A complete `loaded` record whose
   loopback `/health` answers 200 syncs
   `pi-home/.pi/agent/models.json` (preferring persisted `pi_spec`, else
   synthesizing from the record fields + `api_key_file`/`<deploy_dir>/api-key`),
@@ -334,9 +332,9 @@ before a Run, the downloaded model that Run's Agent names.
   minutes. A Run cancelled while it waits leaves the load running, so the
   next Run finds the model loaded, and concurrent Runs for one model share
   one load; a load that ended in failure while a Run queued behind it gives
-  that Run the same error, but a Run whose own budget ran out does not. A
-  model that is not in the library, or a status read that fails, lets the
-  Run start as before.
+  that Run the same error, but a Run whose own budget ran out does not.
+  An unresolved managed selector fails admission when status cannot confirm
+  the load. Without a kit, an existing standalone text-only profile can run.
 - Cold Pi resumes. The Daemon tracks sessions from their first successful
   turn start or completion on a loaded local library model. Restarting
   the Daemon or reloading the model clears that knowledge. A Task resuming
@@ -683,14 +681,11 @@ in Go with zero Python and zero Bifrost on `subscription` and `byok` paths.
 Commands run on their own goroutine so they never block Operation commands;
 `apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
 submitted BYOK API keys and recognizable credentials (`redact.Text`) before
-errors leave the Computer, and logs structured refusal codes. Explicit `local`
-model switches (`local_model_id` set) use the zero-Python disk + loopback
-`/health` fast path (`EnsureLoadedByID`, `FastLoadedSpecsForApply`) when the
-target model is already loaded and consistent with any cached snapshot,
-refreshing catalog metadata asynchronously via `RefreshAsync()` (falling back
-to synchronous `library status` when the cached snapshot is stale or
-contradictory), and verify the resolved model without falling back to another
-loaded model (logging redacted `model_source.target_mismatch` and refusing with
+errors leave the Computer, and logs structured refusal codes. A cold explicit
+local model switch can use a single verified disk load. Other local switches
+refresh the loaded set with `library status` before taking the settings and
+Pi profile locks. An explicit switch verifies the requested model (logging
+redacted `model_source.target_mismatch` and refusing with
 `MODEL_SOURCE_FAILED` on mismatch). `UnloadAllLoaded` similarly avoids
 pre-unload and post-unload synchronous `library status` forks when on-disk
 records cleanly identify loaded models (or prove none are loaded).
@@ -747,6 +742,19 @@ records cleanly identify loaded models (or prove none are loaded).
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
 library status`.
+  The Daemon matches each loaded selector and loopback endpoint to its
+  `pi_spec`. A live text-only result applies to that load across current
+  and legacy local selectors. An explicit `vision: false` survives sparse
+  records. Saved launch modes `cpu`, `gpu` and legacy `true` enable vision
+  in a synthesized profile. Missing modes default to text. Explicit off or
+  malformed modes veto positive kit metadata, including on kit 0.2.5.
+  Unresolved lookups in corrupt or truncated scans (1,024 records) also
+  withhold vision. A matching disk record fills only missing live context
+  or reasoning settings. An empty effort list disables reasoning.
+  The Daemon compares normalized input types and repairs stale Pi profiles
+  on admission. Refresh and bootstrap check the load revision before
+  publishing so an older scan cannot undo a newer admission or unload.
+
   For a one-shot structured call, an uncoded HTTP 400
   `invalid_request_error` from a managed PolyStrata model can mean that
   the prompt is too long. Before falling back to a different schema format,

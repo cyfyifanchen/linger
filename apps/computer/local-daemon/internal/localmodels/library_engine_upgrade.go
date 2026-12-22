@@ -473,8 +473,8 @@ func (l *Library) releasePreclaimedEngineUpgrade(modelID string, overlayID uint6
 	if cur := l.engineUpgrades[modelID]; cur != nil && cur.id == overlayID {
 		delete(l.engineUpgrades, modelID)
 	}
+	// A preclaimed swap that never launched has no new load to verify.
 	delete(l.jobs, modelID)
-	l.jobEnded[modelID] = l.commits
 	l.mu.Unlock()
 }
 
@@ -909,7 +909,7 @@ func (l *Library) superviseEngineUpgrade(action Action, events <-chan upgradeEve
 		delete(l.engineUpgrades, action.Model)
 	}
 	delete(l.jobs, action.Model)
-	l.jobEnded[action.Model] = l.commits
+	l.markJobEndedLocked(action.Model)
 	switch {
 	case rolledBackOK:
 		l.engineUpgradeNotices[action.Model] = &engineUpgradeNotice{

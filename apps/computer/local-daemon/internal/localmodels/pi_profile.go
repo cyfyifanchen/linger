@@ -107,11 +107,82 @@ type piModelsFile struct {
 }
 
 type piProviderEntry struct {
-	BaseURL string            `json:"baseUrl"`
-	API     string            `json:"api"`
-	APIKey  string            `json:"apiKey"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Models  []piModelEntry    `json:"models"`
+	BaseURL        string            `json:"baseUrl"`
+	API            string            `json:"api"`
+	APIKey         string            `json:"apiKey"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	Models         []piModelEntry    `json:"models"`
+	ModelOverrides json.RawMessage   `json:"modelOverrides,omitempty"`
+	badOverrideKey bool
+}
+
+func (entry *piProviderEntry) UnmarshalJSON(data []byte) error {
+	type provider piProviderEntry
+	if err := json.Unmarshal(data, (*provider)(entry)); err != nil || len(entry.ModelOverrides) == 0 {
+		return err
+	}
+	fields := piOverrideFields(data, "modelOverrides")
+	entry.badOverrideKey = fields == nil
+	entry.ModelOverrides = fields["modelOverrides"]
+	return nil
+}
+
+// Pi reads exact keys. Inspect each occurrence before a map can collapse
+// duplicates or a struct decoder can fold case.
+func piOverrideFields(data []byte, managed ...string) map[string]json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if first, _ := dec.Token(); first != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for dec.More() {
+		token, _ := dec.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if !ok || dec.Decode(&value) != nil {
+			return nil
+		}
+		for _, name := range managed {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if key != name || fields[key] != nil {
+				return nil
+			}
+			fields[key] = value
+		}
+	}
+	return fields
+}
+
+// Pi applies modelOverrides after composing the provider's model list.
+func (entry piProviderEntry) localOverridesMatch(model piModelEntry) bool {
+	if len(entry.ModelOverrides) == 0 {
+		return !entry.badOverrideKey
+	}
+	var overrides map[string]json.RawMessage
+	if json.Unmarshal(entry.ModelOverrides, &overrides) != nil || overrides == nil {
+		return false
+	}
+	raw, ok := overrides[model.ID]
+	if !ok {
+		return true
+	}
+	override := piOverrideFields(raw, "input", "contextWindow")
+	if override == nil {
+		return false
+	}
+	if input, present := override["input"]; present {
+		var modalities []string
+		if json.Unmarshal(input, &modalities) != nil || modalities == nil || !samePiInput(modalities, model.Input) {
+			return false
+		}
+	}
+	if contextWindow, present := override["contextWindow"]; present {
+		var window uint64
+		return json.Unmarshal(contextWindow, &window) == nil && window > 0 && window == model.ContextWindow
+	}
+	return true
 }
 
 type piModelEntry struct {
@@ -632,9 +703,9 @@ func normalizeProviderBaseURLForMatch(raw string) string {
 
 // mergeProviderEntryIntoRaw updates managed provider/model fields inside an
 // existing raw JSON provider object using UseNumber() so exact integers and
-// unknown keys such as Pi's modelOverrides survive untouched, while clearing
-// endpoint-scoped headers whenever baseUrl changes.
-func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry) (json.RawMessage, error) {
+// unknown keys survive, while clearing endpoint-scoped headers whenever
+// baseUrl changes. Local models own their input and context window.
+func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntry, localModelID string) (json.RawMessage, error) {
 	encodedEntry, err := json.Marshal(entry)
 	if err != nil {
 		return nil, err
@@ -672,6 +743,22 @@ func mergeProviderEntryIntoRaw(existingRaw json.RawMessage, entry piProviderEntr
 				}
 			}
 			out["modelOverrides"] = clonedOverrides
+		}
+	}
+	if localModelID != "" {
+		maps.DeleteFunc(out, func(key string, _ any) bool {
+			return key != "modelOverrides" && strings.EqualFold(key, "modelOverrides")
+		})
+		if overrides, ok := out["modelOverrides"].(map[string]any); ok {
+			override, _ := overrides[localModelID].(map[string]any)
+			maps.DeleteFunc(override, func(key string, _ any) bool {
+				return strings.EqualFold(key, "input") || strings.EqualFold(key, "contextWindow")
+			})
+			if len(override) == 0 {
+				delete(overrides, localModelID)
+			}
+		} else {
+			delete(out, "modelOverrides")
 		}
 	}
 	if entryHeaders, ok := entryMap["headers"].(map[string]any); ok {
@@ -759,7 +846,7 @@ func upgradeManagedLocalProviderRaw(existingRaw json.RawMessage, typed piProvide
 		return existingRaw, typed, nil
 	}
 	typed.Models = models
-	merged, err := mergeProviderEntryIntoRaw(existingRaw, typed)
+	merged, err := mergeProviderEntryIntoRaw(existingRaw, typed, "")
 	return merged, typed, err
 }
 
@@ -915,6 +1002,22 @@ func byokDefaultThinkingLevel(model piModelEntry) string {
 	return "off"
 }
 
+func piInput(vision bool) []string {
+	if vision {
+		return []string{"text", "image"}
+	}
+	return []string{"text"}
+}
+
+func samePiInput(actual, expected []string) bool {
+	normalize := func(input []string) []string {
+		sorted := slices.Clone(input)
+		slices.Sort(sorted)
+		return slices.Compact(sorted)
+	}
+	return slices.Equal(normalize(actual), normalize(expected))
+}
+
 func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piProviderEntry {
 	key := creds.APIKey
 	if key == "" {
@@ -969,13 +1072,17 @@ func SyncByokProviderOnly(stateDir string, creds ByokCredentials, piBaseURL, piA
 	return writeByokPiProfile(stateDir, creds, piBaseURL, piAPI, false)
 }
 
-func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (piDir, runtimeModel string, err error) {
+func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (string, string, error) {
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	return writeByokPiProfileLocked(stateDir, creds, piBaseURL, piAPI, setDefault)
+}
+
+func writeByokPiProfileLocked(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (piDir, runtimeModel string, err error) {
 	piDir = ManagedPiDir(stateDir)
 	if piDir == "" {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
 	}
-	piProfileMu.Lock()
-	defer piProfileMu.Unlock()
 
 	if err := privatefs.EnsureDir(piDir); err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the managed Pi profile directory."}
@@ -1008,7 +1115,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 		existingModel := findExistingPiModel(existingByok, creds.ModelID)
 		byokEntry.Models[0].MaxTokens = resolveByokPiMaxTokens(byokEntry.Models[0].ContextWindow, existingModel)
 	}
-	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
+	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
 	}
@@ -1062,23 +1169,16 @@ func SyncLocalPiProfile(stateDir string, specs []DirectPiModelSpec, preferredPiM
 }
 
 func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool) (piDir, defaultPiModel string, err error) {
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, true)
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	return syncLocalPiProfileLocked(stateDir, specs, preferredPiModel, allowByokDefault, true)
 }
 
-func upsertLocalPiModelSpecs(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
-	overlay := ReadOverlay(stateDir)
-	allowByokDefault := overlay != nil && overlay.Mode == "byok"
-	return syncLocalPiProfileInternal(stateDir, specs, preferredPiModel, allowByokDefault, false)
-}
-
-func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool, replaceAllLocalProviders bool) (piDir, defaultPiModel string, err error) {
+func syncLocalPiProfileLocked(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool, replaceAllLocalProviders bool) (piDir, defaultPiModel string, err error) {
 	piDir = ManagedPiDir(stateDir)
 	if piDir == "" {
 		return "", "", nil
 	}
-	piProfileMu.Lock()
-	defer piProfileMu.Unlock()
-
 	if err := privatefs.EnsureDir(piDir); err != nil {
 		return "", "", err
 	}
@@ -1116,7 +1216,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
 			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI)
-			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
+			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry, "")
 			if encErr != nil {
 				return "", "", encErr
 			}
@@ -1156,10 +1256,6 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if contextWindow == 0 {
 			contextWindow = defaultLocalContext
 		}
-		input := []string{"text"}
-		if spec.Vision {
-			input = []string{"text", "image"}
-		}
 		displayName := strings.TrimSpace(spec.Name)
 		if displayName == "" {
 			displayName = spec.Model
@@ -1187,14 +1283,14 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 					Name:             displayName,
 					Reasoning:        len(normalizedLocalEfforts(spec.Efforts)) > 0,
 					ThinkingLevelMap: piThinkingLevelMapForControl(spec.Efforts, thinkingControl, false),
-					Input:            input,
+					Input:            piInput(spec.Vision),
 					ContextWindow:    contextWindow,
 					MaxTokens:        resolveManagedPiMaxTokens(contextWindow, findExistingPiModel(existingProviders[spec.Provider], spec.Model)),
 					Compat:           piModelCompatForEndpointWithThinking(api, baseURL, thinkingControl),
 				},
 			},
 		}
-		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry)
+		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry, spec.Model)
 		if encErr != nil {
 			return "", "", encErr
 		}
@@ -1387,10 +1483,10 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 // falls back to synthesizing specs from loaded snapshot rows when a fixture or
 // older tool omitted pi_spec.
 func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parsed []DirectPiModelSpec) []DirectPiModelSpec {
-	if len(parsed) > 0 {
-		return parsed
-	}
 	var specs []DirectPiModelSpec
+	var runtimeIndex runtimeIndexData
+	var indexRead bool
+	plans := piPlanLookup{stateDir: stateDir}
 	for _, row := range snapshot.Models {
 		if row.State != "loaded" || row.Endpoint == nil || row.Endpoint.BaseURL == "" {
 			continue
@@ -1400,24 +1496,49 @@ func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parse
 		if !ok || providerID == "" || servedModel == "" {
 			continue
 		}
-		var keyFile string
-		if stateDir != "" {
-			keyFile = lookupDeployAPIKeyFile(stateDir, row.ID, row.Endpoint.BaseURL)
-		}
-		specs = append(specs, DirectPiModelSpec{
-			Provider:      providerID,
-			Model:         servedModel,
-			PiModel:       normalizedPiModel,
-			Name:          row.Name,
-			API:           "openai-completions",
-			BaseURL:       row.Endpoint.BaseURL,
-			ContextTokens: row.ContextTokens,
-			Vision:        slices.Contains(row.Capabilities, "vision"),
-			Efforts:       []string{"low", "medium", "high"},
-			DefaultEffort: "medium",
-			APIKeyFile:    keyFile,
-			Engine:        row.Engine,
+		index := slices.IndexFunc(parsed, func(spec DirectPiModelSpec) bool {
+			return sameLocalPiModel(canonicalSpecPiModel(spec), normalizedPiModel) &&
+				spec.Provider == providerID && spec.Model == servedModel &&
+				normalizeEndpointURL(spec.BaseURL) == normalizeEndpointURL(row.Endpoint.BaseURL)
 		})
+		if index >= 0 {
+			spec := parsed[index]
+			spec.PiModel = normalizedPiModel
+			specs = append(specs, spec)
+		} else {
+			var keyFile string
+			if stateDir != "" {
+				keyFile = lookupDeployAPIKeyFile(stateDir, row.ID, row.Endpoint.BaseURL)
+			}
+			specs = append(specs, DirectPiModelSpec{
+				Provider:      providerID,
+				Model:         servedModel,
+				PiModel:       normalizedPiModel,
+				Name:          row.Name,
+				API:           "openai-completions",
+				BaseURL:       row.Endpoint.BaseURL,
+				ContextTokens: row.ContextTokens,
+				Vision:        row.Vision && slices.Contains(row.Capabilities, "vision"),
+				APIKeyFile:    keyFile,
+				Engine:        row.Engine,
+			})
+		}
+		spec := &specs[len(specs)-1]
+		if stateDir != "" && (spec.Vision || spec.ContextTokens == 0 || spec.Efforts == nil) {
+			if !indexRead {
+				runtimeIndex, _ = readRuntimeIndex(stateDir)
+				indexRead = true
+			}
+			rec, found := matchDiskModelByID(runtimeIndex.models, row.ID)
+			rec.reconcileLive(spec, !found && runtimeIndex.hadParseErrors)
+			if spec.Vision || spec.ContextTokens == 0 || spec.Efforts == nil {
+				plans.reconcileLive(row.ID, spec)
+			}
+		}
+		if index < 0 && spec.Efforts == nil {
+			spec.Efforts = []string{"low", "medium", "high"}
+			spec.DefaultEffort = "medium"
+		}
 	}
 	return specs
 }
