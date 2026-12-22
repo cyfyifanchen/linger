@@ -172,7 +172,7 @@ func TestOverlayEnvironmentSwitchesCleanlyBetweenByokLocalAndSubscription(t *tes
 }
 
 func TestModelSourcePureGoByokAndSubscriptionWorkWithoutLocalmodelsTool(t *testing.T) {
-	useTestKit(t)
+	t.Setenv("PATH", t.TempDir())
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -1913,7 +1913,7 @@ func TestReadOverlayAndReconcileMigrateLegacySubscriptionPi(t *testing.T) {
 }
 
 func TestTestByokSkipsExtraBilledSchemaProbeOnPublicOpenAIChat(t *testing.T) {
-	useTestKit(t)
+	t.Setenv("PATH", t.TempDir())
 	var chatCalls atomic.Int32
 	var schemaProbeCalls atomic.Int32
 	var propsCalls atomic.Int32
