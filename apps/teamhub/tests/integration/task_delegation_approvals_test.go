@@ -74,8 +74,8 @@ func TestAlterEgoApprovalCardsExpireOrStopWithTheTask(t *testing.T) {
 		if err := cards.ExpireStoppedTaskApprovals(t.Context(), acmeTenant, created.TaskID); err != nil {
 			t.Fatal(err)
 		}
-		if got := countRows(t, env, `SELECT count(*) FROM decisions WHERE id='decision_card_stop' AND status='expired'`); got != 1 {
-			t.Fatalf("stopped Task's expired cards=%d want=1", got)
+		if got := countRows(t, env, `SELECT count(*) FROM decisions WHERE id='decision_card_stop' AND status='expired' AND result->>'outcome_code'=$1`, typedcard.OutcomeCodeStoppedByUser); got != 1 {
+			t.Fatalf("stopped Task's expired cards with stopped_by_user=%d want=1", got)
 		}
 		if got := countRows(t, env, `SELECT count(*) FROM river_job WHERE kind='decision.run'
 			AND args->>'decision_id'='decision_card_stop'`); got != 0 {
