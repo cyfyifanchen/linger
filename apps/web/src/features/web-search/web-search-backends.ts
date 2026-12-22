@@ -67,20 +67,33 @@ export function webSearchBackendName(id: TeamHubWebSearchKeyBackend): string {
   return names[id] ?? id;
 }
 
-/** Detects a web search provider from a recognizable API key prefix or format. */
+export interface DetectedWebSearchBackend {
+  backend: TeamHubWebSearchKeyBackend;
+  /** True only for explicit vendor prefixes; false for weak formats such as bare UUIDs. */
+  definite: boolean;
+}
+
+/**
+ * Detects a web search provider from a recognizable API key prefix or format.
+ * Explicit vendor prefixes (`tvly-`, `fc-`, `BSA`, `exa-`) are marked
+ * `definite: true`; bare UUIDs are only a weak hint (`definite: false`) and
+ * must not be treated as proof of a different provider.
+ */
 export function detectWebSearchBackendFromKey(
   rawKey: string,
-): TeamHubWebSearchKeyBackend | undefined {
+): DetectedWebSearchBackend | undefined {
   const key = rawKey.trim();
   if (!key) return undefined;
-  if (/^tvly-/i.test(key)) return "tavily";
-  if (/^fc-/i.test(key)) return "firecrawl";
-  if (/^BSA[A-Za-z0-9_-]{4,}/.test(key)) return "brave";
+  if (/^tvly-/i.test(key)) return { backend: "tavily", definite: true };
+  if (/^fc-/i.test(key)) return { backend: "firecrawl", definite: true };
+  if (/^BSA[A-Za-z0-9_-]{4,}/.test(key)) {
+    return { backend: "brave", definite: true };
+  }
+  if (/^exa-/i.test(key)) return { backend: "exa", definite: true };
   if (
-    /^exa-/i.test(key) ||
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)
   ) {
-    return "exa";
+    return { backend: "exa", definite: false };
   }
   return undefined;
 }

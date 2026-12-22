@@ -197,7 +197,7 @@ function UnifiedDocumentEditorLayout({
         <RoomDocumentRecoveryButton name={document.title} session={session} />
       </div>
       {mailCanvas && isEditing ? (
-        <MailCanvasSaveSync documentId={document.id} session={session} />
+        <MailCanvasSaveSync client={client} documentId={document.id} />
       ) : null}
       <ActiveRoomDocumentEditor
         canComment={!isWikiPage && document.capabilities.comment}

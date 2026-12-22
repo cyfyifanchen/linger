@@ -57,8 +57,15 @@ export function RoomMessageCard(props: RoomMessageCardProps) {
   const card = knownRoomMessageCard(props.card);
   if (!card) return null;
   const View = views[decisionFields[card.kind]];
+  // Search key requests can bump version on the same decision_id to switch
+  // providers; isolate search_key state per version without disturbing other
+  // cards' local draft inputs.
+  const viewKey =
+    card.kind === "search_key"
+      ? `${card.decision_id}:${card.version}`
+      : card.decision_id;
   return (
-    <Suspense key={card.decision_id} fallback={null}>
+    <Suspense key={viewKey} fallback={null}>
       <View {...props} card={card} />
     </Suspense>
   );

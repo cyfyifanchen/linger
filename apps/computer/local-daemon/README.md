@@ -747,6 +747,15 @@ records cleanly identify loaded models (or prove none are loaded).
 - **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
 library status`.
+  For a one-shot structured call, an uncoded HTTP 400
+  `invalid_request_error` from a managed PolyStrata model can mean that
+  the prompt is too long. Before falling back to a different schema format,
+  the Daemon asks that model's loopback `/v1/messages/count_tokens` endpoint
+  to count the system and user input without running inference. Only a count
+  at or above the context window confirms `context_too_long`. The Daemon
+  uses the loaded model's effective window first, then the Pi model spec,
+  then the catalog limit.
+  An unavailable counter or unknown window preserves the original failure.
 
 The BYOK summary carries `path` and `endpoint` only after a `runner.welcome`
 that names the `byok_endpoint` service feature, and `ModelSourceStatus` sets

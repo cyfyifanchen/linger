@@ -70,4 +70,36 @@ describe("AppLogo", () => {
     expect(fallback.querySelector("svg")).not.toBeNull();
     expect(container.querySelector("img")).toBeNull();
   });
+
+  it("uses the single canonical Composio logo URL and shared vector fallback across app keys", () => {
+    const { container, rerender } = render(
+      <AppLogo appKey="github" name="GitHub" />,
+    );
+    const githubImg = container.querySelector("img");
+    expect(githubImg).toHaveAttribute(
+      "src",
+      "https://logos.composio.dev/api/github",
+    );
+    // Offline load failure falls back to the shared GitHub vector icon, never a letter monogram.
+    fireEvent.error(githubImg!);
+    const githubFallback = screen.getByRole("img", { name: "GitHub icon" });
+    expect(githubFallback.querySelector("svg")).not.toBeNull();
+    expect(githubFallback).not.toHaveTextContent("G");
+
+    // Self-authorized Feishu Mail renders the shared mail icon instead of a gray letter "F".
+    rerender(<AppLogo appKey="feishu_mail" name="Feishu Mail" />);
+    const feishuFallback = screen.getByRole("img", {
+      name: "Feishu Mail icon",
+    });
+    expect(feishuFallback.querySelector("svg")).not.toBeNull();
+    expect(feishuFallback).not.toHaveTextContent("F");
+    expect(container.querySelector("img")).toBeNull();
+
+    // Composio shares its official logo URL across Settings and provider_key cards.
+    rerender(<AppLogo appKey="composio" name="Composio" />);
+    expect(container.querySelector("img")).toHaveAttribute(
+      "src",
+      "https://logos.composio.dev/api/composio",
+    );
+  });
 });

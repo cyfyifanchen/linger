@@ -11,18 +11,16 @@ import {
   hostedHttpsUrl,
   hostedSetupTelemetryUrl,
 } from "../../scripts/diagnostics-upload-url.mjs";
-import {
-  desktopFlavorDefines,
-  resolveBuildFlavor,
-} from "../../scripts/flavor.mjs";
 
-import { ConfigStore } from "./config.js";
+import { ConfigStore, configuredUpdateChannelEnv } from "./config.js";
 import {
   HOSTED_SETUP_TELEMETRY_URL,
   SetupTelemetryController,
   classifyRamTier,
+  inferPrereleaseChannel,
   normalizeOsType,
   normalizeOsVersion,
+  resolveSetupTelemetryChannel,
   setupTelemetryUrl,
 } from "./setup-telemetry.js";
 import { tempDirectory } from "./test-support.js";
@@ -168,6 +166,80 @@ describe("hardware and OS normalization", () => {
     expect(classifyRamTier(gib(64))).toBe("32G+");
     expect(classifyRamTier(gib(128))).toBe("32G+");
   });
+
+  it("maps prerelease versions and resolves effective channels without leaking non-stable builds as stable", () => {
+    expect(inferPrereleaseChannel("0.2.7")).toBeUndefined();
+    expect(inferPrereleaseChannel("0.2.8-beta.1")).toBe("beta");
+    expect(inferPrereleaseChannel("0.2.8-rc.2")).toBe("beta");
+    expect(inferPrereleaseChannel("0.2.8-canary.1")).toBe("canary");
+    expect(inferPrereleaseChannel("0.1.14-v2test.1")).toBe("canary");
+
+    expect(configuredUpdateChannelEnv({})).toBeUndefined();
+    expect(
+      configuredUpdateChannelEnv({ LINGER_UPDATE_CHANNEL: " canary " }),
+    ).toBe("canary");
+    expect(configuredUpdateChannelEnv({ LINGER_UPDATE_CHANNEL: "beta" })).toBe(
+      "beta",
+    );
+    expect(
+      configuredUpdateChannelEnv({ LINGER_UPDATE_CHANNEL: "stable" }),
+    ).toBe("stable");
+    expect(
+      configuredUpdateChannelEnv({ LINGER_UPDATE_CHANNEL: "nightly" }),
+    ).toBeUndefined();
+
+    // Non-stable active release channel takes highest precedence.
+    expect(
+      resolveSetupTelemetryChannel({
+        activeChannel: "canary",
+        currentVersion: "0.2.8",
+        envChannel: "stable",
+        configChannel: "stable",
+      }),
+    ).toBe("canary");
+    expect(
+      resolveSetupTelemetryChannel({
+        activeChannel: "beta",
+        currentVersion: "0.2.8-canary.1",
+        configChannel: "stable",
+      }),
+    ).toBe("beta");
+
+    // Prerelease version tags override a stable/missing active release channel.
+    expect(
+      resolveSetupTelemetryChannel({
+        activeChannel: "stable",
+        currentVersion: "0.1.14-v2test.1",
+        configChannel: "stable",
+      }),
+    ).toBe("canary");
+    expect(
+      resolveSetupTelemetryChannel({
+        activeChannel: "stable",
+        currentVersion: "0.2.8-rc.1",
+        configChannel: "stable",
+      }),
+    ).toBe("beta");
+
+    // Env override beats config.json, and defaults cleanly to stable.
+    expect(
+      resolveSetupTelemetryChannel({
+        activeChannel: "stable",
+        currentVersion: "0.2.8",
+        envChannel: "canary",
+        configChannel: "stable",
+      }),
+    ).toBe("canary");
+    expect(
+      resolveSetupTelemetryChannel({
+        currentVersion: "0.2.8",
+        configChannel: "beta",
+      }),
+    ).toBe("beta");
+    expect(resolveSetupTelemetryChannel({ currentVersion: "0.2.8" })).toBe(
+      "stable",
+    );
+  });
 });
 
 describe("SetupTelemetryController", () => {
@@ -275,6 +347,8 @@ describe("SetupTelemetryController", () => {
     const controller = new SetupTelemetryController({
       config,
       currentVersion: async () => "0.2.7",
+      currentChannel: async () => "stable",
+      envChannel: () => undefined,
       hostedUrl: HOSTED,
       platform: "darwin",
       systemVersion: () => "14.6.1",
@@ -316,7 +390,7 @@ describe("SetupTelemetryController", () => {
     ]);
   });
 
-  it("tags explicit canary builds in both payload and X-Linger-Channel even if config.json still says stable", async () => {
+  it("tags active canary releases in both payload and X-Linger-Channel even if config.json still says stable", async () => {
     const received: {
       channelHeader?: string | string[];
       body?: Record<string, unknown>;
@@ -354,7 +428,8 @@ describe("SetupTelemetryController", () => {
     const controller = new SetupTelemetryController({
       config,
       currentVersion: async () => "0.2.8-canary.1",
-      channel: "canary",
+      currentChannel: async () => "canary",
+      envChannel: () => undefined,
       hostedUrl: HOSTED,
       platform: "linux",
       systemVersion: () => undefined,
@@ -385,45 +460,94 @@ describe("SetupTelemetryController", () => {
     });
   });
 
-  it("falls back to config updateChannel when no explicit build channel is supplied", async () => {
-    const file = path.join(tempDirectory(), "config.json");
-    const config = new ConfigStore(file);
-    config.update({
-      setupTelemetryBaselineVersion: "0.2.6",
-      updateChannel: "beta",
-    });
-    const mockFetch = vi.fn<typeof fetch>(
-      async () => new Response(null, { status: 204 }),
-    );
-    const controller = new SetupTelemetryController({
-      config,
-      currentVersion: async () => "0.2.7-beta.1",
-      hostedUrl: HOSTED,
-      fetch: mockFetch,
-      platform: "win32",
-      systemVersion: () => "10.0.22631",
-      osRelease: () => "10.0.22631",
-      totalMemoryBytes: () => 32 * 1024 * 1024 * 1024,
-      randomUuid: () => "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-    });
+  it.each([
+    {
+      name: "signed V2 test packs via prerelease suffix",
+      baseline: "0.2.7-v2test.0",
+      current: "0.2.7-v2test.1",
+      activeChannel: "stable" as const,
+      envChannel: undefined,
+      configChannel: "stable" as const,
+      expectedChannel: "canary" as const,
+    },
+    {
+      name: "beta/rc prerelease installers via prerelease suffix",
+      baseline: "0.2.7",
+      current: "0.2.8-rc.1",
+      activeChannel: undefined,
+      envChannel: undefined,
+      configChannel: "stable" as const,
+      expectedChannel: "beta" as const,
+    },
+    {
+      name: "LINGER_UPDATE_CHANNEL override on stable version strings",
+      baseline: "0.2.6",
+      current: "0.2.7",
+      activeChannel: "stable" as const,
+      envChannel: "canary" as const,
+      configChannel: "stable" as const,
+      expectedChannel: "canary" as const,
+    },
+    {
+      name: "config.json updateChannel fallback",
+      baseline: "0.2.6",
+      current: "0.2.7",
+      activeChannel: undefined,
+      envChannel: undefined,
+      configChannel: "beta" as const,
+      expectedChannel: "beta" as const,
+    },
+  ])(
+    "resolves $expectedChannel for $name",
+    async ({
+      baseline,
+      current,
+      activeChannel,
+      envChannel,
+      configChannel,
+      expectedChannel,
+    }) => {
+      const file = path.join(tempDirectory(), "config.json");
+      const config = new ConfigStore(file);
+      config.update({
+        setupTelemetryBaselineVersion: baseline,
+        updateChannel: configChannel,
+      });
+      const mockFetch = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: 204 }),
+      );
+      const controller = new SetupTelemetryController({
+        config,
+        currentVersion: async () => current,
+        currentChannel: async () => activeChannel,
+        envChannel: () => envChannel,
+        hostedUrl: HOSTED,
+        fetch: mockFetch,
+        platform: "win32",
+        systemVersion: () => "10.0.22631",
+        osRelease: () => "10.0.22631",
+        totalMemoryBytes: () => 32 * 1024 * 1024 * 1024,
+        randomUuid: () => "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      });
 
-    await controller.respond("share");
-    await controller.waitForPendingSend();
+      await controller.respond("share");
+      await controller.waitForPendingSend();
 
-    expect(mockFetch).toHaveBeenCalledOnce();
-    const [, init] = mockFetch.mock.calls[0]!;
-    expect((init?.headers as Record<string, string>)["X-Linger-Channel"]).toBe(
-      "beta",
-    );
-    expect(JSON.parse(String(init?.body))).toEqual({
-      deployment_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      os_type: "windows",
-      os_version: "11",
-      ram_tier: "32G+",
-      app_version: "0.2.7-beta.1",
-      channel: "beta",
-    });
-  });
+      expect(mockFetch).toHaveBeenCalledOnce();
+      const [, init] = mockFetch.mock.calls[0]!;
+      expect(
+        (init?.headers as Record<string, string>)["X-Linger-Channel"],
+      ).toBe(expectedChannel);
+      expect(JSON.parse(String(init?.body))).toEqual({
+        deployment_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        os_type: "windows",
+        os_version: "11",
+        ram_tier: "32G+",
+        app_version: current,
+        channel: expectedChannel,
+      });
+    },
+  );
 
   it("swallows network and HTTP errors silently without retrying or unsetting prompted", async () => {
     const file = path.join(tempDirectory(), "config.json");
@@ -533,62 +657,4 @@ describe("SetupTelemetryController", () => {
     expect(config.get().setupTelemetryPrompted).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ["stable", "stable"],
-    ["canary", "canary"],
-  ] as const)(
-    "wires build-time DESKTOP_FLAVOR.release.defaultUpdateChannel (%s) into payload and header",
-    async (flavorName, expectedChannel) => {
-      const desktopDir = path.resolve(import.meta.dirname, "../..");
-      const flavorOut = path.join(tempDirectory(), `flavor-${flavorName}.mjs`);
-      await build({
-        entryPoints: [path.join(import.meta.dirname, "flavor.ts")],
-        outfile: flavorOut,
-        bundle: true,
-        platform: "node",
-        format: "esm",
-        logLevel: "silent",
-        define: desktopFlavorDefines(
-          resolveBuildFlavor(desktopDir, flavorName),
-        ),
-      });
-      const bundledFlavor = (await import(
-        pathToFileURL(flavorOut).href
-      )) as typeof import("./flavor.js");
-      expect(bundledFlavor.DESKTOP_FLAVOR.release.defaultUpdateChannel).toBe(
-        expectedChannel,
-      );
-
-      const file = path.join(tempDirectory(), "config.json");
-      const config = new ConfigStore(file);
-      config.update({
-        setupTelemetryBaselineVersion: "0.2.7-canary.3",
-        updateChannel: "stable",
-      });
-      const mockFetch = vi.fn<typeof fetch>(
-        async () => new Response(null, { status: 202 }),
-      );
-      const controller = new SetupTelemetryController({
-        config,
-        currentVersion: async () => "0.2.8-canary.1",
-        channel: bundledFlavor.DESKTOP_FLAVOR.release.defaultUpdateChannel,
-        hostedUrl: HOSTED,
-        fetch: mockFetch,
-      });
-
-      await controller.respond("share");
-      await controller.waitForPendingSend();
-
-      expect(mockFetch).toHaveBeenCalledOnce();
-      const [, init] = mockFetch.mock.calls[0]!;
-      expect(
-        (init?.headers as Record<string, string>)["X-Linger-Channel"],
-      ).toBe(expectedChannel);
-      expect(
-        (JSON.parse(String(init?.body)) as { channel?: string }).channel,
-      ).toBe(expectedChannel);
-    },
-    30_000,
-  );
 });

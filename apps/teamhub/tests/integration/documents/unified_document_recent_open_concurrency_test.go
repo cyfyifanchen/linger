@@ -2,6 +2,7 @@ package documents_test
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -12,15 +13,28 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 )
 
+func placeRecentDocument(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO document_placements(
+		id,tenant_id,scope_kind,owner_human_actor_id,node_kind,document_id,sort_key
+	) VALUES('recent_my_page','tenant_document_a','personal','actor_human_a','document','document_human_a','a')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDocumentGetSurvivesConcurrentRecentOpen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	db, pool := newUnifiedDocumentDatabase(t, documentfixture.IdentitySQL)
 	documentfixture.InsertContext(t, ctx, db)
+	placeRecentDocument(t, db)
 	tracedPool, tracer := database.TracedPool(t, pool, 8)
 	service := document.New(tracedPool)
 	original, err := service.Get(ctx, "account_document_a", "document_human_a")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RecordRecentOpen(ctx, "account_document_a", "document_human_a"); err != nil {
 		t.Fatal(err)
 	}
 	writer, err := pool.Begin(ctx)
@@ -28,11 +42,7 @@ func TestDocumentGetSurvivesConcurrentRecentOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback(context.Background())
-	var writerPID int
 	var writtenAt time.Time
-	if err := writer.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := writer.Exec(ctx, `UPDATE documents SET title='concurrent title'
 		WHERE id='document_human_a'`); err != nil {
 		t.Fatal(err)
@@ -43,53 +53,21 @@ func TestDocumentGetSurvivesConcurrentRecentOpen(t *testing.T) {
 		RETURNING last_opened_at`).Scan(&writtenAt); err != nil {
 		t.Fatal(err)
 	}
-	type result struct {
-		value document.Document
-		err   error
-	}
-	completed := make(chan result, 1)
-	go func() {
-		value, err := service.Get(ctx, "account_document_a", "document_human_a")
-		completed <- result{value, err}
-	}()
-	// Observe the actual UPSERT lock wait before committing the competing open.
-	// Both transactions now necessarily hold snapshots older than this commit.
-	for {
-		var waiting bool
-		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-			WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
-			AND query LIKE '%INSERT INTO document_recent_opens%')`, writerPID).Scan(&waiting)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		select {
-		case got := <-completed:
-			t.Fatalf("Get finished before competing UPSERT: %v", got.err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
+	// A metadata fetch must finish while the writer still owns both rows.
+	got, err := service.Get(ctx, "account_document_a", "document_human_a")
+	if err != nil || got.ID != "document_human_a" || !got.Capabilities.Read || got.Title != original.Title {
+		t.Fatalf("metadata snapshot changed during open: id=%s title=%q error=%v", got.ID, got.Title, err)
 	}
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
-	}
-	got := <-completed
-	if got.err != nil || got.value.ID != "document_human_a" || !got.value.Capabilities.Read {
-		t.Fatalf("authorized Document read failed due to recent-open contention: id=%s error=%v", got.value.ID, got.err)
-	}
-	if got.value.Title != original.Title {
-		t.Fatal("Document read lost its original consistent snapshot")
 	}
 	var recordedAt time.Time
 	if err := pool.QueryRow(ctx, `SELECT last_opened_at FROM document_recent_opens
 		WHERE document_id='document_human_a'`).Scan(&recordedAt); err != nil {
 		t.Fatal(err)
 	}
-	if recordedAt.Before(writtenAt) {
-		t.Fatal("concurrent recent open was lost")
+	if !recordedAt.Equal(writtenAt) {
+		t.Fatal("metadata read changed the open time")
 	}
 	latest, err := service.Get(ctx, "account_document_a", "document_human_a")
 	if err != nil || latest.Title != "concurrent title" {
@@ -105,6 +83,7 @@ func TestConcurrentDocumentGetAndOpenAvoidRecentOpenSerializationFailures(t *tes
 	defer cancel()
 	db, pool := newUnifiedDocumentDatabase(t, documentfixture.IdentitySQL)
 	documentfixture.InsertContext(t, ctx, db)
+	placeRecentDocument(t, db)
 	tracedPool, tracer := database.TracedPool(t, pool, 16)
 	service := document.New(tracedPool)
 

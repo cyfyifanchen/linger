@@ -687,6 +687,39 @@ func (a *App) moveMySharedDocument(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+func librarySelection(c *gin.Context, request httpapi.LibraryDocumentSelection) document.LibrarySelection {
+	return document.LibrarySelection{
+		AccountID: currentPrincipal(c).Session.AccountID, TenantID: c.Param("tenantId"),
+		View: document.View(request.View), SourceFolderID: request.SourceFolderId, DocumentIDs: request.DocumentIds,
+	}
+}
+
+func (a *App) moveLibraryDocuments(c *gin.Context) {
+	var request httpapi.LibraryDocumentMoveRequest
+	if decodeJSON(c, &request) != nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Document move request is invalid")
+		return
+	}
+	target := request.Destination
+	err := a.documents.MoveLibraryDocuments(c.Request.Context(), librarySelection(c, request.Selection),
+		target.ParentId, target.MoveToRoot != nil && *target.MoveToRoot)
+	if !a.writeUnifiedDocumentError(c, "move Library Documents", err) {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (a *App) trashLibraryDocuments(c *gin.Context) {
+	var request httpapi.LibraryDocumentSelection
+	if decodeJSON(c, &request) != nil {
+		a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Document deletion request is invalid")
+		return
+	}
+	err := a.documents.TrashLibraryDocuments(c.Request.Context(), librarySelection(c, request))
+	if !a.writeUnifiedDocumentError(c, "trash Library Documents", err) {
+		c.Status(http.StatusNoContent)
+	}
+}
+
 func (a *App) createMyDocumentFolder(c *gin.Context) {
 	tenantID := c.Param("tenantId")
 	var request httpapi.DocumentFolderCreateRequest

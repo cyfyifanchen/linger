@@ -460,7 +460,7 @@ export function MessageFileItem({
                   <span>{t(filePreviewMessages.previewInLinger)}</span>
                 </button>
               ) : null}
-              {!effectiveDesktop.blockedExecutable ? (
+              {showOpenDefault ? (
                 <button
                   className="artifact-context-menu-item"
                   disabled={effectiveDesktop.openingDefault}

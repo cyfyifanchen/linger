@@ -298,6 +298,19 @@ export function configuredUpdateFeedUrl(
 }
 
 /**
+ * Effective V2 update channel override from `LINGER_UPDATE_CHANNEL`, if valid.
+ * Kept inside the config boundary so callers do not read raw `process.env`.
+ */
+export function configuredUpdateChannelEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): DesktopConfig["updateChannel"] | undefined {
+  const raw = env.LINGER_UPDATE_CHANNEL?.trim();
+  return raw === "stable" || raw === "beta" || raw === "canary"
+    ? raw
+    : undefined;
+}
+
+/**
  * Whether local loopback HTTP update/changelog feeds are permitted for
  * verification runs. Kept inside `config.ts` so updaters do not read raw
  * `process.env`.

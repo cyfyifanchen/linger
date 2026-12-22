@@ -61,7 +61,10 @@ func headerListContains(value, target string) bool {
 
 func TestCORSAllowsArtifactRangePreflightAndExposesRangeMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	a := &App{}
+	origin := "http://10.0.0.5:31037"
+	a := &App{cfg: config.ForTest(func(c *config.Config) {
+		c.CORSAllowedOrigins = []string{origin}
+	})}
 	engine := gin.New()
 	engine.Use(a.cors())
 	engine.GET("/v0/artifacts/:artifactID/content", func(c *gin.Context) {
@@ -71,7 +74,6 @@ func TestCORSAllowsArtifactRangePreflightAndExposesRangeMetadata(t *testing.T) {
 		c.Status(http.StatusPartialContent)
 	})
 
-	origin := "http://10.0.0.5:31037"
 	preflight := httptest.NewRequest(http.MethodOptions, "/v0/artifacts/artifact-1/content", nil)
 	preflight.Header.Set("Origin", origin)
 	preflight.Header.Set("Access-Control-Request-Method", http.MethodGet)
@@ -127,24 +129,31 @@ func TestCORSDoesNotAllowUnconfiguredOrigin(t *testing.T) {
 	}
 }
 
-func TestCORSAllowsPrivateNetworkOriginsOnAnyPort(t *testing.T) {
+func TestCORSRejectsUnconfiguredPrivateNetworkOrigins(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	a := &App{}
+	a := &App{cfg: config.ForTest(func(c *config.Config) {
+		c.CORSAllowedOrigins = []string{"http://localhost:3000", "http://127.0.0.1:3000"}
+	})}
 	engine := gin.New()
 	engine.Use(a.cors())
 	engine.GET("/v0/session", func(c *gin.Context) { c.Status(http.StatusOK) })
 
-	for _, origin := range []string{"http://localhost:5173", "http://127.0.0.2:4317", "http://10.0.0.5:3000", "http://10.0.0.8:8081", "http://172.16.1.5:4173", "http://[::1]:3000"} {
-		request := httptest.NewRequest(http.MethodGet, "/v0/session", nil)
-		request.Header.Set("Origin", origin)
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, request)
+	for _, origin := range []string{"http://localhost:5173", "http://127.0.0.1:5173", "http://127.0.0.2:4317", "http://10.0.0.5:3000", "http://10.0.0.8:8081", "http://172.16.1.5:4173", "http://[::1]:3000"} {
+		for _, method := range []string{http.MethodGet, http.MethodOptions} {
+			request := httptest.NewRequest(method, "/v0/session", nil)
+			request.Header.Set("Origin", origin)
+			if method == http.MethodOptions {
+				request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+				request.Header.Set("Access-Control-Request-Headers", "Authorization")
+			}
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
 
-		if response.Header().Get("Access-Control-Allow-Origin") != origin {
-			t.Fatalf("origin %q was not allowed", origin)
-		}
-		if response.Header().Get("Access-Control-Allow-Credentials") != "true" {
-			t.Fatalf("origin %q did not allow credentials", origin)
+			for _, header := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"} {
+				if value := response.Header().Get(header); value != "" {
+					t.Errorf("%s from unconfigured origin %q received %s=%q", method, origin, header, value)
+				}
+			}
 		}
 	}
 }

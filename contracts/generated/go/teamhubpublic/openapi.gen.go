@@ -2195,6 +2195,24 @@ func (e LiveViewportSource) Valid() bool {
 	}
 }
 
+// Defines values for LibraryDocumentSelectionView.
+const (
+	LibraryDocumentSelectionViewOwned  LibraryDocumentSelectionView = "owned"
+	LibraryDocumentSelectionViewShared LibraryDocumentSelectionView = "shared"
+)
+
+// Valid indicates whether the value is a known member of the LibraryDocumentSelectionView enum.
+func (e LibraryDocumentSelectionView) Valid() bool {
+	switch e {
+	case LibraryDocumentSelectionViewOwned:
+		return true
+	case LibraryDocumentSelectionViewShared:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalAgentRuntimeStatusComputerStatus.
 const (
 	LocalAgentRuntimeStatusComputerStatusOffline LocalAgentRuntimeStatusComputerStatus = "offline"
@@ -6574,25 +6592,25 @@ func (e WorkItemTaskExecutionSummaryDesiredControl) Valid() bool {
 
 // Defines values for ListLibraryDocumentsParamsView.
 const (
-	Owned     ListLibraryDocumentsParamsView = "owned"
-	Recent    ListLibraryDocumentsParamsView = "recent"
-	Shareable ListLibraryDocumentsParamsView = "shareable"
-	Shared    ListLibraryDocumentsParamsView = "shared"
-	Unfiled   ListLibraryDocumentsParamsView = "unfiled"
+	ListLibraryDocumentsParamsViewOwned     ListLibraryDocumentsParamsView = "owned"
+	ListLibraryDocumentsParamsViewRecent    ListLibraryDocumentsParamsView = "recent"
+	ListLibraryDocumentsParamsViewShareable ListLibraryDocumentsParamsView = "shareable"
+	ListLibraryDocumentsParamsViewShared    ListLibraryDocumentsParamsView = "shared"
+	ListLibraryDocumentsParamsViewUnfiled   ListLibraryDocumentsParamsView = "unfiled"
 )
 
 // Valid indicates whether the value is a known member of the ListLibraryDocumentsParamsView enum.
 func (e ListLibraryDocumentsParamsView) Valid() bool {
 	switch e {
-	case Owned:
+	case ListLibraryDocumentsParamsViewOwned:
 		return true
-	case Recent:
+	case ListLibraryDocumentsParamsViewRecent:
 		return true
-	case Shareable:
+	case ListLibraryDocumentsParamsViewShareable:
 		return true
-	case Shared:
+	case ListLibraryDocumentsParamsViewShared:
 		return true
-	case Unfiled:
+	case ListLibraryDocumentsParamsViewUnfiled:
 		return true
 	default:
 		return false
@@ -9011,6 +9029,24 @@ type LiveViewportState struct {
 	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TaskId *Id `json:"taskId,omitempty"`
 }
+
+// LibraryDocumentMoveRequest defines model for LibraryDocumentMoveRequest.
+type LibraryDocumentMoveRequest struct {
+	Destination SharedDocumentMoveRequest `json:"destination"`
+	Selection   LibraryDocumentSelection  `json:"selection"`
+}
+
+// LibraryDocumentSelection defines model for LibraryDocumentSelection.
+type LibraryDocumentSelection struct {
+	DocumentIds []Id `json:"document_ids"`
+
+	// SourceFolderId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SourceFolderId *Id                          `json:"source_folder_id,omitempty"`
+	View           LibraryDocumentSelectionView `json:"view"`
+}
+
+// LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
+type LibraryDocumentSelectionView string
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -13901,6 +13937,12 @@ type ListDocumentHistoryParams struct {
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// OpenDocumentParams defines parameters for OpenDocument.
+type OpenDocumentParams struct {
+	// Background Skip Recent for session renewals and panels whose explicit opens are recorded separately.
+	Background *bool `form:"background,omitempty" json:"background,omitempty"`
+}
+
 // ListDocumentVersionsParams defines parameters for ListDocumentVersions.
 type ListDocumentVersionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14582,6 +14624,12 @@ type CreateTenantMyDocumentFolderJSONRequestBody = DocumentFolderCreateRequest
 
 // UpdateTenantMyDocumentPlacementJSONRequestBody defines body for UpdateTenantMyDocumentPlacement for application/json ContentType.
 type UpdateTenantMyDocumentPlacementJSONRequestBody = DocumentPlacementUpdateRequest
+
+// MoveLibraryDocumentsJSONRequestBody defines body for MoveLibraryDocuments for application/json ContentType.
+type MoveLibraryDocumentsJSONRequestBody = LibraryDocumentMoveRequest
+
+// TrashLibraryDocumentsJSONRequestBody defines body for TrashLibraryDocuments for application/json ContentType.
+type TrashLibraryDocumentsJSONRequestBody = LibraryDocumentSelection
 
 // PutTodayPocketNoteJSONRequestBody defines body for PutTodayPocketNote for application/json ContentType.
 type PutTodayPocketNoteJSONRequestBody = PocketNoteUpdateRequest

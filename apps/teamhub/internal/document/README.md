@@ -12,6 +12,16 @@
 
 Extend the existing Service for a new capability; split a file only for an independent lifecycle or an external port. When deleting a feature, delete the queries and types that lose their callers.
 
+## Library Recent
+
+A full-page open records the visit in the open transaction. Room panel selections
+record a visit explicitly, including when an existing tab or a file version
+needs no session. Panel mounts and session renewals use a background open.
+Metadata reads never update history. Both recording and listing check current
+Library membership, so generated Wiki pages, imported mail, meeting files and
+unfiled personal documents stay out even with prior history. A Wiki source
+binding alone leaves an ordinary personal page eligible.
+
 ## Server changes
 
 A server change to a native Document's body (an Agent semantic edit, a Human single-user Markdown replacement via `PUT /v0/documents/{documentId}/markdown`, a History restore, a read-only commenter's

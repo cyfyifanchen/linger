@@ -4,22 +4,26 @@ import {
   Cursor01Icon,
   Globe02Icon,
   GridViewIcon,
-  Key01Icon,
   Link01Icon,
   Note01Icon,
   Search01Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
+import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
 import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
+import { externalConnectionsQueryOptions } from "@/features/apps/connected-apps-queries";
+import { accountIdentityText } from "@/features/apps/connection-state";
 import chromeLogo from "@/features/local-computer/logos/chrome.svg";
+import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { webSearchBackendName } from "@/features/web-search/web-search-backends";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 
 import { displayAgentOpeningQuestion } from "./agent-opening";
+import { useEffectiveDecisionCard } from "./card-lifecycle";
 import { decisionCardHeading } from "./card-prompts";
 import { CardCollapseProvider } from "./card-collapse-context";
 import {
@@ -51,9 +55,54 @@ export interface CardReceiptSummary {
  * `CardDone` status bar and a Collapse toggle.
  */
 export function SettledCardReceipt(props: RoomMessageCardProps) {
+  const { card } = useEffectiveDecisionCard(props.card);
+  const effectiveCard = card ?? props.card;
+  const authorizedConnectionId =
+    effectiveCard.kind === "connection_auth" &&
+    effectiveCard.status === "succeeded"
+      ? effectiveCard.connection_auth?.connection_id
+      : undefined;
+
+  if (authorizedConnectionId) {
+    return (
+      <AuthorizedConnectionReceipt
+        {...props}
+        card={effectiveCard}
+        connectionId={authorizedConnectionId}
+      />
+    );
+  }
+
+  return <SettledCardReceiptInner {...props} card={effectiveCard} />;
+}
+
+function AuthorizedConnectionReceipt({
+  connectionId,
+  ...props
+}: RoomMessageCardProps & { connectionId: string }) {
+  const { client } = useTeamHubRuntime();
+  const connections = useQuery(externalConnectionsQueryOptions(client));
+  const authorizedConnection = connections.data?.connections.find(
+    (item) => item.id === connectionId,
+  );
+  const authorizedAccount = authorizedConnection
+    ? accountIdentityText(
+        authorizedConnection.provider,
+        authorizedConnection.identity_label,
+      ) || undefined
+    : undefined;
+  return (
+    <SettledCardReceiptInner {...props} authorizedAccount={authorizedAccount} />
+  );
+}
+
+function SettledCardReceiptInner({
+  authorizedAccount,
+  ...props
+}: RoomMessageCardProps & { authorizedAccount?: string }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
-  const summary = buildCardReceiptSummary(props.card, t);
+  const summary = buildCardReceiptSummary(props.card, t, authorizedAccount);
 
   return (
     <div
@@ -86,6 +135,7 @@ export function SettledCardReceipt(props: RoomMessageCardProps) {
 function buildCardReceiptSummary(
   card: DecisionMessageCard,
   t: Translate,
+  authorizedAccount?: string,
 ): CardReceiptSummary {
   const { icon, iconVariant } = receiptIcon(card);
   const title = receiptSubject(card, t);
@@ -162,7 +212,7 @@ function buildCardReceiptSummary(
         icon,
         iconVariant,
         primary: t(m.receiptAuthorized, { app }),
-        secondary: card.connection_auth?.account?.trim() || undefined,
+        secondary: authorizedAccount,
       };
     }
     case "connector_write": {
@@ -433,8 +483,14 @@ function receiptIcon(card: DecisionMessageCard): {
       };
     case "provider_key":
       return {
-        icon: <Icon icon={Key01Icon} size={14} />,
-        iconVariant: "system",
+        icon: (
+          <ConnectedAppIcon
+            appKey="composio"
+            className="size-4 object-contain"
+            size={16}
+          />
+        ),
+        iconVariant: "brand",
       };
     case "web_site_auth":
       return {

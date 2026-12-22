@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 const pollMailBodyRunes = 8000
@@ -29,10 +30,23 @@ func pollMailBody(body string, truncated bool) string {
 	return body
 }
 
+func mailPadding(r rune) bool {
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad':
+		return true
+	}
+	return false
+}
+
+func hasVisibleMailText(body string) bool {
+	return strings.TrimFunc(body, func(r rune) bool {
+		return unicode.IsSpace(r) || mailPadding(r)
+	}) != ""
+}
+
 func pollTextBody(body string, truncated bool) string {
 	body = strings.Map(func(r rune) rune {
-		switch r {
-		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad':
+		if mailPadding(r) {
 			return -1
 		}
 		return r

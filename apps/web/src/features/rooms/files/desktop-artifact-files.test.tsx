@@ -506,4 +506,34 @@ describe("desktop output file actions", () => {
     expect(api.revealInFolder).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Download failed")).not.toBeInTheDocument();
   });
+
+  it("hides Open with default app in both inline actions and right-click context menu for online documents", () => {
+    stubDesktopArtifactFiles();
+    const runtime = createDocumentTestRuntime();
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MessageFileAttachment
+          documentId="doc-online-1"
+          filename="Architecture Spec"
+          isOnlineDocument
+          mediaType="text/markdown"
+          onOpen={vi.fn()}
+          previewEnabled
+        />
+      </TeamHubRuntimeProvider>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /Open .* with default app/i }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.contextMenu(document.querySelector("[data-message-file-item]")!);
+    expect(screen.getByRole("menu")).toBeVisible();
+    expect(
+      screen.queryByRole("menuitem", { name: "Open with default app" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Preview in Linger" }),
+    ).toBeVisible();
+  });
 });

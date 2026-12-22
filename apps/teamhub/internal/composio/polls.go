@@ -216,7 +216,7 @@ func (c *Client) ListGmailNewMessagesPage(ctx context.Context, connectedAccountI
 		if err != nil {
 			return GmailMessagePage{}, err
 		}
-		if oversized || (bodyOversized && strings.TrimSpace(body) == "") {
+		if oversized || (bodyOversized && !hasVisibleMailText(body)) {
 			body = oversizedMailBody
 		} else {
 			truncated = truncated || bodyOversized

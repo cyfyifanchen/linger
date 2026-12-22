@@ -159,6 +159,87 @@ describe.runIf(Boolean(databaseUrl))("Session facts in PostgreSQL", () => {
   const dogText =
     "Max (user's dog) is a Golden Retriever | Involving: Max (user's dog)";
 
+  it("keeps the upload time without crediting an attachment to its uploader", async () => {
+    await publishRaw(
+      "## 2026-05-24T01:00:00.000Z · Ann\n\nSee the report.\n\n" +
+        "### Attachment: report.md\n\n" +
+        "x".repeat(2700) +
+        "\n\n# Report\n\nMax is a Golden Retriever.\n\n" +
+        "y".repeat(500) +
+        "\n\n## 2026-05-24T07:00:00.000Z · Bob\n\nI cleaned my white Adidas.",
+    );
+    expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 2,
+      failed: 0,
+    });
+    const rows =
+      await sql`SELECT speaker, mentioned_at FROM memory_index.session_facts ORDER BY mentioned_at`;
+    expect([...rows]).toEqual([
+      { speaker: null, mentioned_at: new Date("2026-05-24T01:00:00Z") },
+      { speaker: "Bob", mentioned_at: new Date("2026-05-24T07:00:00Z") },
+    ]);
+  });
+
+  it("attributes a chunk starting with blank lines to its first actual message", async () => {
+    await publishRaw(
+      "## 2026-05-24T01:00:00.000Z · Ann\n\nEarlier.".padEnd(2998, "x") +
+        "\n\n\n\n## 2026-05-24T07:00:00.000Z · Bob\n\nMax is a Golden Retriever.",
+    );
+    expect(await facts.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 1,
+      failed: 0,
+    });
+    const [row] =
+      await sql`SELECT speaker, mentioned_at FROM memory_index.session_facts`;
+    expect(row).toEqual({
+      speaker: "Bob",
+      mentioned_at: new Date("2026-05-24T07:00:00Z"),
+    });
+  });
+
+  it("recalls attributed guesses without shifting the source message time per fact", async () => {
+    await publishRaw(
+      "## 2026-05-24T07:00:00.000Z · Assistant\n\n" +
+        'Message metadata: {"author_kind":"agent"}\n\n' +
+        "I guessed you like coffee and suggested a latte.",
+    );
+    const statements = [
+      "Assistant guessed the user likes coffee",
+      "Assistant suggested a coffee drink with milk",
+    ];
+    const index = new SessionFactIndex({
+      sql: indexSql,
+      extract: async (batch) =>
+        new Map(
+          batch.map(({ window }) => [
+            window.sha256,
+            statements.map((what) => ({
+              ...dog,
+              what,
+              who: "user",
+              entities: ["user", "coffee"],
+              fact_type: "assistant" as const,
+            })),
+          ]),
+        ),
+    });
+    chunks.factIndex = index;
+    expect(await index.syncAgent(identity.agent_id)).toMatchObject({
+      facts: 2,
+      failed: 0,
+    });
+    const hits = await chunks.searchFacts({ ...identity, query: "coffee" });
+    expect(hits).toHaveLength(2);
+    for (const statement of statements)
+      expect(hits).toContainEqual(
+        expect.objectContaining({
+          text: `${statement} | Involving: user`,
+          factType: "assistant",
+          mentionedAt: "2026-05-24T07:00:00.000Z",
+        }),
+      );
+  });
+
   it("extracts facts from Raw windows with message time and recalls them by keywords in the event window", async () => {
     await publishRaw(morning);
     expect(await facts.syncAgent(identity.agent_id)).toMatchObject({

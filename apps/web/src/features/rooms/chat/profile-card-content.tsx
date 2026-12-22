@@ -121,7 +121,12 @@ export function useProfileCardContent({
             aria-label={app.name}
             className="grid size-8 place-items-center rounded-full border border-app-border bg-app-surface"
           >
-            <AppLogo name={app.name} size="profile" url={app.logoUrl} />
+            <AppLogo
+              appKey={app.key}
+              name={app.name}
+              size="profile"
+              url={app.logoUrl}
+            />
           </li>
         ))}
       </ul>

@@ -126,7 +126,7 @@ interface TaskSidebarProps {
   currentActorId?: string;
   lastActivatedAt: Record<string, number>;
   mentionOptions: TeamHubActorRef[];
-  onActiveChange: (tabId: string) => void;
+  onActiveChange: (tabId: string, reason?: "close") => void;
   onAgentInfoActivityChange?: AgentActivityChange;
   onAgentActivityChange?: AgentActivityChange;
   onCloseTab: (tabId: string) => void;
@@ -250,7 +250,7 @@ export function TaskSidebar({
       const neighbor = openTabIds[index + 1] ?? openTabIds[index - 1];
       if (neighbor) {
         focusActiveTabRef.current = true;
-        onActiveChange(neighbor);
+        onActiveChange(neighbor, "close");
       }
     }
     onCloseTab(tabId);

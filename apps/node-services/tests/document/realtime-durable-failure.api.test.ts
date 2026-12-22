@@ -1,12 +1,16 @@
 import {
+  chmod,
+  mkdtemp,
   open,
   readFile,
   readdir,
+  rm,
   rmdir,
   stat,
   utimes,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -15,6 +19,8 @@ import {
 } from "@linger/document-model";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+
+import { DocumentFailureEvidenceStore } from "../../src/document/failure-evidence.js";
 
 import {
   addCommentMarkToFirstText,
@@ -144,8 +150,10 @@ describe("Document Runtime permanent durable save failure", () => {
         .toBe(1);
       const [filename] = await readdir(harness.directory);
       const path = join(harness.directory, filename!);
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
-      expect((await stat(harness.directory)).mode & 0o777).toBe(0o700);
+      if (process.platform !== "win32") {
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+        expect((await stat(harness.directory)).mode & 0o777).toBe(0o700);
+      }
       const evidence = JSON.parse(await readFile(path, "utf8"));
       expect(evidence).toMatchObject({
         document_id: documentId,
@@ -165,7 +173,10 @@ describe("Document Runtime permanent durable save failure", () => {
       expect(Date.parse(evidence.released_at)).toBeGreaterThanOrEqual(
         Date.parse(evidence.failure_at),
       );
-      expect(filename).toBe(`${documentId}-${evidence.failure_at}.json`);
+      expect(filename).toBe(
+        `${documentId}-${evidence.failure_at.replaceAll(":", "-")}.json`,
+      );
+      expect(filename).not.toContain(":");
       const recovered = new Y.Doc();
       Y.applyUpdate(recovered, harness.initial.stateBytes);
       Y.applyUpdate(
@@ -491,6 +502,82 @@ describe("Document Runtime permanent durable save failure", () => {
       await realtime.destroy();
     }
   });
+});
+
+describe("DocumentFailureEvidenceStore", () => {
+  const sampleEvidence = {
+    document_id: "doc_evidence_unit",
+    failure_code: "append_rejected" as const,
+    failure_at: "2026-09-15T12:34:56.789Z",
+    released_at: "2026-09-15T12:34:57.000Z",
+    head: {
+      document_id: "doc_evidence_unit",
+      schema_version: 1,
+      persisted_seq: 0,
+      state_vector: "",
+      state_hash: "0".repeat(64),
+      state_hash_version: 1,
+    },
+    pending: [
+      {
+        kind: "mutation" as const,
+        actor_id: "actor_unit",
+        update_base64: Buffer.from("update").toString("base64"),
+        update_bytes: 6,
+      },
+    ],
+    pending_bytes: 6,
+  };
+
+  it("writes Windows-safe colon-free evidence filenames while preserving ISO timestamps in JSON", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "failure-evidence-name-"));
+    try {
+      const store = new DocumentFailureEvidenceStore({
+        directory,
+        runtimeInstanceId: "document_runtime_unit",
+      });
+      store.record(sampleEvidence);
+      const files = await readdir(directory);
+      expect(files).toEqual([
+        "doc_evidence_unit-2026-09-15T12-34-56.789Z.json",
+      ]);
+      expect(files[0]).not.toContain(":");
+      const saved = JSON.parse(
+        await readFile(join(directory, files[0]!), "utf8"),
+      );
+      expect(saved.failure_at).toBe("2026-09-15T12:34:56.789Z");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a 0o755 evidence directory on POSIX hosts",
+    async () => {
+      const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const directory = await mkdtemp(join(tmpdir(), "failure-evidence-mode-"));
+      try {
+        const store = new DocumentFailureEvidenceStore({
+          directory,
+          runtimeInstanceId: "document_runtime_unit",
+        });
+        await chmod(directory, 0o755);
+        store.record(sampleEvidence);
+        expect(await readdir(directory)).toEqual([]);
+        expect(loggedRecords(log)).toContainEqual(
+          expect.objectContaining({
+            level: "error",
+            event: "document_durability_failure_evidence",
+            document_id: "doc_evidence_unit",
+            write_error: "Evidence directory is not private",
+          }),
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+        log.mockRestore();
+      }
+    },
+  );
 });
 
 function collectFailure(target: unknown[], payload: string): void {

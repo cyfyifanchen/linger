@@ -76,11 +76,16 @@ export class DocumentFailureEvidenceStore {
     try {
       if (this.#initializationError !== undefined)
         throw new Error(this.#initializationError);
-      if ((statSync(this.#directory).mode & 0o077) !== 0)
+      // Windows chmod does not enforce POSIX group/other bits, so mode is not
+      // an ACL privacy check there.
+      if (
+        process.platform !== "win32" &&
+        (statSync(this.#directory).mode & 0o077) !== 0
+      )
         throw new Error("Evidence directory is not private");
       const path = join(
         this.#directory,
-        `${evidence.document_id}-${evidence.failure_at}.json`,
+        `${evidence.document_id}-${evidence.failure_at.replaceAll(":", "-")}.json`,
       );
       const bytes = Buffer.from(
         JSON.stringify({

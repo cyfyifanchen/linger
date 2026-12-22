@@ -853,6 +853,33 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DocumentPlacementNode"
+    LibraryDocumentSelection:
+      type: object
+      additionalProperties: false
+      required: [view, document_ids]
+      properties:
+        view:
+          type: string
+          enum: [owned, shared]
+        source_folder_id:
+          description: Expected parent in the selected tree. Omit for the root.
+          $ref: "./common.yaml#/components/schemas/Id"
+        document_ids:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: "./common.yaml#/components/schemas/Id"
+    LibraryDocumentMoveRequest:
+      type: object
+      additionalProperties: false
+      required: [selection, destination]
+      properties:
+        selection:
+          $ref: "#/components/schemas/LibraryDocumentSelection"
+        destination:
+          $ref: "#/components/schemas/SharedDocumentMoveRequest"
     SharedDocumentMoveRequest:
       type: object
       additionalProperties: false

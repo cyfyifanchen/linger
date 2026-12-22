@@ -82,12 +82,26 @@ func invokePiModel(
 		result = classifyModelInvokeFailure(ctx, invokeCtx, err, "", "")
 	case err != nil || answer.Status != "completed" || !answer.ExitConfirmed:
 		result = classifyPiModelInvokeFailure(err, answer)
+		if err == nil && answer.ExitConfirmed && answer.Status == "failed" && answer.FailureCode == "" &&
+			result.Outcome == ModelInvokeFailed && request.PiPromptExceedsContext != nil &&
+			model == request.Model && piUncodedBadRequest(answer.Error) &&
+			request.PiPromptExceedsContext(invokeCtx, request.Instructions, prompt) {
+			result = ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
+		}
 	case len(answer.Output) > ModelInvokeMaxTextBytes:
 		result = ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Reason: "Pi background reply exceeds 1 MiB"}
 	default:
 		result = ModelInvokeResult{Outcome: ModelInvokeCompleted, Text: answer.Output}
 	}
 	return attachNativeModelInvokeOutcome(result, model, answer.Usage)
+}
+
+// PolyStrata can report both a bad schema and a full context with this
+// envelope. The envelope alone is never sufficient to split a batch.
+func piUncodedBadRequest(raw string) bool {
+	apiErr, ok := native.ParseStructuredAPIError(raw)
+	return ok && apiErr.StatusCode != nil && *apiErr.StatusCode == 400 &&
+		apiErr.Type == "invalid_request_error" && apiErr.Code == ""
 }
 
 // classifyPiModelInvokeFailure maps Pi background call errors to sanitized

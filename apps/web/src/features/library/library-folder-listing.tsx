@@ -1,10 +1,17 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { RoomDocumentMenuActions } from "@/features/rooms/documents/room-document-actions-menu";
 import { Select, SelectItem } from "@/components/ui/select";
-import type { TeamHubDocumentTreeSummary } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubDocumentPlacementNode,
+  TeamHubDocumentTreeSummary,
+} from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
-import { documentFileName } from "./document-display-name";
+import {
+  LibraryFolderActionDialog,
+  type FolderAction,
+} from "./library-folder-actions";
+import type { LibrarySelection } from "./use-library-selection";
 import {
   LibraryDocumentResults,
   type LibraryRowDocument,
@@ -59,7 +66,8 @@ export function LibraryFolderListing({
   onDismissError,
   onOpenFolder,
   pendingUploads,
-  sortBy,
+  selection,
+  items,
   tab,
   tenantId,
   trail,
@@ -72,6 +80,8 @@ export function LibraryFolderListing({
     document: TeamHubDocumentTreeSummary,
   ) => RoomDocumentMenuActions;
   documents: LibraryRowDocument[];
+  selection: LibrarySelection | null;
+  items: TeamHubDocumentPlacementNode[];
   error: string | null;
   /** Shown in place of the empty message when the level holds nothing. */
   examples?: ReactNode;
@@ -83,14 +93,23 @@ export function LibraryFolderListing({
   onDismissError: () => void;
   onOpenFolder: (folderId?: string) => void;
   pendingUploads: readonly PendingDocumentUpload[];
-  sortBy: string;
   tab: Exclude<WorkspaceTab, "meetings">;
   tenantId: string;
   trail: readonly LibraryFolder[];
 }) {
   const t = useT();
+  const [action, setAction] = useState<FolderAction | null>(null);
   return (
     <>
+      {action ? (
+        <LibraryFolderActionDialog
+          action={action}
+          tenantId={tenantId}
+          view={tab}
+          items={items}
+          onClose={() => setAction(null)}
+        />
+      ) : null}
       {folderId ? (
         <LibraryFolderBreadcrumb
           onOpen={onOpenFolder}
@@ -125,20 +144,14 @@ export function LibraryFolderListing({
               }
             : activeView
         }
-        documents={documents.sort((a, b) =>
-          sortBy === "name"
-            ? documentFileName(a).localeCompare(documentFileName(b))
-            : b.updated_at.localeCompare(a.updated_at),
-        )}
+        documents={documents}
+        selection={selection}
+        onFolderAction={setAction}
         documentActions={documentActions}
         error={browsedError}
         examples={examples}
         trailing={trailing}
-        folders={folders.sort((a, b) =>
-          sortBy === "name"
-            ? a.name.localeCompare(b.name)
-            : b.updated_at.localeCompare(a.updated_at),
-        )}
+        folders={folders}
         onCopy={onCopy}
         onOpenFolder={onOpenFolder}
         pending={browsedPending}

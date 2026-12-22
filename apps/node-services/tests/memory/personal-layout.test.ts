@@ -44,9 +44,10 @@ it("uses capture start times across midnight and keeps meeting links valid after
   const open = async (from: string) => {
     const markdown = await fs.readFile(path.join(memory, from), "utf8");
     const link = markdown.match(/\]\(([^)]+)\)/u)![1]!.split("#")[0]!;
-    return path.normalize(
-      path.join(path.dirname(from), decodeURIComponent(link)),
-    );
+    return path
+      .normalize(path.join(path.dirname(from), decodeURIComponent(link)))
+      .split(path.sep)
+      .join("/");
   };
   const before = await open("knowledge/projects/Website redesign.md");
   expect(before).toBe("timeline/meetings/2026-11-04 23-59-58.md");
@@ -149,7 +150,10 @@ it("includes a generated meeting title in the timeline filename and keeps cross-
   );
   const link = projectMarkdown.match(/\]\(([^)]+)\)/u)![1]!;
   expect(
-    path.normalize(path.join("knowledge/projects", decodeURIComponent(link))),
+    path
+      .normalize(path.join("knowledge/projects", decodeURIComponent(link)))
+      .split(path.sep)
+      .join("/"),
   ).toBe("timeline/meetings/2026-11-04 23-59-58 - Q4 launch review sync.md");
 });
 it("converts existing files, citations and evidence outside the public tree and can restart", async () => {

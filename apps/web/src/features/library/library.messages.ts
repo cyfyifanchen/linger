@@ -34,6 +34,38 @@ export const libraryMessages = defineMessages("library", {
   uploadQueued: "{filename} upload queued",
   uploadUploading: "{filename} upload uploading",
 
+  // Selection is limited to files on the open level.
+  selectFiles: "Select",
+  selectFile: "Select {name}",
+  selectLevel: "Select all files in this folder",
+  selectAll: "Select all",
+  deselectAll: "Deselect all",
+  exitSelection: "Exit selection",
+  batchActions: "File actions",
+  selectedFiles: {
+    one: "{count} file selected",
+    other: "{count} files selected",
+  },
+  fileCount: { one: "{count} file", other: "{count} files" },
+  cannotDeleteFiles: {
+    one: "You can’t delete {count} file.",
+    other: "You can’t delete {count} files.",
+  },
+  deselectLocked: "Deselect these files",
+  selectionLimit: "Select up to {limit} files at a time.",
+  selectionChanged:
+    "The selection or your access has changed. Close this dialog and review your selection.",
+  deleteFilesTitle: {
+    one: "Delete {count} file?",
+    other: "Delete {count} files?",
+  },
+  deleteFilesBody:
+    "These files will be deleted for everyone from all Rooms and shared locations. They cannot currently be restored from the product.",
+  deleteFolderTitle: "Delete “{name}”?",
+  deleteFolderBody: "This empty folder will be deleted.",
+  folderNotEmpty:
+    "Only empty folders can be deleted. Move any files and subfolders out first.",
+
   // Filters and one open folder.
   sortDocuments: "Sort documents",
   sortByModified: "Sort by last modified",

@@ -193,12 +193,33 @@ Core configuration:
   process time zone, so a message sent just after midnight belongs to the Human's own day rather than the UTC one.
   Consecutive Chunks form
   windows of at most 3,000 characters, extracted with `apps/node-services/prompts/memory/facts/fact-extraction.md`
-  (the Hindsight concise prompt) at low reasoning effort. Up to 16 windows form one batch, and each batch runs as one
+  (adapted from Hindsight's concise prompt) at low reasoning effort. When a window starts partway through a
+  Room message, Memory prepends the missing timestamp, author and message metadata only to the extraction
+  input. Within an attachment, only the attachment heading is restored, including after internal Markdown
+  headings. Attachment chunks keep the upload time and have no stored speaker. The document can identify
+  its own speaker in the fact text. Both extraction and storage use the first non-whitespace character
+  of the relevant chunk to locate the enclosing header. Room Raw escapes literal attachment markers in
+  message and document bodies. Identical pending windows with conflicting headers get no prefix.
+  Restored headers do not affect chunk boundaries, window content hashes or cached extractions.
+  For speech, the extractor names the speaker
+  in the fact text and preserves questions, guesses, confirmations and corrections. An assistant's guess can
+  match a keyword search and remains attributed to the assistant until the user confirms it. The speaker can
+  differ from the people listed in `who`. When a message lacks a name, the extractor can infer it from matching
+  author IDs or nearby dialogue in the same window if the evidence identifies a single speaker consistent with
+  the message's role. Otherwise it keeps the known role or leaves the speaker unknown.
+  This instruction applies when a window is extracted. It adds no time
+  offsets and leaves existing facts in unchanged windows alone.
+  Up to 16 windows form one batch, and each batch runs as one
   ModelCall chain of kind `memory`, keyed `memory.facts:<sha256 of the batch's sorted window hashes>` so a restart
   asks the same key. Its calls run in order. Each model attempt queues separately, so chat can start before the next
-  step, retry or correction. An answer still invalid after them is split into two halves in the same chain.
-  If the first half fails without completing a window, the second half receives one chain call without further
-  splitting. This limits a 16-window batch with invalid output on every call to nine calls. Memory stores
+  step, retry or correction. The original batch gets up to three attempts. If its answer stays invalid,
+  Memory splits the batch in two. Split calls skip invalid-output retries and retain the usual retries for
+  transient failures. If the first half fails outright with invalid output, the second half does not split
+  again for invalid output, even after it splits for context overflow. With no overflow, this limits
+  a 16-window batch with invalid answers throughout to 11 model attempts
+  across nine chain calls. Memory deduplicates windows by content hash before splitting. A Runtime
+  `context_too_long` result always splits a multi-window request immediately, even after a failed sibling.
+  An oversized single window stays pending. Memory stores
   completed windows (even those with an empty fact list) and retries missing ones on the next sync. If a half
   fails and neither half completes a window, Memory reports the failure. An offline Computer still fails the
   batch. Windows whose facts drift into another

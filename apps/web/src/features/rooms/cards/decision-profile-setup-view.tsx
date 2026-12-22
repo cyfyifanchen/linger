@@ -67,7 +67,6 @@ import {
 import { cardPromptsMessages } from "./card-prompts.messages";
 import { expiredOutcomeMeta } from "./card-expired-outcome";
 import { cardsMessages } from "./cards.messages";
-import { ConnectedAppIcon } from "./connected-app-identity";
 import { connectedAppDisplayName } from "./connected-app-names";
 import type {
   DecisionMessageCard,
@@ -430,11 +429,12 @@ function SetupAppRow({
     <div>
       <div className="flex min-h-12 items-center gap-3">
         <span className="flex size-5 shrink-0 items-center justify-center [&>img]:size-5 [&>img]:object-contain">
-          {app?.logo_url ? (
-            <AppLogo name={name} size="sm" url={app.logo_url} />
-          ) : (
-            <ConnectedAppIcon appKey={appKey} size={20} />
-          )}
+          <AppLogo
+            appKey={appKey}
+            name={name}
+            size="card"
+            url={app?.logo_url}
+          />
         </span>
         <span className="min-w-0 flex-auto truncate font-medium text-app-ink">
           {name}

@@ -346,11 +346,20 @@ func googleCalendarEventDay(event GoogleCalendarEvent, calendarTimeZone string) 
 		dateTime, zone = event.OriginalStartDateTime, event.OriginalStartTimeZone
 	}
 	if dateTime == "" {
-		if !event.UpdatedAt.IsZero() {
-			return event.UpdatedAt.UTC().Format("2006-01-02"), nil
+		fallback := event.UpdatedAt
+		if fallback.IsZero() {
+			fallback = event.CreatedAt
 		}
-		if !event.CreatedAt.IsZero() {
-			return event.CreatedAt.UTC().Format("2006-01-02"), nil
+		if !fallback.IsZero() {
+			location := time.UTC
+			if calendarTimeZone != "" {
+				var err error
+				location, err = loadGoogleCalendarLocation(calendarTimeZone)
+				if err != nil {
+					return "", err
+				}
+			}
+			return fallback.In(location).Format(time.DateOnly), nil
 		}
 		if event.Status == "cancelled" {
 			return "cancelled", nil

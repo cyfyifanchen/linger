@@ -106,6 +106,13 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
   credentials via `secretbox`, interactive pairing, and inbound/outbound Another
   Me routing), and the older feature packages.
+- `internal/document` owns Library batch moves and trash. The caller supplies
+  one view, the expected folder (omitted for root), and 1–500 unique Document
+  IDs. Recheck the entire selection in a single transaction. Personal moves
+  lock Document rows first, then acquire the full set of Document event locks
+  in canonical order before writing placement events. Moving in Shared
+  with me only changes the Human's private mappings. Trashing affects the
+  originals and must use the same lifecycle as single-Document trash.
 - `internal/store/queries`: sqlc SQL sources; generated files live in `internal/store`.
 - `internal/skill`: parses Skill Packages, resolves effective Skill sets, and
   reconciles the repository-level built-in Skill catalog into TeamHub.

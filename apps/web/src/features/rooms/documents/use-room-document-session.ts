@@ -35,6 +35,7 @@ import { documentPageMessages as m } from "./document-page.messages";
 
 export function useRoomDocumentSession({
   client,
+  inPanel = false,
   documentId,
   documentRuntimeUrl,
   roomId,
@@ -44,6 +45,7 @@ export function useRoomDocumentSession({
   documentId: string | undefined;
   documentRuntimeUrl: string | undefined;
   roomId?: string;
+  inPanel?: boolean;
   tenantId: string;
 }) {
   const t = useT();
@@ -82,6 +84,7 @@ export function useRoomDocumentSession({
   const openingRequestRef = useRef<
     | {
         key: string;
+        documentId: string;
         request: Promise<TeamHubDocumentOpenResult & { generation: number }>;
       }
     | undefined
@@ -97,10 +100,18 @@ export function useRoomDocumentSession({
       ]);
       if (openingRequestRef.current?.key === key)
         return openingRequestRef.current.request;
+      // An editor can navigate to another file after renewing its session.
+      // Only a repeat open of the same file is a renewal. Panel selections
+      // are recorded separately, even when the file is already mounted.
+      const background =
+        inPanel || openingRequestRef.current?.documentId === input.documentId;
       const request = (async () => {
         const result = await teamHubData(
           client.api.POST("/v0/documents/{documentId}/open", {
-            params: { path: { documentId: input.documentId } },
+            params: {
+              path: { documentId: input.documentId },
+              query: background ? { background: true } : {},
+            },
           }),
         ).catch(async (error: unknown) => {
           // Bytes prefetched on click must not outlive a denied open.
@@ -124,7 +135,11 @@ export function useRoomDocumentSession({
         queryClient.setQueryData(queryKey, result.document);
         return { ...result, generation: input.generation };
       })();
-      openingRequestRef.current = { key, request };
+      openingRequestRef.current = {
+        key,
+        documentId: input.documentId,
+        request,
+      };
       return request;
     },
     mutationKey: ["teamhub", "document", documentId, "open"],

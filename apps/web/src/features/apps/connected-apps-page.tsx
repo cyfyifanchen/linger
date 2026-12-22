@@ -368,7 +368,11 @@ function CatalogAppCard({
         type="button"
       >
         <span className="flex size-10 shrink-0 items-center justify-center text-foreground">
-          <AppLogo name={app.display_name} url={app.logo_url} />
+          <AppLogo
+            appKey={app.key}
+            name={app.display_name}
+            url={app.logo_url}
+          />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-foreground">

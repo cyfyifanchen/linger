@@ -67,34 +67,3 @@ export function LibraryGuideRows({ tenantId }: { tenantId: string }) {
     </div>
   ));
 }
-
-/**
- * The guides at the end of Recent: each cover over its title, as tall as the
- * page sketches beside it, so newly opened Documents push them along the row.
- */
-export function LibraryGuideRecentCards({ tenantId }: { tenantId: string }) {
-  const t = useT();
-  return libraryGuides.map((guide) => (
-    <article className="workspace-recent-card" key={guide.id}>
-      <Link
-        className="workspace-recent-link workspace-recent-guide"
-        to={libraryGuidePath(tenantId, guide.id)}
-      >
-        <img alt="" src={guide.cover} />
-        <span className="flex min-w-0 flex-col gap-1 px-4 py-3">
-          <span className="truncate text-sm font-medium text-app-ink">
-            {t(guide.title)}
-          </span>
-          <span className="flex items-center gap-2 text-xs text-app-muted">
-            <span className="shrink-0 rounded-md bg-app-warning/10 px-1.5 text-app-warning">
-              {t(m.exampleBadge)}
-            </span>
-            <span className="truncate">
-              {t(m.guideMeta, { minutes: guide.minutes })}
-            </span>
-          </span>
-        </span>
-      </Link>
-    </article>
-  ));
-}

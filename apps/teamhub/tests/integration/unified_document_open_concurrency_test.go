@@ -9,11 +9,13 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 )
 
-func TestDocumentOpenSurvivesConcurrentGetAndRevocation(t *testing.T) {
+func TestDocumentOpenSurvivesConcurrentPanelOpenAndRevocation(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	for _, format := range []string{"plain_text", "blocknote"} {
 		t.Run(format, func(t *testing.T) {
 			_, pool := newUnifiedDocumentFixture(t, `
+				INSERT INTO document_placements(id,tenant_id,scope_kind,owner_human_actor_id,node_kind,document_id,sort_key)
+				VALUES('recent_page','tenant_document_a','personal','actor_human_a','document','document_human_a','a');
 				UPDATE documents SET format=$1 WHERE id='document_human_a';
 				INSERT INTO document_bodies(document_id,seq,state,state_vector,asset_ids,thread_ids,last_editor_ids) SELECT draft.document_id,draft.persisted_seq::bigint,revision.state_bytes,draft.state_vector::bytea,ARRAY(SELECT asset->>'asset_id' FROM jsonb_array_elements(revision.asset_manifest) asset ORDER BY 1),revision.thread_manifest,ARRAY[draft.last_content_actor_id]::text[] FROM (SELECT 'document_human_a','tenant_document_a',0,'\x00',repeat('c',64),
 				 'revision_human_a','actor_human_a' WHERE $1='blocknote') AS draft(document_id,tenant_id,persisted_seq,state_vector,full_state_fingerprint,current_revision_id,last_content_actor_id) JOIN document_revisions revision ON revision.id=draft.current_revision_id;
@@ -59,15 +61,11 @@ func TestDocumentOpenSurvivesConcurrentGetAndRevocation(t *testing.T) {
 					}
 				}
 			}
-			getResult := make(chan error, 1)
+			panelResult := make(chan error, 1)
 			go func() {
-				value, err := service.Get(ctx, "account_document_a", "document_human_a")
-				if err == nil && (value.ID != "document_human_a" || !value.Capabilities.Read) {
-					err = errors.New("Get lost the authorized Document")
-				}
-				getResult <- err
+				panelResult <- service.RecordRecentOpen(ctx, "account_document_a", "document_human_a")
 			}()
-			getPID := waitForBlockedQuery(barrierPID, "%INSERT INTO document_recent_opens%")
+			panelPID := waitForBlockedQuery(barrierPID, "%INSERT INTO document_recent_opens%")
 			type openResult struct {
 				value document.OpenResult
 				err   error
@@ -80,17 +78,17 @@ func TestDocumentOpenSurvivesConcurrentGetAndRevocation(t *testing.T) {
 				openResults <- openResult{value, err}
 			}
 			go openDocument()
-			openPID := waitForBlockedQuery(getPID, "%INSERT INTO document_recent_opens%")
+			openPID := waitForBlockedQuery(panelPID, "%INSERT INTO document_recent_opens%")
 			go openDocument()
 			// Open must still serialize another Open on the Document itself.
 			waitForBlockedQuery(openPID, "%SELECT id FROM documents%")
 			if _, err := barrier.Exec(ctx, `SELECT pg_advisory_unlock(1470139293)`); err != nil {
 				t.Fatal(err)
 			}
-			getErr := <-getResult
+			panelErr := <-panelResult
 			first, second := <-openResults, <-openResults
-			if getErr != nil || first.err != nil || second.err != nil {
-				t.Fatalf("concurrent authorized Get/Open failed: Get=%v Open1=%v Open2=%v", getErr, first.err, second.err)
+			if panelErr != nil || first.err != nil || second.err != nil {
+				t.Fatalf("concurrent authorized opens failed: panel=%v Open1=%v Open2=%v", panelErr, first.err, second.err)
 			}
 			for _, opened := range []document.OpenResult{first.value, second.value} {
 				if opened.Document.ID != "document_human_a" || !opened.Document.Capabilities.Read ||

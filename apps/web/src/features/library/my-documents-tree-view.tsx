@@ -27,7 +27,7 @@ import { MoveFolderPickerDialog } from "./move-folder-picker-dialog";
 import {
   type DocumentTreeFolder,
   isExternalFileTransfer,
-  isFolderMoveCycle,
+  folderMoveExclusions,
 } from "./my-documents-tree-helpers";
 import { renderTreeLevel } from "./my-documents-tree-level";
 import { useDocumentRename } from "./use-document-rename";
@@ -382,14 +382,10 @@ function MovePlacementDialog({
   placement: TeamHubDocumentPlacementNode;
 }) {
   const t = useT();
-  const disabledFolderIds = new Set<string>();
-  if (placement.node_kind === "folder") {
-    for (const folder of folders) {
-      if (isFolderMoveCycle(placement.id, folder.id, items)) {
-        disabledFolderIds.add(folder.id);
-      }
-    }
-  }
+  const disabledFolderIds =
+    placement.node_kind === "folder"
+      ? folderMoveExclusions(placement.id, items)
+      : undefined;
   return (
     <MoveFolderPickerDialog
       currentParentId={placement.parent_id}

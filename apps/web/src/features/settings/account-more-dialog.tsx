@@ -888,7 +888,11 @@ function AppConnectRow({
     <div className="py-2">
       <div className="flex min-h-10 items-center gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center">
-          <AppLogo name={app.display_name} url={app.logo_url} />
+          <AppLogo
+            appKey={app.key}
+            name={app.display_name}
+            url={app.logo_url}
+          />
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{app.display_name}</p>

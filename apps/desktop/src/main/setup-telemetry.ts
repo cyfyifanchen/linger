@@ -5,7 +5,11 @@ import type {
   SetupTelemetryDecision,
   SetupTelemetryState,
 } from "../shared/api.js";
-import type { ConfigStore, DesktopConfig } from "./config.js";
+import {
+  configuredUpdateChannelEnv,
+  type ConfigStore,
+  type DesktopConfig,
+} from "./config.js";
 import { isUploadUrl } from "./diagnostics-upload.js";
 import type { Logger } from "./log.js";
 import { compareVersions, type UpdateChannel } from "./update-manifest.js";
@@ -103,10 +107,45 @@ export function classifyRamTier(totalBytes: number): SetupTelemetryRamTier {
   return "32G+";
 }
 
+// Matches the release-workflow prerelease channel mapping:
+// `-beta*` / `-rc*` -> "beta"; any other SemVer prerelease (such as
+// `-canary.*` or `-v2test.*`) -> "canary"; stable versions -> undefined.
+export function inferPrereleaseChannel(
+  version: string,
+): Exclude<SetupTelemetryChannel, "stable"> | undefined {
+  const dash = version.indexOf("-");
+  if (dash < 0) return undefined;
+  const prerelease = version.slice(dash + 1);
+  if (!prerelease) return undefined;
+  if (version.includes("-beta") || version.includes("-rc")) {
+    return "beta";
+  }
+  return "canary";
+}
+
+// Resolves the effective release channel at send time so non-stable bundles,
+// prerelease installers/test packs, and LINGER_UPDATE_CHANNEL overrides are
+// never misreported as stable.
+export function resolveSetupTelemetryChannel(options: {
+  readonly activeChannel?: SetupTelemetryChannel | undefined;
+  readonly currentVersion: string;
+  readonly envChannel?: SetupTelemetryChannel | undefined;
+  readonly configChannel?: SetupTelemetryChannel | undefined;
+}): SetupTelemetryChannel {
+  if (options.activeChannel === "beta" || options.activeChannel === "canary") {
+    return options.activeChannel;
+  }
+  const prerelease = inferPrereleaseChannel(options.currentVersion);
+  if (prerelease) return prerelease;
+  if (options.envChannel) return options.envChannel;
+  return options.configChannel ?? "stable";
+}
+
 export interface SetupTelemetryControllerOptions {
   readonly config: Pick<ConfigStore, "get" | "update">;
   readonly currentVersion: () => Promise<string>;
-  readonly channel?: SetupTelemetryChannel;
+  readonly currentChannel?: () => Promise<SetupTelemetryChannel | undefined>;
+  readonly envChannel?: () => SetupTelemetryChannel | undefined;
   readonly hostedUrl?: string | undefined;
   readonly fetch?: typeof fetch;
   readonly platform?: string;
@@ -121,7 +160,10 @@ export interface SetupTelemetryControllerOptions {
 export class SetupTelemetryController implements SetupTelemetryHost {
   readonly #config: Pick<ConfigStore, "get" | "update">;
   readonly #currentVersion: () => Promise<string>;
-  readonly #channel: SetupTelemetryChannel | undefined;
+  readonly #currentChannel:
+    | (() => Promise<SetupTelemetryChannel | undefined>)
+    | undefined;
+  readonly #envChannel: () => SetupTelemetryChannel | undefined;
   readonly #hostedUrl: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #platform: string;
@@ -137,7 +179,9 @@ export class SetupTelemetryController implements SetupTelemetryHost {
   constructor(options: SetupTelemetryControllerOptions) {
     this.#config = options.config;
     this.#currentVersion = options.currentVersion;
-    this.#channel = options.channel;
+    this.#currentChannel = options.currentChannel;
+    this.#envChannel =
+      options.envChannel ?? (() => configuredUpdateChannelEnv());
     this.#hostedUrl =
       "hostedUrl" in options ? options.hostedUrl : HOSTED_SETUP_TELEMETRY_URL;
     this.#fetch = options.fetch ?? fetch;
@@ -224,8 +268,13 @@ export class SetupTelemetryController implements SetupTelemetryHost {
       return;
     }
 
-    const channel: SetupTelemetryChannel =
-      this.#channel ?? cfg.updateChannel ?? "stable";
+    const activeChannel = await this.#currentChannel?.().catch(() => undefined);
+    const channel = resolveSetupTelemetryChannel({
+      activeChannel,
+      currentVersion,
+      envChannel: this.#envChannel(),
+      configChannel: cfg.updateChannel,
+    });
 
     const payload: SetupTelemetryPayload = {
       deployment_id: this.#randomUuid(),

@@ -1,7 +1,7 @@
-Apple, Gmail, Google Calendar and Notion icons from SVG Logos (CC0, Gil Barbara).
+Apple icon from SVG Logos (CC0, Gil Barbara).
 https://github.com/gilbarbara/logos
 
-Excel and Outlook icons from vscode-icons.
+Excel icon from vscode-icons.
 https://github.com/vscode-icons/vscode-icons
 
 Product names and logos belong to their respective owners. They identify

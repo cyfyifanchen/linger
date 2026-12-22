@@ -14,7 +14,7 @@ var (
 	image              = regexp.MustCompile(`!\[([^\]]*)\]\([^)\n]*\)`)
 	link               = regexp.MustCompile(`\[([^\]\n]+)\]\([^)\n]*\)`)
 	htmlTag            = regexp.MustCompile(`</?[A-Za-z][^>\n]{0,200}>`)
-	tableSeparator     = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*$`)
+	tableSeparator     = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|?)+[ \t]*\r?$`)
 	linePrefix         = regexp.MustCompile(`(?m)^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|\d{1,3}[.)][ \t]+)`)
 	emphasis           = regexp.MustCompile("\\*+|~~|__|`+")
 	whitespace         = regexp.MustCompile(`\s+`)

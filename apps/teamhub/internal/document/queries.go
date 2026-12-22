@@ -168,17 +168,40 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-// upsertRecentOpen records that the Space's Human opened the active Document,
-// so every session of the Human lists it under Recent. Callers execute it
-// under READ COMMITTED and keep the latest timestamp monotonically so
-// concurrent opens never abort each other or move recency backwards.
-func upsertRecentOpen(ctx context.Context, db execer, documentID string) error {
+// Recent uses the same membership check on write and read. A personal page
+// needs a live placement, while a shared file can be at the virtual root.
+// Meeting files stay out even when only the transcript survived. A wiki_source
+// binding on an ordinary page does not make it a generated Wiki page.
+// A generated page stays excluded after a refresh suspends its binding.
+const recentDocumentSQL = `
+ AND (document.owner_actor_id<>principal.id OR EXISTS (
+     SELECT 1 FROM document_placements placement
+     WHERE placement.owner_human_actor_id=principal.id AND placement.document_id=document.id
+       AND placement.tenant_id=document.tenant_id AND placement.scope_kind='personal'
+       AND placement.node_kind='document' AND placement.deleted_at IS NULL
+ ))
+ AND NOT EXISTS (
+     SELECT 1 FROM document_context_bindings binding
+     WHERE binding.tenant_id=document.tenant_id AND binding.document_id=document.id
+       AND binding.binding_kind='wiki_page'
+ )
+ AND NOT EXISTS (
+     SELECT 1 FROM capture_sessions capture
+     WHERE capture.tenant_id=document.tenant_id
+       AND document.id IN (capture.source_audio_document_id,capture.document_id,capture.transcript_document_id)
+ )` + excludeWikiSourceItemsSQL
+
+func upsertRecentOpen(ctx context.Context, db execer, accountID, documentID string) error {
 	_, err := db.Exec(ctx, `
 		INSERT INTO document_recent_opens(tenant_id,document_id,last_opened_at)
-		SELECT tenant_id,id,clock_timestamp() FROM documents WHERE id=$1 AND status='active'
+		SELECT document.tenant_id,document.id,clock_timestamp()
+		FROM documents document
+		JOIN actors principal ON principal.account_id=$1 AND principal.kind='human'
+		                      AND principal.tenant_id=document.tenant_id
+		WHERE document.id=$2 AND document.status='active' `+recentDocumentSQL+`
 		ON CONFLICT (document_id) DO UPDATE
 		SET last_opened_at=GREATEST(document_recent_opens.last_opened_at,EXCLUDED.last_opened_at)
-	`, documentID)
+	`, accountID, documentID)
 	return err
 }
 
@@ -234,7 +257,7 @@ func listIDs(ctx context.Context, tx pgx.Tx, input ListInput, cursor *cursorStat
 		                    AND principal.tenant_id=document.tenant_id
 		LEFT JOIN document_recent_opens recent ON recent.document_id=document.id
 		WHERE document.status='active'
-		  AND ($2<>'recent' OR recent.document_id IS NOT NULL)
+		  AND ($2<>'recent' OR (recent.document_id IS NOT NULL `+recentDocumentSQL+`))
 		  AND ($2<>'owned' OR document.owner_actor_id=principal.id)
 		  AND ($2 NOT IN ('owned','unfiled') OR (true `+excludeWikiSourceItemsSQL+`))
 		  AND ($2<>'shared' OR document.owner_actor_id<>principal.id)

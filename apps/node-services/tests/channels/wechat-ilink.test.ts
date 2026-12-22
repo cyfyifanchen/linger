@@ -122,6 +122,13 @@ describe("filterWeChatMarkdown", () => {
     expect(filterWeChatMarkdown(evilHr)).toBe(evilHr);
     expect(performance.now() - start).toBeLessThan(200);
   });
+
+  it("preserves CommonMark multi-backtick inline code spans containing inner backticks", () => {
+    const out = filterWeChatMarkdown(
+      "Run ``*\u4e2d\u6587* `hi` `` and *\u659c\u4f53*.",
+    );
+    expect(out).toBe("Run ``*\u4e2d\u6587* `hi` `` and \u659c\u4f53.");
+  });
 });
 
 describe("extractWeChatInboundText and quotes", () => {

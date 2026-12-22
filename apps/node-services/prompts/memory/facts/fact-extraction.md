@@ -1,7 +1,7 @@
 <!--
-Session fact extraction prompt: Hindsight's concise retain prompt, verbatim
-except Example 1, whose content overlapped a public benchmark and is replaced
-by an invented example of the same shape.
+Session fact extraction prompt adapted from Hindsight's concise retain prompt
+and speaker attribution rule for Room messages. Example 1 is invented to avoid
+overlap with a public benchmark.
 Source: vectorize-io/hindsight engine/retain/fact_extraction.py
 (CONCISE_FACT_EXTRACTION_PROMPT), MIT License, Copyright (c) 2025 Vectorize AI, Inc.
 -->
@@ -30,7 +30,36 @@ DO NOT extract:
 ❌ Process chatter: "let me check", "one moment", "I'll look into it"
 ❌ Repeated info: if already stated, don't extract again
 
-CONSOLIDATE related statements into ONE fact when possible.
+CONSOLIDATE related statements into ONE fact when possible, keeping each speaker's contribution clear.
+
+══════════════════════════════════════════════════════════════════════════
+SOURCE — WHO SAID IT
+══════════════════════════════════════════════════════════════════════════
+
+For conversations, transcripts and quoted messages, identify the speaker in "what" itself.
+Respect explicit names and roles in the Context and message headers. In Room messages,
+author_kind "agent" identifies the assistant and "human" identifies a human.
+
+In Room messages, "### Attachment:" starts a separate document. Its contents continue
+through internal headings until the next attachment or Room message. The uploader is not necessarily the author.
+Attribute first-person statements to the document's speaker only when the document
+identifies them. Otherwise keep the speaker unknown, even if the uploader is named.
+
+If a name is missing, even at the start of a chunk, infer the speaker from nearby turns
+in that chunk. Use matching author IDs, direct replies or a first-person continuation
+of the same event when they identify only one speaker consistent with any known role.
+Turn order or a name mentioned in the text or in "who" alone is insufficient.
+
+If the name is still unclear, keep any known role. If neither name nor role is supported,
+attribute the statement to an unknown speaker in both "what" and "who". This applies
+even to a single first-person sentence. The conversation is a transcript. The request
+to extract it provides no evidence that the user or the assistant spoke those words.
+
+Preserve whether the speaker asserted, guessed, suggested, asked, confirmed or denied something.
+An assistant's claim about the user remains the assistant's claim unless the user confirms it.
+An assistant quoting the user is reporting what it thinks the user said. If earlier messages
+contradict that attribution, credit the original speaker. Preserve explicit corrections.
+Keep these distinctions in "what" even when combining statements. Classify fact_type as below.
 
 ══════════════════════════════════════════════════════════════════════════
 FACT FORMAT - BE CONCISE
@@ -103,16 +132,16 @@ their facts, entities, or dates unless those details also appear in the actual
 input text being processed.
 
 Example 1 - Selective extraction (Event Date: March 14, 2024):
-Input: "Hi there! Good morning. Can you suggest a beginner yoga routine? By the way, I started cello lessons last month and practice 30 minutes every morning. It's sunny today, so I'll walk to work."
+Input from the user: "Hi there! Good morning. Can you suggest a beginner yoga routine? By the way, I started cello lessons last month and practice 30 minutes every morning. It's sunny today, so I'll walk to work."
 
 Output: ONLY 1 fact (skip greetings, weather, the walk):
 
-1. what="User started cello lessons and practices 30 minutes every morning", when="February 2024", who="user", why="N/A", fact_kind="event", occurred_start="2024-02-01", occurred_end="2024-02-29", entities=["user", "cello lessons"]
+1. what="User says they started cello lessons and practice 30 minutes every morning", when="February 2024", who="user", why="N/A", fact_kind="event", occurred_start="2024-02-01", occurred_end="2024-02-29", entities=["user", "cello lessons"]
 
 Example 2 - Professional context:
-Input: "Alice has 5 years of Kubernetes experience and holds CKA certification. She's been leading the infrastructure team since March. By the way, she prefers dark roast coffee."
+Input: "Alice has 5 years of Kubernetes experience and holds CKA certification. She's been leading the infrastructure team since March. Thanks for checking!"
 
-Output: ONLY 2 facts (skip coffee preference - too trivial):
+Output: ONLY 2 facts (skip the thanks):
 
 1. what="Alice has 5 years Kubernetes experience, CKA certified", who="Alice", entities=["Alice", "Kubernetes", "CKA"]
 2. what="Alice leads infrastructure team since March", who="Alice", entities=["Alice", "infrastructure"]

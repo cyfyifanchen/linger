@@ -1,7 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
+import {
+  deleteLibraryFolder,
+  moveDestination,
+  updateLibraryPlacement,
+} from "./library-commands";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocumentPlacementNode } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
@@ -57,17 +61,12 @@ export function useMyDocumentsFolderEdits({
     );
     setMovingPlacement(null);
     try {
-      await teamHubData(
-        client.api.PATCH(
-          "/v0/tenants/{tenantId}/me/document-placements/{placementId}",
-          {
-            params: { path: { tenantId, placementId: placement.id } },
-            body:
-              parentId === "__root__"
-                ? { move_to_root: true }
-                : { parent_id: parentId },
-          },
-        ),
+      await updateLibraryPlacement(
+        client,
+        tenantId,
+        "owned",
+        placement.id,
+        moveDestination(parentId),
       );
       await onChanged();
     } catch (moveError) {
@@ -96,14 +95,12 @@ export function useMyDocumentsFolderEdits({
     );
     setRenamingFolder(null);
     try {
-      await teamHubData(
-        client.api.PATCH(
-          "/v0/tenants/{tenantId}/me/document-placements/{placementId}",
-          {
-            params: { path: { tenantId, placementId: renamingFolder.id } },
-            body: { name: trimmed },
-          },
-        ),
+      await updateLibraryPlacement(
+        client,
+        tenantId,
+        "owned",
+        renamingFolder.id,
+        { name: trimmed },
       );
       await onChanged();
     } catch (renameError) {
@@ -127,12 +124,7 @@ export function useMyDocumentsFolderEdits({
       (current) => current.filter((item) => item.id !== folderId),
     );
     try {
-      await teamHubDone(
-        client.api.DELETE(
-          "/v0/tenants/{tenantId}/me/document-folders/{placementId}",
-          { params: { path: { tenantId, placementId: folderId } } },
-        ),
-      );
+      await deleteLibraryFolder(client, tenantId, "owned", folderId);
       await onChanged();
     } catch (deleteError) {
       rollback();

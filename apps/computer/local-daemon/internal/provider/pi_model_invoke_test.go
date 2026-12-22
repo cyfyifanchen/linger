@@ -522,3 +522,21 @@ func TestPiModelInvokeUsageSumsCacheAndReasoning(t *testing.T) {
 		t.Fatalf("usage = %+v, want %+v", got, want)
 	}
 }
+
+func TestPiUncodedBadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{`400 {"error":{"type":"invalid_request_error","message":"arbitrary"}}`, true},
+		{`400 {"error":{"type":"invalid_request_error","code":"model_not_found"}}`, false},
+		{`400 {"error":{"type":"context_length_exceeded"}}`, false},
+		{`413 {"error":{"type":"invalid_request_error"}}`, false},
+		{`{"error":{"type":"invalid_request_error"}}`, false},
+		{"400 request exceeds the context window", false},
+	} {
+		if got := piUncodedBadRequest(tc.raw); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

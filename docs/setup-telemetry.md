@@ -68,14 +68,14 @@ X-Linger-Channel: stable
 
 The payload strictly contains only these six keys:
 
-| Field           | Format                                  | Notes                                                                                     |
-| --------------- | --------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `deployment_id` | UUID v4 string                          | Fresh random anonymous ID generated at send time; unlinkable to accounts                  |
-| `os_type`       | `"macos" \| "windows" \| "linux"`       | Coarse OS family                                                                          |
-| `os_version`    | `"14.6"`, `"11"`, `"10"`, `"6.8"`, etc. | Coarse major or `major.minor` version (no build hashes or hostnames)                      |
-| `ram_tier`      | `"8G" \| "16G" \| "24G" \| "32G+"`      | Bucketed physical memory tier                                                             |
-| `app_version`   | Semver string (e.g. `"0.2.7"`)          | Effective desktop app version (shell or active 2+1 bundle version)                        |
-| `channel`       | `"stable" \| "beta" \| "canary"`        | Release channel (explicit build-time channel when set, else `updateChannel` / `"stable"`) |
+| Field           | Format                                  | Notes                                                                                                                                                                                                                                                                                                                      |
+| --------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deployment_id` | UUID v4 string                          | Fresh random anonymous ID generated at send time; unlinkable to accounts                                                                                                                                                                                                                                                   |
+| `os_type`       | `"macos" \| "windows" \| "linux"`       | Coarse OS family                                                                                                                                                                                                                                                                                                           |
+| `os_version`    | `"14.6"`, `"11"`, `"10"`, `"6.8"`, etc. | Coarse major or `major.minor` version (no build hashes or hostnames)                                                                                                                                                                                                                                                       |
+| `ram_tier`      | `"8G" \| "16G" \| "24G" \| "32G+"`      | Bucketed physical memory tier                                                                                                                                                                                                                                                                                              |
+| `app_version`   | Semver string (e.g. `"0.2.7"`)          | Effective desktop app version (shell or active 2+1 bundle version)                                                                                                                                                                                                                                                         |
+| `channel`       | `"stable" \| "beta" \| "canary"`        | Effective release channel resolved at send time: active non-`stable` 2+1 release channel (`beta`/`canary`), else SemVer prerelease suffix (`-beta*`/`-rc*` -> `"beta"`, other prereleases such as `-canary*`/`-v2test*` -> `"canary"`), else `LINGER_UPDATE_CHANNEL`, else `config.updateChannel` defaulting to `"stable"` |
 
 No audio, transcripts, chats, account identifiers, error codes, crash stacks,
 or usage counts are ever collected or sent.

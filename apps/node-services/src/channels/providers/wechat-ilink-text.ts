@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 
 import {
-  MARKDOWN_INLINE_CODE_SPLIT,
   MARKDOWN_LINK_LABEL,
   MARKDOWN_LINK_URL,
+  splitMarkdownInlineCode,
 } from "@linger/service-kit/channel-bridge";
 
 import {
@@ -62,17 +62,13 @@ function stripWeChatUnsupportedEmphasis(text: string): string {
 }
 
 function filterWeChatInline(line: string): string {
-  const parts = line.split(MARKDOWN_INLINE_CODE_SPLIT);
   const out: string[] = [];
-  for (let i = 0; i < parts.length; i += 1) {
-    if (i % 3 === 1) {
-      const ticks = parts[i] ?? "";
-      const code = parts[i + 1] ?? "";
-      out.push(`${ticks}${code}${ticks}`);
-      i += 1;
+  for (const part of splitMarkdownInlineCode(line)) {
+    if (part.kind === "code") {
+      out.push(`${part.ticks}${part.raw}${part.ticks}`);
       continue;
     }
-    const withoutImages = (parts[i] ?? "").replace(WECHAT_MD_IMAGE, "");
+    const withoutImages = part.text.replace(WECHAT_MD_IMAGE, "");
     const segments = withoutImages.split(WECHAT_MD_LINK);
     for (let j = 0; j < segments.length; j += 1) {
       const segment = segments[j] ?? "";

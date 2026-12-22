@@ -223,11 +223,10 @@ export function setActivePanelTab(scope: PanelTabScope, tabId: string) {
 
 export function restoreClosedPanelTab(scope: PanelTabScope) {
   const state = readPanelTabState(scope);
-  const tab = state.closedStack[0];
-  if (!tab) return state;
-  state.closedStack = state.closedStack.slice(1);
+  const tab = state.closedStack.shift();
+  if (!tab) return { state, restored: undefined };
   write(scope, state);
-  return openPanelTab(scope, {
+  const next = openPanelTab(scope, {
     kind: tab.kind,
     activityRunStatusId: tab.activityRunStatusId,
     activityRunId: tab.activityRunId,
@@ -238,6 +237,7 @@ export function restoreClosedPanelTab(scope: PanelTabScope) {
     title: tab.title,
     versionId: tab.versionId,
   });
+  return { state: next, restored: tab };
 }
 
 export function clearActivePanelTab(scope: PanelTabScope) {

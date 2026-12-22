@@ -299,6 +299,25 @@ export function MessageTimeline({
       waitingDecisionSince,
     ],
   );
+  // A voice reply can arrive without a new ordinary Run. Place each notice
+  // before the first strictly later visible message, keeping its actions.
+  const { noticesBefore, trailingNotices } = useMemo(() => {
+    const noticesBefore = new Map<string, AgentRunStatusView[]>();
+    const trailingNotices: AgentRunStatusView[] = [];
+    for (const row of terminalRunNotices) {
+      const next = candidateMessages.find((message) =>
+        isTimestampAfter(message.created_at, row.runStatus.updated_at),
+      );
+      if (!next) {
+        trailingNotices.push(row);
+        continue;
+      }
+      const rows = noticesBefore.get(next.id) ?? [];
+      rows.push(row);
+      noticesBefore.set(next.id, rows);
+    }
+    return { noticesBefore, trailingNotices };
+  }, [candidateMessages, terminalRunNotices]);
   const hasTimelineContent = Boolean(
     candidateMessages.length ||
     pendingMessages.length ||
@@ -386,15 +405,26 @@ export function MessageTimeline({
         }
       />
     ));
+  const renderNotices = (rows: readonly AgentRunStatusView[]) => (
+    <TerminalRunNoticeRows
+      onOpenAgentActivity={onOpenAgentActivity}
+      redeliverRoomRun={redeliverRoomRun}
+      rows={rows}
+      scopeKey={scopeKey}
+      t={t}
+    />
+  );
   const renderMessage = (message: TeamHubMessage, index: number) => {
     const previous = candidateMessages[index - 1];
     const startsConversation = messageStartsConversation(message, previous);
     const before = repliesBefore.get(message.id);
+    const notices = noticesBefore.get(message.id);
     const previousAuthor =
       previous && !isRoomNotice(previous) ? previous.author.id : undefined;
     return (
       <Fragment key={message.id}>
         {renderReplies(before, previousAuthor)}
+        {notices && renderNotices(notices)}
         {startsConversation ? (
           <div className="room-conversation-time text-center text-xs text-app-subtle">
             <time dateTime={message.created_at}>
@@ -408,6 +438,7 @@ export function MessageTimeline({
             !settledLiveReplyMessageIds.has(message.id)
           }
           showAuthor={
+            Boolean(notices) ||
             startsConversation ||
             (before?.at(-1)?.actor.id ?? previousAuthor) !== message.author.id
           }
@@ -614,13 +645,7 @@ export function MessageTimeline({
                 );
               });
             })()}
-            <TerminalRunNoticeRows
-              onOpenAgentActivity={onOpenAgentActivity}
-              redeliverRoomRun={redeliverRoomRun}
-              rows={terminalRunNotices}
-              scopeKey={scopeKey}
-              t={t}
-            />
+            {renderNotices(trailingNotices)}
             {terminalNotice ? (
               <ChatTimelineNotice role="status">
                 {terminalNotice}

@@ -105,7 +105,12 @@ export function DecisionActions({
   onApprove: () => void;
   onDeny: (reason?: string) => void;
   reasonMode: "none" | "optional" | "required";
-  remember?: { label: string; onApprove: () => void; voiceRisk?: VoiceRisk };
+  remember?: {
+    approveLabel?: string;
+    label: string;
+    onApprove: () => void;
+    voiceRisk?: VoiceRisk;
+  };
 }) {
   const t = useT();
   const [composing, setComposing] = useState(false);
@@ -249,7 +254,9 @@ export function DecisionActions({
         }
         tone="primary"
       >
-        {approveLabel}
+        {remember && rememberChecked
+          ? (remember.approveLabel ?? approveLabel)
+          : approveLabel}
       </CardButton>
     </CardActions>
   );
