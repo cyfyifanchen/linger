@@ -9,11 +9,14 @@ import { openRoomDocumentSession } from "./room-document-collaboration";
 import {
   deleteRoomDocumentLocalCopies,
   getDocumentPersistenceSnapshot,
+  hasUnsavedAccountDocuments,
   hasUnsavedRoomDocumentChanges,
+  registerOpenDocumentSession,
   probePersistedDocumentUnsavedChanges,
-  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
+  ROOM_DOCUMENT_LOCAL_ACK_KEY,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
+import { documentCopyStamp } from "./room-document-save-tracker";
 
 vi.mock("@hocuspocus/provider", () => ({
   HocuspocusProvider: class {
@@ -57,7 +60,7 @@ describe("Room Document local copies", () => {
     expect(await copyNames()).toEqual([copyName("actor-a", "document-1")]);
   });
 
-  it("persists the unsaved marker in real IndexedDB across reopen and wipes it on local copy deletion", async () => {
+  it("restores unconfirmed IndexedDB edits until local copy deletion", async () => {
     const editor = await openSession({
       actorId: "actor-a",
       documentId: "document-cold-idb",
@@ -89,7 +92,7 @@ describe("Room Document local copies", () => {
     ).toBe(false);
   });
 
-  it("probes IndexedDB cold-start unsaved markers without opening an editor and isolates actors", async () => {
+  it("checks persisted changes on cold start without opening an editor and isolates actors", async () => {
     const dirtyId = "document-probe-dirty";
     const dirtyDoc = new Y.Doc();
     const dirtyPersistence = new IndexeddbPersistence(
@@ -98,7 +101,7 @@ describe("Room Document local copies", () => {
     );
     await dirtyPersistence.whenSynced;
     dirtyDoc.getText("draft").insert(0, "unsaved offline body");
-    await dirtyPersistence.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+
     await dirtyPersistence.destroy();
     dirtyDoc.destroy();
 
@@ -166,7 +169,7 @@ describe("Room Document local copies", () => {
     ).toBe(false);
     expect(getMailCanvasPersistenceStatus(dirtyId, ["actor-b"])).toBe("saved");
 
-    // Clean draft with saved IndexedDB history (no unsaved marker).
+    // A saved draft has a checkpoint matching its local history.
     const cleanId = "document-probe-clean-history";
     const cleanDoc = new Y.Doc();
     const cleanPersistence = new IndexeddbPersistence(
@@ -175,6 +178,10 @@ describe("Room Document local copies", () => {
     );
     await cleanPersistence.whenSynced;
     cleanDoc.getText("draft").insert(0, "saved history");
+    await cleanPersistence.set(
+      ROOM_DOCUMENT_LOCAL_ACK_KEY,
+      documentCopyStamp(cleanDoc),
+    );
     await cleanPersistence.destroy();
     cleanDoc.destroy();
 
@@ -194,6 +201,111 @@ describe("Room Document local copies", () => {
     expect(getMailCanvasPersistenceStatus(cleanId, ["actor-a"])).toBe("saved");
   });
 
+  it("keeps the active account's check when an older probe completes late", async () => {
+    const documentId = "account-switch";
+    const databases = indexedDB.databases.bind(indexedDB);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(indexedDB, "databases").mockImplementationOnce(async () => {
+      await gate;
+      return databases();
+    });
+    const first = probePersistedDocumentUnsavedChanges({
+      documentId,
+      actorIds: ["a"],
+    });
+    await probePersistedDocumentUnsavedChanges({ documentId, actorIds: ["b"] });
+    release();
+    await first;
+    expect(getMailCanvasPersistenceStatus(documentId, ["b"])).toBe("saved");
+  });
+
+  it("does not forget closed edits when deleting a copy fails", async () => {
+    const documentId = "failed-delete";
+    const editor = await openSession({ actorId: "a", documentId });
+    editor.document.getText("draft").insert(0, "offline");
+    await editor.destroy();
+    vi.spyOn(indexedDB, "databases").mockRejectedValueOnce(
+      new Error("read failed"),
+    );
+    await expect(
+      deleteRoomDocumentLocalCopies({ documentId, actorIds: ["a"] }),
+    ).rejects.toThrow("read failed");
+    expect(getMailCanvasPersistenceStatus(documentId, ["a"])).toBe(
+      "unsaved_closed",
+    );
+    expect(await copyNames()).toContain(copyName("a", documentId));
+  });
+
+  it("requires a matching acknowledgement for a legacy copy with local content", async () => {
+    const documentId = "legacy-draft";
+    const doc = new Y.Doc();
+    const store = new IndexeddbPersistence(copyName("legacy", documentId), doc);
+    await store.whenSynced;
+    doc.getText("draft").insert(0, "offline");
+    await store.destroy();
+    doc.destroy();
+    expect(await hasUnsavedAccountDocuments(["other"])).toBe(false);
+    expect(await hasUnsavedAccountDocuments(["legacy"])).toBe(true);
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        documentId,
+        actorIds: ["legacy"],
+      }),
+    ).toBe(true);
+    const restored = await openSession({ actorId: "legacy", documentId });
+    expect(hasUnsavedRoomDocumentChanges()).toBe(true);
+    await restored.destroy();
+  });
+
+  it("notices an edit started while logout was reading the stored copies", async () => {
+    let edited = false;
+    const session = registerOpenDocumentSession({
+      actorId: "active",
+      documentId: "during-logout",
+      close: async () => undefined,
+      hasUnsavedChanges: () => edited,
+    });
+    try {
+      const check = hasUnsavedAccountDocuments(["active"]);
+      edited = true;
+      expect(await check).toBe(true);
+    } finally {
+      edited = false;
+      session.unregister();
+    }
+  });
+
+  it("ignores an older editor's ACK after a second editor closed offline", () => {
+    const documentId = "overlapping-editors";
+    const editor = {
+      actorId: "actor",
+      documentId,
+      close: async () => undefined,
+      hasUnsavedChanges: () => false,
+    };
+    const older = registerOpenDocumentSession(editor);
+    const offline = registerOpenDocumentSession({
+      ...editor,
+      hasUnsavedChanges: () => true,
+    });
+    offline.unregister();
+    older.reportSaveState({ saved: true, durableSequence: 1 });
+    older.unregister();
+    expect(getMailCanvasPersistenceStatus(documentId, ["actor"])).toBe(
+      "unsaved_closed",
+    );
+
+    const restored = registerOpenDocumentSession({ ...editor });
+    restored.reportSaveState({ saved: true, durableSequence: 2 });
+    restored.unregister();
+    expect(
+      getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+    ).toBe(false);
+  });
+
   it("recovers Send when reopening a draft after an IndexedDB probe failure", async () => {
     const docId = "document-probe-fail-recover";
     const spy = vi
@@ -207,7 +319,9 @@ describe("Room Document local copies", () => {
     ).rejects.toThrow("IndexedDB unavailable");
     spy.mockRestore();
 
-    expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe("checking");
+    expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe(
+      "check_failed",
+    );
 
     const reopened = await openSession({
       actorId: "actor-a",

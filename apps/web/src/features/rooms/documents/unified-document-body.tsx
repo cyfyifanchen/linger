@@ -34,7 +34,7 @@ import type {
 } from "./room-document-blocknote-editor";
 import type { RoomDocumentCollaborationSession } from "./room-document-collaboration";
 import type { UnifiedDocumentPageModel } from "./use-unified-document-page-model";
-import { MailCanvasSaveSync } from "./canvas/canvas-mail-send";
+import { MailCanvasSaveSync } from "./canvas/canvas-mail-sync";
 import { isMailCanvasTarget } from "./canvas/canvas-targets";
 
 interface UnifiedDocumentBodyProps {

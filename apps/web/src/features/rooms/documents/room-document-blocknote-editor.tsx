@@ -93,7 +93,7 @@ import {
   useCanvas,
 } from "./canvas/canvas-header";
 import { CanvasMailAttachments } from "./canvas/canvas-mail-attachments";
-import { CanvasMailSentSync } from "./canvas/canvas-mail-send";
+import { CanvasMailSentSync } from "./canvas/canvas-mail-sync";
 import { CanvasMailSender } from "./canvas/canvas-mail-sender";
 import { documentCommentsMessages } from "./document-comments.messages";
 import { documentEditorMessages as m } from "./document-editor.messages";

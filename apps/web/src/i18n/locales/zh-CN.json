@@ -2883,6 +2883,7 @@
     "desktopAccountUnavailable": "无法使用这台电脑的账号。请用邮箱和密码登录。",
     "teamHubUnreachable": "无法连接 TeamHub，请重试。",
     "logoutUnconfirmed": "无法确认是否已退出登录，请重试。",
+    "logoutUnverifiedDocuments": "无法检查文档是否还有未保存的修改。要退出登录并删除本地副本吗？",
     "logoutUnsavedDocuments": "有些文档的修改还没有保存。要退出登录并放弃这些修改吗？",
     "localOpeningTitle": "正在打开本地工作区…",
     "localOpeningSubtitle": "已自动连接本机服务，无需输入账号或密码。",
@@ -3639,6 +3640,7 @@
     "attachmentUnavailable": "这个附件无法下载。",
     "attachmentDownloadFailed": "无法下载附件。",
     "unsavedEditsReopen": "有未保存修改，请重新打开草稿完成保存",
+    "draftCheckFailed": "无法检查是否有未保存的修改。",
     "digestRefreshFailed": "刷新已保存草稿失败。"
   },
   "documentComments": {

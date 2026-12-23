@@ -24,7 +24,15 @@
   owns copy names and deletion: a Document's copies go when TeamHub denies
   access to it, and an account's copies go at logout. Close this tab's sessions on a copy before
   deleting it, and close on `versionchange` so other tabs never block a
-  deletion. It stays free of editor dependencies because logout imports it.
+  deletion. Only clear save state after deletion succeeds. Before signing out,
+  check the account's open sessions and closed copies and ask before discarding
+  edits if any are pending or the check fails.
+- A writable session records the acknowledged Yjs state vector and delete-set
+  fingerprint in IndexedDB. Read this checkpoint and the updates together.
+  Treat nonempty copies with a missing or stale checkpoint, including older
+  clients' copies, as pending until a matching durable ACK. An older editor
+  cannot clear a newer editor's unsaved close. Load the Yjs check lazily so
+  importing logout does not pull the editor into the initial bundle.
 - Test state invariants through the collaboration-session interface and test
   the real browser workflow with Playwright. Do not inspect provider or
   IndexedDB internals from component tests.

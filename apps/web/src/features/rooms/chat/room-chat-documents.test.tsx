@@ -1,6 +1,7 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
+import { documentCopyStamp } from "@/features/rooms/documents/room-document-save-tracker";
 import { defineGlobalProperty } from "@/test/global-properties";
 import {
   showDocument,
@@ -22,15 +23,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 
-import {
-  getMailCanvasPersistenceStatus,
-  MailCanvasSaveSync,
-} from "../documents/canvas/canvas-mail-send";
+import { getMailCanvasPersistenceStatus } from "../documents/canvas/canvas-mail-send";
+import { MailCanvasSaveSync } from "../documents/canvas/canvas-mail-sync";
 import {
   deleteRoomDocumentLocalCopies,
   registerOpenDocumentSession,
-  reportOpenDocumentSaveState,
-  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
+  ROOM_DOCUMENT_LOCAL_ACK_KEY,
   roomDocumentLocalCopyName,
 } from "../documents/room-document-local-copies";
 import { teamHubIdentityQueryKey } from "../room-queries";
@@ -426,7 +424,9 @@ describe("Room Chat", () => {
     expect(posted?.source_digest).toBe(shown);
 
     canEdit = false;
-    await queryClient.resetQueries({ queryKey: ["mail-canvas", document.id] });
+    await queryClient.resetQueries({
+      queryKey: ["teamhub", "mail-canvas", document.id],
+    });
     await waitFor(() =>
       expect(
         within(email).queryByRole("button", { name: "Don't send" }),
@@ -477,7 +477,7 @@ describe("Room Chat", () => {
     await waitFor(() => expect(send).toBeEnabled());
 
     let hasUnsaved = false;
-    const unregister = registerOpenDocumentSession({
+    const session = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -492,9 +492,8 @@ describe("Room Chat", () => {
 
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
@@ -510,9 +509,8 @@ describe("Room Chat", () => {
     };
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -526,7 +524,7 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(secondDigest);
-    unregister();
+    session.unregister();
     sidebar.unmount();
   });
 
@@ -573,7 +571,7 @@ describe("Room Chat", () => {
     await waitFor(() => expect(send).toBeEnabled());
 
     let hasUnsaved = false;
-    const unregister1 = registerOpenDocumentSession({
+    const session1 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -589,9 +587,8 @@ describe("Room Chat", () => {
     // Edit enters Local pending -> Send disables.
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
@@ -599,7 +596,7 @@ describe("Room Chat", () => {
 
     // Closing the sidebar BEFORE durable save MUST NOT re-enable Send with stale v1.
     act(() => {
-      unregister1({ closedWithUnsavedChanges: true });
+      session1.unregister();
     });
     sidebar1.unmount();
     expect(send).toBeDisabled();
@@ -617,7 +614,7 @@ describe("Room Chat", () => {
       to: "alice@acme.com",
     };
     hasUnsaved = false;
-    const unregister2 = registerOpenDocumentSession({
+    const session2 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -630,9 +627,8 @@ describe("Room Chat", () => {
       </QueryClientProvider>,
     );
     act(() => {
-      reportOpenDocumentSaveState(document.id, {
+      session2.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -644,7 +640,7 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(secondDigest);
-    unregister2();
+    session2.unregister();
     sidebar2.unmount();
   });
 
@@ -706,7 +702,7 @@ describe("Room Chat", () => {
 
     // 1) Save v2 -> v2 digest request starts and stays pending.
     let hasUnsaved = false;
-    const unregister1 = registerOpenDocumentSession({
+    const session1 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -715,17 +711,15 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -735,12 +729,11 @@ describe("Room Chat", () => {
     // 2) Continue editing v3 and close sidebar before v3 saves.
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: true,
         saved: false,
       });
-      unregister1({ closedWithUnsavedChanges: true });
+      session1.unregister();
     });
     expect(send).toBeDisabled();
     expect(within(email).getByRole("status")).toHaveTextContent(
@@ -768,7 +761,7 @@ describe("Room Chat", () => {
       to: "alice@acme.com",
     };
     hasUnsaved = false;
-    const unregister2 = registerOpenDocumentSession({
+    const session2 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -776,9 +769,8 @@ describe("Room Chat", () => {
       readOnly: false,
     });
     act(() => {
-      reportOpenDocumentSaveState(document.id, {
+      session2.reportSaveState({
         durableSequence: 3,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -790,7 +782,7 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(v3Digest);
-    unregister2();
+    session2.unregister();
   });
 
   it("retries failed mail digest refresh in place without triggering Send", async () => {
@@ -850,7 +842,7 @@ describe("Room Chat", () => {
     await waitFor(() => expect(send).toBeEnabled());
 
     let hasUnsaved = false;
-    const unregister = registerOpenDocumentSession({
+    const session = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -859,17 +851,15 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -894,7 +884,7 @@ describe("Room Chat", () => {
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(postCount).toBe(1);
     expect(posted?.source_digest).toBe(v2Digest);
-    unregister();
+    session.unregister();
   });
 
   it("keeps Send enabled after opening offline without edits and ignores late digest after local-copy deletion", async () => {
@@ -950,7 +940,7 @@ describe("Room Chat", () => {
     await waitFor(() => expect(send).toBeEnabled());
 
     // 1) Open session offline without local edits and close -> Send stays enabled.
-    const unregisterOffline = registerOpenDocumentSession({
+    const sessionOffline = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -958,21 +948,20 @@ describe("Room Chat", () => {
       readOnly: false,
     });
     act(() => {
-      reportOpenDocumentSaveState(document.id, {
-        hasUnsavedChanges: false,
+      sessionOffline.reportSaveState({
         saved: false,
       });
-      unregisterOffline({ closedWithUnsavedChanges: false });
+      sessionOffline.unregister();
     });
     expect(send).toBeEnabled();
     expect(within(email).queryByRole("status")).toBeNull();
 
     // 2) Save v2 so v2 digest is in flight, then delete local copies -> late v2 is ignored.
     let hasUnsaved = false;
-    const unregisterEdited = registerOpenDocumentSession({
+    const sessionEdited = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => {
-        unregisterEdited({ deletedLocalCopies: true });
+        sessionEdited.unregister();
       },
       documentId: document.id,
       hasUnsavedChanges: () => hasUnsaved,
@@ -980,17 +969,15 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      sessionEdited.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      sessionEdited.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -1106,10 +1093,10 @@ describe("Room Chat", () => {
 
     // 1) Epoch 0 save starts digest fetch #2 (kept pending).
     let hasUnsaved = false;
-    const unregister0 = registerOpenDocumentSession({
+    const session0 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => {
-        unregister0({ deletedLocalCopies: true });
+        session0.unregister();
       },
       documentId: document.id,
       hasUnsavedChanges: () => hasUnsaved,
@@ -1117,17 +1104,15 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session0.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session0.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -1146,12 +1131,12 @@ describe("Room Chat", () => {
     act(() => {
       void queryClient.refetchQueries({
         exact: true,
-        queryKey: ["mail-canvas", document.id],
+        queryKey: ["teamhub", "mail-canvas", document.id],
       });
     });
     await waitFor(() => expect(getCount).toBe(3));
 
-    const unregister1 = registerOpenDocumentSession({
+    const session1 = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -1160,17 +1145,15 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session1.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
@@ -1207,7 +1190,7 @@ describe("Room Chat", () => {
     fireEvent.click(send);
     expect(await within(email).findByText("Sent")).toBeVisible();
     expect(posted?.source_digest).toBe(newEpochDigest);
-    unregister1();
+    session1.unregister();
   });
 
   it("places the disconnected account note in the footer leading slot beside the action buttons", async () => {
@@ -1313,7 +1296,7 @@ describe("Room Chat", () => {
     );
 
     let hasUnsaved = false;
-    const unregister = registerOpenDocumentSession({
+    const session = registerOpenDocumentSession({
       actorId: "actor-1",
       close: async () => undefined,
       documentId: document.id,
@@ -1322,23 +1305,23 @@ describe("Room Chat", () => {
     });
     act(() => {
       hasUnsaved = true;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 1,
-        hasUnsavedChanges: true,
         saved: false,
       });
     });
     act(() => {
       hasUnsaved = false;
-      reportOpenDocumentSaveState(document.id, {
+      session.reportSaveState({
         durableSequence: 2,
-        hasUnsavedChanges: false,
         saved: true,
       });
     });
 
     await waitFor(() =>
-      expect(getMailCanvasPersistenceStatus(document.id)).toBe("digest_failed"),
+      expect(
+        getMailCanvasPersistenceStatus(document.id, undefined, queryClient),
+      ).toBe("digest_failed"),
     );
     expect(getCount).toBe(2);
     expect(within(email).getByRole("status")).toHaveTextContent(
@@ -1347,7 +1330,7 @@ describe("Room Chat", () => {
     expect(within(email).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(within(email).getByRole("button", { name: "Send" })).toBeDisabled();
     expect(postCount).toBe(0);
-    unregister();
+    session.unregister();
   });
 
   it("checks IndexedDB on cold start without opening the side panel: locks unsaved offline drafts and enables saved drafts only after verification", async () => {
@@ -1374,7 +1357,7 @@ describe("Room Chat", () => {
       );
       await dirtyDb.whenSynced;
       dirtyYDoc.getText("draft").insert(0, "unsaved offline body");
-      await dirtyDb.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+
       await dirtyDb.destroy();
       dirtyYDoc.destroy();
 
@@ -1390,6 +1373,10 @@ describe("Room Chat", () => {
       );
       await cleanDb.whenSynced;
       cleanYDoc.getText("draft").insert(0, "already saved history");
+      await cleanDb.set(
+        ROOM_DOCUMENT_LOCAL_ACK_KEY,
+        documentCopyStamp(cleanYDoc),
+      );
       await cleanDb.destroy();
       cleanYDoc.destroy();
 
@@ -1437,7 +1424,7 @@ describe("Room Chat", () => {
       });
 
       // Hold indexedDB.databases() to verify Send stays disabled BEFORE the
-      // local marker check completes.
+      // local copy check completes.
       const realDatabases = idb.databases.bind(idb);
       let releaseDatabases!: () => void;
       const databasesGate = new Promise<void>((resolve) => {
@@ -1514,8 +1501,31 @@ describe("Room Chat", () => {
       expect(within(cleanCard).queryByRole("status")).toBeNull();
       expect(postCount).toBe(0);
 
-      // Failing IndexedDB probe must fail closed (Send stays disabled) and
-      // recover once the user reopens the draft cleanly.
+      // Another tab can edit after this tab's clean check. A deletion does
+      // not advance the Yjs state vector. The saved delete set must match too.
+      const otherDoc = new Y.Doc();
+      const otherCopy = new IndexeddbPersistence(
+        roomDocumentLocalCopyName({
+          actorId,
+          documentId: cleanDoc.id,
+          schemaVersion: 1,
+          stateHashVersion: 1,
+        }),
+        otherDoc,
+      );
+      await otherCopy.whenSynced;
+      otherDoc.getText("draft").delete(0, 1);
+      await otherCopy.destroy();
+      otherDoc.destroy();
+      fireEvent.click(within(cleanCard).getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(within(cleanCard).getByRole("status")).toHaveTextContent(
+          "Unsaved changes",
+        ),
+      );
+      expect(postCount).toBe(0);
+
+      // Retry checks storage without dispatching an email.
       databasesSpy.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
       appendCommittedMessage(queryClient, {
         ...message("message-cold-error", "Error cold draft"),
@@ -1537,26 +1547,35 @@ describe("Room Chat", () => {
       });
       await waitFor(() =>
         expect(getMailCanvasPersistenceStatus(failDoc.id, [actorId])).toBe(
-          "checking",
+          "check_failed",
         ),
       );
       expect(
         within(errorCard).getByRole("button", { name: "Send" }),
       ).toBeDisabled();
 
-      const unregisterRecovered = registerOpenDocumentSession({
-        actorId,
-        close: async () => undefined,
-        documentId: failDoc.id,
-        hasUnsavedChanges: () => false,
-        readOnly: false,
+      const retry = await within(errorCard).findByRole("button", {
+        name: "Retry",
       });
+      expect(errorCard).toHaveTextContent("Couldn't check for unsaved edits.");
+      fireEvent.click(retry);
       await waitFor(() =>
         expect(
           within(errorCard).getByRole("button", { name: "Send" }),
         ).toBeEnabled(),
       );
-      unregisterRecovered();
+      expect(postCount).toBe(0);
+
+      // The next account gets a separate clean-to-dirty check.
+      await deleteRoomDocumentLocalCopies({
+        actorIds: [actorId],
+        documentId: cleanDoc.id,
+      });
+      await waitFor(() =>
+        expect(
+          within(cleanCard).getByRole("button", { name: "Send" }),
+        ).toBeEnabled(),
+      );
 
       // In-tab account switch after session expiry must immediately disable
       // Send while re-probing the new account (never reusing the prior account).
@@ -1573,7 +1592,7 @@ describe("Room Chat", () => {
       );
       await switchedDb.whenSynced;
       switchedYDoc.getText("draft").insert(0, "unsaved for switched actor");
-      await switchedDb.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
+
       await switchedDb.destroy();
       switchedYDoc.destroy();
 

@@ -7,11 +7,12 @@ import * as Y from "yjs";
 
 import {
   registerOpenDocumentSession,
-  reportOpenDocumentSaveState,
-  ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY,
+  ROOM_DOCUMENT_LOCAL_ACK_KEY,
   roomDocumentLocalCopyName,
 } from "./room-document-local-copies";
 import {
+  documentCopyStamp,
+  hasUnconfirmedContent,
   RoomDocumentSaveTracker,
   type RoomDocumentSaveSnapshot,
 } from "./room-document-save-tracker";
@@ -69,13 +70,14 @@ export async function openRoomDocumentSession(input: {
   const persistence = input.readOnly
     ? undefined
     : new IndexeddbPersistence(roomDocumentLocalCopyName(input), document);
-  let restoredUnsavedLocalChanges = false;
+  let confirmedStamp: unknown;
   if (persistence !== undefined) {
     try {
       await persistence.whenSynced;
-      restoredUnsavedLocalChanges =
-        (await persistence.get(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY)) ===
-        "1";
+      confirmedStamp = await persistence.get(ROOM_DOCUMENT_LOCAL_ACK_KEY);
+      if (hasUnconfirmedContent(document, confirmedStamp)) {
+        tracker.markRestoredUnsavedLocalChanges();
+      }
       if (document.getXmlFragment("prosemirror").length > 0) {
         const { recoverRoomDocumentPastedMedia } =
           await import("./room-document-markdown-paste");
@@ -90,9 +92,6 @@ export async function openRoomDocumentSession(input: {
       document.destroy();
       throw error;
     }
-  }
-  if (restoredUnsavedLocalChanges) {
-    tracker.markRestoredUnsavedLocalChanges();
   }
   tracker.markLocalHydrated();
 
@@ -154,50 +153,28 @@ export async function openRoomDocumentSession(input: {
   // A preconnected socket does not replay its status event on attachment.
   if (websocketProvider.status === "connected") tracker.setConnected(true);
   let destroyed = false;
-  let persistedUnsavedMarker = restoredUnsavedLocalChanges;
-  let markerWriteChain: Promise<void> = Promise.resolve();
-  const syncUnsavedMarker = (hasUnsaved: boolean) => {
-    if (persistence === undefined || persistedUnsavedMarker === hasUnsaved) {
-      return;
-    }
-    persistedUnsavedMarker = hasUnsaved;
-    markerWriteChain = markerWriteChain
+  // Only a matching durable ACK can certify a particular local copy. A failed
+  // write leaves an older stamp, which cannot certify a later edit.
+  let checkpoint = Promise.resolve();
+  const persistAcknowledgement = () => {
+    if (!persistence) return;
+    const stamp = documentCopyStamp(document);
+    if (confirmedStamp === stamp) return;
+    confirmedStamp = stamp;
+    checkpoint = checkpoint
       .then(async () => {
-        if (hasUnsaved) {
-          await persistence.set(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY, "1");
-        } else {
-          await persistence.del(ROOM_DOCUMENT_UNSAVED_LOCAL_CHANGES_KEY);
-        }
+        await persistence.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, stamp);
       })
       .catch(() => {
-        if (!destroyed && persistedUnsavedMarker === hasUnsaved) {
-          persistedUnsavedMarker = !hasUnsaved;
-        }
+        if (confirmedStamp === stamp) confirmedStamp = undefined;
       });
   };
-  if (tracker.hasUnsavedLocalChanges()) {
-    syncUnsavedMarker(true);
-  }
-  const markLocalEditInIndexedDb = (transaction: Y.Transaction) => {
-    if (transaction.local && transaction.changedParentTypes.size > 0) {
-      syncUnsavedMarker(true);
-    }
-  };
-  if (!input.readOnly) {
-    document.on("afterTransaction", markLocalEditInIndexedDb);
-  }
   const reportSaveState = () => {
     const snap = tracker.getSnapshot();
-    const hasUnsavedChanges = tracker.hasUnsavedLocalChanges();
     const saved = snap.status === "Saved" && snap.protocolError === undefined;
-    if (hasUnsavedChanges) {
-      syncUnsavedMarker(true);
-    } else if (saved) {
-      syncUnsavedMarker(false);
-    }
-    reportOpenDocumentSaveState(input.documentId, {
+    if (saved) persistAcknowledgement();
+    registration.reportSaveState({
       durableSequence: snap.durableSequence,
-      hasUnsavedChanges,
       saved,
     });
   };
@@ -207,24 +184,17 @@ export async function openRoomDocumentSession(input: {
       return;
     }
     destroyed = true;
-    if (!input.readOnly) {
-      document.off("afterTransaction", markLocalEditInIndexedDb);
-    }
-    const closedWithUnsavedChanges =
-      !input.readOnly &&
-      !deletedLocalCopies &&
-      tracker.hasUnsavedLocalChanges();
     unsubscribePersistence?.();
     if (!input.readOnly && !deletedLocalCopies) {
       reportSaveState();
     }
-    unregister({ closedWithUnsavedChanges, deletedLocalCopies });
+    registration.unregister();
     window.removeEventListener("offline", markBrowserOffline);
     window.removeEventListener("online", markBrowserOnline);
     provider.destroy();
     websocketProvider.destroy();
     tracker.destroy();
-    await markerWriteChain;
+    await checkpoint;
     await persistence?.destroy();
     document.destroy();
   };
@@ -236,7 +206,7 @@ export async function openRoomDocumentSession(input: {
     await destroyWithReason(true);
     input.onLocalCopiesDeleted?.();
   };
-  const unregister = registerOpenDocumentSession({
+  const registration = registerOpenDocumentSession({
     actorId: input.actorId,
     close: closeForDeletion,
     documentId: input.documentId,

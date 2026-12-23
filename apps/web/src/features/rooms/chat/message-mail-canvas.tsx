@@ -22,11 +22,7 @@ import {
   CardDone,
   CardError,
 } from "../cards/card-shell";
-import {
-  progressText,
-  useMailCanvasPersistenceStatus,
-  useMailCanvasSend,
-} from "../documents/canvas/canvas-mail-send";
+import { useMailCanvasSend } from "../documents/canvas/canvas-mail-send";
 import { chatMessages } from "./chat.messages";
 
 /**
@@ -45,8 +41,7 @@ export function MessageMailCanvas({
   onOpen: () => void;
 }) {
   const { client } = useTeamHubRuntime();
-  const persistence = useMailCanvasPersistenceStatus(documentId);
-  const mail = useMailCanvasSend(client, documentId, persistence);
+  const mail = useMailCanvasSend(client, documentId);
   const t = useT();
   if (!mail.mail) return fallback;
   const { subject, to } = mail.mail;
@@ -137,10 +132,7 @@ function MailCardFooter({
     return (
       <CardDone
         icon={Loading03Icon}
-        text={
-          progressText(status ?? "queued", mail.app, t) ??
-          t(chatMessages.emailSending)
-        }
+        text={mail.note ?? t(chatMessages.emailSending)}
         tone="muted"
       />
     );
@@ -199,14 +191,14 @@ function MailCardFooter({
       </Select>
     ) : undefined;
   const statusNote = mail.note ? (
-    mail.digestRefreshFailed ? (
+    mail.refreshFailed ? (
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-app-muted">
         <p className="min-w-0 truncate" role="status" title={mail.note}>
           {mail.note}
         </p>
         <button
           className="shrink-0 cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
-          onClick={mail.retryDigestRefresh}
+          onClick={mail.retryRefresh}
           type="button"
         >
           {t(commonMessages.retry)}

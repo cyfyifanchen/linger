@@ -5,7 +5,7 @@ import { useNavigate } from "react-router";
 import { browserRoomMessageOutbox } from "@/features/rooms/chat/room-message-outbox";
 import {
   deleteRoomDocumentLocalCopies,
-  hasUnsavedRoomDocumentChanges,
+  hasUnsavedAccountDocuments,
 } from "@/features/rooms/documents/room-document-local-copies";
 import { teamHubIdentityQueryOptions } from "@/features/rooms/room-queries";
 import { teamHubDone } from "@/features/teamhub/teamhub-api";
@@ -36,6 +36,13 @@ export function useLogout({ returnTo }: { returnTo?: string } = {}) {
       const identity = await queryClient.ensureQueryData(
         teamHubIdentityQueryOptions(client),
       );
+      const actorIds = identity.actors.map((actor) => actor.id);
+      const warning = await hasUnsavedAccountDocuments(actorIds).then(
+        (unsaved) =>
+          unsaved ? authMessages.logoutUnsavedDocuments : undefined,
+        () => authMessages.logoutUnverifiedDocuments,
+      );
+      if (warning && !window.confirm(translate(warning))) return;
       await browserRoomMessageOutbox.clearAccount(identity.account.id);
       markDesktopLocalAccountSignedOut();
       try {
@@ -57,9 +64,7 @@ export function useLogout({ returnTo }: { returnTo?: string } = {}) {
       // The editors here have unmounted; editors in other tabs close when the
       // deletion reaches them and cannot reopen without the Session. A copy
       // that fails to delete goes at the account's next logout.
-      await deleteRoomDocumentLocalCopies({
-        actorIds: identity.actors.map((actor) => actor.id),
-      }).catch(() => undefined);
+      await deleteRoomDocumentLocalCopies({ actorIds }).catch(() => undefined);
       announceTeamHubAuthenticationRequired();
     },
     onSettled: () => {
@@ -72,11 +77,6 @@ export function useLogout({ returnTo }: { returnTo?: string } = {}) {
     isPending: mutation.isPending,
     mutate: () => {
       if (pending.current) return;
-      if (
-        hasUnsavedRoomDocumentChanges() &&
-        !window.confirm(translate(authMessages.logoutUnsavedDocuments))
-      )
-        return;
       pending.current = true;
       mutation.mutate();
     },

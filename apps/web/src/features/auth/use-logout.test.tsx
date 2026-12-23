@@ -24,7 +24,10 @@ import {
   writeRoomComposerDraft,
 } from "@/features/rooms/room-drafts";
 import { teamHubAuthenticationSignals } from "@/features/teamhub/teamhub-authentication";
-import { registerOpenDocumentSession } from "@/features/rooms/documents/room-document-local-copies";
+import {
+  deleteRoomDocumentLocalCopies,
+  registerOpenDocumentSession,
+} from "@/features/rooms/documents/room-document-local-copies";
 import { defineGlobalProperty } from "@/test/global-properties";
 import {
   isDesktopLocalAccountSignedOut,
@@ -46,7 +49,7 @@ function openDocumentSessions(actorIds: readonly string[]) {
         close: () => closeDocumentSession(actorId),
         documentId: "document-1",
         hasUnsavedChanges: () => documentEditsUnsaved,
-      }),
+      }).unregister,
     );
   }
 }
@@ -250,13 +253,15 @@ describe("useLogout", () => {
     renderLogout(runtime);
 
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
-    expect(confirm).toHaveBeenCalledWith(LOGOUT_UNSAVED_DOCUMENT_MESSAGE);
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(LOGOUT_UNSAVED_DOCUMENT_MESSAGE),
+    );
     expect(revoke).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Log out" })).toBeEnabled();
 
     confirm.mockClear().mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
-    expect(confirm).toHaveBeenCalledOnce();
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/login$/),
     );
@@ -266,6 +271,60 @@ describe("useLogout", () => {
         identity.actors.map((actor) => [actor.id]),
       ),
     );
+  });
+
+  it("asks before clearing a draft whose editor closed while offline", async () => {
+    const runtime = await testRuntime();
+    const revoke = vi.fn(() => undefined);
+    runtime.server.on("POST", "/v0/auth/logout", revoke);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const session = registerOpenDocumentSession({
+      actorId: runtime.seed.identity.actors[0]!.id,
+      documentId: "offline-mail",
+      hasUnsavedChanges: () => true,
+      close: async () => undefined,
+    });
+    session.unregister();
+    renderLogout(runtime);
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(revoke).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Log out" })).toBeEnabled(),
+    );
+    await deleteRoomDocumentLocalCopies({
+      actorIds: [runtime.seed.identity.actors[0]!.id],
+      documentId: "offline-mail",
+    });
+  });
+
+  it("keeps the account and outbox when the local check fails and logout is canceled", async () => {
+    const runtime = await testRuntime();
+    const revoke = vi.fn(() => undefined);
+    runtime.server.on("POST", "/v0/auth/logout", revoke);
+    const clear = vi
+      .spyOn(browserRoomMessageOutbox, "clearAccount")
+      .mockResolvedValue();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.stubGlobal("indexedDB", {
+      databases: async () => {
+        throw new Error("unavailable");
+      },
+    });
+    try {
+      renderLogout(runtime);
+      fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+      await waitFor(() =>
+        expect(confirm).toHaveBeenCalledWith(
+          expect.stringContaining("Couldn't check"),
+        ),
+      );
+      expect(clear).not.toHaveBeenCalled();
+      expect(revoke).not.toHaveBeenCalled();
+      expect(isDesktopLocalAccountSignedOut()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("rejects an external return destination", async () => {

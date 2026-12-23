@@ -172,9 +172,7 @@ export class RoomDocumentSaveTracker {
   }
 
   /**
-   * Marks that local persistence (IndexedDB) recorded unpersisted local edits
-   * from an earlier session, keeping the session locked across a cold start
-   * even before the first durability ACK arrives.
+   * Keep restored edits pending until a durable ACK confirms their content.
    */
   markRestoredUnsavedLocalChanges(): void {
     if (this.#readOnly) {
@@ -459,6 +457,40 @@ function stateVectorExceedsHead(
     }
   }
   return false;
+}
+
+/** Insertions advance the vector, but a deletion can leave it unchanged. */
+export function documentCopyStamp(document: Y.Doc): string {
+  return (
+    bytesToBase64(Y.encodeStateVector(document)) +
+    ":" +
+    fingerprintRoomDocumentDeletes(document)
+  );
+}
+
+export function hasUnconfirmedContent(
+  document: Y.Doc,
+  stamp: unknown,
+): boolean {
+  return Boolean(
+    document.store.pendingStructs ||
+    document.store.pendingDs ||
+    (document.store.clients.size && stamp !== documentCopyStamp(document)),
+  );
+}
+
+/** Check the persisted edits, including those written by another tab or an older client. */
+export function hasUnconfirmedUpdates(
+  updates: Uint8Array[],
+  stamp: unknown,
+): boolean {
+  const document = new Y.Doc();
+  try {
+    for (const update of updates) Y.applyUpdate(document, update);
+    return hasUnconfirmedContent(document, stamp);
+  } finally {
+    document.destroy();
+  }
 }
 
 function localStateVectorMatchesHead(

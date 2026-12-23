@@ -738,13 +738,12 @@ computer` group. An absent model is downloadable unless the Computer refuses
   Send again and Don't send). Only members who can edit see the actions; with several active
   accounts for the target app, a left-slot pill chooses the sender, and when disconnected the
   connect-account note occupies that same left slot. Send binds to the real collaboration
-  session's durable save generation (`room-document-local-copies.ts` + `canvas-mail-send.tsx`),
-  waits for a version-matched `GET /v0/documents/{documentId}/mail` digest refresh (with an
-  inline GET-only `Retry` shown only alongside the digest-refresh failure note), probes
-  IndexedDB for a persisted unsaved-changes marker before enabling Send on cold start (even
-  without opening the side panel), and never unlocks when closed with unpersisted local
-  edits or restored offline changes. Clicking Send uploads to the mail provider; the
-  side-panel canvas has no Send.
+  session's durable save generation. The chat card and sidebar share a versioned
+  `GET /v0/documents/{documentId}/mail` refresh through React Query. The card checks
+  the active account's local copies on first use, on focus, and again before sending,
+  even if the sidebar is closed. Unconfirmed edits require reopening the draft to
+  finish saving. A failed local check or digest refresh offers an inline Retry that
+  only repeats the failed read. Only the chat card can send mail to the provider.
 - Active product data comes from TeamHub, never retired Workspace APIs. Web has
   no fixture backend and no build mode that swaps TeamHub out.
 - Unit tests that need TeamHub use `createTestTeamHubRuntime`

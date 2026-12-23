@@ -971,8 +971,8 @@ describe("Room Document collaboration", () => {
       "unsaved_closed",
     );
 
-    // 3) Reopen: old ACK must not unlock; only a matching newer ACK clears the
-    // IndexedDB unsaved marker and unlocks Send.
+    // 3) Reopen: old ACK must not unlock; only a matching newer ACK confirms
+    // the IndexedDB copy and unlocks Send.
     fakes.persistenceInputs.length = 0;
     fakes.realProviders.length = 0;
     BlackHoleWebSocket.instances.length = 0;
@@ -1029,7 +1029,7 @@ describe("Room Document collaboration", () => {
     };
 
     // 1) Session 1 edits and durably saves so IndexedDB holds history and the
-    // unsaved marker is cleared before exit.
+    // matching checkpoint before exit.
     const opening1 = openRoomDocumentSession(baseInput);
     fakes.resolvePersistence?.();
     const session1 = await opening1;
