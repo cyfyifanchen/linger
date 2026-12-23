@@ -25,6 +25,8 @@ const USAGE = `Usage:
 Options:
   --input <platform>:<label>[@<build>]:<file.json>[+<overlay.json>...]
                         Add a platform report (repeatable)
+  --failed-input <platform>:<label>[@<build>]:<file.json>
+                        Keep a failed runner's V5 report and fail the gate
   --blocked <platform>:<label>[@<build>]:<reason>
                         Record a blocked/unrunnable platform leg (repeatable)
   --gate-mode <mode>    large | small | pr (default: small)
@@ -61,12 +63,12 @@ export function parseSummarizeArgs(argv) {
     if (arg === "-h" || arg === "--help") {
       opts.help = true;
       return opts;
-    } else if (arg === "--input" && argv[i + 1]) {
+    } else if ((arg === "--input" || arg === "--failed-input") && argv[i + 1]) {
       const spec = argv[++i];
       const match = /^([^:]+):([^:]+):(.+)$/.exec(spec);
       if (!match) {
         throw new Error(
-          `Invalid --input "${spec}". Expected <platform>:<label>[@<build>]:<file.json>`,
+          `Invalid ${arg} "${spec}". Expected <platform>:<label>[@<build>]:<file.json>`,
         );
       }
       const platform = match[1].toLowerCase();
@@ -83,7 +85,9 @@ export function parseSummarizeArgs(argv) {
           }
         }
       }
-      opts.inputs.push({ platform, label, build, filePaths });
+      const input = { platform, label, build, filePaths };
+      if (arg === "--failed-input") input.runnerFailed = true;
+      opts.inputs.push(input);
     } else if (arg === "--blocked" && argv[i + 1]) {
       const spec = argv[++i];
       const match = /^([^:]+):([^:]+):(.+)$/.exec(spec);
@@ -323,6 +327,15 @@ function summarizeReportGroup(entry) {
   );
   const first = raws[0] || {};
 
+  if (
+    entry.runnerFailed &&
+    (raws.length !== 1 ||
+      first.dryRun ||
+      first.schemaVersion !== "cua-v5-report/v1")
+  ) {
+    throw new Error("--failed-input requires one non-dry-run V5 report");
+  }
+
   if (first.dryRun) {
     if (raws.length > 1) {
       throw new Error(
@@ -396,6 +409,7 @@ function summarizeReportGroup(entry) {
       effectiveTotals.rounds,
     );
     return {
+      runnerGate: entry.runnerFailed && !isObservationalE5 ? first.gate : null,
       rows: [
         {
           platform: first.meta?.platform || entry.platform,
@@ -522,9 +536,23 @@ export function aggregateReports(opts) {
   const rows = [];
   const allCaseStats = [];
   const allTrials = [];
+  const runnerFailures = [];
 
   for (const inp of opts.inputs) {
     const res = summarizeReportGroup(inp);
+    if (inp.runnerFailed) {
+      const [row] = res.rows;
+      row.runnerFailed = true;
+      if (!row.explicitGateFailed) row.status = "RUNNER_FAILED";
+      const { passed, reasons } = res.runnerGate || {};
+      const detail =
+        passed === false && Array.isArray(reasons) && reasons.length
+          ? ` (${reasons.join("; ")})`
+          : "";
+      runnerFailures.push(
+        `Runner failed on ${inp.platform}:${inp.label}${detail}`,
+      );
+    }
     rows.push(...res.rows);
     allCaseStats.push(...res.caseStats);
     allTrials.push(...res.trials);
@@ -593,6 +621,11 @@ export function aggregateReports(opts) {
 
     if (gate.dev.rounds > 0 && allCaseStats.length === 0) {
       gate.dev.passAt1 = Number((gate.dev.passed / gate.dev.rounds).toFixed(6));
+    }
+
+    if (runnerFailures.length > 0) {
+      gate.passed = false;
+      gate.reasons.push(...runnerFailures);
     }
 
     if (opts.blocked.length > 0) {

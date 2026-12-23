@@ -283,7 +283,7 @@ export async function main(argv = process.argv.slice(2)) {
             );
           } else {
             if (res.code !== 0) hadFailure = true;
-            validInputs.push({ osName, outJson });
+            validInputs.push({ osName, outJson, exitCode: res.code });
           }
         });
       } else {
@@ -304,7 +304,11 @@ export async function main(argv = process.argv.slice(2)) {
               );
             } else {
               if (remoteRes.exitCode !== 0) hadFailure = true;
-              validInputs.push({ osName, outJson });
+              validInputs.push({
+                osName,
+                outJson,
+                exitCode: remoteRes.exitCode,
+              });
             }
           } catch (err) {
             hadFailure = true;
@@ -334,7 +338,9 @@ export async function main(argv = process.argv.slice(2)) {
     gateMode,
   ];
   for (const item of validInputs) {
-    sumArgs.push("--input", `${item.osName}:${cfg.runtime}:${item.outJson}`);
+    const flag =
+      !cfg.dryRun && item.exitCode !== 0 ? "--failed-input" : "--input";
+    sumArgs.push(flag, `${item.osName}:${cfg.runtime}:${item.outJson}`);
   }
   for (const blk of blockedInputs) {
     sumArgs.push("--blocked", blk);

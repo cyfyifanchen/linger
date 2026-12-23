@@ -47,7 +47,7 @@
     "dompurify": "^3.4.17",
     "emojibase-data": "18.0.0",
     "jszip": "3.10.1",
-    "livekit-client": "2.22.2",
+    "livekit-client": "2.26.3",
     "mermaid": "^11.16.0",
     "micromark-util-character": "2.1.1",
     "motion": "^13.1.0",

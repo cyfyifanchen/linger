@@ -923,3 +923,229 @@ it("continues the same Room handoff with the Human's answer", async () => {
     },
   );
 });
+
+describe("post-delivery Next guidance in CLI output", () => {
+  it("prints Next guidance for human message send and leaves --json output unchanged", async () => {
+    const human = fixture();
+    expect(
+      await runCli(
+        ["message", "send", "--content", "Final answer"],
+        human.dependencies,
+      ),
+      human.stderr.join(""),
+    ).toBe(0);
+    expect(human.stdout.join("").trimEnd().split("\n").at(-1)).toBe(
+      "Next     Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).",
+    );
+
+    const json = fixture();
+    expect(
+      await runCli(
+        ["message", "send", "--content", "Final answer", "--json"],
+        json.dependencies,
+      ),
+      json.stderr.join(""),
+    ).toBe(0);
+    const rawJson = json.stdout.join("");
+    expect(rawJson).not.toContain("Next");
+    expect(JSON.parse(rawJson)).toEqual({
+      accepted: true,
+      target: { type: "room", id: "room_one" },
+      inbox_id: "room_one",
+      message_id: "message_one",
+      resources: [],
+      duplicate_request: false,
+    });
+  });
+
+  it("prints continuing Next guidance for --continuing and --continuing replay without altering --json", async () => {
+    const continuing = fixture();
+    expect(
+      await runCli(
+        ["message", "send", "--continuing", "--content", "Working on it"],
+        continuing.dependencies,
+      ),
+      continuing.stderr.join(""),
+    ).toBe(0);
+    const continuingOutput = continuing.stdout.join("");
+    expect(continuingOutput.trimEnd().split("\n").at(-1)).toBe(
+      "Next     Acknowledgement delivered. Continue your remaining steps and send the final result when ready.",
+    );
+    expect(continuingOutput).not.toContain("end the turn");
+
+    const replay = fixture();
+    replay.fetcher.mockResolvedValue(
+      Response.json({
+        accepted: true,
+        target: { type: "room", id: "room_one" },
+        inbox_id: "room_one",
+        message_id: "message_ack",
+        resources: [],
+        duplicate_request: true,
+        reason: "Original acknowledgement returned.",
+      }),
+    );
+    expect(
+      await runCli(
+        [
+          "message",
+          "send",
+          "--continuing",
+          "--content",
+          "Working on it",
+          "--operation-id",
+          "ack-retry",
+        ],
+        replay.dependencies,
+      ),
+      replay.stderr.join(""),
+    ).toBe(0);
+    const replayOutput = replay.stdout.join("");
+    expect(replayOutput).toContain("Already accepted");
+    expect(replayOutput.trimEnd().split("\n").at(-1)).toBe(
+      "Next     Acknowledgement was already delivered. Do not send it again; continue your remaining steps and send the final result when ready.",
+    );
+    expect(replayOutput).not.toContain("end the turn");
+
+    const json = fixture();
+    expect(
+      await runCli(
+        [
+          "message",
+          "send",
+          "--continuing",
+          "--content",
+          "Working on it",
+          "--json",
+        ],
+        json.dependencies,
+      ),
+      json.stderr.join(""),
+    ).toBe(0);
+    const rawJson = json.stdout.join("");
+    expect(rawJson).not.toContain("Next");
+    expect(JSON.parse(rawJson)).toMatchObject({
+      accepted: true,
+      message_id: "message_one",
+      duplicate_request: false,
+    });
+  });
+
+  it("prints Next guidance for message card, direct, emoji, and sequence while keeping --json pure", async () => {
+    const cases: {
+      name: string;
+      args: string[];
+      response: () => Response;
+      expectedNext: string;
+      expectedJson: Record<string, unknown>;
+    }[] = [
+      {
+        name: "card",
+        args: [
+          "message",
+          "card",
+          "--title",
+          "Summary",
+          "--content",
+          "All checks passed.",
+        ],
+        response: () =>
+          Response.json({
+            accepted: true,
+            target: { type: "room", id: "room_one" },
+            inbox_id: "room_one",
+            message_id: "message_card_one",
+            resources: [],
+            duplicate_request: false,
+          }),
+        expectedNext:
+          "Next     Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).",
+        expectedJson: {
+          accepted: true,
+          message_id: "message_card_one",
+          duplicate_request: false,
+        },
+      },
+      {
+        name: "direct",
+        args: ["message", "direct", "--content", "Private update"],
+        response: () =>
+          Response.json({
+            accepted: true,
+            inbox_id: "room:room_direct",
+            message_ids: ["message_direct_one"],
+            room_created: false,
+            duplicate_request: false,
+          }),
+        expectedNext:
+          "Next          Direct messages delivered. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+        expectedJson: {
+          accepted: true,
+          message_ids: ["message_direct_one"],
+          room_created: false,
+          duplicate_request: false,
+        },
+      },
+      {
+        name: "emoji",
+        args: ["message", "emoji", "message_one", "ok_hand"],
+        response: () =>
+          Response.json({
+            accepted: true,
+            message_id: "message_one",
+            emoji: "ok_hand",
+          }),
+        expectedNext:
+          "Next: Reaction delivered (a reaction is not a text reply). If the message still needs a reply or more work, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+        expectedJson: {
+          accepted: true,
+          message_id: "message_one",
+          emoji: "ok_hand",
+        },
+      },
+      {
+        name: "sequence",
+        args: [
+          "message",
+          "sequence",
+          "--content",
+          "One",
+          "--pause",
+          "brief",
+          "--content",
+          "Two",
+        ],
+        response: sequenceAccepted,
+        expectedNext:
+          "Next      Sequence queued. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+        expectedJson: {
+          accepted: true,
+          sequence_id: "sequence_one",
+          duplicate_request: false,
+        },
+      },
+    ];
+
+    for (const item of cases) {
+      const human = fixture();
+      human.fetcher.mockImplementation(async () => item.response());
+      expect(
+        await runCli(item.args, human.dependencies),
+        `${item.name} human: ${human.stderr.join("")}`,
+      ).toBe(0);
+      expect(human.stdout.join("").trimEnd().split("\n").at(-1)).toBe(
+        item.expectedNext,
+      );
+
+      const json = fixture();
+      json.fetcher.mockImplementation(async () => item.response());
+      expect(
+        await runCli([...item.args, "--json"], json.dependencies),
+        `${item.name} json: ${json.stderr.join("")}`,
+      ).toBe(0);
+      const rawJson = json.stdout.join("");
+      expect(rawJson).not.toContain("Next");
+      expect(JSON.parse(rawJson)).toMatchObject(item.expectedJson);
+    }
+  });
+});

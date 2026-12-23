@@ -69,8 +69,8 @@ third_party/licenses/.
    Shared Apache License 2.0 text: third_party/licenses/Apache-2.0.txt
    - LiveKit Server v1.13.6: https://github.com/livekit/livekit/tree/v1.13.6
      Upstream NOTICE: third_party/licenses/livekit-server-NOTICE.txt
-   - livekit-client 2.22.2:
-     https://github.com/livekit/client-sdk-js/tree/v2.22.2
+   - livekit-client 2.26.3:
+     https://github.com/livekit/client-sdk-js/tree/v2.26.3
      Upstream NOTICE: third_party/licenses/livekit-client-NOTICE.txt
      Web distributions include this NOTICE and third-party-licenses.md.
    - Go SDK v2.18.1 and protocol v1.49.0:

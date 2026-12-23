@@ -3,6 +3,7 @@ import {
   renderMessageRead,
   renderMessageSearch,
   renderMessageDirect,
+  renderMessageEmoji,
   renderMessageSequence,
   renderMessageSend,
 } from "./message-output.js";
@@ -156,6 +157,246 @@ describe("message output", () => {
       "nested/report.md  document_report  version_one",
     );
     expect(rendered).not.toContain("Duplicate request");
+    const lines = rendered.split("\n");
+    expect(lines.at(-2)).toBe("");
+    expect(lines.at(-1)).toBe(
+      "Next     Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).",
+    );
+  });
+  it("appends turn-closing Next guidance for default, thread, card, and non-continuing sends without mutating inputs", () => {
+    const expectedNext =
+      "Next     Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).";
+    const roomResult = {
+      target: { type: "room", id: "room_example" },
+      message_id: "message_one",
+      duplicate_request: false,
+      resources: [],
+    };
+    const withoutInput = renderMessageSend(roomResult);
+    expect(withoutInput).toBe(
+      [
+        "Message accepted",
+        "Target   --room room_example",
+        "Message  message_one",
+        expectedNext,
+      ].join("\n"),
+    );
+
+    const falseInput = { continues: false };
+    const withFalseContinues = renderMessageSend(roomResult, falseInput);
+    expect(withFalseContinues.split("\n").at(-1)).toBe(expectedNext);
+
+    const nonBooleanInput = { continues: "true" };
+    const withNonBoolean = renderMessageSend(roomResult, nonBooleanInput);
+    expect(withNonBoolean.split("\n").at(-1)).toBe(expectedNext);
+
+    const threadResult = {
+      target: { type: "thread", id: "thread_one" },
+      message_id: "message_two",
+      duplicate_request: false,
+      resources: [],
+    };
+    const cardInput = { card_title: "Summary" };
+    const threadCard = renderMessageSend(threadResult, cardInput);
+    expect(threadCard).toBe(
+      [
+        "Message accepted",
+        "Target   --thread thread_one",
+        "Message  message_two",
+        expectedNext,
+      ].join("\n"),
+    );
+
+    expect(roomResult).toEqual({
+      target: { type: "room", id: "room_example" },
+      message_id: "message_one",
+      duplicate_request: false,
+      resources: [],
+    });
+    expect(falseInput).toEqual({ continues: false });
+    expect(nonBooleanInput).toEqual({ continues: "true" });
+    expect(cardInput).toEqual({ card_title: "Summary" });
+  });
+  it("distinguishes continuing, duplicate, and duplicate-continuing Next guidance on message send", () => {
+    const continuing = renderMessageSend(
+      {
+        target: { type: "room", id: "room_example" },
+        message_id: "message_ack",
+        duplicate_request: false,
+        resources: [],
+      },
+      { continues: true },
+    );
+    expect(continuing.split("\n").at(-1)).toBe(
+      "Next     Acknowledgement delivered. Continue your remaining steps and send the final result when ready.",
+    );
+    expect(continuing).not.toContain("end the turn");
+
+    const duplicateFinal = renderMessageSend({
+      target: { type: "room", id: "room_example" },
+      message_id: "message_dup",
+      duplicate_request: true,
+      reason: "Original message returned.",
+      resources: [],
+    });
+    expect(duplicateFinal).toBe(
+      [
+        "Already accepted",
+        "Target   --room room_example",
+        "Message  message_dup",
+        "Duplicate request: yes",
+        "Reason: Original message returned.",
+        "Next     Already delivered. Do not send this message again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+      ].join("\n"),
+    );
+
+    const duplicateContinuing = renderMessageSend(
+      {
+        target: { type: "room", id: "room_example" },
+        message_id: "message_ack",
+        duplicate_request: true,
+        reason: "Original acknowledgement returned.",
+        resources: [],
+      },
+      { continues: true },
+    );
+    expect(duplicateContinuing).toBe(
+      [
+        "Already accepted",
+        "Target   --room room_example",
+        "Message  message_ack",
+        "Duplicate request: yes",
+        "Reason: Original acknowledgement returned.",
+        "Next     Acknowledgement was already delivered. Do not send it again; continue your remaining steps and send the final result when ready.",
+      ].join("\n"),
+    );
+    expect(duplicateContinuing).not.toContain("end the turn");
+  });
+  it("renders Next guidance for direct messages, emoji reactions, and sequences", () => {
+    const directFresh = renderMessageDirect({
+      inbox_id: "room:room_sponsor",
+      message_ids: ["message_a"],
+      room_created: false,
+      duplicate_request: false,
+    });
+    expect(directFresh).toBe(
+      [
+        "Direct messages accepted",
+        "Target        room:room_sponsor",
+        "Room created  false",
+        "Messages      1",
+        "  message_a",
+        "Next          Direct messages delivered. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+      ].join("\n"),
+    );
+
+    const directDuplicate = renderMessageDirect({
+      inbox_id: "room:room_sponsor",
+      message_ids: ["message_a"],
+      room_created: false,
+      duplicate_request: true,
+      reason: "Original messages returned.",
+    });
+    expect(directDuplicate.split("\n").at(-1)).toBe(
+      "Next          Already delivered. Do not send these direct messages again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+    );
+
+    const emoji = renderMessageEmoji({
+      accepted: true,
+      message_id: "message_one",
+      emoji: "ok_hand",
+    });
+    expect(emoji).toBe(
+      [
+        "Reacted :ok_hand: to message_one",
+        "Next: Reaction delivered (a reaction is not a text reply). If the message still needs a reply or more work, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+      ].join("\n"),
+    );
+
+    const sequenceFresh = renderMessageSequence({
+      inbox_id: "room:room_example",
+      sequence_id: "sequence_one",
+      duplicate_request: false,
+    });
+    expect(sequenceFresh).toBe(
+      [
+        "Sequence accepted",
+        "Room      room_example",
+        "Sequence  sequence_one",
+        "Presentation is queued.",
+        "Next      Sequence queued. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+      ].join("\n"),
+    );
+
+    const sequenceDuplicate = renderMessageSequence({
+      inbox_id: "room:room_example",
+      sequence_id: "sequence_one",
+      duplicate_request: true,
+      reason: "Original sequence returned.",
+    });
+    expect(sequenceDuplicate).toBe(
+      [
+        "Already accepted",
+        "Room      room_example",
+        "Sequence  sequence_one",
+        "Presentation is queued.",
+        "Duplicate request: yes",
+        "Reason: Original sequence returned.",
+        "Next      Already queued. Do not queue this sequence again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+      ].join("\n"),
+    );
+  });
+  it("still rejects missing or unexplained duplicate_request across send, direct, and sequence", () => {
+    expect(() =>
+      renderMessageSend({
+        target: { type: "room", id: "room_one" },
+        message_id: "message_one",
+        resources: [],
+      }),
+    ).toThrow("duplicate-request");
+    expect(() =>
+      renderMessageSend(
+        {
+          target: { type: "room", id: "room_one" },
+          message_id: "message_one",
+          duplicate_request: true,
+          reason: "   ",
+          resources: [],
+        },
+        { continues: true },
+      ),
+    ).toThrow("explain the duplicate request");
+
+    expect(() =>
+      renderMessageDirect({
+        inbox_id: "room:room_sponsor",
+        message_ids: ["message_a"],
+        room_created: false,
+      }),
+    ).toThrow("duplicate-request");
+    expect(() =>
+      renderMessageDirect({
+        inbox_id: "room:room_sponsor",
+        message_ids: ["message_a"],
+        room_created: false,
+        duplicate_request: true,
+        reason: "",
+      }),
+    ).toThrow("explain the duplicate request");
+
+    expect(() =>
+      renderMessageSequence({
+        inbox_id: "room:room_example",
+        sequence_id: "sequence_one",
+      }),
+    ).toThrow("duplicate-request");
+    expect(() =>
+      renderMessageSequence({
+        inbox_id: "room:room_example",
+        sequence_id: "sequence_one",
+        duplicate_request: true,
+      }),
+    ).toThrow("explain the duplicate request");
   });
 });
 

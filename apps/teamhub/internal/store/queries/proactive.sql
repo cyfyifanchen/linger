@@ -1,39 +1,52 @@
 -- name: ListRunFollowUpOrigins :many
 -- Attribute only the initial wake, but include every applied steer when
 -- deciding whether a Run still has work. Pending steers have no relation.
-SELECT (relation.relation='initial')::boolean AS initial,
+-- Resolve each input's Message IDs once. Human checks and wake matches
+-- then use IDs without scanning the Room's conversation history.
+WITH run_inputs AS MATERIALIZED (
+  SELECT relation.relation, relation.context_key, relation.input_id,
+         input.source_message_id, input.source_inbox_id,
+         input.payload->'invocationMessageIds' AS invocation_ids
+  FROM agent_local_run_inputs relation
+  JOIN agent_runtime_inputs input USING (context_key,input_id)
+  WHERE relation.run_id=sqlc.arg(run_id)::text
+),
+message_refs AS MATERIALIZED (
+  SELECT input_id, source_message_id AS message_id
+  FROM run_inputs WHERE source_message_id IS NOT NULL
+  UNION
+  SELECT input_id, invocation.value #>> '{}' AS message_id
+  FROM run_inputs
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN jsonb_typeof(invocation_ids)='array' THEN invocation_ids ELSE '[]'::jsonb END
+  ) AS invocation(value)
+  WHERE jsonb_typeof(invocation.value)='string'
+),
+wakes AS (
+  SELECT ref.input_id, w.*
+  FROM message_refs ref
+  JOIN proactive_pending_wakes w ON w.room_id=sqlc.arg(room_id)::text AND w.message_id=ref.message_id
+  WHERE w.delivered_at IS NOT NULL
+)
+SELECT (input.relation='initial')::boolean AS initial,
        coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
        coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
        wake.plan_item_ids
-FROM agent_local_run_inputs relation
-JOIN agent_runtime_inputs input
-  ON input.context_key=relation.context_key AND input.input_id=relation.input_id
-LEFT JOIN proactive_pending_wakes wake
-  ON wake.room_id=sqlc.arg(room_id)::text AND wake.message_id IS NOT NULL
- AND (input.source_message_id=wake.message_id
-      OR jsonb_typeof(input.payload->'invocationMessageIds')='array'
-         AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
- AND wake.delivered_at IS NOT NULL
+FROM run_inputs input
+LEFT JOIN wakes wake ON wake.input_id=input.input_id
 LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
  AND callback.task_id=substr(input.source_inbox_id,10)
- AND callback.coordinator_context_key=relation.context_key
+ AND callback.coordinator_context_key=input.context_key
  AND callback.tracking_item_id IS NOT NULL
-WHERE relation.run_id=sqlc.arg(run_id)::text
-  AND NOT agent_local_run_serves_chat(relation.run_id)
+WHERE NOT agent_local_run_serves_chat(sqlc.arg(run_id)::text)
   AND NOT EXISTS (
-    SELECT 1 FROM agent_local_run_inputs human_relation
-    JOIN agent_runtime_inputs human_input
-      ON human_input.context_key=human_relation.context_key
-     AND human_input.input_id=human_relation.input_id
-    JOIN messages human_message ON human_message.room_id=sqlc.arg(room_id)::text
-     AND (human_input.source_message_id=human_message.id
-          OR jsonb_typeof(human_input.payload->'invocationMessageIds')='array'
-             AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
+    SELECT 1 FROM message_refs human_ref
+    JOIN messages human_message ON human_message.id=human_ref.message_id
     JOIN actors human_author ON human_author.id=human_message.author_actor_id
-    WHERE human_relation.run_id=relation.run_id
+    WHERE human_message.room_id=sqlc.arg(room_id)::text
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
-ORDER BY relation.relation, wake.delivered_at, wake.id;
+ORDER BY input.relation, wake.delivered_at, wake.id;
 
 -- name: LockReplyTrackingItems :many
 -- Explicit and inferred IDs must lock in the same order before any Room

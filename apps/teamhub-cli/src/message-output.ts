@@ -142,13 +142,28 @@ function duplicate(result: Json): string[] {
     );
   return ["Duplicate request: yes", `Reason: ${result.reason}`];
 }
-export function renderMessageSend(result: Json): string {
+// Replaying a continuing acknowledgement via --operation-id returns
+// duplicate_request=true, so continues takes precedence over duplicate_request
+// to keep the agent working toward its final answer.
+function sendNextGuidance(result: Json, input?: Json): string {
+  const continues = input?.continues === true;
+  const isDuplicate = result.duplicate_request === true;
+  if (continues && isDuplicate)
+    return "Acknowledgement was already delivered. Do not send it again; continue your remaining steps and send the final result when ready.";
+  if (continues)
+    return "Acknowledgement delivered. Continue your remaining steps and send the final result when ready.";
+  if (isDuplicate)
+    return "Already delivered. Do not send this message again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).";
+  return "Message delivered. If you still have more tool calls, files to attach, cards, or another message to send, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine; do not re-send this message).";
+}
+export function renderMessageSend(result: Json, input?: Json): string {
+  const duplicateLines = duplicate(result);
   const actual = object(result.target);
   const lines = [
     result.duplicate_request ? "Already accepted" : "Message accepted",
     `Target   --${text(actual.type)} ${text(actual.id)}`,
     `Message  ${text(result.message_id)}`,
-    ...duplicate(result),
+    ...duplicateLines,
   ];
   const resources = list(result.resources);
   if (resources.length) {
@@ -174,22 +189,33 @@ export function renderMessageSend(result: Json): string {
           `${text(resource.segment_index)}  ${text(resource.status)}  ${text(resource.document_id)}  ${text(resource.version_id ?? resource.revision_id)}  ${text(resource.name)}`,
         );
     }
+    lines.push("");
   }
+  lines.push(`Next     ${sendNextGuidance(result, input)}`);
   return lines.join("\n");
 }
 export function renderMessageDirect(result: Json): string {
+  const duplicateLines = duplicate(result);
   const ids = list(result.message_ids);
+  const next =
+    result.duplicate_request === true
+      ? "Next          Already delivered. Do not send these direct messages again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine)."
+      : "Next          Direct messages delivered. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).";
   return [
     result.duplicate_request ? "Already accepted" : "Direct messages accepted",
     `Target        ${target(result.inbox_id)}`,
     `Room created  ${text(result.room_created)}`,
     `Messages      ${ids.length}`,
     ...ids.map((id) => `  ${text(id)}`),
-    ...duplicate(result),
+    ...duplicateLines,
+    next,
   ].join("\n");
 }
 export function renderMessageEmoji(result: Json): string {
-  return `Reacted :${text(result.emoji)}: to ${text(result.message_id)}`;
+  return [
+    `Reacted :${text(result.emoji)}: to ${text(result.message_id)}`,
+    "Next: Reaction delivered (a reaction is not a text reply). If the message still needs a reply or more work, run the next step now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).",
+  ].join("\n");
 }
 export function renderMessageAskUser(result: Json): string {
   return [
@@ -201,11 +227,17 @@ export function renderMessageAskUser(result: Json): string {
   ].join("\n");
 }
 export function renderMessageSequence(result: Json): string {
+  const duplicateLines = duplicate(result);
+  const next =
+    result.duplicate_request === true
+      ? "Next      Already queued. Do not queue this sequence again; if no further actions remain, end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine)."
+      : "Next      Sequence queued. If you still have more steps to run, continue now; otherwise end the turn immediately with no tool calls (a short silent reply like 'Done.' is fine).";
   return [
     result.duplicate_request ? "Already accepted" : "Sequence accepted",
     `Room      ${text(result.inbox_id).replace(/^room:/u, "")}`,
     `Sequence  ${text(result.sequence_id)}`,
     "Presentation is queued.",
-    ...duplicate(result),
+    ...duplicateLines,
+    next,
   ].join("\n");
 }

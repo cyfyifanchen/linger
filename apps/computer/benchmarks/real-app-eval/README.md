@@ -44,6 +44,18 @@ For deterministic synthetic benchmarks (Tier 0-3), see
   `--quantization` metadata overrides with automatic endpoint/model inference),
   `run_3os.mjs`, and `summarize_3os.mjs`.
 
+## Reading a 3-OS scorecard
+
+`run_3os.mjs` requires both a passing summary and successful platform runners.
+When a runner fails after producing a report, its trials still count toward
+pooled metrics. The scorecard marks the row with `runnerFailed: true` in JSON
+and names the runner under **Blockers**. A missing report is a blocked leg.
+
+For manual rescoring, `summarize_3os.mjs --input` evaluates the supplied data
+without inferring process exits from saved gates. Use `--failed-input` in place
+of `--input` for a single V5 report from a known failed run. Dry runs and
+overlays do not represent a single executed run.
+
 ## Self-Tests
 
 ```bash

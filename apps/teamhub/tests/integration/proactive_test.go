@@ -47,9 +47,8 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	sequence := int64(0)
-	// run makes a Run whose inputs carry these Room Messages, as an accepted
-	// Room Inbox notification does.
-	run := func(runID, relation string, messageIDs ...string) string {
+	// An input can name Messages directly or via an accepted Room Inbox notification.
+	attachInput := func(runID, relation string, sourceMessageID *string, messageIDs ...string) string {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status)
 			VALUES($1,$2,'queued') ON CONFLICT (run_id) DO NOTHING`, runID, ensured.Context.ContextKey); err != nil {
@@ -61,9 +60,9 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 			"acceptedNotification": map[string]any{"cursorEncoding": "room_event_v1"},
 		})
 		inputID := runID + "-" + relation
-		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id)
-			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6)`,
-			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID); err != nil {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id)
+			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7)`,
+			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
@@ -71,6 +70,9 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 			t.Fatal(err)
 		}
 		return runID
+	}
+	run := func(runID, relation string, messageIDs ...string) string {
+		return attachInput(runID, relation, nil, messageIDs...)
 	}
 	assertQuietClock := func(messageID string) {
 		t.Helper()
@@ -119,6 +121,11 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 	if outputs(answer, "review") != 1 || outputs(again, "review") != 0 {
 		t.Fatal("the wake Run's first Message was not its only output")
 	}
+	directRun := attachInput("direct-wake-run", "initial", &wakeMessageID)
+	direct := postRecordedReply(t, pool, agentID, roomID, "Answer to the direct wake input", directRun)
+	if outputs(direct, "review") != 1 {
+		t.Fatal("a wake referenced directly did not record its output")
+	}
 	human := postRecordedReply(t, pool, "actor_acme_alice", roomID, "got it", wakeRun)
 	if countRows(t, env, `SELECT count(*) FROM proactive_outputs WHERE message_id=$1`, human) != 0 {
 		t.Fatal("the Human's own message was recorded")
@@ -137,7 +144,13 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 	run(interruptedRun, "steer", human)
 	interrupted := postRecordedReply(t, pool, agentID, roomID, "answering the Human before any reminder", interruptedRun)
 	if outputs(interrupted, "review") != 0 {
-		t.Fatal("a Human-steered wake Run was recorded as proactive")
+		t.Fatal("a wake Run steered by a Human message in an Inbox notification was recorded as proactive")
+	}
+	directSteerRun := run("direct-steered-wake-run", "initial", wakeMessageID)
+	attachInput(directSteerRun, "steer", &human)
+	directSteered := postRecordedReply(t, pool, agentID, roomID, "answering a directly attached Human message", directSteerRun)
+	if outputs(directSteered, "review") != 0 {
+		t.Fatal("a wake Run steered by a directly attached Human message was recorded as proactive")
 	}
 	unattributed := postRecordedReply(t, pool, agentID, roomID, "ordinary reply without a Run claim", "")
 	assertQuietClock(unattributed)
