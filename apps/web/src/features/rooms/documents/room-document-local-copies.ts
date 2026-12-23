@@ -8,6 +8,7 @@
 // downstream refreshes to an exact saved version without duplicating session
 // state. This module stays free of editor and mail dependencies.
 
+const COPY_ID_KEY = "linger:copy_id";
 export const ROOM_DOCUMENT_LOCAL_ACK_KEY = "linger:local_ack";
 
 export interface DocumentPersistenceSnapshot {
@@ -17,7 +18,7 @@ export interface DocumentPersistenceSnapshot {
   readonly closedWithUnsavedChanges: boolean;
   /** Latest generation marked dirty by an unsaved edit or early close. */
   readonly dirtyGeneration: number;
-  /** Monotonic epoch bumped when local copies are deleted for this document. */
+  /** Invalidates earlier local checks and dependent reads across sessions. */
   readonly epoch: number;
   /** Whether an open writable session currently has unsaved local edits. */
   readonly hasOpenUnsavedChanges: boolean;
@@ -37,6 +38,7 @@ interface OpenDocumentSession {
   documentId: string;
   hasUnsavedChanges(): boolean;
   copyName?: string;
+  copyId?: string;
   captureEdits?(previous?: Uint8Array): Uint8Array;
   restoreEdits?(update: Uint8Array): void;
   readOnly?: boolean;
@@ -46,10 +48,11 @@ interface DocumentPersistenceRecord {
   snapshot: DocumentPersistenceSnapshot;
   probe?: Promise<boolean>;
   lastDurableSequence?: number;
+  recoveringEditor?: OpenDocumentSession;
   // A clean disk read cannot acknowledge an edit that failed to reach disk.
   recovery?: {
     copyName?: string;
-    editor?: OpenDocumentSession;
+    copyId?: string;
     update?: Uint8Array;
   };
 }
@@ -74,16 +77,11 @@ function matchesActors(actors: ReadonlySet<string>, ids: readonly string[]) {
   return actors.size === ids.length && ids.every((id) => actors.has(id));
 }
 
-/**
- * Whether the snapshot's IndexedDB check covers the given signed-in actor IDs.
- * After an in-tab account switch (e.g. session expiry), an older account's
- * check result never counts for the new account while re-probing.
- */
-export function isPersistedCopyCheckedForActors(
+/** Successful and failed checks both belong to the actors that were scanned. */
+export function matchesDocumentCopyScope(
   snapshot: DocumentPersistenceSnapshot,
   actorIds?: readonly string[],
 ): boolean {
-  if (!snapshot.persistedCopyChecked) return false;
   if (!hasIndexedDbSupport() || actorIds === undefined) return true;
   if (snapshot.checkedActors)
     return matchesActors(snapshot.checkedActors, actorIds);
@@ -144,8 +142,30 @@ function resetDocumentPersistence(documentId: string) {
   publish(documentId, { epoch: previous.epoch + 1 });
 }
 
-// Closed editors no longer receive IndexedDB versionchange. Only a successful
-// deletion retires the matching in-memory copy in the other tabs.
+// Invalidate cached reads, including reads in flight, without losing edits
+// that may exist only in memory when a session expires.
+function invalidateCopyCheck(documentId: string) {
+  const record = recordFor(documentId);
+  if (!record.snapshot.sessionActorId) {
+    resetDocumentPersistence(documentId);
+    return;
+  }
+  record.probe = undefined;
+  publish(documentId, {
+    checkedActors: undefined,
+    persistedCopyChecked: !hasIndexedDbSupport(),
+    checkFailed: false,
+    epoch: record.snapshot.epoch + 1,
+  });
+}
+
+export function invalidateDocumentCopyChecks() {
+  for (const documentId of [...persistenceRecords.keys()])
+    invalidateCopyCheck(documentId);
+}
+
+// Broadcasts prompt a recheck. A delayed notification must never discard a
+// new edit in a database recreated under the same name.
 let deletions: BroadcastChannel | undefined;
 function copyDeletions() {
   if (deletions || typeof BroadcastChannel === "undefined") return deletions;
@@ -162,7 +182,7 @@ function copyDeletions() {
       copy &&
       persistenceRecords.get(copy.documentId)?.recovery?.copyName === data
     )
-      resetDocumentPersistence(copy.documentId);
+      invalidateCopyCheck(copy.documentId);
   };
   return deletions;
 }
@@ -186,26 +206,56 @@ export function roomDocumentLocalCopyName(input: {
   ].join(":");
 }
 
+/** A recreated database has the same name but cannot inherit a closed editor's edits. */
+export function readDocumentCopyMetadata(db: IDBDatabase | null): Promise<{
+  copyId: string;
+  confirmedStamp: unknown;
+}> {
+  return new Promise((resolve, reject) => {
+    if (!db) throw new Error("Local document copy is unavailable");
+    // Concurrent editors must agree on the first ID assigned to a copy.
+    const tx = db.transaction("custom", "readwrite");
+    const store = tx.objectStore("custom");
+    const stamp = store.get(ROOM_DOCUMENT_LOCAL_ACK_KEY);
+    const request = store.get(COPY_ID_KEY);
+    let copyId: string;
+    request.onsuccess = () => {
+      if (typeof request.result === "string") copyId = request.result;
+      else {
+        copyId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+        store.put(copyId, COPY_ID_KEY);
+      }
+    };
+    tx.oncomplete = () => resolve({ copyId, confirmedStamp: stamp.result });
+    tx.onabort = () =>
+      reject(tx.error ?? new Error("Local document copy setup aborted"));
+  });
+}
+
 /** Bind save reports and close to the same editor that owns the changes. */
 export function registerOpenDocumentSession(session: OpenDocumentSession) {
   const { documentId, actorId } = session;
   openSessions.add(session);
   if (!session.readOnly) {
-    const { checkedActors, sessionActorId } = recordFor(documentId).snapshot;
+    const { snapshot, recovery } = recordFor(documentId);
+    const { checkedActors, sessionActorId } = snapshot;
     if (
       (checkedActors && !checkedActors.has(actorId)) ||
-      (sessionActorId && sessionActorId !== actorId)
+      (sessionActorId && sessionActorId !== actorId) ||
+      (recovery?.copyId &&
+        recovery.copyName === session.copyName &&
+        recovery.copyId !== session.copyId)
     )
       resetDocumentPersistence(documentId);
     const record = recordFor(documentId);
     record.probe = undefined;
     // Only an editor opened after an unsaved close can attest to those edits.
-    if (record.snapshot.closedWithUnsavedChanges) {
-      const recovery = (record.recovery ??= { copyName: session.copyName });
-      if (recovery.copyName === session.copyName) {
-        if (recovery.update) session.restoreEdits?.(recovery.update);
-        recovery.editor = session;
-      }
+    if (
+      record.snapshot.closedWithUnsavedChanges &&
+      (!recovery || recovery.copyName === session.copyName)
+    ) {
+      if (recovery?.update) session.restoreEdits?.(recovery.update);
+      record.recoveringEditor = session;
     }
     publish(documentId, {
       sessionActorId: actorId,
@@ -230,12 +280,15 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       resetDocumentPersistence(documentId);
       return;
     }
-    if (record.recovery?.editor === session) record.recovery.editor = undefined;
-    if (session.hasUnsavedChanges()) {
+    const recovering = record.recoveringEditor === session;
+    const dirty = session.hasUnsavedChanges();
+    if (recovering || dirty) record.recoveringEditor = undefined;
+    if (dirty) {
       if (session.copyName) copyDeletions();
       const previous = record.recovery;
       record.recovery = {
         copyName: session.copyName,
+        copyId: session.copyId,
         update: session.captureEdits?.(
           previous?.copyName === session.copyName
             ? previous?.update
@@ -246,6 +299,8 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
         closedWithUnsavedChanges: true,
         dirtyGeneration: nextGeneration(record.snapshot),
       });
+    } else if (recovering && !record.recovery) {
+      invalidateCopyCheck(documentId);
     } else {
       publish(documentId);
     }
@@ -269,7 +324,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
     }
     if (
       !input.saved ||
-      (previous.closedWithUnsavedChanges && session !== record.recovery?.editor)
+      (previous.closedWithUnsavedChanges && session !== record.recoveringEditor)
     ) {
       publish(documentId);
       return;
@@ -289,6 +344,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       previous.dirtyGeneration > previous.savedGeneration ||
       advanced
     ) {
+      record.recoveringEditor = undefined;
       record.recovery = undefined;
       publish(documentId, {
         closedWithUnsavedChanges: false,
@@ -311,7 +367,14 @@ async function hasUnconfirmedCopies(
   documentId?: string,
 ) {
   if (!hasIndexedDbSupport()) return false;
-  for (const { name } of await indexedDB.databases()) {
+  const names = new Set((await indexedDB.databases()).map(({ name }) => name));
+  // Verify absence through open(), which also handles deletion racing a scan.
+  // A missing broadcast or a stale database list cannot decide recovery.
+  for (const [id, { recovery }] of persistenceRecords) {
+    if (documentId !== undefined && documentId !== id) continue;
+    if (recovery?.copyName) names.add(recovery.copyName);
+  }
+  for (const name of names) {
     if (!name) continue;
     const copy = parseLocalCopyName(name);
     if (
@@ -321,12 +384,17 @@ async function hasUnconfirmedCopies(
     )
       continue;
     const record = persistenceRecords.get(copy.documentId);
-    const recovery = record?.recovery;
-    const update = recovery?.copyName === name ? recovery.update : undefined;
-    if (await readUnconfirmedCopy(name, update)) return true;
+    const recovery =
+      record?.recovery?.copyName === name ? record.recovery : undefined;
+    if (await readUnconfirmedCopy(name, recovery)) return true;
     // A peer can finish saving the exact edit we closed. Never retire a
     // different edit captured while this read was in flight.
-    if (update && record && record.recovery === recovery && !recovery?.editor) {
+    if (
+      recovery?.update &&
+      record &&
+      record.recovery === recovery &&
+      !record.recoveringEditor
+    ) {
       record.recovery = undefined;
     }
   }
@@ -352,7 +420,10 @@ export async function probePersistedDocumentUnsavedChanges(input: {
   const before = record.snapshot;
   if (!fresh && !scopeChanged) {
     if (record.probe) return record.probe;
-    if (isPersistedCopyCheckedForActors(before, actorIds))
+    if (
+      before.persistedCopyChecked &&
+      matchesDocumentCopyScope(before, actorIds)
+    )
       return before.closedWithUnsavedChanges;
   }
   const actors =
@@ -519,7 +590,7 @@ function deleteDatabase(name: string): Promise<void> {
 
 function readUnconfirmedCopy(
   name: string,
-  recovery?: Uint8Array,
+  recovery?: DocumentPersistenceRecord["recovery"],
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name);
@@ -544,13 +615,21 @@ function readUnconfirmedCopy(
       // Keep Yjs off the startup graph and out of logout when no copy exists.
       try {
         const tx = db.transaction(["custom", "updates"], "readonly");
-        const stamp = tx.objectStore("custom").get(ROOM_DOCUMENT_LOCAL_ACK_KEY);
+        const custom = tx.objectStore("custom");
+        const stamp = custom.get(ROOM_DOCUMENT_LOCAL_ACK_KEY);
+        const copyId = recovery?.copyId ? custom.get(COPY_ID_KEY) : undefined;
         const updates = tx.objectStore("updates").getAll();
         tx.oncomplete = () => {
           resolve(
             import("./room-document-save-tracker").then(
               ({ hasUnconfirmedUpdates }) =>
-                hasUnconfirmedUpdates(updates.result, stamp.result, recovery),
+                hasUnconfirmedUpdates(
+                  updates.result,
+                  stamp.result,
+                  copyId?.result === recovery?.copyId
+                    ? recovery?.update
+                    : undefined,
+                ),
             ),
           );
         };

@@ -24,7 +24,7 @@ import { teamHubIdentityQueryOptions } from "../../room-queries";
 import {
   type DocumentPersistenceSnapshot,
   getDocumentPersistenceSnapshot,
-  isPersistedCopyCheckedForActors,
+  matchesDocumentCopyScope,
   probePersistedDocumentUnsavedChanges,
   subscribeDocumentPersistence,
 } from "../room-document-local-copies";
@@ -64,13 +64,9 @@ export function getMailCanvasPersistenceStatus(
   queries?: QueryClient,
 ): MailCanvasPersistenceStatus {
   const collab = getDocumentPersistenceSnapshot(documentId);
+  if (!matchesDocumentCopyScope(collab, actorIds)) return "checking";
   if (collab.checkFailed) return "check_failed";
-  if (
-    actorIds !== undefined &&
-    !isPersistedCopyCheckedForActors(collab, actorIds)
-  ) {
-    return "checking";
-  }
+  if (actorIds !== undefined && !collab.persistedCopyChecked) return "checking";
   if (collab.hasOpenUnsavedChanges) return "saving";
   if (collab.closedWithUnsavedChanges) return "unsaved_closed";
   if (collab.dirtyGeneration > collab.savedGeneration) return "saving";

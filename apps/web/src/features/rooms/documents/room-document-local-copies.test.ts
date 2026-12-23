@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { QueryClient } from "@tanstack/react-query";
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 
+import { clearLocalAuthenticatedState } from "@/features/auth/local-authenticated-state";
 import { getMailCanvasPersistenceStatus } from "./canvas/canvas-mail-send";
 import { openRoomDocumentSession } from "./room-document-collaboration";
 import {
@@ -312,6 +314,8 @@ describe("Room Document local copies", () => {
       expect(await probe()).toBe(true);
       actorIds.push("new-workspace");
       expect(await probe()).toBe(true);
+      clearLocalAuthenticatedState(new QueryClient());
+      expect(await probe()).toBe(true);
       expect(getDocumentPersistenceSnapshot(documentId).savedGeneration).toBe(
         0,
       );
@@ -387,6 +391,153 @@ describe("Room Document local copies", () => {
       expect(reopened.document.getText("draft").toJSON()).toBe("");
     } finally {
       await reopened.destroy();
+    }
+  });
+
+  it("leaves a legacy draft intact when assigning its copy ID aborts", async () => {
+    const input = { actorId: "legacy", documentId: "aborted-identity" };
+    const doc = new Y.Doc();
+    const copy = new IndexeddbPersistence(
+      copyName(input.actorId, input.documentId),
+      doc,
+    );
+    await copy.whenSynced;
+    doc.getText("draft").insert(0, "offline edit");
+    await copy.destroy();
+    doc.destroy();
+
+    const put = IDBObjectStore.prototype.put;
+    const write = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementationOnce(function (this: IDBObjectStore, value, key) {
+        const request = put.call(this, value, key);
+        request.onsuccess = () => this.transaction.abort();
+        return request;
+      });
+    try {
+      await expect(openSession(input)).rejects.toThrow();
+    } finally {
+      write.mockRestore();
+    }
+    const retried = await openSession(input);
+    try {
+      expect(retried.document.getText("draft").toJSON()).toBe("offline edit");
+      expect(hasUnsavedRoomDocumentChanges()).toBe(true);
+    } finally {
+      await retried.destroy();
+    }
+  });
+
+  it("releases a peer-saved draft closed before this editor's first ACK", async () => {
+    const actorId = "peer-saved";
+    const documentId = "early-close";
+    const scope = { actorIds: [actorId], documentId };
+    const doc = new Y.Doc();
+    const peer = new IndexeddbPersistence(copyName(actorId, documentId), doc);
+    await peer.whenSynced;
+    doc.getText("draft").insert(0, "confirmed by peer");
+    expect(await probePersistedDocumentUnsavedChanges(scope)).toBe(true);
+    await peer.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, documentCopyStamp(doc));
+    await peer.destroy();
+    doc.destroy();
+
+    const editor = await openSession({ actorId, documentId });
+    await editor.destroy();
+    expect(await hasUnsavedAccountDocuments(scope.actorIds)).toBe(false);
+    expect(await probePersistedDocumentUnsavedChanges(scope)).toBe(false);
+    expect(
+      getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+    ).toBe(false);
+  });
+
+  it("rechecks the same account after a peer discarded a probed-only copy", async () => {
+    const actorId = "probe-only";
+    const documentId = "re-login";
+    const scope = { actorIds: [actorId], documentId };
+    const doc = new Y.Doc();
+    const copy = new IndexeddbPersistence(copyName(actorId, documentId), doc);
+    await copy.whenSynced;
+    doc.getText("draft").insert(0, "discarded");
+    await copy.destroy();
+    doc.destroy();
+    vi.resetModules();
+    const peer = await import("./room-document-local-copies");
+    expect(await probePersistedDocumentUnsavedChanges(scope)).toBe(true);
+    await peer.deleteRoomDocumentLocalCopies(scope);
+
+    clearLocalAuthenticatedState(new QueryClient());
+    expect(getMailCanvasPersistenceStatus(documentId, [actorId])).toBe(
+      "checking",
+    );
+    expect(await probePersistedDocumentUnsavedChanges(scope)).toBe(false);
+    expect(getMailCanvasPersistenceStatus(documentId, [actorId])).toBe("saved");
+  });
+
+  it.each([false, true])(
+    "honors a missed deletion before reopening (recreated: %s)",
+    async (recreate) => {
+      const actorId = "missed-delete";
+      const documentId = "missed-delete-" + String(recreate);
+      const input = { actorId, documentId };
+      const editor = await openSession(input);
+      editor.document.getText("draft").insert(0, "discarded");
+      await editor.destroy();
+      vi.stubGlobal("BroadcastChannel", undefined);
+      vi.resetModules();
+      const peer = await import("./room-document-local-copies");
+      await peer.deleteRoomDocumentLocalCopies({
+        actorIds: [actorId],
+        documentId,
+      });
+      if (recreate) {
+        await createCopy(actorId, documentId);
+      } else {
+        clearLocalAuthenticatedState(new QueryClient());
+        expect(
+          await probePersistedDocumentUnsavedChanges({
+            actorIds: [actorId],
+            documentId,
+          }),
+        ).toBe(false);
+        expect(await hasUnsavedAccountDocuments([actorId])).toBe(false);
+        expect(await copyNames()).toEqual([]);
+      }
+      const reopened = await openSession(input);
+      try {
+        expect(reopened.document.getText("draft").toJSON()).toBe("");
+        expect(hasUnsavedRoomDocumentChanges()).toBe(false);
+      } finally {
+        await reopened.destroy();
+      }
+    },
+  );
+
+  it("keeps an edit when an earlier deletion notice arrives late", async () => {
+    const actorId = "late-delete";
+    const documentId = "new-copy";
+    const editor = await openSession({ actorId, documentId });
+    editor.document.getText("draft").insert(0, "new edit");
+    await editor.destroy();
+    const notification = new BroadcastChannel("linger:room-document-deleted");
+    try {
+      const before = getDocumentPersistenceSnapshot(documentId);
+      notification.postMessage(copyName(actorId, documentId));
+      await vi.waitFor(() =>
+        expect(
+          getDocumentPersistenceSnapshot(documentId).epoch,
+        ).toBeGreaterThan(before.epoch),
+      );
+      expect(
+        getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+      ).toBe(true);
+      expect(
+        await probePersistedDocumentUnsavedChanges({
+          actorIds: [actorId],
+          documentId,
+        }),
+      ).toBe(true);
+    } finally {
+      notification.close();
     }
   });
 
@@ -468,6 +619,8 @@ describe("Room Document local copies", () => {
     expect(getMailCanvasPersistenceStatus(docId, ["actor-a"])).toBe(
       "check_failed",
     );
+
+    expect(getMailCanvasPersistenceStatus(docId, ["other"])).toBe("checking");
 
     const reopened = await openSession({
       actorId: "actor-a",

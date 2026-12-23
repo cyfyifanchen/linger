@@ -6,6 +6,7 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 
 import {
+  readDocumentCopyMetadata,
   registerOpenDocumentSession,
   ROOM_DOCUMENT_LOCAL_ACK_KEY,
   roomDocumentLocalCopyName,
@@ -72,10 +73,13 @@ export async function openRoomDocumentSession(input: {
     ? undefined
     : new IndexeddbPersistence(copyName, document);
   let confirmedStamp: unknown;
+  let copyId: string | undefined;
   if (persistence !== undefined) {
     try {
       await persistence.whenSynced;
-      confirmedStamp = await persistence.get(ROOM_DOCUMENT_LOCAL_ACK_KEY);
+      ({ confirmedStamp, copyId } = await readDocumentCopyMetadata(
+        persistence.db,
+      ));
       if (hasUnconfirmedContent(document, confirmedStamp)) {
         tracker.markRestoredUnsavedLocalChanges();
       }
@@ -211,6 +215,7 @@ export async function openRoomDocumentSession(input: {
     actorId: input.actorId,
     close: closeForDeletion,
     copyName,
+    copyId,
     documentId: input.documentId,
     hasUnsavedChanges: () => tracker.hasUnsavedLocalChanges(),
     readOnly: input.readOnly,

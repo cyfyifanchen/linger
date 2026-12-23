@@ -34,9 +34,14 @@
   cannot clear a newer editor's unsaved close. Keep unconfirmed edits in
   this tab until a matching editor recovers and acknowledges them or the copy
   is discarded. A peer's checkpoint must cover both the disk history and the
-  in-memory edits, including deletions. Broadcast a successful copy deletion
-  to closed editors by copy name. A workspace membership change invalidates
-  scan coverage without dropping a still-authorized editor's recovery data.
+  in-memory edits, including deletions. Track the editor allowed to acknowledge
+  a recovery separately from the edits themselves. Bind those edits to the
+  database instance ID in the existing custom store. Commit this ID before
+  attaching a writable editor, leaving the draft intact on failure. A successful deletion
+  broadcasts the copy name to prompt a recheck. Verify the instance on scan
+  and reopen, since a broadcast can arrive late or never arrive. Authentication
+  and membership changes invalidate checks, including failures, without
+  dropping a still-authorized editor's recovery data.
   Load the Yjs check lazily so importing logout does not pull the editor into
   the initial bundle.
 - Test state invariants through the collaboration-session interface and test
