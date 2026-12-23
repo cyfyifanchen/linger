@@ -91,7 +91,6 @@ function acknowledgeCurrentHead(
     stateHashVersion: number;
   },
 ) {
-  tracker.setUnsyncedChanges(0);
   tracker.acceptDurableAck({
     delete_set_hash: fingerprintRoomDocumentDeletes(document),
     head: {

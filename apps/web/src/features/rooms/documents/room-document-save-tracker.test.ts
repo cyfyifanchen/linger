@@ -27,7 +27,6 @@ describe("Room Document save tracker", () => {
 
     tracker.markLocalHydrated();
     tracker.markRemoteHydrated();
-    tracker.setUnsyncedChanges(0);
     expect(tracker.getSnapshot()).toMatchObject({
       canEdit: true,
       status: "Saved",
@@ -44,8 +43,6 @@ describe("Room Document save tracker", () => {
     expect(tracker.getSnapshot().status).toBe("Saved");
 
     document.getText("content").delete(0, 1);
-    expect(tracker.getSnapshot().status).toBe("Local pending");
-    tracker.setUnsyncedChanges(0);
     expect(tracker.getSnapshot().status).toBe("Local pending");
 
     tracker.setConnected(false);
@@ -69,7 +66,6 @@ describe("Room Document save tracker", () => {
     tracker.markLocalHydrated();
     tracker.markRemoteHydrated();
     tracker.setConnected(true);
-    tracker.setUnsyncedChanges(0);
     tracker.acceptDurableAck({
       ...envelope(document, 1),
       head: {
@@ -91,7 +87,6 @@ describe("Room Document save tracker", () => {
     tracker.markLocalHydrated();
     tracker.markRemoteHydrated();
     tracker.setConnected(true);
-    tracker.setUnsyncedChanges(0);
     tracker.acceptDurableAck(envelope(document, 1));
     expect(tracker.getSnapshot().status).toBe("Saved");
 
@@ -107,7 +102,6 @@ describe("Room Document save tracker", () => {
     tracker.markLocalHydrated();
     tracker.markRemoteHydrated();
     tracker.setConnected(true);
-    tracker.setUnsyncedChanges(0);
 
     expect(tracker.acceptDurableAck(envelope(document, 2))).toBe(true);
     expect(tracker.acceptDurableAck(envelope(document, 1))).toBe(false);
@@ -214,7 +208,6 @@ describe("Room Document offline save recovery", () => {
     expect(tracker.getSnapshot().status).toBe("Saved");
 
     document.getText("content").insert(0, "new ");
-    tracker.setUnsyncedChanges(0);
     tracker.setBrowserOffline(true);
     expect(tracker.getSnapshot().status).toBe("Offline pending");
     tracker.setBrowserOffline(false);
@@ -222,10 +215,20 @@ describe("Room Document offline save recovery", () => {
     tracker.acceptDurableAck(envelope(document, 2));
     expect(tracker.getSnapshot().status).toBe("Saved");
 
+    // Reconnecting after an already-saved local edit must not resurrect a
+    // stale pending flag.
+    tracker.setConnected(false);
+    expect(tracker.getSnapshot().status).toBe("Offline");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(false);
+    tracker.setConnected(true);
+    expect(tracker.getSnapshot().status).toBe("Connecting");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(false);
+    tracker.markRemoteHydrated();
+    expect(tracker.getSnapshot().status).toBe("Saved");
+
     // An ACK that predates the latest edit must not clear it.
     const staleAck = envelope(document, 3);
     document.getText("content").insert(0, "newer ");
-    tracker.setUnsyncedChanges(0);
     tracker.setBrowserOffline(true);
     tracker.setBrowserOffline(false);
     tracker.acceptDurableAck(staleAck);
@@ -253,13 +256,47 @@ describe("Room Document offline save recovery", () => {
     tracker.setConnected(true);
     tracker.acceptDurableAck(oldAck);
     tracker.markRemoteHydrated();
-    tracker.setUnsyncedChanges(1);
     expect(reopened.getText("content").toJSON()).toBe("keep ");
     expect(server.getText("content").toJSON()).toBe("keep delete");
-    expect(tracker.getSnapshot().status).not.toBe("Saved");
+    expect(tracker.getSnapshot().status).toBe("Local pending");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(true);
     Y.applyUpdate(server, Y.encodeStateAsUpdate(reopened));
     tracker.acceptDurableAck(envelope(server, 15));
     expect(tracker.getSnapshot().status).toBe("Saved");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(false);
+    tracker.destroy();
+    server.destroy();
+    offline.destroy();
+    reopened.destroy();
+  });
+
+  it("detects a restored offline insertion from a non-local IndexedDB transaction until a newer ACK arrives", () => {
+    const server = new Y.Doc();
+    server.getText("content").insert(0, "base");
+    const oldAck = envelope(server, 14);
+    const offline = new Y.Doc();
+    Y.applyUpdate(offline, Y.encodeStateAsUpdate(server));
+    offline.getText("content").insert(4, " offline");
+    const reopened = new Y.Doc();
+    const tracker = createTracker(reopened);
+    Y.transact(
+      reopened,
+      () => Y.applyUpdate(reopened, Y.encodeStateAsUpdate(offline)),
+      "indexeddb",
+      false,
+    );
+    tracker.markLocalHydrated();
+    tracker.setConnected(true);
+    tracker.acceptDurableAck(oldAck);
+    expect(tracker.hasUnsavedLocalChanges()).toBe(true);
+    tracker.markRemoteHydrated();
+    expect(tracker.getSnapshot().status).toBe("Local pending");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(true);
+
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(reopened));
+    tracker.acceptDurableAck(envelope(server, 15));
+    expect(tracker.getSnapshot().status).toBe("Saved");
+    expect(tracker.hasUnsavedLocalChanges()).toBe(false);
     tracker.destroy();
     server.destroy();
     offline.destroy();
