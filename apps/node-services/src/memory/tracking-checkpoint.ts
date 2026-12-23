@@ -9,6 +9,7 @@ interface TrackingSessionReceipt {
   schemaVersion: 1;
   path: string;
   contentSha256: string;
+  evidenceVersion?: string;
   updatedAt: string;
 }
 
@@ -20,7 +21,12 @@ interface TrackingSessionReceipt {
 export async function recordSessionTrackingCompleted(
   memoryRoot: string,
   date: string,
-  session: { memorySubjectKey: string; path: string; content: string },
+  session: {
+    memorySubjectKey: string;
+    path: string;
+    content: string;
+    evidenceVersion?: string;
+  },
 ): Promise<void> {
   const receiptPath = trackingReceiptPath(
     memoryRoot,
@@ -33,6 +39,7 @@ export async function recordSessionTrackingCompleted(
     schemaVersion: 1,
     path: session.path,
     contentSha256: sha256Hex(session.content),
+    evidenceVersion: session.evidenceVersion,
     updatedAt: new Date().toISOString(),
   };
   await writeAtomicJsonFile(receiptPath, receipt);
@@ -47,7 +54,7 @@ export async function isSessionTrackingCompleted(
   memoryRoot: string,
   memorySubjectKey: string,
   date: string,
-  session: { path: string; content: string },
+  session: { path: string; content: string; evidenceVersion?: string },
 ): Promise<boolean> {
   const receiptPath = trackingReceiptPath(
     memoryRoot,
@@ -82,7 +89,9 @@ export async function isSessionTrackingCompleted(
   return (
     value.schemaVersion === 1 &&
     value.path === session.path &&
-    value.contentSha256 === sha256Hex(session.content)
+    (session.evidenceVersion && typeof value.evidenceVersion === "string"
+      ? value.evidenceVersion === session.evidenceVersion
+      : value.contentSha256 === sha256Hex(session.content))
   );
 }
 

@@ -273,6 +273,18 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
     );
   }
 
+  /** Refresh only the renamed recording. A stale wake fails the manifest
+   * check in readRawSource and cannot replace a newer title or transcript. */
+  syncRecordingTitle(source: RawSource): Promise<boolean> {
+    const agentId = source.identity.agent_id;
+    return this.#runAgentOperation(
+      agentId,
+      `title:${source.id}:${source.anchorHash}`,
+      () =>
+        this.#indexSource(agentWorkspaceRoot(this.#dataRoot, agentId), source),
+    );
+  }
+
   async #syncRawSources(agentId: string): Promise<number> {
     const workspaceRoot = agentWorkspaceRoot(this.#dataRoot, agentId);
     const { sources } = await this.#localRawSources(agentId);

@@ -172,14 +172,15 @@ describe("wiki sync", () => {
     ]);
     expect(result?.refresh_status).toBe("accepted");
 
-    // A Wiki that stays busy gets three resends; the night takes it in.
+    // Exhaustion must reject so the trigger keeps the unadmitted meeting.
     fetcher.mockReset();
     fetcher.mockImplementation(async () => busy());
     waitForRunningRefresh.mockClear();
-    const [skipped] = await runWikiSyncCli(argv, { waitForRunningRefresh });
+    await expect(
+      runWikiSyncCli(argv, { waitForRunningRefresh }),
+    ).rejects.toThrow("Meeting Wiki refresh still busy");
     expect(fetcher).toHaveBeenCalledTimes(4);
     expect(waitForRunningRefresh).toHaveBeenCalledTimes(3);
-    expect(skipped?.refresh_status).toBe("in_progress");
   });
 
   it("does not request a refresh when the Sessions cannot be indexed", async () => {

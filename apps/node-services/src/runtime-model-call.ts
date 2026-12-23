@@ -1337,7 +1337,13 @@ async function executeCall(
     return cached;
   }
   const signal = entry.controller.signal;
-  const { attempts } = modelCallPolicies[call.kind];
+  const { attempts, chainOutputAttempts } = modelCallPolicies[call.kind];
+  const outputAttempts =
+    call.retryInvalidOutput === false
+      ? 1
+      : entry.chain && call.mode === "structured"
+        ? (chainOutputAttempts ?? attempts)
+        : attempts;
   let input = call.input;
   let emittedDelta = false;
   for (let attempt = 1; ; ) {
@@ -1370,7 +1376,7 @@ async function executeCall(
           ...(statefulSession ? { statefulSession: true } : {}),
           ...(sessionInstanceId ? { sessionInstanceId } : {}),
         };
-      if (attempt >= attempts || call.retryInvalidOutput === false)
+      if (attempt >= outputAttempts)
         throw new ModelCallError(
           "invalid_output",
           `Model output for ${call.schemaName} was rejected: ${problem}`,
@@ -1390,8 +1396,7 @@ async function executeCall(
       if (error.kind === "yielded") continue;
       if (
         !retryableKinds.has(error.kind) ||
-        attempt >= attempts ||
-        (error.kind === "invalid_output" && call.retryInvalidOutput === false)
+        attempt >= (error.kind === "invalid_output" ? outputAttempts : attempts)
       )
         throw error;
       attempt += 1;

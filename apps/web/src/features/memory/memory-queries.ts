@@ -16,8 +16,8 @@ export function meetingsQueryKey(tenantId: string) {
 }
 
 /**
- * Every meeting, refreshed every 15 seconds; a caller waiting for one
- * meeting passes `until` to stop refreshing once it holds.
+ * TeamHub refreshes the list and any open meeting on a meetings hint.
+ * The timer covers missed hints and older servers. A chat card passes `until` to stop refreshing once it holds.
  */
 export function useMeetings(
   tenantId: string,

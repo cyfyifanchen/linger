@@ -97,6 +97,24 @@ func (w *sessionCancelWatcher) disarm() bool {
 	return w.triggered
 }
 
+func waitDoneOrChannel(done, wake <-chan struct{}, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-wake:
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	case <-timer.C:
+		return false
+	}
+}
+
 // The limit includes the newline. On overflow the caller retires the
 // process, so stop at the first excess byte even if the pipe stays open.
 func readModelStreamLine(reader *bufio.Reader, limit int) (line []byte, oversized bool, err error) {

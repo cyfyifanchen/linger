@@ -30,6 +30,9 @@ const (
 	// InvalidateAnotherMe: a Human's AnotherMe was created or what it shows of
 	// its failed background calls changed. The id is the Tenant ID.
 	InvalidateAnotherMe = "another-me"
+	// InvalidateMeetings: the Human's Meetings changed. The internal id is
+	// the Account ID, replaced with the Tenant ID before delivery.
+	InvalidateMeetings = "meetings"
 	// InvalidateComputers: Local Computers changed. The id is the Tenant ID.
 	InvalidateComputers = "computers"
 	// InvalidateConnections: external connections changed. The id is the Tenant ID.
@@ -56,7 +59,7 @@ const (
 
 var invalidationResources = map[string]bool{
 	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateRoomBackgroundTasks: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
-	InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
+	InvalidateMeetings: true, InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
 	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true, InvalidateLocalTts: true,
 }
 

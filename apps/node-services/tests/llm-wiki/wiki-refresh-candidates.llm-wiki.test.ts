@@ -904,10 +904,16 @@ describe("Wiki refresh candidate HTTP API", () => {
     await service.stop();
     // TeamHub runs a generation a restart stopped again without spending
     // an attempt.
-    await expect(generation).rejects.toMatchObject({
+    const stopping = {
       code: "WIKI_SERVICE_STOPPING",
       disposition: "retryable",
-    });
+      status: 503,
+    };
+    await expect(generation).rejects.toMatchObject(stopping);
+    // An HTTP request can finish reading its body after shutdown starts.
+    await expect(
+      service.generate("refresh-a", candidateRequest(1)),
+    ).rejects.toMatchObject(stopping);
     await expect(readdir(join(stateDirectory, "operations"))).resolves.toEqual(
       [],
     );

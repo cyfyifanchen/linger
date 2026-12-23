@@ -39,6 +39,8 @@ export async function writeSessionlyCheckpoint(
     lastMessage: SessionlyMessageCursor;
     recordingId?: string;
     sourceVersion?: string;
+    recordingTitle?: string;
+    summary?: SessionlyCheckpoint["summary"];
   },
 ): Promise<void> {
   await writeAtomicJsonFile(sessionlyCheckpointPath(memoryRoot, input), {
@@ -49,7 +51,12 @@ export async function writeSessionlyCheckpoint(
     lastMessage: input.lastMessage,
     updatedAt: new Date().toISOString(),
     ...(input.recordingId
-      ? { recordingId: input.recordingId, sourceVersion: input.sourceVersion }
+      ? {
+          recordingId: input.recordingId,
+          sourceVersion: input.sourceVersion,
+          recordingTitle: input.recordingTitle,
+          summary: input.summary,
+        }
       : {}),
   } satisfies SessionlyCheckpoint);
   await markMemoryChanged(memoryRoot, input.memorySubjectKey);
@@ -144,6 +151,19 @@ function validateCheckpoint(
       ? {
           recordingId: expected.recordingId,
           sourceVersion: value.sourceVersion as string,
+          ...(typeof value.recordingTitle === "string"
+            ? { recordingTitle: value.recordingTitle }
+            : {}),
+          ...(isRecord(value.summary) &&
+          typeof value.summary.markdown === "string" &&
+          typeof value.summary.rawSha256 === "string"
+            ? {
+                summary: {
+                  markdown: value.summary.markdown,
+                  rawSha256: value.summary.rawSha256,
+                },
+              }
+            : {}),
         }
       : {}),
     date: value.date,

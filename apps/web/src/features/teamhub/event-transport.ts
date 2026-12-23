@@ -70,6 +70,7 @@ const invalidationResources = {
   "local-models": true,
   "local-speech": true,
   "local-tts": true,
+  meetings: true,
   room: true,
   "room-background-tasks": true,
   "room-run-status": true,

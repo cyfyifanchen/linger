@@ -1136,6 +1136,31 @@ type MemorySourceHiddenMeeting struct {
 	CaptureSessionID string `json:"capture_session_id"`
 }
 
+type MemorySourceMeetingSummaryInput struct {
+	AgentManagementID      pgtype.Text        `json:"agent_management_id"`
+	CaptureID              string             `json:"capture_id"`
+	TenantID               string             `json:"tenant_id"`
+	RoomID                 string             `json:"room_id"`
+	RoomName               string             `json:"room_name"`
+	DocumentID             string             `json:"document_id"`
+	VersionID              string             `json:"version_id"`
+	Sha256                 string             `json:"sha256"`
+	SizeBytes              int64              `json:"size_bytes"`
+	StartedAt              pgtype.Timestamptz `json:"started_at"`
+	ReadyAt                interface{}        `json:"ready_at"`
+	SourceDateAt           pgtype.Timestamptz `json:"source_date_at"`
+	DurationMs             int32              `json:"duration_ms"`
+	CreatorID              string             `json:"creator_id"`
+	CreatorName            string             `json:"creator_name"`
+	AgentIsMember          bool               `json:"agent_is_member"`
+	HumanIsMember          bool               `json:"human_is_member"`
+	RecordingStartOffsetMs int64              `json:"recording_start_offset_ms"`
+	PrivateQuestions       []byte             `json:"private_questions"`
+	PrivateChangedAt       pgtype.Timestamptz `json:"private_changed_at"`
+	Title                  string             `json:"title"`
+	OutputLanguage         pgtype.Text        `json:"output_language"`
+}
+
 type MemorySourceMessageAttachment struct {
 	MessageID             string `json:"message_id"`
 	Position              int32  `json:"position"`

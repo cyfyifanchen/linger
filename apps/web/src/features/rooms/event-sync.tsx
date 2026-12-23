@@ -11,6 +11,7 @@ import {
   externalConnectionsQueryKey,
   tenantExternalConnectionsQueryKey,
 } from "@/features/apps/connected-apps-queries";
+import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
 import {
   localModelsQueryKey,
@@ -232,6 +233,12 @@ async function applyInvalidation(
         localTtsQueryKey(tenantId, hint.id),
         voiceSettingsQueryKey(tenantId),
       ]);
+      return;
+    case "meetings":
+      // The open reader and all chat cards share this collection prefix.
+      await refreshQueriesInBackground(queryClient, {
+        queryKey: meetingsQueryKey(tenantId),
+      });
       return;
     case "another-me":
       // A new Another Me joins the directory and brings its Chat; a

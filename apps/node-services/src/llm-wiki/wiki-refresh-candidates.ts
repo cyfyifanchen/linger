@@ -1,4 +1,8 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import type {
+  GenerateMeetingSummary,
+  ReadMeetingSummary,
+} from "../meeting-summary.js";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { components } from "@linger/wire-contracts/node-services-internal/types";
@@ -113,9 +117,20 @@ export class WikiRefreshCandidateError extends Error {
   }
 }
 
+function serviceStopping(cause?: unknown): WikiRefreshCandidateError {
+  return new WikiRefreshCandidateError(
+    "WIKI_SERVICE_STOPPING",
+    "retryable",
+    503,
+    "The LLM Wiki service is stopping",
+    { cause },
+  );
+}
+
 interface WikiRefreshCandidateServiceOptions {
   dataDirectory: string;
   runtime: LlmWikiBackend;
+  readMeetingSummary?: ReadMeetingSummary;
 }
 
 export class WikiRefreshCandidateService {
@@ -124,11 +139,13 @@ export class WikiRefreshCandidateService {
     settled: Promise<unknown>;
   }>();
   readonly #runtime: LlmWikiBackend;
+  readonly #readMeetingSummary?: ReadMeetingSummary;
   readonly #state: WikiOperationState;
   #stopping = false;
 
   constructor(options: WikiRefreshCandidateServiceOptions) {
     this.#runtime = options.runtime;
+    this.#readMeetingSummary = options.readMeetingSummary;
     this.#state = new WikiOperationState({
       dataDirectory: options.dataDirectory,
     });
@@ -162,11 +179,91 @@ export class WikiRefreshCandidateService {
     )
       throw invalidRequest();
     request.outputLanguage = outputLanguage;
+    return this.#run(
+      (active) => this.#generate(request, active, onPreviewPage),
+      signal,
+    );
+  }
+
+  /** Validate the complete Session in isolation before any entity work is scheduled. */
+  async generateMeetingSummary(
+    input: Parameters<GenerateMeetingSummary>[0],
+  ): Promise<string> {
+    return this.#run(async (signal) => {
+      const { markdown, routing } = renderSessionSource(
+        input.title,
+        input.transcript,
+        { ...input, kind: "recording" },
+      );
+      if (
+        !isWikiPageKey(routing.targetPath) ||
+        !isId(input.sessionId) ||
+        !/^\d{4}-\d{2}-\d{2}$/u.test(input.date)
+      )
+        throw invalidRequest();
+      const operation = await this.#state.createOperation();
+      try {
+        const inputsDirectory = join(operation.directory, "inputs");
+        const outputDirectory = join(operation.directory, "candidate");
+        const existingOutputDirectory = join(operation.directory, "existing");
+        await mkdir(inputsDirectory);
+        await writeFile(join(inputsDirectory, "meeting.md"), markdown);
+        if (input.previous)
+          await this.#materializeBasePages(
+            [
+              {
+                pageKey: routing.targetPath,
+                content: Buffer.from(input.previous),
+              },
+            ],
+            existingOutputDirectory,
+          );
+        const result = await this.#runtime.generate({
+          summaryOnly: true,
+          mode: input.previous ? "update" : "initialize",
+          generator: input.generator,
+          outputLanguage: input.outputLanguage,
+          signal,
+          inputsDirectory,
+          existingOutputDirectory,
+          outputDirectory,
+          changes: {
+            added: [
+              {
+                assetKey: input.sessionId,
+                title: input.title,
+                contentPath: "meeting.md",
+                contentSha256: sha256Hex(markdown),
+                sourceUrl: routing.citations[0]!,
+                session: routing,
+              },
+            ],
+            modified: [],
+            removed: [],
+          },
+        });
+        if (result.unsettled.length || result.deferred.length)
+          throw new Error("Meeting summary incomplete");
+        return await readFile(
+          join(outputDirectory, routing.targetPath),
+          "utf8",
+        );
+      } finally {
+        await operation.release();
+      }
+    });
+  }
+
+  async #run<T>(
+    work: (signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (this.#stopping) throw serviceStopping();
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) controller.abort();
-    const settled = this.#generate(request, controller.signal, onPreviewPage);
+    const settled = work(controller.signal);
     const operation = { controller, settled };
     this.#operations.add(operation);
     try {
@@ -189,10 +286,12 @@ export class WikiRefreshCandidateService {
       const added = await this.#materializeSources(
         request.added,
         inputsDirectory,
+        request.generator,
       );
       const modified = await this.#materializeSources(
         request.modified,
         inputsDirectory,
+        request.generator,
         added.length,
       );
       const existingOutputDirectory = join(
@@ -246,14 +345,7 @@ export class WikiRefreshCandidateService {
       } catch (error) {
         // A restart stopped this generation, not a fault of its own: TeamHub
         // runs it again later without spending an attempt.
-        if (this.#stopping)
-          throw new WikiRefreshCandidateError(
-            "WIKI_SERVICE_STOPPING",
-            "retryable",
-            503,
-            "The LLM Wiki service is stopping",
-            { cause: error },
-          );
+        if (this.#stopping) throw serviceStopping(error);
         writeWikiLog(
           "llm_wiki_refresh_failed",
           {
@@ -341,6 +433,7 @@ export class WikiRefreshCandidateService {
   async #materializeSources(
     sources: DecodedSource[],
     inputsDirectory: string,
+    generator: AnotherMeActor,
     discoveryOffset = 0,
   ): Promise<WikiInput[]> {
     await mkdir(inputsDirectory, { recursive: true, mode: 0o700 });
@@ -361,6 +454,21 @@ export class WikiRefreshCandidateService {
       } catch {
         // The same frozen Session would fail again.
         throw invalidRequest();
+      }
+      if (
+        rendered &&
+        session?.kind === "recording" &&
+        this.#readMeetingSummary
+      ) {
+        rendered.routing.summary = await this.#readMeetingSummary(
+          {
+            ...session,
+            generator,
+            transcriptDocumentId: session.transcriptDocumentId!,
+            transcriptDocumentVersionId: session.transcriptDocumentVersionId!,
+          },
+          source.sha256,
+        );
       }
       const markdown = rendered
         ? new TextEncoder().encode(rendered.markdown)

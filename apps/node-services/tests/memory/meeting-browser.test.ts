@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   browseMeetings,
   meetingDisplayPath,
-  readMeetingSummary,
+  readStagedMeetingSummary,
 } from "../../src/memory/meeting-browser.js";
 import type { MeetingRow } from "../../src/memory/ready-meetings.js";
 import { writeSessionlyCheckpoint } from "../../src/memory/sessionly-checkpoint.js";
@@ -102,6 +102,19 @@ Decisions.
   });
 }
 
+async function summaryReady(meeting = row, subjectKey = "agent_a") {
+  mocks.query.mockResolvedValueOnce([meeting]);
+  mocks.subjects.mockResolvedValueOnce([
+    { tenantId: "tenant_a", agentManagementId: subjectKey },
+  ]);
+  const page = await browseMeetings({
+    dataRoot: root,
+    tenantId: "tenant_a",
+    ownerActorId: "human_a",
+  });
+  return page.items[0]?.meeting?.summary_ready;
+}
+
 describe("Meetings virtual browser", () => {
   it("uses the local start time to the second, not completion or transcript date", () => {
     expect(meetingDisplayPath(row.started_at)).toBe(
@@ -159,27 +172,126 @@ describe("Meetings virtual browser", () => {
       summaryPath,
     ]);
   });
+  it("opens the saved Session before Wiki publication and verifies frozen evidence on reuse", async () => {
+    const markdown =
+      "---\ntype: Session\nsources:\n  - resource: teamhub://documents/text/versions/text_v1\n---\n\nDecisions.";
+    const source = {
+      generator: { tenantId: "tenant_a", agentActorId: "another_me_a" },
+      representedHumanActorId: "human_a",
+      sessionId: row.id,
+      date: "2026-09-24",
+      roomId: row.room_id,
+      transcriptDocumentId: "text",
+      transcriptDocumentVersionId: "text_v1",
+    };
+    await writeSessionlyCheckpoint(root, {
+      date: source.date,
+      memorySubjectKey: "agent_a",
+      roomId: row.room_id,
+      recordingId: row.id,
+      sourceVersion: "text_v1:hash",
+      summary: { markdown, rawSha256: "hash" },
+      lastMessage: {
+        messageId: "text_v1",
+        createdAt: row.updated_at.toISOString(),
+      },
+    });
+    const input = {
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    };
+    const page = await browseMeetings(input);
+    expect(page.items[0]?.meeting?.summary_ready).toBe(true);
+    const detail = await browseMeetings({
+      ...input,
+      entryId: page.items[0]!.id,
+    });
+    expect(detail.items[0]?.content).toBe(markdown);
+    expect(mocks.wiki).not.toHaveBeenCalled();
+    expect(await readStagedMeetingSummary(root, source, "hash")).toBe(markdown);
+    expect(
+      await readStagedMeetingSummary(root, source, "different"),
+    ).toBeUndefined();
+    expect(
+      await readStagedMeetingSummary(
+        root,
+        { ...source, transcriptDocumentId: "other" },
+        "hash",
+      ),
+    ).toBeUndefined();
+    expect(await summaryReady({ ...row, transcript_version_id: "new" })).toBe(
+      false,
+    );
+    expect(await summaryReady(row, "agent_b")).toBe(false);
+    expect(mocks.wiki).not.toHaveBeenCalled();
+  });
+
+  it("fetches only published fallbacks and keeps the filename of a saved summary", async () => {
+    await publishSummary();
+    const markdown = published.get(summaryPath)!;
+    const legacy = { ...row, id: "capture_legacy" };
+    const legacyPath = "sessions/2026-09-24/capture_legacy.md";
+    published.set(legacyPath, markdown);
+    const checkpoint = {
+      date: "2026-09-24",
+      memorySubjectKey: "agent_a",
+      roomId: row.room_id,
+      sourceVersion: "text_v1:hash",
+      lastMessage: {
+        messageId: "text_v1",
+        createdAt: row.updated_at.toISOString(),
+      },
+    };
+    await writeSessionlyCheckpoint(root, {
+      ...checkpoint,
+      recordingId: row.id,
+      summary: { markdown, rawSha256: "hash" },
+    });
+    await writeSessionlyCheckpoint(root, {
+      ...checkpoint,
+      recordingId: legacy.id,
+    });
+    mocks.query.mockResolvedValue([
+      row,
+      legacy,
+      { ...row, id: "capture_pending" },
+    ]);
+    const input = {
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    };
+    const page = await browseMeetings(input);
+    expect(mocks.wiki).toHaveBeenCalledExactlyOnceWith("tenant_a", "human_a", [
+      legacyPath,
+    ]);
+    expect(page.items.map((item) => item.meeting?.summary_ready)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    const detail = await browseMeetings({
+      ...input,
+      entryId: page.items[0]!.id,
+    });
+    expect(detail.items[0]?.meeting?.summary_path).toBe(
+      "timeline/meetings/2026-09-23 23-59-58.md",
+    );
+    expect(mocks.wiki).toHaveBeenCalledOnce();
+  });
+
   it("does not expose stale summaries or summaries from another subject", async () => {
     await publishSummary("text_old:old");
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toBeUndefined();
+    expect(await summaryReady()).toBe(false);
     await publishSummary("text_v1:hash", "agent_other");
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toBeUndefined();
+    expect(await summaryReady()).toBe(false);
     await publishSummary("text_v1:hashother");
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toBeUndefined();
+    expect(await summaryReady()).toBe(false);
   });
   it("keeps the summary when the recorder's private notes extend the source version", async () => {
     await publishSummary("text_v1:hash:0123456789abcdef");
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toMatchObject({
-      path: "sessions/2026-09-24/capture_12345678.md",
-    });
+    expect(await summaryReady()).toBe(true);
   });
   it("never presents collected Raw as a generated meeting summary", async () => {
     await publishSummary();
@@ -212,17 +324,13 @@ describe("Meetings virtual browser", () => {
   ])("rejects a Session without current raw provenance", async (content) => {
     await publishSummary();
     published.set(summaryPath, content);
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toBeUndefined();
+    expect(await summaryReady()).toBe(false);
   });
 
   it("requires the published page as well as the committed checkpoint", async () => {
     await publishSummary();
     published.delete(summaryPath);
-    expect(
-      await readMeetingSummary(root, "agent_a", row, published),
-    ).toBeUndefined();
+    expect(await summaryReady()).toBe(false);
   });
   it("keeps duplicate-second meetings separate and rejects unknown or unauthorized IDs", async () => {
     mocks.query.mockResolvedValue([row, { ...row, id: "capture_87654321" }]);

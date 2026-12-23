@@ -487,24 +487,6 @@ func claudeWaitDone(done <-chan struct{}, limit time.Duration) bool {
 	}
 }
 
-func claudeWaitDoneOrChannel(done, wake <-chan struct{}, limit time.Duration) bool {
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return true
-	case <-wake:
-		select {
-		case <-done:
-			return true
-		default:
-			return false
-		}
-	case <-timer.C:
-		return false
-	}
-}
-
 func (p *claudeModelProcess) escalateTerminate() {
 	p.terminateOnce.Do(func() {
 		if p.terminateCh != nil {
@@ -527,7 +509,7 @@ func (p *claudeModelProcess) terminate() bool {
 
 func (p *claudeModelProcess) stopTree() bool {
 	go func() { _ = p.stdin.Close() }()
-	if !claudeWaitDoneOrChannel(p.exited, p.terminateCh, claudeModelSessionExitWait) {
+	if !waitDoneOrChannel(p.exited, p.terminateCh, claudeModelSessionExitWait) {
 		_ = process.Signal(p.cmd, syscall.SIGTERM)
 		if !claudeWaitDone(p.exited, claudeModelSessionTermWait) {
 			_ = process.Signal(p.cmd, syscall.SIGKILL)

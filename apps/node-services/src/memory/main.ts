@@ -24,6 +24,11 @@ import { createSessionFactIndexFromEnvironment } from "./session-fact-index.js";
 import { closeMemoryDatabase, memoryDatabase } from "./database.js";
 import { migrateMemoryLayout } from "./migrate-memory-layout.js";
 import { pruneMemoryFiles } from "./file-retention.js";
+import { readStagedMeetingSummary } from "./meeting-browser.js";
+import type {
+  GenerateMeetingSummary,
+  ReadMeetingSummary,
+} from "../meeting-summary.js";
 import type { Flashback } from "../flashback.js";
 import type { ModelCall } from "../runtime-model-call.js";
 import { setMemoryModelCall } from "./llm.js";
@@ -36,7 +41,9 @@ export async function startMemoryService({
   http,
   logger,
   modelCall,
+  meetingGenerator,
 }: {
+  meetingGenerator?: () => GenerateMeetingSummary | undefined;
   http: HttpHost;
   logger: JsonLogger;
   /** The agent role's model call once it has started in this process. */
@@ -44,6 +51,7 @@ export async function startMemoryService({
 }): Promise<{
   /** Another Me flashback, which the host hands to the agent role. */
   flashback: Flashback;
+  readMeetingSummary: ReadMeetingSummary;
   /** Starts the scheduler once every role in the process has started. */
   started(): void;
   /** Stops the scheduler's timer before the agent role stops. */
@@ -75,6 +83,16 @@ export async function startMemoryService({
     (input, period, reason, isReady) =>
       scheduler.runTarget(input, period, reason, isReady),
   );
+  // Retitle search results without admitting a Wiki refresh. Periodic Raw
+  // indexing repairs a missed wake or an interrupted index update.
+  triggers.onRecordingTitleChanged = (source) => {
+    void chunkIndex.syncRecordingTitle(source).catch((error: unknown) =>
+      logger.log("warn", "memory.recording_title_index_failed", {
+        agent_id: source.identity.agent_id,
+        error,
+      }),
+    );
+  };
   // The scheduler's one timer drives every periodic Memory pass.
   const periodic: MemoryPeriodicWork[] = [
     {
@@ -112,6 +130,19 @@ export async function startMemoryService({
       isRebuildStep(input)
         ? runRebuildStep(input, { raw: chunkIndex, wiki: wikiIndex })
         : runMemoryTask(config.dataRoot, input, undefined, undefined, {
+            generateMeetingSummary: meetingGenerator?.(),
+            // The checkpoint is already readable. A missed hint is recovered
+            // by the client's resync and must never replay the model call.
+            onMeetingReady: (subject, captureId) => {
+              void memoryDatabase()`SELECT memory_source.notify_meeting_summary_ready(${subject}, ${captureId})`.catch(
+                (error: unknown) =>
+                  logger.log("warn", "memory.meeting_notify_failed", {
+                    memory_subject_key: subject,
+                    capture_id: captureId,
+                    error,
+                  }),
+              );
+            },
             indexSessionRaw: (agentId) => chunkIndex.syncRawSources(agentId),
             rebuild: reason === "rebuild",
             nightly: reason === "hourly" && period.endsWith("T00"),
@@ -194,8 +225,21 @@ export async function startMemoryService({
       wikiIndex.clearOwner(subject.tenantId, subject.representedHumanActorId),
   });
 
+  // Subscribe before the first scan. postgres.js re-subscribes after a
+  // disconnect; its onlisten callback also closes the gap on reconnect.
+  const ready = () => scheduler.requestPeriodic("session_triggers");
+  const listener = await memoryDatabase()
+    .listen("memory_meeting_ready", ready, ready)
+    .catch((error: unknown) => {
+      logger.log("warn", "memory.meeting_listener_unavailable", { error });
+    });
   const stop = async () => {
     scheduler.stop();
+    await listener
+      ?.unlisten()
+      .catch((error: unknown) =>
+        logger.log("warn", "memory.meeting_unlisten_failed", { error }),
+      );
     await server.close();
     await wikiIndex.close();
     await chunkIndex.close();
@@ -203,6 +247,8 @@ export async function startMemoryService({
   };
   return {
     flashback,
+    readMeetingSummary: (source, hash) =>
+      readStagedMeetingSummary(config.dataRoot, source, hash),
     // The agent role, which provides the model call, starts after Memory and
     // stops before it; the scheduler runs only while the model call can be
     // there.

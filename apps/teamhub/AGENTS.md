@@ -486,6 +486,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `capture_id` so Web leaves them in chat. Only TeamHub supplies this ID and
   forwards omit it. Settling Quick Notes advances the Capture update time
   so Memory can discover a late title during incremental sync.
+  `memory_source.meeting_summary_inputs` waits for promised Quick Notes for up
+  to the card's 12-minute pending window and supplies the summary owner's
+  generation language. The Meetings list and file delivery stay independent.
+  Committing a finalized transcript or settling Quick Notes wakes Memory through
+  the empty PostgreSQL notification `memory_meeting_ready`. The consumer reads
+  the authorized view again and retains its periodic fallback.
+  After saving a personal summary, Memory calls `memory_source.notify_meeting_summary_ready`.
+  The `meetings` hint is account-scoped. The SSE handler must match both Tenant
+  and Account before replacing the internal Account ID with the Tenant ID.
+  Only the authorized Meetings endpoints return recording IDs and content.
 - Voice: `TEAMHUB_VOICE_MEDIA` (`on` by default) builds the voice media plane
   over LiveKit; `off`, a missing `LINGER_SECRET_SEED`, or missing ffmpeg keep
   voice off (the last two log `voice.media_unavailable`) without stopping

@@ -1,5 +1,5 @@
 import { createJsonLogger } from "@linger/service-kit/node";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { MemoryScheduleConfig } from "../../src/memory/config.js";
 import {
@@ -40,6 +40,42 @@ function captureScheduleRuns(): Record<string, unknown>[] {
 }
 
 describe("MemoryScheduler", () => {
+  it("coalesces recording commits without losing a wake during the active scan", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-15T12:10:00+08:00"));
+    let release!: () => void;
+    const scan = vi
+      .fn(async () => {})
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+    const scheduler = new MemoryScheduler(config, async () => {}, [
+      { name: "session_triggers", everyMs: 60_000, run: scan },
+    ]);
+    try {
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(scan).toHaveBeenCalledOnce();
+      scheduler.requestPeriodic("session_triggers");
+      scheduler.requestPeriodic("session_triggers");
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(scan).toHaveBeenCalledOnce();
+      release();
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(scan).toHaveBeenCalledTimes(2);
+      scheduler.requestPeriodic("session_triggers");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(scan).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(scan).toHaveBeenCalledTimes(4);
+    } finally {
+      scheduler.stop();
+      vi.useRealTimers();
+    }
+  });
   it("runs other subjects while one subject waits, keeping each subject in order", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));

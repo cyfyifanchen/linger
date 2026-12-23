@@ -524,7 +524,8 @@ describe("My Pages texts and PostgreSQL-safe content", () => {
       sql: mocks.sql as never,
     });
     try {
-      expect(await index.syncRawSources(identity.agent_id)).toBe(1);
+      expect(await index.syncRecordingTitle(initialRaw!)).toBe(false);
+      expect(await index.syncRecordingTitle(renamedRaw!)).toBe(true);
       const versionUpsert = txQueries.find((entry) =>
         entry.query.includes("INSERT INTO memory_index.source_versions"),
       );

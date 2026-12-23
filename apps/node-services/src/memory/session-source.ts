@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isRecordingIdTitle } from "../meeting-title.js";
 import { walkFiles } from "./fs-utils.js";
-import type { SessionlyCollection } from "./types.js";
+import type { RecordingSessionSource, SessionlyCollection } from "./types.js";
 import { assertDateString } from "./date.js";
 
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
@@ -37,6 +37,12 @@ export function pocketNoteSessionPath(date: string): string {
 
 export function isPocketNoteSessionPath(filePath: string): boolean {
   return filePath.endsWith(`/sessions/${POCKET_NOTE_SESSION_ID}.md`);
+}
+
+export function recordingTitle(
+  recording: Pick<RecordingSessionSource, "title" | "captureId">,
+): string {
+  return recording.title?.trim() || `Recording ${recording.captureId}`;
 }
 
 export function sessionFileName(roomId: string, recordingId?: string): string {

@@ -485,6 +485,9 @@ export function trackingSessionPath(logicalPath: string): string {
     throw new Error(`Not a Session path: ${logicalPath}`);
   return relative;
 }
+/** A concurrent edit invalidated the model's reconciliation snapshot. */
+export class TrackingRevisionConflict extends Error {}
+
 export function teamHubTrackingItemStore(): TrackingItemStore {
   const access = teamHubContentAccess();
   const client = createTeamHubTrackingItemClient({
@@ -516,6 +519,8 @@ export function teamHubTrackingItemStore(): TrackingItemStore {
         changes,
         AbortSignal.timeout(30_000),
       );
+      if (response.status === 409)
+        throw new TrackingRevisionConflict("Tracking Item command failed: 409");
       if (!response.ok)
         throw new Error(`Tracking Item command failed: ${response.status}`);
       return (await response.json()) as S["TrackingItemResult"];

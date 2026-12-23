@@ -1032,8 +1032,12 @@ A hook that cannot run lets the command through.
 Interactive Agent Runs use the Antigravity CLI (`agy`) through its Agent Client
 Protocol (ACP) server, `agy acp`: JSON-RPC 2.0 over stdio, one object per line.
 Background `model_invoke` calls run isolated headless `agy` processes
-(`--input-format text|stream-json --output-format stream-json`, with native
-`--json-schema` for structured outputs, stderr OAuth prompt circuit-breaking so
+(`--input-format text|stream-json --output-format stream-json`, omitting
+`--json-schema` and embedding the JSON schema plus a no-native-tools directive
+in prompt-guided instructions for structured outputs, a `PreToolUse` hook
+denying all tools, a 2-agent-step / 8-tool-step internal tool-loop circuit
+breaker, per-step usage deduplication and reconciliation, stderr OAuth prompt
+circuit-breaking so
 signed-out runs fail immediately instead of waiting for a browser login, and an
 automatic retry with `--settings '{"modelProvider":"gemini"}'` when Google
 sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
@@ -1226,15 +1230,20 @@ sign-in is absent and `GEMINI_API_KEY` or `GOOGLE_API_KEY` is present).
   requires persisted turn or tool call IDs).
 - Background model calls (`execute` `model_invoke`, Computer 0.67.0 or later)
   run isolated headless `agy` (`--input-format text|stream-json --output-format stream-json`,
-  `--disable-slash-commands`, `--json-schema` for non-streaming structured outputs,
-  and a sealed `PreToolUse` hook denying all tools or allowing only `finish` when
-  `--json-schema` is active) inside an isolated `--gemini_dir` seeded with user OAuth
-  token and settings while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
-  `~/.gemini/antigravity-cli` untouched. Streaming structured calls (`stream_deltas`,
-  such as cascaded live voice) omit `--json-schema` and embed the JSON schema once in
-  the cached instructions so `agy` streams `text_delta` incrementally instead of
-  buffering behind an internal `finish` tool call and `PreToolUse` hook subprocess.
-  Calls naming a `session_key` reuse resident processes in `AntigravityModelSessions`
+  `--disable-slash-commands`, and a sealed `PreToolUse` hook denying all tools)
+  inside an isolated `--gemini_dir` seeded with user OAuth token and settings
+  while preserving `HOME`/`USERPROFILE` for OS keyring auth, leaving
+  `~/.gemini/antigravity-cli` untouched. All structured calls (both one-shot and
+  resident `AntigravityModelSessions`) omit `--json-schema` and embed the JSON
+  schema plus a no-native-tools directive once in cached prompt-guided
+  instructions so `agy` answers directly in a single turn and streams
+  `text_delta` incrementally without invoking an internal `finish` tool or
+  `PreToolUse` hook subprocess. Stream readers abort internal multi-step tool
+  or reminder loops past 2 agent turns or 8 tool calls (terminating the child
+  immediately, preserving partial usage, and retiring resident sessions) and
+  deduplicate per-`step_index` usage frames while reconciling `result.usage`
+  against summed step usage. Calls naming a
+  `session_key` reuse resident processes in `AntigravityModelSessions`
   (`model-invoke/antigravity-sessions` under the state directory); workspace mode
   answers `unsupported`. Local Skill scans and local models do not support Antigravity.
 - The Gateway hello leaves out the Antigravity diagnostic while `agy` is not

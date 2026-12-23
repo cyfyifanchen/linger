@@ -15,6 +15,8 @@ export interface WikiSessionRouting {
   date: string;
   /** Room messages, or a recording's transcript Document version. */
   citations: string[];
+  /** Validated Session for this exact recording, if Memory has already written it. */
+  summary?: string;
 }
 
 export interface WikiInput extends WikiInputSnapshot {
@@ -31,6 +33,7 @@ export interface WikiChangeSet {
 
 export interface LlmWikiGenerateRequest {
   changes: WikiChangeSet;
+  summaryOnly?: boolean;
   outputLanguage?: NonNullable<
     operations["generateWikiRefreshCandidates"]["parameters"]["header"]
   >["X-Linger-Output-Language"];

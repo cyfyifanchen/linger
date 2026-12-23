@@ -6,7 +6,7 @@ import { isMainModule } from "../paths.js";
 import { loadAnotherMeSubjects } from "./collector.js";
 import { closeMemoryDatabase, memoryDatabaseConfigured } from "./database.js";
 import { assertDateString } from "./date.js";
-import { readJsonFile, walkFiles, writeJsonFile } from "./fs-utils.js";
+import { readJsonFile, walkFiles, writeAtomicJsonFile } from "./fs-utils.js";
 import { parseOptions, type CliOptions } from "./options.js";
 import { writeMemoryLog } from "./run-telemetry.js";
 import {
@@ -18,9 +18,8 @@ import { createMemoryChunkIndexFromEnvironment } from "./chunk-index.js";
 
 type WikiRefreshResponse = components["schemas"]["MemoryWikiRefreshResponse"];
 
-// A meeting is not admitted while another refresh runs. It is sent again
-// after that refresh finishes, a few times; past that the night's refresh
-// takes it in.
+// Another refresh can win admission between the idle check and submission.
+// Bound this wait, then let the durable recording trigger retry with backoff.
 const MEETING_RESENDS = 3;
 
 export interface WikiSyncResult {
@@ -110,7 +109,7 @@ export async function runWikiSyncCli(
     ) {
       if (resend === MEETING_RESENDS) {
         writeMemoryLog(
-          "memory_meeting_wiki_refresh_skipped",
+          "memory_meeting_wiki_refresh_busy",
           {
             memory_subject_key: subject.memorySubjectKey,
             capture_id: captureId,
@@ -118,7 +117,7 @@ export async function runWikiSyncCli(
           },
           "ERROR",
         );
-        break;
+        throw new Error("Meeting Wiki refresh still busy after resends");
       }
       await waitForRunningRefresh(subject.representedHumanActorId);
       refresh = await requestRefresh(access, request);
@@ -143,7 +142,7 @@ export async function runWikiSyncCli(
       : []),
     "result.json",
   );
-  await writeJsonFile(resultPath, {
+  await writeAtomicJsonFile(resultPath, {
     date: options.date,
     generated_at: new Date().toISOString(),
     source_dates: dates,

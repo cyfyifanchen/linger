@@ -1,4 +1,8 @@
-import { concurrencyLimit } from "./concurrency.js";
+import {
+  concurrencyLimit,
+  createSubjectLane,
+  type SubjectLane,
+} from "./concurrency.js";
 import type { MemoryScheduleConfig } from "./config.js";
 import {
   describeSubjectFailure,
@@ -20,6 +24,8 @@ export type MemoryScheduledTask =
       readonly roomId?: string;
       readonly recordingId?: string;
       readonly resumeDownstream?: boolean;
+      /** Publish the recording summary and leave follow-ups on its durable trigger. */
+      readonly stageOnly?: boolean;
     }
   | {
       readonly task: "daily";
@@ -43,12 +49,6 @@ export type MemoryScheduledTask =
       readonly concurrency: number;
       readonly memorySubjectKey?: string;
     };
-
-/** Runs one subject's share of a calendar run on that subject's serial lane. */
-export type SubjectLane = <T>(
-  subject: string,
-  work: () => Promise<T>,
-) => Promise<T>;
 
 export type MemoryRebuildStep = "init" | "index-initial" | "index-final";
 const REBUILD_STEPS: readonly string[] = [
@@ -160,7 +160,7 @@ export class MemoryScheduler {
   /** Tail of each subject's serial lane. A subject's writes never overlap,
    * while different subjects run in parallel, so one slow or failing subject
    * cannot hold everyone else's Memory work. */
-  readonly #lanes = new Map<string, Promise<void>>();
+  readonly #subjectLane = createSubjectLane();
   readonly #inflight = new Set<Promise<void>>();
   #persisting = Promise.resolve();
   #timer: NodeJS.Timeout | undefined;
@@ -233,6 +233,14 @@ export class MemoryScheduler {
     this.#arm(
       Math.max(0, this.#lastPassAt + MIN_PASS_INTERVAL_MS - Date.now()),
     );
+  }
+
+  /** Coalesce commit notifications, including those arriving during a scan. */
+  requestPeriodic(name: string): void {
+    const entry = this.#periodic.find((item) => item.work.name === name);
+    if (!entry) return;
+    entry.lastRunAt = undefined;
+    if (!entry.running) this.wake();
   }
 
   #arm(delayMs: number): void {
@@ -487,16 +495,7 @@ export class MemoryScheduler {
   }
 
   #inLane<T>(subject: string, work: () => Promise<T>): Promise<T> {
-    const result = (this.#lanes.get(subject) ?? Promise.resolve()).then(work);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.#lanes.set(subject, tail);
-    void tail.then(() => {
-      if (this.#lanes.get(subject) === tail) this.#lanes.delete(subject);
-    });
-    return this.#track(result);
+    return this.#track(this.#subjectLane(subject, work));
   }
 
   #track<T>(work: Promise<T>): Promise<T> {
@@ -531,6 +530,7 @@ export class MemoryScheduler {
         })
         .finally(() => {
           entry.running = false;
+          if (entry.lastRunAt === undefined) this.wake();
         });
     }
     const local = zonedDate(now, this.#config.timeZone);
@@ -718,19 +718,22 @@ export class MemoryScheduler {
     );
   }
 
-  /** Targeted work runs on its subject's lane beside other subjects. Durable
-   * retries for source-triggered work belong to SessionTriggerMonitor. */
+  /** Recordings take the subject lane only for staging and local writes.
+   * The durable trigger stays pending while their independent follow-ups run. */
   runTarget(
     input: Extract<MemoryScheduledTask, { task: "wiki" }>,
     period: string,
     reason: "idle" | "recording",
     isReady?: () => Promise<boolean>,
   ): Promise<void> {
-    return this.enqueue(async () => {
+    const run = async () => {
       if (isReady && !(await isReady())) return;
       if (!(await this.#run({ input, period, reason })))
         throw new Error("Targeted Wiki Session update failed");
-    }, input.memorySubjectKey);
+    };
+    return reason === "recording" && input.recordingId
+      ? this.#track(run())
+      : this.enqueue(run, input.memorySubjectKey);
   }
 
   async #run(due: DueTask): Promise<boolean> {

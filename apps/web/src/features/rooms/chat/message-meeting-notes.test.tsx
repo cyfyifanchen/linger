@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TeamHubEventSync } from "@/features/rooms/event-sync";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubMemoryEntry,
@@ -104,10 +105,12 @@ function renderNotes(
       }
     >
       <TeamHubRuntimeProvider runtime={runtime}>
+        <TeamHubEventSync />
         <RouterProvider router={router} />
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
+  return runtime;
 }
 
 afterEach(() => {
@@ -115,6 +118,26 @@ afterEach(() => {
 });
 
 describe("MessageMeetingNotes", () => {
+  it("makes the full notes link available on a personal meetings hint", async () => {
+    const state = { notes: ready, meetings: [meeting(false)] };
+    const runtime = renderNotes(state);
+    await screen.findByText(/Full meeting notes in a few minutes/);
+    state.meetings = [meeting(true)];
+    await act(async () =>
+      runtime.events.emitSignal({
+        type: "resource.invalidated",
+        hint: {
+          tenant_id: "tenant-northstar",
+          resource: "meetings",
+          id: "tenant-northstar",
+        },
+      }),
+    );
+    expect(
+      await screen.findByText("Full meeting notes are ready"),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Open" })).toBeVisible();
+  });
   it("shows progress while the notes are written and where the full notes appear", async () => {
     renderNotes({ notes: { state: "pending" }, meetings: [] });
     expect(

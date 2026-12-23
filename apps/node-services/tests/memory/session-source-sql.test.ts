@@ -177,6 +177,78 @@ describe.runIf(Boolean(testDatabase))(
       ).toHaveLength(1);
     });
 
+    it("waits for promised Quick Notes, including a bounded wait for orphaned jobs", async () => {
+      const read = () =>
+        queryRecordingCandidates(
+          sql,
+          subject,
+          new Date(0).toISOString(),
+          "capture_1",
+        );
+      await sql`UPDATE accounts SET generation_language = 'en' WHERE id = 'account_1'`;
+      await sql`UPDATE capture_sessions SET quick_notes_state = 'pending', updated_at = now() WHERE id = 'capture_1'`;
+      expect(await read()).toEqual([]);
+      await sql`UPDATE capture_sessions SET updated_at = now() - interval '13 minutes' WHERE id = 'capture_1'`;
+      expect(await read()).toHaveLength(1);
+      await sql`UPDATE capture_sessions SET quick_notes_state = 'failed', updated_at = now() WHERE id = 'capture_1'`;
+      expect(await read()).toHaveLength(1);
+      await sql`UPDATE capture_sessions SET quick_notes_state = 'ready', quick_notes = '{"title":"Budget"}' WHERE id = 'capture_1'`;
+      expect(await read()).toMatchObject([
+        { title: "Budget", outputLanguage: "en" },
+      ]);
+    });
+
+    it("wakes discovery only on commit, without exposing capture data", async () => {
+      const notified = vi.fn();
+      const listener = await sql.listen("memory_meeting_ready", notified);
+      try {
+        await sql`UPDATE capture_sessions SET quick_notes_state='pending' WHERE id='capture_1'`;
+        await expect(
+          sql.begin(async (tx) => {
+            await tx`UPDATE capture_sessions SET quick_notes_state='failed' WHERE id='capture_1'`;
+            throw new Error("rollback");
+          }),
+        ).rejects.toThrow("rollback");
+        await sql.begin(async (tx) => {
+          await tx`UPDATE capture_sessions SET quick_notes_state='ready', quick_notes='{"title":"Budget"}' WHERE id='capture_1'`;
+          expect(notified).not.toHaveBeenCalled();
+        });
+        await vi.waitFor(() =>
+          expect(notified).toHaveBeenCalledExactlyOnceWith(""),
+        );
+        await sql`UPDATE capture_sessions SET quick_notes_state='failed', quick_notes=NULL WHERE id='capture_1'`;
+        await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(2));
+      } finally {
+        await listener.unlisten();
+      }
+    });
+
+    it("routes a summary wake to the authorized account without sending the capture or text", async () => {
+      const hints: unknown[] = [];
+      const listener = await sql.listen("teamhub_realtime", (payload) => {
+        const hint = JSON.parse(payload);
+        if (hint.kind === "invalidate.meetings") hints.push(hint);
+      });
+      try {
+        await sql`SELECT memory_source.notify_meeting_summary_ready('agent_1', 'capture_private')`;
+        await sql`SELECT memory_source.notify_meeting_summary_ready('agent_missing', 'capture_1')`;
+        await sql`SELECT memory_source.notify_meeting_summary_ready('agent_1', 'capture_1')`;
+        await vi.waitFor(() =>
+          expect(hints).toEqual([
+            {
+              topic: "tenant:tenant_1",
+              kind: "invalidate.meetings",
+              resource_id: "account_1",
+              sequence: 0,
+              revision: 0,
+            },
+          ]),
+        );
+      } finally {
+        await listener.unlisten();
+      }
+    });
+
     it("rechecks Room membership before reading a recording", async () => {
       await sql`DELETE FROM room_members WHERE room_id = 'room_1'`;
       expect(

@@ -298,7 +298,7 @@ type CodexSessions struct {
 }
 
 // AntigravitySessions holds resident headless Antigravity processes for
-// structured session calls, with isolated per-session directories under Root.
+// structured or text session calls, with isolated per-session directories under Root.
 type AntigravitySessions struct {
 	Root string
 	native.AntigravityModelSessions

@@ -14,6 +14,7 @@ import { isNodeError } from "@linger/service-kit";
 import {
   collectionSessionPath,
   pocketNoteSessionPath,
+  recordingTitle,
   SESSION_PATH_PATTERN,
   sessionSourceUri,
 } from "../session-source.js";
@@ -513,7 +514,7 @@ async function writeSessionSource(
     anchorHash: contentHash(anchor),
     contentHash: contentHash(content),
     title:
-      `${collection.date} ${collection.recording ? collection.recording.title?.trim() || `Recording ${collection.recording.captureId}` : room.roomName}`.slice(
+      `${collection.date} ${collection.recording ? recordingTitle(collection.recording) : room.roomName}`.slice(
         0,
         512,
       ),
@@ -551,6 +552,53 @@ async function writeSessionSource(
   // Publish the verified manifest before removing old bytes.
   // Retain other dates and Rooms; this is version cleanup, not a history TTL.
   await pruneSnapshots(targetDirectory, source.contentHash);
+}
+
+/** A rename changes the Evidence header and the manifest that authenticates it.
+ * The immutable Raw snapshot and its citation identity stay untouched. */
+export async function updateRecordingSourceTitle(
+  dataRoot: string,
+  subject: AnotherMeSubject,
+  date: string,
+  relativePath: string,
+  title: string,
+  before: string,
+  after: string,
+): Promise<RawSource> {
+  const workspaceRoot = agentWorkspaceRoot(dataRoot, subject.agentManagementId);
+  const anchorPath = `memory-state/${relativePath}`;
+  const directory = sourceDirectory({ date, anchorPath });
+  if (!directory) throw new Error("Invalid recording source path");
+  return withDirectoryLock(workspaceRoot, async () => {
+    const { source } = await readRawManifest(workspaceRoot, directory);
+    const anchorHash = contentHash(after);
+    if (
+      source?.sourceKind !== "recording_transcript" ||
+      source.anchorPath !== anchorPath ||
+      !sameIdentity(source.identity, {
+        agent_id: subject.agentManagementId,
+        tenant_id: subject.tenantId,
+        user_artifact_owner_actor_id: subject.representedHumanActorId,
+      }) ||
+      (source.anchorHash !== contentHash(before) &&
+        source.anchorHash !== anchorHash) ||
+      (await readWorkspaceText(workspaceRoot, anchorPath)) !== before
+    )
+      throw new Error("Recording source changed during title sync");
+    // Publish the new hash first so an interrupted rename can retry from
+    // the old header without ever accepting unrelated evidence.
+    const renamed = {
+      ...source,
+      title: `${date} ${title}`.slice(0, 512),
+      anchorHash,
+    };
+    await atomicWrite(
+      path.join(workspaceRoot, directory, "manifest.json"),
+      JSON.stringify(renamed),
+    );
+    await atomicWrite(path.join(workspaceRoot, anchorPath), after);
+    return renamed;
+  });
 }
 
 async function writePocketNoteSource(

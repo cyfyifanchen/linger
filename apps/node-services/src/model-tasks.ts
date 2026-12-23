@@ -129,6 +129,8 @@ export interface ModelCallPolicy {
   /** Runtime attempts of one call, a lone call or a chain's, corrections
    * included. Callers do not retry a call themselves. */
   readonly attempts: number;
+  /** Attempt limit for a malformed structured chain step, including the first answer. */
+  readonly chainOutputAttempts?: number;
   /** One Runtime attempt when the request names none. The Runtime counts it
    * from the attempt's start, so waiting for a place never counts. */
   readonly timeoutMs: number;
@@ -159,6 +161,8 @@ export const modelCallPolicies: Readonly<
     priority: RECORDING_PRIORITY,
     interactive: true,
     attempts: 1,
+    // Correct the current summary step in place. Quick Notes owns its own retries.
+    chainOutputAttempts: 2,
     timeoutMs: 2 * 60_000,
   },
   agent_memory: {

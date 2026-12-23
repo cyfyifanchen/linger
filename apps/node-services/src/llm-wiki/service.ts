@@ -1,6 +1,10 @@
 import { type DocumentNormalizer } from "../document-normalizer/document-normalizer.js";
 import { type JsonLogger } from "@linger/service-kit/node";
 
+import type {
+  GenerateMeetingSummary,
+  ReadMeetingSummary,
+} from "../meeting-summary.js";
 import type { ModelCall } from "../runtime-model-call.js";
 import { loadLlmWikiConfig } from "./config.js";
 import { AgentWikiBackend } from "./agent-wiki-backend.js";
@@ -14,13 +18,16 @@ export async function startLlmWikiService({
   logger,
   normalizer,
   modelCall,
+  readMeetingSummary,
 }: {
+  readMeetingSummary?: ReadMeetingSummary;
   http: HttpHost;
   logger: JsonLogger;
   normalizer: DocumentNormalizer;
   /** The agent role's model call once it has started in this process. */
   modelCall: () => ModelCall | undefined;
 }): Promise<{
+  generateMeetingSummary: GenerateMeetingSummary;
   stop(): Promise<void>;
 }> {
   setWikiLogger(logger);
@@ -31,6 +38,7 @@ export async function startLlmWikiService({
   const candidateService = new WikiRefreshCandidateService({
     dataDirectory: config.dataDirectory,
     runtime: new AgentWikiBackend({ modelCall }),
+    readMeetingSummary,
   });
   await candidateService.start();
   const server = new WikiServer({
@@ -42,6 +50,8 @@ export async function startLlmWikiService({
   });
   server.start();
   return {
+    generateMeetingSummary: (input) =>
+      candidateService.generateMeetingSummary(input),
     stop: async () => {
       server.close();
       await candidateService.stop();

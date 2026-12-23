@@ -904,6 +904,76 @@ describe("RunnerGateway model invocation", () => {
     },
   );
 
+  it("lets a summary take the only local model slot from Wiki, then resumes both follow-ups", async () => {
+    const local = "localmodels-lib-qwen4/qwen4";
+    const diagnostics = runtimeDiagnostics({ ready: ["pi"], link: "api" });
+    const pi = diagnostics.find((entry) => entry.type === "pi")!;
+    pi.models = [
+      { ...pi.models[0]!, id: local, concurrency: 1, is_default: true },
+    ];
+    const { gateway, peer, connection } = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: diagnostics,
+      },
+      defaultAgentPlacement({ runtime: { type: "pi", model: local } }),
+    );
+    const model = createRuntimeModelCall({
+      gateway: runtimeModelGateway(gateway),
+      placements: async () => [],
+    });
+    const placement = {
+      tenantId: "tenant-acme",
+      ownerActorId: "human-alice",
+      agentId: "agent-another-me",
+      computerId: "runner-local",
+      runtimeType: "pi" as const,
+      model: local,
+    };
+    const run = (kind: "wiki" | "memory" | "meeting_notes") =>
+      model.chain({ kind, key: kind, placement }, (chain) =>
+        chain.call({
+          step: "write",
+          input: kind,
+          schemaName: "page",
+          outputSchema: { type: "object", required: ["summary"] },
+        }),
+      );
+    try {
+      const wiki = run("wiki");
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(1));
+      const tracking = run("memory");
+      const summary = run("meeting_notes");
+      await vi.waitFor(() => expect(sentCancels(peer)).toHaveLength(1));
+      expect(sentInvocations(peer)).toHaveLength(1);
+      await invoked(connection, sentInvocations(peer)[0]!, "canceled");
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(2));
+      const notes = sentInvocations(peer)[1]!;
+      expect(notes.input).toBe("meeting_notes");
+      await invoked(connection, notes);
+      await expect(summary).resolves.toMatchObject({
+        output: { summary: "ok" },
+      });
+      for (const count of [3, 4]) {
+        await vi.waitFor(() =>
+          expect(sentInvocations(peer)).toHaveLength(count),
+        );
+        await invoked(connection, sentInvocations(peer)[count - 1]!);
+      }
+      await Promise.all([wiki, tracking]);
+      expect(
+        sentInvocations(peer)
+          .slice(2)
+          .map((call) => call.input)
+          .sort(),
+      ).toEqual(["memory", "wiki"]);
+    } finally {
+      model.close();
+      connection.disconnect();
+    }
+  });
+
   it("runs a swapped-out Wiki step again without spending one of its attempts", async () => {
     const { gateway, peer, connection } = await connect();
     const model = createRuntimeModelCall({

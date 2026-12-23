@@ -21,3 +21,26 @@ export function concurrencyLimit(concurrency: number): ConcurrencyLimit {
     }
   };
 }
+
+/** A FIFO queue per subject. A failure reaches its caller and releases the
+ * next job. Separate instances let independent kinds of work make progress. */
+export function createSubjectLane(): SubjectLane {
+  const tails = new Map<string, Promise<void>>();
+  return (subject, work) => {
+    const result = (tails.get(subject) ?? Promise.resolve()).then(work);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    tails.set(subject, tail);
+    void tail.then(() => {
+      if (tails.get(subject) === tail) tails.delete(subject);
+    });
+    return result;
+  };
+}
+
+export type SubjectLane = <T>(
+  subject: string,
+  work: () => Promise<T>,
+) => Promise<T>;

@@ -1,19 +1,37 @@
 import crypto from "node:crypto";
+import { sha256Hex } from "@linger/service-kit/node";
 import type postgres from "postgres";
 import { memoryDatabase } from "./database.js";
 import { localDate, localTimeZone } from "./date.js";
-import { readSessionlyCheckpoint } from "./sessionly-checkpoint.js";
+import {
+  readSessionlyCheckpoint,
+  sourceVersionCoversTranscript,
+  writeSessionlyCheckpoint,
+} from "./sessionly-checkpoint.js";
+import {
+  updateRecordingSourceTitle,
+  type RawSource,
+} from "./search/source-store.js";
+import {
+  isSessionTrackingCompleted,
+  recordSessionTrackingCompleted,
+} from "./tracking-checkpoint.js";
 import {
   fetchTeamHubDocumentVersionContent,
   teamHubContentAccess,
 } from "./teamhub-content.js";
-import { SESSION_ID_PATTERN, sessionPath } from "./session-source.js";
+import {
+  recordingTitle,
+  SESSION_ID_PATTERN,
+  sessionPath,
+} from "./session-source.js";
 import { memoryFilePath } from "./paths.js";
 import fs from "node:fs/promises";
 import type {
   AnotherMeSubject,
   RecordingSessionSource,
   SessionlyCollection,
+  SessionlyCheckpoint,
 } from "./types.js";
 import type { CliOptions } from "./options.js";
 
@@ -95,23 +113,17 @@ export function renderRecordingPrivateContext(
   return sections.length ? sections.join("\n") : undefined;
 }
 
-/**
- * Transcript identity, extended with a fingerprint of the recorder's private
- * context and generated meeting title so later changes re-stage the Session.
- */
+/** A Quick Notes title is display metadata, independent of the evidence. */
 export function recordingSourceVersion(
-  source: Pick<RecordingCandidate, "documentVersionId" | "sha256"> & {
-    privateContext?: string;
-    title?: string;
-  },
+  source: Pick<
+    RecordingCandidate,
+    "documentVersionId" | "sha256" | "privateContext"
+  >,
 ): string {
   const base = `${source.documentVersionId}:${source.sha256}`;
-  const title = source.title?.trim();
-  if (!source.privateContext && !title) return base;
-  const suffix = title
-    ? `${source.privateContext ?? ""}\0title:${title}`
-    : source.privateContext!;
-  return `${base}:${crypto.createHash("sha256").update(suffix).digest("hex").slice(0, 16)}`;
+  return source.privateContext
+    ? `${base}:${sha256Hex(source.privateContext).slice(0, 16)}`
+    : base;
 }
 
 /** Read metadata only. Transcript bytes remain behind the TeamHub workload API. */
@@ -152,13 +164,14 @@ export async function queryRecordingCandidates(
       recording_start_offset_ms: number | string;
       private_questions: RecordingPrivateRows["questions"] | null;
       title?: string | null;
+      output_language: RecordingSessionSource["outputLanguage"] | null;
     }[]
   >`
     SELECT capture_id AS id, tenant_id, room_id, room_name, document_id,
       version_id, sha256, size_bytes, started_at, ready_at, source_date_at,
       duration_ms, creator_id, creator_name, agent_is_member, human_is_member,
-      recording_start_offset_ms, private_questions, title
-    FROM memory_source.subject_recordings
+      recording_start_offset_ms, private_questions, title, output_language
+    FROM memory_source.meeting_summary_inputs
     WHERE agent_management_id = ${subject.agentManagementId}
       AND (${captureId ?? null}::text IS NULL OR capture_id = ${captureId ?? null})
       AND (${captureId ?? null}::text IS NOT NULL
@@ -188,6 +201,7 @@ export async function queryRecordingCandidates(
       agentIsMember: row.agent_is_member,
       humanIsMember: row.human_is_member,
       ...(title ? { title } : {}),
+      ...(row.output_language ? { outputLanguage: row.output_language } : {}),
       ...privateContextField(row),
     };
   });
@@ -204,10 +218,155 @@ function privateContextField(row: {
   return privateContext ? { privateContext } : {};
 }
 
+async function readRecordingEvidence(
+  memoryRoot: string,
+  subject: AnotherMeSubject,
+  candidate: RecordingCandidate,
+): Promise<SessionlyCollection["previousSession"]> {
+  const relativePath = sessionPath(
+    candidate.date,
+    candidate.roomId,
+    candidate.captureId,
+  );
+  try {
+    return {
+      path: `${subject.memorySubjectKey}/${relativePath}`,
+      content: await fs.readFile(
+        memoryFilePath(memoryRoot, subject.memorySubjectKey, relativePath),
+        "utf8",
+      ),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+/** Return the existing evidence only if the transcript and private context
+ * still match. Title changes never claim the summary or extraction queue. */
+export async function syncRecordingTitle(
+  memoryRoot: string,
+  subject: AnotherMeSubject,
+  candidate: RecordingCandidate,
+  checkpoint: SessionlyCheckpoint,
+  options: {
+    previous?: SessionlyCollection["previousSession"];
+    onTitleChanged?: (source: RawSource) => void;
+  } = {},
+): Promise<SessionlyCollection["previousSession"]> {
+  assertRecordingScope(subject, candidate);
+  const sourceVersion = recordingSourceVersion(candidate);
+  const title = recordingTitle(candidate);
+  const legacy = checkpoint.recordingTitle === undefined;
+  if (
+    checkpoint.sourceVersion !== sourceVersion &&
+    (!legacy ||
+      !sourceVersionCoversTranscript(
+        checkpoint.sourceVersion,
+        candidate.documentVersionId,
+        candidate.sha256,
+      ))
+  )
+    return undefined;
+  const file =
+    options.previous ??
+    (await readRecordingEvidence(memoryRoot, subject, candidate));
+  if (
+    !file ||
+    (checkpoint.sourceVersion === sourceVersion &&
+      checkpoint.recordingTitle === title)
+  )
+    return file;
+
+  const header = /^---\ntype: Session Evidence\ntitle: ([^\n]+)\n/u.exec(
+    file.content,
+  );
+  if (!header) throw new Error("Missing recording evidence title");
+  const storedTitle: unknown = JSON.parse(header[1]!);
+  if (typeof storedTitle !== "string")
+    throw new Error("Invalid recording evidence title");
+  if (checkpoint.sourceVersion !== sourceVersion) {
+    // Older checkpoints combined the private context and the title. Verify
+    // the saved title, not the incoming one, to detect concurrent Q&A edits.
+    const suffix = sha256Hex(
+      `${candidate.privateContext ?? ""}\0title:${storedTitle}`,
+    ).slice(0, 16);
+    if (
+      checkpoint.sourceVersion !==
+      `${candidate.documentVersionId}:${candidate.sha256}:${suffix}`
+    )
+      return undefined;
+  }
+  // An untitled legacy checkpoint already has the canonical source version.
+  // Save its old header before a rename so a restart can recover the receipt.
+  if (legacy && storedTitle !== title)
+    await writeSessionlyCheckpoint(memoryRoot, {
+      ...checkpoint,
+      sourceVersion,
+      recordingTitle: storedTitle,
+    });
+
+  let content = file.content;
+  const previousTitle = checkpoint.recordingTitle ?? storedTitle;
+  if (storedTitle !== title || previousTitle !== title) {
+    const heading = (text: string) =>
+      `\n---\n\n# ${text.replace(/[\r\n]/gu, " ")}\n\n## Authoritative Raw Evidence\n`;
+    const boundary = file.content.indexOf("\n---\n");
+    if (
+      boundary < 0 ||
+      !file.content.startsWith(heading(storedTitle), boundary)
+    )
+      throw new Error("Invalid recording evidence heading");
+    const withTitle = (text: string) =>
+      `---\ntype: Session Evidence\ntitle: ${JSON.stringify(text)}\n` +
+      file.content.slice(header[0].length, boundary) +
+      heading(text) +
+      file.content.slice(boundary + heading(storedTitle).length);
+    content = withTitle(title);
+    const { memorySubjectKey } = subject;
+    const { date, roomId, captureId } = candidate;
+    const renamed = await updateRecordingSourceTitle(
+      memoryRoot,
+      subject,
+      date,
+      sessionPath(date, roomId, captureId),
+      title,
+      file.content,
+      content,
+    );
+    // Advance the receipt only after publishing the evidence. Until the
+    // checkpoint advances, its title also recovers a pre-rename hash on retry.
+    if (
+      await isSessionTrackingCompleted(memoryRoot, memorySubjectKey, date, {
+        path: file.path,
+        content:
+          previousTitle === storedTitle
+            ? file.content
+            : withTitle(previousTitle),
+        evidenceVersion: sourceVersion,
+      })
+    )
+      await recordSessionTrackingCompleted(memoryRoot, date, {
+        memorySubjectKey,
+        path: file.path,
+        content,
+        evidenceVersion: sourceVersion,
+      });
+    options.onTitleChanged?.(renamed);
+  }
+  await writeSessionlyCheckpoint(memoryRoot, {
+    ...checkpoint,
+    sourceVersion,
+    recordingTitle: title,
+  });
+  return { ...file, content };
+}
+
 export async function collectRecordingSession(
   options: CliOptions,
   subject: AnotherMeSubject,
   candidate: RecordingCandidate,
+  onUnchanged?: (file: { path: string; content: string }) => void,
 ): Promise<SessionlyCollection | undefined> {
   assertRecordingScope(subject, candidate);
   const input = {
@@ -217,30 +376,24 @@ export async function collectRecordingSession(
     recordingId: candidate.captureId,
   };
   const checkpoint = await readSessionlyCheckpoint(options.memoryRoot, input);
-  const sourceVersion = recordingSourceVersion(candidate);
-  const relativePath = sessionPath(
-    candidate.date,
-    candidate.roomId,
-    candidate.captureId,
+  const previousSession = await readRecordingEvidence(
+    options.memoryRoot,
+    subject,
+    candidate,
   );
-  let previousSession: SessionlyCollection["previousSession"];
-  try {
-    previousSession = {
-      path: `${subject.memorySubjectKey}/${relativePath}`,
-      content: await fs.readFile(
-        memoryFilePath(
-          options.memoryRoot,
-          subject.memorySubjectKey,
-          relativePath,
-        ),
-        "utf8",
-      ),
-    };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  if (checkpoint && previousSession) {
+    const unchanged = await syncRecordingTitle(
+      options.memoryRoot,
+      subject,
+      candidate,
+      checkpoint,
+      { previous: previousSession },
+    );
+    if (unchanged) {
+      onUnchanged?.(unchanged);
+      return undefined;
+    }
   }
-  if (checkpoint?.sourceVersion === sourceVersion && previousSession)
-    return undefined;
   if (
     !Number.isSafeInteger(candidate.sizeBytes) ||
     candidate.sizeBytes < 0 ||
@@ -309,6 +462,7 @@ export function recordingCollection(
       endedAt,
       readyAt,
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      outputLanguage: candidate.outputLanguage,
       sourceVersion: recordingSourceVersion(candidate),
     },
     rooms: [

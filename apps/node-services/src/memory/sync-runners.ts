@@ -1,13 +1,17 @@
 import fs from "node:fs/promises";
+import { sha256Hex } from "@linger/service-kit/node";
+import type { GenerateMeetingSummary } from "../meeting-summary.js";
+import { readIndexedWiki } from "./wiki-index.js";
 import path from "node:path";
 import { applyMemoryUpdate, validateMemoryUpdate } from "./apply.js";
 import { collectDaily, loadAnotherMeSubjects } from "./collector.js";
-import { concurrencyLimit } from "./concurrency.js";
+import { concurrencyLimit, createSubjectLane } from "./concurrency.js";
 import { assertDateString, localTimeZone } from "./date.js";
 import {
   ensureDir,
   markMemoryChanged,
   readJsonFile,
+  writeAtomicJsonFile,
   writeJsonFile,
 } from "./fs-utils.js";
 import { runValidatedMemoryModelUpdate } from "./llm.js";
@@ -31,6 +35,7 @@ import {
 } from "./search/source-store.js";
 import {
   collectionSessionPath,
+  recordingTitle,
   sessionSourceUri,
   readSessionWikiPathsForDate,
 } from "./session-source.js";
@@ -48,6 +53,7 @@ import type {
   ExistingMemoryFile,
   MemoryUpdateOutput,
   SessionlyCollection,
+  SessionlyCheckpoint,
   WeeklyCollection,
 } from "./types.js";
 import { weeklySourceCatalog } from "./report-source-references.js";
@@ -61,8 +67,14 @@ import {
 import { isNodeError } from "@linger/service-kit";
 import { syncWeeklyMemory } from "./user-memory-sync.js";
 import { writeMemoryLog } from "./run-telemetry.js";
-import { recordSessionTrackingCompleted } from "./tracking-checkpoint.js";
-import { updateDailyTrackingItems } from "./tracking-items.js";
+import {
+  isSessionTrackingCompleted,
+  recordSessionTrackingCompleted,
+} from "./tracking-checkpoint.js";
+import {
+  TrackingRevisionConflict,
+  updateDailyTrackingItems,
+} from "./tracking-items.js";
 
 type SyncAction = "collect" | "prompt" | "run" | "apply";
 
@@ -70,62 +82,114 @@ export interface SessionlyRunResult {
   updatedSessionCount: number;
 }
 
+export interface StagedMeeting {
+  memorySubjectKey: string;
+  path: string;
+  content: string;
+  evidenceVersion?: string;
+}
+
 export async function runWikiSessionSources(
   argv: string[],
+  generateMeetingSummary?: GenerateMeetingSummary,
+  onMeeting?: (meeting: StagedMeeting) => void,
 ): Promise<SessionlyRunResult> {
   const { action, options } = parseSyncInvocation(argv, "run");
   if (action !== "run") {
     throw new Error("Wiki Session source collection supports only run");
   }
   const subjects = await prepareAnotherMeSubjects(options);
-  const collections = await collectSessionlyCommand(options, subjects);
-  if (collections.length === 0) {
-    console.log("No new Session sources for Wiki update.");
-    return { updatedSessionCount: 0 };
-  }
+  const meetings: StagedMeeting[] = [];
+  const collections = await collectSessionlyCommand(
+    options,
+    subjects,
+    (unchanged) => meetings.push(unchanged),
+  );
   for (const collection of collections) {
-    const staged = await stageSessionRawForWiki(options, collection);
+    const staged = await stageSessionRawForWiki(
+      options,
+      collection,
+      generateMeetingSummary,
+    );
     if (collection.recording)
-      followMeetingInTrackingItems(options.memoryRoot, options.date, staged);
+      meetings.push({
+        ...staged,
+        evidenceVersion: collection.recording.sourceVersion,
+      });
+  }
+  for (const meeting of meetings) {
+    if (onMeeting) onMeeting(meeting);
+    else
+      await followMeetingInTrackingItems(
+        options.memoryRoot,
+        options.date,
+        meeting,
+      );
   }
   return { updatedSessionCount: collections.length };
 }
 
-/**
- * A finished meeting reaches Tracking Items right away, from its transcript
- * alone, without holding the Wiki run. On success it records a content receipt
- * so the midnight Daily skips re-reading the unchanged transcript; a failure
- * leaves no receipt so the midnight Daily reads the meeting again.
- */
-function followMeetingInTrackingItems(
+// Overlapping recordings must reconcile against the previous write for this
+// Human. Another Human's work, Wiki refreshes and summaries never wait here.
+const trackingLane = createSubjectLane();
+
+export async function followMeetingInTrackingItems(
   memoryRoot: string,
   date: string,
-  staged: { memorySubjectKey: string; path: string; content: string },
-): void {
-  void updateDailyTrackingItems(
-    staged.memorySubjectKey,
-    date,
-    [{ path: staged.path, content: staged.content }],
-    "meeting",
-  )
-    .then(() => recordSessionTrackingCompleted(memoryRoot, date, staged))
-    .catch((error: unknown) =>
-      writeMemoryLog(
-        "memory_meeting_tracking_skipped",
-        {
+  staged: StagedMeeting,
+): Promise<void> {
+  const key = path.join(memoryRoot, staged.memorySubjectKey);
+  await trackingLane(key, async () => {
+    if (
+      !(await isSessionTrackingCompleted(
+        memoryRoot,
+        staged.memorySubjectKey,
+        date,
+        staged,
+      ))
+    ) {
+      const reconcile = () =>
+        updateDailyTrackingItems(
+          staged.memorySubjectKey,
+          date,
+          [{ path: staged.path, content: staged.content }],
+          "meeting",
+        );
+      try {
+        await reconcile();
+      } catch (error) {
+        // Re-list the Human's items and obtain new revisions. Replaying the
+        // stale command would conflict again. The durable trigger owns backoff.
+        if (!(error instanceof TrackingRevisionConflict)) throw error;
+        writeMemoryLog("memory.meeting_tracking_conflict", {
           memory_subject_key: staged.memorySubjectKey,
           date,
           path: staged.path,
-          error,
-        },
-        "ERROR",
-      ),
+        });
+        await reconcile();
+      }
+    }
+    // A title-only change still needs the exact file hash for nightly dedup.
+    await recordSessionTrackingCompleted(memoryRoot, date, staged);
+  }).catch((error: unknown) => {
+    writeMemoryLog(
+      "memory_meeting_tracking_failed",
+      {
+        memory_subject_key: staged.memorySubjectKey,
+        date,
+        path: staged.path,
+        error,
+      },
+      "ERROR",
     );
+    throw error;
+  });
 }
 
 export async function stageSessionRawForWiki(
   options: CliOptions,
   collection: SessionlyCollection,
+  generateMeetingSummary?: GenerateMeetingSummary,
 ): Promise<{ memorySubjectKey: string; path: string; content: string }> {
   const subject = collection.subjects[0];
   const snapshot = collection.rooms[0];
@@ -150,10 +214,60 @@ export async function stageSessionRawForWiki(
     ...relativePath.split("/"),
   );
   const title = collection.recording
-    ? collection.recording.title?.trim() ||
-      `Recording ${collection.recording.captureId}`
+    ? recordingTitle(collection.recording)
     : collection.rooms[0]!.roomName;
-  const content = `---\ntype: Session Evidence\ntitle: ${JSON.stringify(title)}\ndate: ${collection.date}\nsource_kind: ${collection.recording ? "meeting" : "room"}\nsession_identity:\n  represented_human_actor_id: ${JSON.stringify(subject.representedHumanActorId)}\n  represented_human_display_name: ${JSON.stringify(subject.representedHumanDisplayName)}\n  attribution_basis: ${collection.recording ? "unknown_transcript_speakers" : "message_author_actor_id"}\n  attachment_attribution_basis: unknown_transcript_speakers\nsources:\n  - resource: ${sessionSourceUri(collection)}\n---\n\n# ${title.replace(/[\r\n]/gu, " ")}\n\n## Authoritative Raw Evidence\n\n${sessionSourceText(collection).trimEnd()}\n`;
+  const transcript = sessionSourceText(collection);
+  const recording = collection.recording;
+  let summary: SessionlyCheckpoint["summary"];
+  if (recording && generateMeetingSummary) {
+    const {
+      tenantId,
+      agentActorId,
+      representedHumanActorId,
+      representedHumanDisplayName,
+    } = subject;
+    const checkpoint = collection.previousSession
+      ? await readSessionlyCheckpoint(options.memoryRoot, {
+          date: collection.date,
+          memorySubjectKey: subjectKey,
+          roomId: room.roomId,
+          recordingId: recording.captureId,
+        })
+      : undefined;
+    const rawSha256 = sha256Hex(transcript);
+    if (
+      checkpoint?.summary?.rawSha256 === rawSha256 &&
+      checkpoint.lastMessage.messageId === recording.documentVersionId
+    ) {
+      summary = checkpoint.summary;
+    } else {
+      const previous =
+        checkpoint?.summary?.markdown ??
+        (collection.previousSession
+          ? (
+              await readIndexedWiki(tenantId, representedHumanActorId, [
+                `sessions/${collection.date}/${recording.captureId}.md`,
+              ])
+            ).pages[0]?.content
+          : undefined);
+      const markdown = await generateMeetingSummary({
+        generator: { tenantId, agentActorId },
+        representedHumanActorId,
+        representedHumanDisplayName,
+        title,
+        transcript,
+        previous,
+        date: collection.date,
+        roomId: room.roomId,
+        sessionId: recording.captureId,
+        transcriptDocumentId: recording.documentId,
+        transcriptDocumentVersionId: recording.documentVersionId,
+        outputLanguage: recording.outputLanguage,
+      });
+      summary = { markdown, rawSha256 };
+    }
+  }
+  const content = `---\ntype: Session Evidence\ntitle: ${JSON.stringify(title)}\ndate: ${collection.date}\nsource_kind: ${collection.recording ? "meeting" : "room"}\nsession_identity:\n  represented_human_actor_id: ${JSON.stringify(subject.representedHumanActorId)}\n  represented_human_display_name: ${JSON.stringify(subject.representedHumanDisplayName)}\n  attribution_basis: ${collection.recording ? "unknown_transcript_speakers" : "message_author_actor_id"}\n  attachment_attribution_basis: unknown_transcript_speakers\nsources:\n  - resource: ${sessionSourceUri(collection)}\n---\n\n# ${title.replace(/[\r\n]/gu, " ")}\n\n## Authoritative Raw Evidence\n\n${transcript.trimEnd()}\n`;
   await ensureDir(path.dirname(targetPath));
   await fs.writeFile(targetPath, content);
   await markMemoryChanged(options.memoryRoot, subjectKey);
@@ -168,15 +282,24 @@ export async function stageSessionRawForWiki(
     memorySubjectKey: subjectKey,
     roomId: room.roomId,
     lastMessage: collection.sourceCursor.after,
+    summary,
     ...(collection.recording
       ? {
           recordingId: collection.recording.captureId,
+          recordingTitle: title,
           sourceVersion:
             collection.recording.sourceVersion ??
             recordingSourceVersion(collection.recording),
         }
       : {}),
   });
+  if (recording && summary) {
+    writeMemoryLog("memory.meeting_summary_ready", {
+      capture_id: recording.captureId,
+      memory_subject_key: subjectKey,
+      transcript_version: recording.documentVersionId,
+    });
+  }
   return {
     memorySubjectKey: subjectKey,
     path: `${subjectKey}/${relativePath}`,
@@ -338,6 +461,7 @@ export function hasCurrentWeekEvidence(collection: WeeklyCollection): boolean {
 async function collectSessionlyCommand(
   options: CliOptions,
   subjects: readonly AnotherMeSubject[],
+  onMeeting: (meeting: StagedMeeting) => void,
 ): Promise<SessionlyCollection[]> {
   if (options.recordingId) {
     const collections: SessionlyCollection[] = [];
@@ -358,9 +482,15 @@ async function collectSessionlyCommand(
           options,
           subject,
           candidate,
+          (file) =>
+            onMeeting({
+              ...file,
+              memorySubjectKey: subject.memorySubjectKey,
+              evidenceVersion: recordingSourceVersion(candidate),
+            }),
         );
         if (collection) {
-          await writeJsonFile(
+          await writeAtomicJsonFile(
             sessionlyCollectionPath(options, collection),
             collection,
           );
@@ -376,7 +506,7 @@ async function collectSessionlyCommand(
   );
   const collections = await toSessionlyCollections(dayCollection, options);
   for (const collection of collections) {
-    await writeJsonFile(
+    await writeAtomicJsonFile(
       sessionlyCollectionPath(options, collection),
       collection,
     );

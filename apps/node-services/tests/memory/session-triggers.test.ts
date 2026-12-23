@@ -326,6 +326,117 @@ describe("source-triggered Sessionly", () => {
     ]);
   });
 
+  it("keeps pending claims but frees slots once recordings have been staged", async () => {
+    const captures = Array.from({ length: 5 }, (_, i) => ({
+      ...target("10:00"),
+      recordingId: `capture_${i}`,
+      version: `version_${i}:hash`,
+    }));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const staged: string[] = [];
+    const monitor = new SessionTriggerMonitor(
+      root,
+      store,
+      async (input) => {
+        const capture = captures.find(
+          (entry) => entry.recordingId === input.recordingId,
+        )!;
+        await complete(capture);
+        staged.push(capture.recordingId);
+        await blocked;
+      },
+      async () => captures,
+    );
+    try {
+      await monitor.poll(at("10:00:00"));
+      await vi.waitFor(() => expect(staged).toHaveLength(4));
+      await filesystemMemoryTaskState.markWikiPending(
+        root,
+        "2026-09-15",
+        "agent_1",
+      );
+      await monitor.poll(at("10:00:01"));
+      await vi.waitFor(() => expect(staged).toHaveLength(5));
+      expect(new Set(staged).size).toBe(5);
+      expect(store.pending.size).toBe(5);
+    } finally {
+      release();
+      await monitor.idle();
+    }
+    expect(store.pending.size).toBe(0);
+    await monitor.poll(at("10:00:02"));
+    await monitor.idle();
+    expect(staged).toHaveLength(5);
+  });
+
+  it("bounds blocked Wiki work while continuing to stage summaries and recovers the deferred claims", async () => {
+    const captures = Array.from({ length: 24 }, (_, i) => ({
+      ...target("10:00"),
+      recordingId: `capture_${i}`,
+      version: `version_${i}:hash`,
+    }));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const summaries: string[] = [];
+    const followUps: string[] = [];
+    let peak = 0;
+    let active = 0;
+    const monitor = new SessionTriggerMonitor(
+      root,
+      store,
+      async (input) => {
+        peak = Math.max(peak, ++active);
+        const capture = captures.find(
+          (item) => item.recordingId === input.recordingId,
+        )!;
+        await complete(capture);
+        summaries.push(capture.recordingId);
+        if (!input.stageOnly) {
+          followUps.push(capture.recordingId);
+          await blocked;
+        }
+        active--;
+      },
+      async () => captures,
+    );
+    try {
+      for (let i = 1; i <= 6; i++) {
+        await monitor.poll(at("10:00:00"));
+        await vi.waitFor(() => expect(summaries).toHaveLength(4 * i));
+      }
+      await monitor.poll(at("10:00:01"));
+      expect(new Set(summaries).size).toBe(captures.length);
+      expect(peak).toBeLessThanOrEqual(16);
+      expect(followUps).toHaveLength(12);
+      expect(store.pending.size).toBe(captures.length);
+    } finally {
+      release();
+      await monitor.idle();
+    }
+    expect(store.pending.size).toBe(12);
+    const restarted = new SessionTriggerMonitor(
+      root,
+      store,
+      async (input) => {
+        followUps.push(input.recordingId!);
+      },
+      async () => [],
+    );
+    for (let i = 0; i < 3; i++) {
+      await restarted.poll(at("10:01:00"));
+      await restarted.idle();
+    }
+    expect(store.pending.size).toBe(0);
+    expect(followUps.sort()).toEqual(
+      captures.map((item) => item.recordingId).sort(),
+    );
+  });
+
   it("shares the subject lane with hourly tasks and uses the resulting checkpoint", async () => {
     const current = target("09:40");
     let generations = 0;

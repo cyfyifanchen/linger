@@ -95,9 +95,10 @@ export interface RecordingSessionSource {
   startedAt: string;
   endedAt: string;
   readyAt: string;
+  outputLanguage?: "en" | "zh-CN";
   /** Generated quick-notes title when available. */
   title?: string;
-  /** Transcript version plus the recorder's private-context and title fingerprint. */
+  /** Transcript version and the recorder's private context only. */
   sourceVersion?: string;
 }
 
@@ -113,7 +114,11 @@ export interface SessionlyCheckpoint {
   roomId: string;
   lastMessage: SessionlyMessageCursor;
   updatedAt: string;
+  /** Validated Session Markdown and the exact evidence used to generate it. */
+  summary?: { markdown: string; rawSha256: string };
   recordingId?: string;
+  /** Display title applied to Session Evidence and Raw, independent of sourceVersion. */
+  recordingTitle?: string;
   sourceVersion?: string;
 }
 

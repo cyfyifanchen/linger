@@ -8,6 +8,10 @@ import {
   type JsonLogger,
 } from "@linger/service-kit/node";
 
+import type {
+  GenerateMeetingSummary,
+  ReadMeetingSummary,
+} from "./meeting-summary.js";
 import type { Flashback } from "./flashback.js";
 import type { ModelCall } from "./runtime-model-call.js";
 import { startHttpHost, type HttpHost } from "./http-host.js";
@@ -47,7 +51,12 @@ interface RoleHost extends ProcessControl {
   /** What a role hands to the roles that start after it. The agent role fills
    * modelCall after Memory and LLM Wiki have started, so they read it when
    * they call, and Memory's scheduler starts only from started(). */
-  readonly seams: { flashback?: Flashback; modelCall?: ModelCall };
+  readonly seams: {
+    flashback?: Flashback;
+    modelCall?: ModelCall;
+    generateMeetingSummary?: GenerateMeetingSummary;
+    readMeetingSummary?: ReadMeetingSummary;
+  };
   /** Replaces the Agent Service's Room request timeout in process tests. */
   readonly agentRoomRequestTimeoutMs?: number;
 }
@@ -64,17 +73,25 @@ const roles = {
       http: requireHttp(host),
       logger: host.logger,
       modelCall: () => host.seams.modelCall,
+      meetingGenerator: () => host.seams.generateMeetingSummary,
     });
+    host.seams.readMeetingSummary = memory.readMeetingSummary;
     host.seams.flashback = memory.flashback;
     return memory;
   },
-  "llm-wiki": async (host: RoleHost) =>
-    (await import("./llm-wiki/service.js")).startLlmWikiService({
+  "llm-wiki": async (host: RoleHost) => {
+    const wiki = await (
+      await import("./llm-wiki/service.js")
+    ).startLlmWikiService({
+      readMeetingSummary: host.seams.readMeetingSummary,
       http: requireHttp(host),
       logger: host.logger,
       normalizer: host.normalizer,
       modelCall: () => host.seams.modelCall,
-    }),
+    });
+    host.seams.generateMeetingSummary = wiki.generateMeetingSummary;
+    return wiki;
+  },
   agent: async (host: RoleHost) => {
     const http = requireHttp(host);
     const agent = await (

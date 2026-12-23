@@ -109,7 +109,7 @@ func classifyHumanWakes(wakes []realtime.Event, cursors map[string]int64) humanW
 		if !ok {
 			continue
 		}
-		key := hint.Resource + "\x00" + hint.ID
+		key := hint.TenantID + "\x00" + hint.Resource + "\x00" + hint.ID
 		if index, seen := hintIndex[key]; seen {
 			burst.hints[index].RoomSeq = max(burst.hints[index].RoomSeq, hint.RoomSeq)
 			continue
@@ -445,6 +445,12 @@ func (s *humanEventStream) resolveRoomTenants(roomIDs []string) bool {
 func (s *humanEventStream) writeInvalidation(hint realtime.Invalidation) bool {
 	if hint.TenantID == "" || hint.TenantID != s.tenantID {
 		return true
+	}
+	if hint.Resource == realtime.InvalidateMeetings {
+		if s.accountID == "" || hint.ID != s.accountID {
+			return true
+		}
+		hint.ID = s.tenantID
 	}
 	encoded, err := json.Marshal(resourceInvalidatedEvent{
 		TenantID: hint.TenantID, Resource: hint.Resource, ID: hint.ID, RoomSeq: hint.RoomSeq,

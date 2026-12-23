@@ -33,6 +33,34 @@ func TestParseRoomCursors(t *testing.T) {
 	}
 }
 
+func TestMeetingSummaryHintOnlyReachesOwner(t *testing.T) {
+	writer := &recordingSSEWriter{}
+	stream := &humanEventStream{
+		writer: writer, flusher: writer, tenantID: "tenant_1", accountID: "account_1",
+	}
+	owner := realtime.Event{Topic: "tenant:tenant_1", Kind: "invalidate.meetings", ResourceID: "account_1"}
+	otherAccount, otherTenant := owner, owner
+	otherAccount.ResourceID = "account_2"
+	otherTenant.Topic = "tenant:tenant_2"
+	burst := classifyHumanWakes([]realtime.Event{otherAccount, otherTenant, owner, owner}, nil)
+	for _, hint := range burst.hints {
+		if !stream.writeInvalidation(hint) {
+			t.Fatal("meeting hint closed the stream")
+		}
+	}
+	frames := parseSSEFrames(writer.buf.String())
+	if len(frames) != 1 || frames[0].event != "resource.invalidated" {
+		t.Fatalf("unexpected events %v", frames)
+	}
+	var data map[string]string
+	if err := json.Unmarshal([]byte(frames[0].data), &data); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(data, map[string]string{"tenant_id": "tenant_1", "id": "tenant_1", "resource": "meetings"}) {
+		t.Fatalf("unexpected meeting hint %v", data)
+	}
+}
+
 func TestClassifyHumanWakes(t *testing.T) {
 	cursors := map[string]int64{"room_active": 5}
 	burst := classifyHumanWakes([]realtime.Event{

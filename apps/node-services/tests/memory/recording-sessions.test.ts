@@ -22,10 +22,18 @@ import {
 import {
   readSessionlyCheckpoint,
   sourceVersionCoversTranscript,
+  writeSessionlyCheckpoint,
 } from "../../src/memory/sessionly-checkpoint.js";
-import { runWikiSessionSources } from "../../src/memory/sync-runners.js";
+import { TrackingRevisionConflict } from "../../src/memory/tracking-items.js";
+import { runMemoryTask } from "../../src/memory/tasks.js";
+import {
+  followMeetingInTrackingItems,
+  runWikiSessionSources,
+} from "../../src/memory/sync-runners.js";
 import { isSessionTrackingCompleted } from "../../src/memory/tracking-checkpoint.js";
 import type { AnotherMeSubject } from "../../src/memory/types.js";
+import { SessionTriggerMonitor } from "../../src/memory/session-triggers.js";
+import { SessionTriggerFixture } from "./scheduler-state-fixture.js";
 import { RawDatabaseFixture } from "./raw-database-fixture.js";
 
 const mocks = vi.hoisted(() => ({
@@ -108,6 +116,21 @@ const argv = (captureId = "capture_1") => [
   captureId,
 ];
 
+function recordingTarget(current: RecordingCandidate) {
+  return {
+    tenantId: subject.tenantId,
+    memorySubjectKey: subject.memorySubjectKey,
+    date: current.date,
+    roomId: current.roomId,
+    recordingId: current.captureId,
+    version: recordingSourceVersion(current),
+    messageId: current.documentVersionId,
+    messageCreatedAt: current.readyAt,
+    lastActivityAt: current.readyAt,
+    recording: { subject, candidate: current },
+  };
+}
+
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "memory-recording-"));
   mocks.subjects.mockResolvedValue([subject]);
@@ -168,6 +191,84 @@ describe("independent Recording Wiki sources", () => {
       await readRawSource(agentWorkspaceRoot(root, "agent_1"), sources[0]!),
     ).toBe(text);
   });
+  it("keeps the previous collection readable until its replacement is complete", async () => {
+    await runWikiSessionSources(argv());
+    mocks.recordings.mockResolvedValue([
+      { ...candidate(), privateContext: "Question B" },
+    ]);
+    const rename = fs.rename.bind(fs);
+    let observed = false;
+    vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === "collection.json") {
+        const before = await fs.readFile(to, "utf8");
+        const after = await fs.readFile(from, "utf8");
+        expect(JSON.parse(before).rooms).toHaveLength(1);
+        expect(before).not.toContain("Question B");
+        expect(JSON.parse(after).rooms).toHaveLength(1);
+        expect(after).toContain("Question B");
+        observed = true;
+      }
+      return rename(from, to);
+    });
+    await runWikiSessionSources(argv());
+    expect(observed).toBe(true);
+  });
+
+  it("commits a complete personal summary before extracting Tracking Items and skips unchanged evidence", async () => {
+    const recording = { ...candidate(), title: "Budget", outputLanguage: "en" };
+    mocks.recordings.mockResolvedValue([recording]);
+    const input = {
+      date: recording.date,
+      memorySubjectKey: "agent_1",
+      roomId: recording.roomId,
+      recordingId: recording.captureId,
+    };
+    const generate = vi.fn(async () => {
+      expect(mocks.tracking).not.toHaveBeenCalled();
+      expect(await readSessionlyCheckpoint(root, input)).toBeUndefined();
+      return "Complete summary";
+    });
+    mocks.tracking.mockImplementationOnce(() =>
+      readSessionlyCheckpoint(root, input),
+    );
+    await runWikiSessionSources(argv(), generate);
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Budget",
+        outputLanguage: "en",
+        transcript,
+        transcriptDocumentVersionId: recording.documentVersionId,
+      }),
+    );
+    await expect(mocks.tracking.mock.results[0]?.value).resolves.toMatchObject({
+      summary: { markdown: "Complete summary", rawSha256: recording.sha256 },
+    });
+    await runWikiSessionSources(argv(), generate);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+    mocks.recordings.mockResolvedValue([
+      { ...recording, title: "Updated title" },
+    ]);
+    await runWikiSessionSources(argv(), generate);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+    expect(
+      (await readSessionlyCheckpoint(root, input))?.summary?.markdown,
+    ).toBe("Complete summary");
+  });
+
+  it("leaves an interrupted summary retryable without starting extraction", async () => {
+    await expect(
+      runWikiSessionSources(argv(), async () => {
+        throw new Error("offline");
+      }),
+    ).rejects.toThrow("offline");
+    expect(mocks.tracking).not.toHaveBeenCalled();
+    const retry = vi.fn(async () => "Complete summary");
+    await runWikiSessionSources(argv(), retry);
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it("hands each staged meeting to Tracking Items at once, from its transcript alone", async () => {
     await runWikiSessionSources(argv());
     expect(mocks.tracking).toHaveBeenCalledExactlyOnceWith(
@@ -185,7 +286,7 @@ describe("independent Recording Wiki sources", () => {
     await runWikiSessionSources(argv());
     expect(mocks.tracking).toHaveBeenCalledOnce();
 
-    // Wait for the fire-and-forget meeting tracking receipt to land on disk.
+    // The receipt is committed only after the item writes succeed.
     const stagedPath =
       "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md";
     const stagedContent = await fs.readFile(
@@ -208,8 +309,7 @@ describe("independent Recording Wiki sources", () => {
 
   it("leaves no tracking receipt when daytime meeting tracking fails", async () => {
     mocks.tracking.mockRejectedValueOnce(new Error("model busy"));
-    await runWikiSessionSources(argv());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(runWikiSessionSources(argv())).rejects.toThrow("model busy");
     const stagedContent = await fs.readFile(
       memoryFilePath(
         root,
@@ -224,6 +324,125 @@ describe("independent Recording Wiki sources", () => {
         content: stagedContent,
       }),
     ).resolves.toBe(false);
+    await expect(runWikiSessionSources(argv())).resolves.toEqual({
+      updatedSessionCount: 0,
+    });
+    expect(mocks.tracking).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes a conflicting snapshot and serializes duplicate deliveries by evidence", async () => {
+    const staged = {
+      memorySubjectKey: "agent_1",
+      path: "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md",
+      content: "One meeting",
+      evidenceVersion: "version_1:hash",
+    };
+    mocks.tracking.mockRejectedValueOnce(new TrackingRevisionConflict());
+    await Promise.all([
+      followMeetingInTrackingItems(root, "2026-09-15", staged),
+      followMeetingInTrackingItems(root, "2026-09-15", {
+        ...staged,
+        content: "Late title",
+      }),
+    ]);
+    expect(mocks.tracking).toHaveBeenCalledTimes(2);
+    await followMeetingInTrackingItems(root, "2026-09-15", {
+      ...staged,
+      evidenceVersion: "version_1:hash:private",
+    });
+    expect(mocks.tracking).toHaveBeenCalledTimes(3);
+  });
+
+  it("retries failed tracking on a durable replay without regenerating the summary or replaying a success", async () => {
+    const generateMeetingSummary = vi.fn(async () => "Complete summary");
+    const onMeetingReady = vi.fn();
+    const wikiSync = vi.fn(async () => {
+      expect(onMeetingReady).toHaveBeenCalledExactlyOnceWith(
+        "agent_1",
+        "capture_1",
+      );
+      return [];
+    });
+    const replay = (stageOnly = false) =>
+      runMemoryTask(
+        root,
+        {
+          task: "wiki",
+          memorySubjectKey: "agent_1",
+          recordingId: "capture_1",
+          roomId: candidate().roomId,
+          date: candidate().date,
+          concurrency: 1,
+          resumeDownstream: true,
+          stageOnly,
+        },
+        {
+          wiki: runWikiSessionSources,
+          wikiSync,
+          daily: async () => ({ processedSubjectCount: 0 }),
+          weekly: async () => ({ processedSubjectCount: 0 }),
+        },
+        undefined,
+        { generateMeetingSummary, onMeetingReady },
+      );
+    mocks.tracking.mockRejectedValueOnce(new Error("Computer offline"));
+    await replay(true);
+    expect(onMeetingReady).toHaveBeenCalledOnce();
+    expect(wikiSync).not.toHaveBeenCalled();
+    expect(mocks.tracking).not.toHaveBeenCalled();
+    await expect(replay()).rejects.toThrow("Computer offline");
+    expect(wikiSync).toHaveBeenCalledOnce();
+    await replay();
+    await replay();
+    expect(generateMeetingSummary).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledTimes(2);
+    mocks.recordings.mockResolvedValue([]);
+    await replay();
+    expect(mocks.tracking).toHaveBeenCalledTimes(2);
+  });
+
+  it("syncs a rename during Tracking Items backoff without losing or advancing the retry", async () => {
+    let current = {
+      ...candidate(),
+      title: "Draft",
+      privateContext: "Private question",
+    };
+    const store = new SessionTriggerFixture();
+    const generate = vi.fn(async () => "Complete summary");
+    const run = vi.fn(async () => {
+      mocks.recordings.mockResolvedValue([current]);
+      await runWikiSessionSources(argv(), generate);
+    });
+    const now = new Date(current.readyAt);
+    const monitor = new SessionTriggerMonitor(
+      root,
+      store,
+      run,
+      async () => [recordingTarget(current)],
+      () => now,
+    );
+    mocks.tracking.mockRejectedValueOnce(new Error("Computer offline"));
+    await monitor.poll(now);
+    await monitor.idle();
+    const [pending] = [...store.pending.values()];
+    expect(pending?.attempts).toBe(1);
+    expect(pending?.target).not.toHaveProperty("recording");
+    current = { ...current, title: "Final" };
+    await monitor.poll(new Date(now.getTime() + 1000));
+    await monitor.idle();
+    expect(run).toHaveBeenCalledOnce();
+    expect([...store.pending.values()]).toEqual([pending]);
+    expect(
+      (await readSessionlyCheckpoint(root, recordingTarget(current)))
+        ?.recordingTitle,
+    ).toBe("Final");
+    await monitor.poll(new Date(now.getTime() + 60000));
+    await monitor.idle();
+    expect(store.pending.size).toBe(0);
+    expect(generate).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledTimes(2);
+    expect(mocks.tracking.mock.calls[1]?.[2][0].content).toContain("# Final\n");
   });
 
   it("creates distinct files for two Captures in one Room, and skips unchanged versions", async () => {
@@ -532,7 +751,191 @@ describe("recorder's private questions and requests", () => {
     ).not.toContain("## Questions asked during the meeting");
   });
 
-  it("writes the generated meeting title into Session Evidence and Raw Search and re-stages when it arrives", async () => {
+  it("keeps the nightly tracking receipt on the committed evidence when a rename fails", async () => {
+    const original = { ...candidate(), title: "Original" };
+    mocks.recordings.mockResolvedValue([original]);
+    await runWikiSessionSources(argv());
+    const relative = "evidence/2026-09-15/sessions/recordings/capture_1.md";
+    const evidence = memoryFilePath(root, "agent_1", relative);
+    const before = await fs.readFile(evidence, "utf8");
+    const tracked = async () =>
+      isSessionTrackingCompleted(root, "agent_1", original.date, {
+        path: `agent_1/${relative}`,
+        content: await fs.readFile(evidence, "utf8"),
+      });
+    expect(await tracked()).toBe(true);
+    const manifest = path.join(
+      agentWorkspaceRoot(root, "agent_1"),
+      "memory-state/raw/2026/09/15/recordings/capture_1/manifest.json",
+    );
+    const saved = await fs.readFile(manifest, "utf8");
+    await fs.writeFile(
+      manifest,
+      JSON.stringify({ ...JSON.parse(saved), anchorHash: "0".repeat(64) }),
+    );
+    mocks.recordings.mockResolvedValue([{ ...original, title: "Final" }]);
+    await expect(runWikiSessionSources(argv())).rejects.toThrow(
+      "Recording source changed during title sync",
+    );
+    expect(await fs.readFile(evidence, "utf8")).toBe(before);
+    expect(await tracked()).toBe(true);
+
+    await fs.writeFile(manifest, saved);
+    const receipt = memoryFilePath(
+      root,
+      "agent_1",
+      "evidence/2026-09-15/sessions/.tracking/recordings/capture_1.json",
+    );
+    const checkpoint = (await readSessionlyCheckpoint(
+      root,
+      recordingTarget(original),
+    ))!;
+    const oldReceipt = JSON.parse(await fs.readFile(receipt, "utf8"));
+    await runWikiSessionSources(argv());
+    expect(await tracked()).toBe(true);
+    // Restart between the evidence write and the receipt/checkpoint writes.
+    delete oldReceipt.evidenceVersion;
+    await fs.writeFile(receipt, JSON.stringify(oldReceipt));
+    await writeSessionlyCheckpoint(root, checkpoint);
+    expect(await tracked()).toBe(false);
+    await runWikiSessionSources(argv());
+    expect(await tracked()).toBe(true);
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+  });
+
+  it("recovers the first rename of an untitled legacy recording after the evidence write", async () => {
+    const original = { ...candidate(), title: undefined };
+    mocks.recordings.mockResolvedValue([original]);
+    await runWikiSessionSources(argv());
+    const relative = "evidence/2026-09-15/sessions/recordings/capture_1.md";
+    const receipt = memoryFilePath(
+      root,
+      "agent_1",
+      "evidence/2026-09-15/sessions/.tracking/recordings/capture_1.json",
+    );
+    const legacyReceipt = JSON.parse(await fs.readFile(receipt, "utf8"));
+    delete legacyReceipt.evidenceVersion;
+    await fs.writeFile(receipt, JSON.stringify(legacyReceipt));
+    const saved = (await readSessionlyCheckpoint(
+      root,
+      recordingTarget(original),
+    ))!;
+    await writeSessionlyCheckpoint(root, {
+      ...saved,
+      recordingTitle: undefined,
+    });
+    const current = { ...original, title: "First real title" };
+    const monitor = () =>
+      new SessionTriggerMonitor(
+        root,
+        new SessionTriggerFixture(),
+        vi.fn(),
+        async () => [recordingTarget(current)],
+      );
+    const now = new Date(original.readyAt);
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+      if (to === receipt) throw new Error("Interrupted receipt write");
+      return rename(from, to);
+    });
+    try {
+      await monitor().poll(now);
+    } finally {
+      spy.mockRestore();
+    }
+    const content = await fs.readFile(
+      memoryFilePath(root, "agent_1", relative),
+      "utf8",
+    );
+    expect(content).toContain("# First real title");
+    expect(
+      (await readSessionlyCheckpoint(root, recordingTarget(current)))
+        ?.recordingTitle,
+    ).toBe("Recording capture_1");
+    const restarted = monitor();
+    const index = vi.fn();
+    restarted.onRecordingTitleChanged = index;
+    await restarted.poll(now);
+    await restarted.poll(now);
+    await restarted.idle();
+    expect(
+      await isSessionTrackingCompleted(root, "agent_1", original.date, {
+        path: `agent_1/${relative}`,
+        content,
+      }),
+    ).toBe(true);
+    expect(index).toHaveBeenCalledOnce();
+    expect(restarted.run).not.toHaveBeenCalled();
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+  });
+
+  it("retains backoff across a restart between checkpoint and pending version migration", async () => {
+    const original = {
+      ...candidate(),
+      title: "Original",
+      privateContext: "Question A",
+    };
+    const current = { ...original, title: "Final" };
+    const target = recordingTarget(original);
+    const store = new SessionTriggerFixture();
+    const now = new Date(original.readyAt);
+    const legacy = createHash("sha256")
+      .update("Question A\0title:Original")
+      .digest("hex")
+      .slice(0, 16);
+    const version = `${original.documentVersionId}:${original.sha256}:${legacy}`;
+    const oldMonitor = new SessionTriggerMonitor(
+      root,
+      store,
+      async () => {
+        throw new Error("Offline");
+      },
+      async () => [{ ...target, version }],
+      () => now,
+    );
+    await oldMonitor.poll(now);
+    await oldMonitor.idle();
+    const [pending] = [...store.pending.values()];
+    expect(pending?.attempts).toBe(1);
+    mocks.recordings.mockResolvedValue([original]);
+    await runWikiSessionSources(argv(), undefined, () => {});
+    const saved = (await readSessionlyCheckpoint(root, target))!;
+    await writeSessionlyCheckpoint(root, {
+      ...saved,
+      recordingTitle: undefined,
+      sourceVersion: version,
+    });
+
+    const run = vi.fn(async () => {});
+    const restart = () =>
+      new SessionTriggerMonitor(
+        root,
+        store,
+        run,
+        async () => [recordingTarget(current)],
+        () => now,
+      );
+    vi.spyOn(store, "savePending").mockRejectedValueOnce(
+      new Error("Interrupted"),
+    );
+    await expect(restart().poll(now)).rejects.toThrow("Interrupted");
+    expect((await readSessionlyCheckpoint(root, target))?.sourceVersion).toBe(
+      target.version,
+    );
+    const monitor = restart();
+    await monitor.poll(now);
+    await monitor.idle();
+    expect(run).not.toHaveBeenCalled();
+    expect([...store.pending.values()]).toEqual([
+      { ...pending, target: { ...pending!.target, version: target.version } },
+    ]);
+    await monitor.poll(new Date(pending!.nextAttemptAt));
+    await monitor.idle();
+    expect(run).toHaveBeenCalledOnce();
+    expect(store.pending.size).toBe(0);
+  });
+
+  it("syncs a late title to Evidence and Raw Search without staging the recording again", async () => {
     mocks.recordings.mockResolvedValue([candidate()]);
     const wikiArgv = argv();
     await runWikiSessionSources(wikiArgv);
@@ -543,7 +946,7 @@ describe("recorder's private questions and requests", () => {
     expect(initialSource?.title).toBe("2026-09-15 Recording capture_1");
 
     const titled = { ...candidate(), title: "Cobalt launch review" };
-    expect(recordingSourceVersion(titled)).not.toBe(
+    expect(recordingSourceVersion(titled)).toBe(
       recordingSourceVersion(candidate()),
     );
     expect(
@@ -555,7 +958,11 @@ describe("recorder's private questions and requests", () => {
     ).toBe(true);
 
     mocks.recordings.mockResolvedValue([titled]);
-    await runWikiSessionSources(wikiArgv);
+    expect(await runWikiSessionSources(wikiArgv)).toEqual({
+      updatedSessionCount: 0,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledOnce();
     const evidence = await fs.readFile(
       memoryFilePath(
         root,
@@ -571,5 +978,93 @@ describe("recorder's private questions and requests", () => {
       "agent_1",
     );
     expect(updatedSource?.title).toBe("2026-09-15 Cobalt launch review");
+    expect(updatedSource?.contentHash).toBe(initialSource!.contentHash);
+    expect(
+      await readRawSource(agentWorkspaceRoot(root, "agent_1"), updatedSource!),
+    ).toBe(transcript);
+    expect(
+      await isSessionTrackingCompleted(root, "agent_1", titled.date, {
+        path: "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md",
+        content: evidence,
+      }),
+    ).toBe(true);
+  });
+
+  it("migrates a title-bearing checkpoint and syncs renames without scheduling Wiki or Tracking Items", async () => {
+    const original = {
+      ...candidate(),
+      title: "Original",
+      privateContext: "Question A",
+    };
+    const input = {
+      date: original.date,
+      memorySubjectKey: subject.memorySubjectKey,
+      roomId: original.roomId,
+      recordingId: original.captureId,
+    };
+    mocks.recordings.mockResolvedValue([original]);
+    const generate = vi.fn(async () => "Saved meeting summary");
+    await runWikiSessionSources(argv(), generate);
+    const saved = (await readSessionlyCheckpoint(root, input))!;
+    const legacy = createHash("sha256")
+      .update("Question A\0title:Original")
+      .digest("hex")
+      .slice(0, 16);
+    await writeSessionlyCheckpoint(root, {
+      ...saved,
+      recordingTitle: undefined,
+      sourceVersion: `${original.documentVersionId}:${original.sha256}:${legacy}`,
+    });
+    let current: RecordingCandidate = {
+      ...original,
+      title: "Budget $&\nReview",
+    };
+    const run = vi.fn(async () => {});
+    const store = new SessionTriggerFixture();
+    const monitor = new SessionTriggerMonitor(root, store, run, async () => [
+      recordingTarget(current),
+    ]);
+    const index = vi.fn();
+    monitor.onRecordingTitleChanged = index;
+    const now = new Date(original.readyAt);
+    await monitor.poll(now);
+    await monitor.poll(now);
+    await monitor.idle();
+    expect(index).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: "2026-09-15 Budget $&\nReview",
+        sourceKind: "recording_transcript",
+      }),
+    );
+    expect(await readSessionlyCheckpoint(root, input)).toMatchObject({
+      sourceVersion: recordingSourceVersion(original),
+      recordingTitle: current.title,
+      summary: saved.summary,
+    });
+    current = { ...original, title: undefined };
+    await monitor.poll(now);
+    await monitor.idle();
+    expect((await readSessionlyCheckpoint(root, input))?.recordingTitle).toBe(
+      "Recording capture_1",
+    );
+    expect(index).toHaveBeenCalledTimes(2);
+    expect(run).not.toHaveBeenCalled();
+    expect(store.pending.size).toBe(0);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(generate).toHaveBeenCalledOnce();
+    expect(mocks.tracking).toHaveBeenCalledOnce();
+
+    // Recreate the legacy snapshot to check an edit to both inputs at upgrade.
+    mocks.recordings.mockResolvedValue([original]);
+    await runWikiSessionSources(argv(), generate);
+    await writeSessionlyCheckpoint(root, {
+      ...saved,
+      recordingTitle: undefined,
+      sourceVersion: `${original.documentVersionId}:${original.sha256}:${legacy}`,
+    });
+    current = { ...original, title: "New", privateContext: "Question B" };
+    await monitor.poll(now);
+    await monitor.idle();
+    expect(run).toHaveBeenCalledOnce();
   });
 });

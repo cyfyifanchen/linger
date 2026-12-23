@@ -188,11 +188,11 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
-	t.Run("structured_uses_native_json_schema", func(t *testing.T) {
+	t.Run("structured_uses_prompt_guided_json", func(t *testing.T) {
 		metaPath := filepath.Join(t.TempDir(), "meta.json")
 		recordPath := filepath.Join(t.TempDir(), "reqs.jsonl")
 		schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
-		res := makeInvoker("model-invoke", map[string]string{
+		res := makeInvoker("model-invoke-json", map[string]string{
 			"AGY_FAKE_META":   metaPath,
 			"AGY_FAKE_RECORD": recordPath,
 		}).Invoke(t.Context(), ModelInvokeRequest{
@@ -212,26 +212,55 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			t.Fatal(err)
 		}
 		var meta struct {
-			Schema string `json:"schema"`
+			Args             []string `json:"args"`
+			Schema           string   `json:"schema"`
+			SchemaFileExists bool     `json:"schemaFileExists"`
 		}
 		if err := json.Unmarshal(rawMeta, &meta); err != nil {
 			t.Fatal(err)
 		}
-		if meta.Schema != string(schema) {
-			t.Fatalf("native --json-schema = %q, want %q", meta.Schema, string(schema))
+		if meta.Schema != "" || meta.SchemaFileExists || slices.Contains(meta.Args, "--json-schema") {
+			t.Fatalf("structured call must omit --json-schema and schema file, got meta=%+v", meta)
 		}
 		rawReq, err := os.ReadFile(recordPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(rawReq), structuredSchemaInstructionLead) {
-			t.Fatalf("schema prose must not be appended when native --json-schema is active: %s", rawReq)
+		var rec struct {
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(rawReq, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(rec.Content, "Return JSON.") ||
+			!strings.Contains(rec.Content, structuredSchemaInstructionLead) ||
+			!strings.Contains(rec.Content, antigravityNoToolsNotice) ||
+			!strings.Contains(rec.Content, `"ok":{"type":"boolean"}`) {
+			t.Fatalf("unexpected structured prompt content: %q", rec.Content)
+		}
+
+		// Non-streaming structured calls also deny every tool including run_command, read_file, and finish.
+		resTool := makeInvoker("model-invoke-tool", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "check tools",
+			OutputSchema:    schema,
+			Timeout:         15 * time.Second,
+		})
+		if resTool.Outcome != ModelInvokeCompleted || resTool.Text != "run=deny read=deny finish=deny" {
+			t.Fatalf("structured tool policy result = %+v, want deny-all including finish", resTool)
 		}
 	})
 
 	t.Run("session_reuses_resident_process", func(t *testing.T) {
+		metaPath := filepath.Join(t.TempDir(), "session-meta.json")
 		recordPath := filepath.Join(t.TempDir(), "session-turns.jsonl")
-		invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_RECORD": recordPath})
+		invoker := makeInvoker("model-invoke-json", map[string]string{
+			"AGY_FAKE_META":   metaPath,
+			"AGY_FAKE_RECORD": recordPath,
+		})
 		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-sessions")}
 		defer invoker.Close()
 
@@ -259,19 +288,62 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		if res2.Usage == nil || res2.Usage.CachedInputTokens != 25 || res2.Usage.InputTokens != 29 {
 			t.Fatalf("session turn 2 delta usage = %+v, want cached=25 total=29", res2.Usage)
 		}
+
+		// Changing OutputSchema changes embedded instructions and rotates to a new PID.
+		req.Input = "step 3"
+		req.OutputSchema = json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"},"v":{"type":"integer"}}}`)
+		res3 := invoker.Invoke(t.Context(), req)
+		if res3.Outcome != ModelInvokeCompleted || res3.Text != `{"ok":true,"turn":1}` || res3.Model != "gemini-pro" {
+			t.Fatalf("session turn 3 after schema change = %+v, want fresh turn 1", res3)
+		}
+
+		rawMeta, err := os.ReadFile(metaPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			Args             []string `json:"args"`
+			Schema           string   `json:"schema"`
+			SchemaFileExists bool     `json:"schemaFileExists"`
+		}
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta.Schema != "" || meta.SchemaFileExists || slices.Contains(meta.Args, "--json-schema") {
+			t.Fatalf("resident structured session must omit --json-schema and schema file, got meta=%+v", meta)
+		}
+
 		rawTurns, err := os.ReadFile(recordPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(rawTurns)), "\n")
-		if len(lines) != 2 {
-			t.Fatalf("expected 2 turn records, got %d: %s", len(lines), rawTurns)
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 turn records, got %d: %s", len(lines), rawTurns)
 		}
-		var t1, t2 struct {
-			PID int `json:"pid"`
+		var t1, t2, t3 struct {
+			PID     int    `json:"pid"`
+			Content string `json:"content"`
 		}
-		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID != t2.PID {
-			t.Fatalf("expected identical PID across session turns: %s", rawTurns)
+		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || json.Unmarshal([]byte(lines[2]), &t3) != nil {
+			t.Fatalf("failed to decode turn records: %s", rawTurns)
+		}
+		if t1.PID == 0 || t1.PID != t2.PID {
+			t.Fatalf("expected identical PID across turns 1 and 2: %s", rawTurns)
+		}
+		if t3.PID == 0 || t3.PID == t2.PID {
+			t.Fatalf("expected new PID when OutputSchema changes: %s", rawTurns)
+		}
+		if !strings.HasPrefix(t1.Content, "Follow strict rules.") ||
+			!strings.Contains(t1.Content, structuredSchemaInstructionLead) ||
+			!strings.Contains(t1.Content, antigravityNoToolsNotice) {
+			t.Fatalf("turn 1 missing embedded schema/no-tools directive: %q", t1.Content)
+		}
+		if strings.Contains(t2.Content, structuredSchemaInstructionLead) || strings.Contains(t2.Content, antigravityNoToolsNotice) {
+			t.Fatalf("turn 2 should not repeat schema or no-tools directive: %q", t2.Content)
+		}
+		if !strings.Contains(t3.Content, `"v":{"type":"integer"}`) || !strings.Contains(t3.Content, antigravityNoToolsNotice) {
+			t.Fatalf("turn 3 missing updated schema or no-tools directive: %q", t3.Content)
 		}
 	})
 
@@ -352,10 +424,10 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			Timeout:         15 * time.Second,
 			OnDelta:         func(chunk string) { toolDeltas = append(toolDeltas, chunk) },
 		})
-		if resTool.Outcome != ModelInvokeCompleted || resTool.Text != "run=deny finish=deny" {
+		if resTool.Outcome != ModelInvokeCompleted || resTool.Text != "run=deny read=deny finish=deny" {
 			t.Fatalf("streaming structured tool policy result = %+v, want deny-all including finish", resTool)
 		}
-		if strings.Join(toolDeltas, "") != "run=deny finish=deny" {
+		if strings.Join(toolDeltas, "") != "run=deny read=deny finish=deny" {
 			t.Fatalf("streaming structured tool policy deltas = %q", toolDeltas)
 		}
 
@@ -432,8 +504,9 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		if t1.PID == 0 || t1.PID != t2.PID {
 			t.Fatalf("expected resident PID reuse across streaming structured turns: t1=%+v t2=%+v", t1, t2)
 		}
-		if !strings.Contains(t1.Content, structuredSchemaInstructionLead) || strings.Contains(t2.Content, structuredSchemaInstructionLead) {
-			t.Fatalf("schema instructions should be embedded once in turn 1 only: t1=%q t2=%q", t1.Content, t2.Content)
+		if !strings.Contains(t1.Content, structuredSchemaInstructionLead) || !strings.Contains(t1.Content, antigravityNoToolsNotice) ||
+			strings.Contains(t2.Content, structuredSchemaInstructionLead) || strings.Contains(t2.Content, antigravityNoToolsNotice) {
+			t.Fatalf("schema/no-tools instructions should be embedded once in turn 1 only: t1=%q t2=%q", t1.Content, t2.Content)
 		}
 
 		textInvoker := makeInvoker("model-invoke-stream", nil)
@@ -530,6 +603,56 @@ func TestModelInvokerAntigravity(t *testing.T) {
 		}
 	})
 
+	t.Run("tool_loop_fails_with_preserved_usage", func(t *testing.T) {
+		wantUsage := ModelInvokeUsage{
+			InputTokens:           242,
+			CachedInputTokens:     100,
+			CacheWriteInputTokens: 2,
+			OutputTokens:          32,
+			ReasoningTokens:       6,
+		}
+		schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
+
+		oneshotRes := makeInvoker("model-invoke-tool-loop", nil).Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "loop please",
+			OutputSchema:    schema,
+			Timeout:         15 * time.Second,
+		})
+		if oneshotRes.Outcome != ModelInvokeFailed || !strings.Contains(oneshotRes.Reason, "internal step limit") {
+			t.Fatalf("oneshot tool_loop result = %+v, want ModelInvokeFailed", oneshotRes)
+		}
+		if oneshotRes.Usage == nil || *oneshotRes.Usage != wantUsage {
+			t.Fatalf("oneshot tool_loop usage = %+v, want %+v", oneshotRes.Usage, wantUsage)
+		}
+
+		sessInvoker := makeInvoker("model-invoke-tool-loop", nil)
+		sessInvoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-loop-sessions")}
+		defer sessInvoker.Close()
+		sessRes := sessInvoker.Invoke(t.Context(), ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Return JSON.",
+			Input:           "loop please",
+			OutputSchema:    schema,
+			SessionKey:      "loop:1",
+			StreamDeltas:    true,
+			Timeout:         15 * time.Second,
+		})
+		if sessRes.Outcome != ModelInvokeFailed || sessRes.StatefulSession || !strings.Contains(sessRes.Reason, "internal step limit") {
+			t.Fatalf("session tool_loop result = %+v, want non-retained ModelInvokeFailed", sessRes)
+		}
+		if sessRes.Usage == nil || *sessRes.Usage != wantUsage {
+			t.Fatalf("session tool_loop usage = %+v, want %+v", sessRes.Usage, wantUsage)
+		}
+	})
+
 	t.Run("timeout", func(t *testing.T) {
 		res := makeInvoker("model-invoke-hang", nil).Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",
@@ -574,6 +697,11 @@ func TestClassifyAntigravityModelInvokeFailure(t *testing.T) {
 			name:   "output limited failure code",
 			answer: native.Outcome{Status: "failed", FailureCode: "output_limited", ExitConfirmed: true},
 			want:   ModelInvokeOutputLimited,
+		},
+		{
+			name:   "tool loop failure code",
+			answer: native.Outcome{Status: "failed", FailureCode: "tool_loop", Error: "Antigravity background call exceeded internal step limit", ExitConfirmed: true},
+			want:   ModelInvokeFailed,
 		},
 		{
 			name:   "structured context length exceeded",

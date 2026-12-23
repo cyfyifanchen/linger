@@ -6,12 +6,14 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { sha256Hex } from "@linger/service-kit/node";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ActorAssetError } from "../../src/llm-wiki/actor-wiki/actor-asset-client.js";
+import { WikiRefreshCandidateService } from "../../src/llm-wiki/wiki-refresh-candidates.js";
 import { AgentWikiBackend } from "../../src/llm-wiki/agent-wiki-backend.js";
 import type {
   LlmWikiGenerateRequest,
@@ -25,6 +27,7 @@ import {
   wikiPageFromStrictPayload,
 } from "../../src/llm-wiki/wiki-page-template.js";
 import { renderSessionSource } from "../../src/llm-wiki/wiki-session-source.js";
+import { estimateTokens } from "../../src/memory-agent.js";
 import {
   COMPUTER_OFFLINE_MESSAGE,
   ModelCallError,
@@ -187,17 +190,6 @@ function fakeModel(topic = false) {
               object: "wiki.session",
               target: "sessions/2026-11-03/rec1.md",
               payload: sessionPayload(refs[0]!),
-            },
-            {
-              tool: "add_todo",
-              arguments: {
-                type: "client",
-                page: null,
-                name: "Acme Robotics",
-                slug: "acme-robotics",
-                refs: [refs[0]!],
-                note: "Wants the pilot report by Friday.",
-              },
             },
             { tool: "finish", summary: "done" },
           ],
@@ -542,6 +534,57 @@ describe("AgentWikiBackend", () => {
     expect(files).not.toContain("sessions/2026-11-03/rec1.md");
   });
 
+  it("recomputes settled meetings inside recovery when a meeting-routed entity page fails validation", async () => {
+    const model = fakeModel();
+    const answer = model.modelCall;
+    const modelCall = stubModelCall({
+      chain: (spec, body) =>
+        answer.chain(spec, (task) =>
+          body({
+            ...task,
+            call: async (request) => {
+              if (
+                request.instructions?.includes("Write the durable Wiki pages")
+              ) {
+                const refs = [
+                  ...request.input.matchAll(
+                    /\[\[source:(raw:S[0-9a-f]+)\]\]/gu,
+                  ),
+                ].map((match) => match[1]!);
+                const payload = clientPayload(refs[0]!);
+                payload.sections["Needs And Constraints"] = {
+                  text: "Needs a <placeholder> pilot.",
+                  reason: "Unresolved placeholder triggers candidate recovery.",
+                };
+                return {
+                  model: "test",
+                  output: {
+                    actions: [
+                      {
+                        tool: "propose",
+                        object: "wiki.client.new",
+                        target: "clients/acme-robotics.md",
+                        payload,
+                      },
+                      { tool: "finish", summary: "written" },
+                    ],
+                  },
+                };
+              }
+              return task.call(request);
+            },
+          }),
+        ),
+    });
+    const { files, result, request } = await generate(
+      async (directory) => [await meetingInput(directory)],
+      { ...model, modelCall },
+    );
+    expect(result.unsettled).toEqual([request.changes.added[0]!.assetKey]);
+    expect(files).not.toContain("clients/acme-robotics.md");
+    expect(files).not.toContain("sessions/2026-11-03/rec1.md");
+  });
+
   it("starts no task once the refresh budget is spent and defers every source", async () => {
     const model = fakeModel();
     const { files, result, request, requests } = await generate(
@@ -644,6 +687,158 @@ describe("AgentWikiBackend", () => {
     expect(page).not.toContain("room_old.md");
   });
 
+  it("accepts an unchanged summary after a private question and reuses it without a correction", async () => {
+    const model = fakeModel();
+    const service = new WikiRefreshCandidateService({
+      dataDirectory: await temporary(),
+      runtime: new AgentWikiBackend({ modelCall: () => model.modelCall }),
+    });
+    const input = {
+      generator,
+      date: "2026-11-03",
+      sessionId: "rec1",
+      roomId: "room1",
+      transcriptDocumentId: "doc9",
+      transcriptDocumentVersionId: "v9",
+      representedHumanActorId: "human_1",
+      representedHumanDisplayName: "Zheng",
+      title: "Weekly sync",
+      transcript: "Speaker 1: Acme Robotics wants the pilot report by Friday.",
+      outputLanguage: "en" as const,
+    };
+    // Freeze generated_at so a timestamp alone cannot make the page differ.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const previous = await service.generateMeetingSummary(input);
+      model.requests.length = 0;
+      const summary = await service.generateMeetingSummary({
+        ...input,
+        previous,
+        transcript:
+          input.transcript +
+          "\n\n## Questions asked during the meeting\n\n- Q: By Friday?\n  A: Yes.",
+      });
+      expect(summary).toBe(previous);
+      expect(model.requests).toHaveLength(1);
+      model.requests.length = 0;
+      const path = "sessions/2026-11-03/rec1.md";
+      const { previews } = await generate(
+        async (directory) => {
+          const meeting = await meetingInput(directory);
+          meeting.session!.summary = summary;
+          return [meeting];
+        },
+        model,
+        { [path]: previous },
+        { outputLanguage: "en" },
+      );
+      expect(previews.get(path)).toBe(previous);
+      expect(
+        model.requests.some(({ step }) => step.startsWith("meeting:")),
+      ).toBe(false);
+
+      const revised = await service.generateMeetingSummary({
+        ...input,
+        previous,
+        transcriptDocumentVersionId: "v10",
+      });
+      expect(revised).toContain("teamhub://documents/doc9/versions/v10");
+      expect(revised).not.toContain("teamhub://documents/doc9/versions/v9");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("validates the summary alone and reuses it while routing the original transcript", async () => {
+    const model = fakeModel();
+    const transcript =
+      "Speaker 1: Acme Robotics wants the pilot report by Friday.";
+    const hash = sha256Hex(transcript);
+    const readMeetingSummary = vi.fn();
+    const service = new WikiRefreshCandidateService({
+      dataDirectory: await temporary(),
+      readMeetingSummary,
+      runtime: new AgentWikiBackend({ modelCall: () => model.modelCall }),
+    });
+    const summary = await service.generateMeetingSummary({
+      generator,
+      date: "2026-11-03",
+      sessionId: "rec1",
+      roomId: "room1",
+      transcriptDocumentId: "doc9",
+      transcriptDocumentVersionId: "v9",
+      representedHumanActorId: "human_1",
+      representedHumanDisplayName: "Zheng",
+      title: "Weekly sync",
+      transcript,
+      outputLanguage: "en",
+    });
+    expect(model.tasks[0]?.kind).toBe("meeting_notes");
+    expect(summary).toContain("Action: Send the pilot report");
+    expect(summary).toContain("teamhub://documents/doc9/versions/v9");
+    expect(model.requests.map(({ step }) => step)).toEqual([
+      expect.stringMatching(/^meeting:/u),
+    ]);
+    model.requests.length = 0;
+    readMeetingSummary.mockResolvedValue(summary);
+    const { pages } = await service.generate("refresh-1", {
+      wiki_refresh_id: "refresh-1",
+      tenant_id: generator.tenantId,
+      generator_agent_actor_id: generator.agentActorId,
+      base_pages: [],
+      mode: "initialize",
+      changes: {
+        added: [
+          {
+            content: Buffer.from(transcript).toString("base64"),
+            document_id: "mis_1",
+            document_version_id: hash,
+            sha256: hash,
+            size_bytes: Buffer.byteLength(transcript),
+            filename: "Weekly sync.md",
+            session: {
+              date: "2026-11-03",
+              kind: "recording",
+              session_id: "rec1",
+              room_id: "room1",
+              represented_human_actor_id: "human_1",
+              represented_human_display_name: "Zheng",
+              transcript_document_id: "doc9",
+              transcript_document_version_id: "v9",
+            },
+          },
+        ],
+        modified: [],
+        removed: [],
+      },
+    });
+    expect(readMeetingSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        generator,
+        sessionId: "rec1",
+        transcriptDocumentVersionId: "v9",
+      }),
+      hash,
+    );
+    expect(model.requests.some(({ step }) => step.startsWith("meeting:"))).toBe(
+      false,
+    );
+    expect(model.requests[0]!.step).toMatch(/^route:/u);
+    expect(model.requests[0]!.input).toContain(
+      "Speaker 1: Acme Robotics wants the pilot report by Friday.",
+    );
+    expect(pages.map((page) => page.page_key)).toContain(
+      "clients/acme-robotics.md",
+    );
+    const page = pages.find(
+      (page) => page.page_key === "sessions/2026-11-03/rec1.md",
+    );
+    expect(Buffer.from(page!.markdown_content, "base64").toString("utf8")).toBe(
+      summary,
+    );
+    await service.stop();
+  });
+
   it("writes a meeting's Session page and the entities it routes", async () => {
     const { files, request, requests } = await generate(async (directory) => [
       await meetingInput(directory),
@@ -684,6 +879,295 @@ describe("AgentWikiBackend", () => {
       code: "WIKI_COMPUTER_OFFLINE",
       disposition: "retryable",
     });
+  });
+
+  it("caps shared-evidence batches at 3 pages and allows 5 steps for a 3-page batch to finish cleanly", async () => {
+    const entities = [
+      { name: "Acme One", slug: "acme-1", path: "clients/acme-1.md" },
+      { name: "Acme Two", slug: "acme-2", path: "clients/acme-2.md" },
+      { name: "Acme Three", slug: "acme-3", path: "clients/acme-3.md" },
+      { name: "Acme Four", slug: "acme-4", path: "clients/acme-4.md" },
+    ] as const;
+    const namedClientPayload = (name: string, ref: string) => ({
+      ...clientPayload(ref),
+      title: name,
+      fields: { client_name: name, organization: name, aliases: [] },
+      relations: [],
+    });
+    const requests: ModelChainCallRequest[] = [];
+    const tasks: ModelChainSpec[] = [];
+    let batch1Steps = 0;
+    const call = vi.fn(async (request: ModelChainCallRequest) => {
+      requests.push(request);
+      const ref = request.input.match(/\[\[source:(raw:S[0-9a-f]+)\]\]/u)?.[1];
+      if (request.instructions!.includes("Settle the new entities"))
+        return {
+          model: "test",
+          output: { actions: [{ tool: "finish", summary: "distinct" }] },
+        };
+      if (request.step.startsWith("route:"))
+        return {
+          model: "test",
+          output: {
+            actions: [
+              ...entities.map((entity) => ({
+                tool: "add_todo",
+                arguments: {
+                  type: "client",
+                  page: null,
+                  name: entity.name,
+                  slug: entity.slug,
+                  refs: [ref!],
+                  note: `${entity.name} mentioned in chat.`,
+                },
+              })),
+              { tool: "finish", summary: "routed" },
+            ],
+          },
+        };
+      if (request.step.startsWith("batch:1:")) {
+        batch1Steps += 1;
+        if (batch1Steps === 1)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "read_source",
+                  arguments: { source: "chat", part: 1 },
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 2)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[0].path,
+                  payload: namedClientPayload(entities[0].name, ref!),
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 3)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[1].path,
+                  payload: namedClientPayload(entities[1].name, ref!),
+                },
+              ],
+            },
+          };
+        if (batch1Steps === 4)
+          return {
+            model: "test",
+            output: {
+              actions: [
+                {
+                  tool: "propose",
+                  object: "wiki.client.new",
+                  target: entities[2].path,
+                  payload: {
+                    ...namedClientPayload(entities[2].name, ref!),
+                    source_refs: ["raw:S00000000"],
+                  },
+                },
+                { tool: "finish", summary: "attempting finish" },
+              ],
+            },
+          };
+        return {
+          model: "test",
+          output: {
+            actions: [
+              {
+                tool: "propose",
+                object: "wiki.client.new",
+                target: entities[2].path,
+                payload: namedClientPayload(entities[2].name, ref!),
+              },
+              { tool: "finish", summary: "written" },
+            ],
+          },
+        };
+      }
+      return {
+        model: "test",
+        output: {
+          actions: [
+            {
+              tool: "propose",
+              object: "wiki.client.new",
+              target: entities[3].path,
+              payload: namedClientPayload(entities[3].name, ref!),
+            },
+            { tool: "finish", summary: "written" },
+          ],
+        },
+      };
+    });
+    const modelCall = stubModelCall({
+      chain: (spec, body) => {
+        tasks.push(spec);
+        return body({
+          signal: new AbortController().signal,
+          call,
+          text: () => Promise.reject(new Error("unused")),
+          workspace: () => Promise.reject(new Error("unused")),
+        });
+      },
+    });
+    const { result, files } = await generate(
+      async (directory) => [await chatInput(directory)],
+      { modelCall, requests, tasks },
+    );
+    const batch1Requests = requests.filter((entry) =>
+      entry.step.startsWith("batch:1:"),
+    );
+    const batch2Requests = requests.filter((entry) =>
+      entry.step.startsWith("batch:2:"),
+    );
+    expect(batch1Requests).toHaveLength(5);
+    expect(batch2Requests).toHaveLength(1);
+    expect([
+      ...batch1Requests[0]!.input.matchAll(/^## \d+\. /gmu),
+    ]).toHaveLength(3);
+    expect([
+      ...batch2Requests[0]!.input.matchAll(/^## \d+\. /gmu),
+    ]).toHaveLength(1);
+    expect(batch1Requests[0]!.instructions).toContain("at most 5 steps");
+    expect(batch2Requests[0]!.instructions).toContain("at most 4 steps");
+    expect(batch1Requests[4]!.input).toContain("Your rejected draft");
+    expect(batch1Requests[4]!.input).toContain(
+      "This is the last step (5 of 5)",
+    );
+    expect(result.unsettled).toEqual([]);
+    expect(result.deferred).toEqual([]);
+    for (const entity of entities) expect(files).toContain(entity.path);
+  });
+
+  it("accounts for scaled batchMaxSteps in batchReserveTokens under a tight contextWindow", async () => {
+    const entities = [
+      { name: "Acme One", slug: "acme-1", path: "clients/acme-1.md" },
+      { name: "Acme Two", slug: "acme-2", path: "clients/acme-2.md" },
+      { name: "Acme Three", slug: "acme-3", path: "clients/acme-3.md" },
+    ] as const;
+    const buildModel = (contextWindow?: number) => {
+      const requests: ModelChainCallRequest[] = [];
+      const tasks: ModelChainSpec[] = [];
+      const call = vi.fn(async (request: ModelChainCallRequest) => {
+        requests.push(request);
+        const ref = request.input.match(
+          /\[\[source:(raw:S[0-9a-f]+)\]\]/u,
+        )?.[1];
+        if (request.instructions!.includes("Settle the new entities"))
+          return {
+            model: "test",
+            output: { actions: [{ tool: "finish", summary: "distinct" }] },
+          };
+        if (request.step.startsWith("route:"))
+          return {
+            model: "test",
+            output: {
+              actions: [
+                ...entities.map((entity) => ({
+                  tool: "add_todo",
+                  arguments: {
+                    type: "client",
+                    page: null,
+                    name: entity.name,
+                    slug: entity.slug,
+                    refs: [ref!],
+                    note: `${entity.name} mentioned in chat.`,
+                  },
+                })),
+                { tool: "finish", summary: "routed" },
+              ],
+            },
+          };
+        const pages = [
+          ...request.input.matchAll(
+            /^## \d+\. (.+)\n\nType: client\nPath: (\S+) /gmu,
+          ),
+        ];
+        return {
+          model: "test",
+          output: {
+            actions: [
+              ...pages.map(([, name, path]) => ({
+                tool: "propose",
+                object: "wiki.client.new",
+                target: path!,
+                payload: {
+                  ...clientPayload(ref!),
+                  title: name!,
+                  fields: {
+                    client_name: name!,
+                    organization: name!,
+                    aliases: [],
+                  },
+                  relations: [],
+                },
+              })),
+              { tool: "finish", summary: "written" },
+            ],
+          },
+        };
+      });
+      const base = stubModelCall({
+        chain: (spec, body) => {
+          tasks.push(spec);
+          return body({
+            signal: new AbortController().signal,
+            call,
+            text: () => Promise.reject(new Error("unused")),
+            workspace: () => Promise.reject(new Error("unused")),
+          });
+        },
+      });
+      const modelCall =
+        contextWindow === undefined
+          ? base
+          : { ...base, contextWindow: async () => contextWindow };
+      return { modelCall, requests, tasks };
+    };
+
+    // Baseline with default contextWindow packs all 3 shared-evidence pages in 1 batch.
+    const baseline = await generate(
+      async (directory) => [await chatInput(directory)],
+      buildModel(),
+    );
+    const baselineBatches = baseline.requests.filter((entry) =>
+      entry.step.startsWith("batch:"),
+    );
+    expect(baselineBatches).toHaveLength(1);
+    const instructionTokens = estimateTokens(baselineBatches[0]!.instructions!);
+
+    // loopTokens sits between an unscaled 4-step 3-page reserve (inst + 33K)
+    // and the scaled 5-step 3-page reserve (inst + 37K), while still fitting
+    // 2 pages (inst + 30K): the 3 pages must split into 2 + 1 batches.
+    const tightLoopTokens = instructionTokens + 35_000;
+    const tight = await generate(
+      async (directory) => [await chatInput(directory)],
+      buildModel(tightLoopTokens * 2),
+    );
+    const tightBatches = tight.requests
+      .filter((entry) => entry.step.startsWith("batch:"))
+      .map((entry) => [...entry.input.matchAll(/^## \d+\. /gmu)].length)
+      .sort((left, right) => right - left);
+    expect(tightBatches).toEqual([2, 1]);
+    expect(tight.result.unsettled).toEqual([]);
+    expect(tight.result.deferred).toEqual([]);
+    for (const entity of entities) expect(tight.files).toContain(entity.path);
   });
 });
 
@@ -756,9 +1240,8 @@ describe("AgentWikiBackend long meetings", () => {
   });
 
   it("halves the parts when one is still too large for the model", async () => {
-    // Room for the full assembled meeting instructions (~23K), reserves (38K),
-    // and more than the minimum evidence so a part can shrink when halved.
-    const loopTokens = 68_000;
+    // Leave enough room to shrink the evidence when a part is rejected.
+    const loopTokens = 56_000;
     const whole = (await generateLong(fakeModel(), loopTokens)).length;
     const model = fakeModel();
     const answer = model.modelCall;
@@ -1309,7 +1792,7 @@ ${filler}
     expect(files).toEqual(["clients/amazon-web-services.md"]);
   });
 
-  it("shares the routing prefix between wiki.route and wiki.meeting and orders batch objects canonically", async () => {
+  it("separates meeting notes from routing and orders batch objects canonically", async () => {
     const { requests } = await generate(async (directory) => [
       await chatInput(directory),
       await meetingInput(directory),
@@ -1320,13 +1803,12 @@ ${filler}
     )!;
     expect(route.instructions).toBeDefined();
     expect(meeting.instructions).toBeDefined();
-    const sharedPrefix = route.instructions!.slice(
-      0,
-      route.instructions!.indexOf("\n\n## Objects you may write"),
+    expect(requests.indexOf(meeting)).toBeLessThan(requests.indexOf(route));
+    expect(meeting.instructions).not.toContain("add_todo");
+    expect(route.instructions).toContain("add_todo");
+    expect(route.input).toContain(
+      "Acme Robotics wants the pilot report by Friday.",
     );
-    expect(Buffer.byteLength(sharedPrefix, "utf8")).toBeGreaterThan(25_000);
-    expect(meeting.instructions!.startsWith(sharedPrefix)).toBe(true);
-    expect(meeting.instructions).toContain("using the routing rules above");
 
     // Route project + contact + existing/new client in reverse canonical order.
     const reverse = fakeModel();

@@ -14,6 +14,8 @@ components:
         Tenant ID). local-models: a Local Computer's model library (id is the Computer ID).
         local-speech: a Local Computer's speech model status (id is the Computer ID).
         local-tts: a Local Computer's TTS model status (id is the Computer ID).
+        The meetings hint refreshes the authenticated Human's meeting list and open reader.
+        Only that Human receives it and the id is the Tenant ID.
         Producers add a value here when they start publishing a new resource type.
       enum:
         [
@@ -23,6 +25,7 @@ components:
           directory,
           agents,
           another-me,
+          meetings,
           computers,
           connections,
           work-items,
@@ -50,8 +53,8 @@ components:
             this stream uses it to tell whether its cached page is behind.
       description: >-
         Identity-only refetch hint, never persisted and never replayed. It carries no title or
-        content; every refetch is authorized by its own endpoint. Every Human of the Tenant can
-        observe the identifiers. Hints for the same resource may repeat or coalesce.
+        content; every refetch is authorized by its own endpoint. Except for the account-scoped meetings hint, every Human
+        of the Tenant can observe the identifiers. Hints for the same resource may repeat or coalesce.
     StreamResyncSseEvent:
       type: object
       additionalProperties: false

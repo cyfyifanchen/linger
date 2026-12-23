@@ -17,7 +17,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
-import { useMeetings } from "./memory-queries";
+import { meetingsQueryKey, useMeetings } from "./memory-queries";
 import { MeetingReader } from "./meeting-reader";
 import { meetingsTabPath } from "./meetings-panel";
 
@@ -62,8 +62,11 @@ export function MeetingPage() {
           params: { path: { tenantId, entryId: listed?.id ?? "" } },
         }),
       ),
-    queryKey: ["teamhub", tenantId, "personal-memory", listed?.id],
-    refetchInterval: 15_000,
+    queryKey: [...meetingsQueryKey(tenantId), listed?.id],
+    // The personal SSE hint refreshes the open reader even after completion.
+    // Keep recovery polling for pending notes on older servers.
+    refetchInterval: (query) =>
+      query.state.data?.meeting?.summary_ready ? false : 15_000,
   });
   const readable = listed && selected.data && !selected.error;
   const anchorLinks = useDocumentAnchorLinks(

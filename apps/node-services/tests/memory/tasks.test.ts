@@ -4,7 +4,10 @@ import path from "node:path";
 import { localDate } from "../../src/memory/date.js";
 import { describe, expect, it, vi } from "vitest";
 
-import type { MemoryScheduledTask } from "../../src/memory/scheduler.js";
+import {
+  MemoryScheduler,
+  type MemoryScheduledTask,
+} from "../../src/memory/scheduler.js";
 import type { DailyRunResult } from "../../src/memory/daily-cli.js";
 import type { SessionlyRunResult } from "../../src/memory/sync-runners.js";
 import { memoryWikiRefreshLog } from "../../src/memory/run-telemetry.js";
@@ -169,6 +172,64 @@ describe("runMemoryTask", () => {
     );
     expect(lanes.sort()).toEqual(["agent_1", "agent_2"]);
     expect(taskSteps.daily).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes Wiki admission per owner while all summaries and other owners proceed", async () => {
+    const taskSteps = steps();
+    const state = taskState();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ready = vi.fn();
+    taskSteps.wikiSync.mockImplementationOnce(async () => {
+      await blocked;
+      throw new Error("Wiki busy");
+    });
+    const scheduler = new MemoryScheduler(
+      { concurrency: 1, timeZone: "Asia/Shanghai", weeklyDay: 1 },
+      (input, _reason, subjectLane) =>
+        runMemoryTask(memoryRoot, input, taskSteps, state, {
+          subjectLane,
+          generateMeetingSummary: async () => "Summary",
+          onMeetingReady: ready,
+        }),
+    );
+    const record = (recordingId: string, memorySubjectKey = "agent_1") =>
+      scheduler.runTarget(
+        {
+          task: "wiki",
+          memorySubjectKey,
+          recordingId,
+          roomId: "room_1",
+          date: localDate(),
+          concurrency: 1,
+          resumeDownstream: true,
+        },
+        recordingId,
+        "recording",
+      );
+    const first = expect(record("capture_1")).rejects.toThrow(
+      "Targeted Wiki Session update failed",
+    );
+    const captures = ["capture_2", "capture_3", "capture_4", "capture_5"];
+    const synced = () =>
+      taskSteps.wikiSync.mock.calls.map(([args]) => args.at(-1));
+    try {
+      await vi.waitFor(() => expect(synced()).toEqual(["capture_1"]));
+      const later = captures.map((id) => record(id));
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(5));
+      expect(synced()).toEqual(["capture_1"]);
+      await record("other", "agent_2");
+      expect(synced()).toEqual(["capture_1", "other"]);
+      release();
+      await Promise.all(later);
+      expect(synced()).toEqual(["capture_1", "other", ...captures]);
+    } finally {
+      release();
+      await first;
+      await scheduler.idle();
+    }
   });
 
   it("asks for a meeting's refresh by its capture ID and records it without waiting", async () => {

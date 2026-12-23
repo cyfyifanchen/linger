@@ -18,6 +18,16 @@
 - Do not add an MCP transport or a query API to this role. Agents query
   knowledge through TeamHub and Memory.
 - Run bounded Wiki model tasks on the owner’s Agent Runtime. Route candidate entities, write meeting and entity pages, and validate the complete candidate locally before returning it. Never spawn a model CLI or call a model API from the service.
+- The host exposes `generateMeetingSummary` to Memory. It runs only the Session
+  writer, including validation and correction of the assembled page, at
+  `meeting_notes` priority. A malformed structured summary step gets one
+  correction in the same chain. Each attempt queues separately on the owner's
+  model, including a single-slot local model. One-shot Quick Notes keep their
+  own retry policy. Entity work keeps background Wiki priority. A later
+  refresh can reuse that page through the host's `readMeetingSummary` for the
+  exact frozen evidence. A regenerated or reused summary can match the published
+  page byte for byte if it still passes template validation and cites the current
+  transcript version. Route entities separately from the original transcript.
 - Render structured page proposals with the registered schema and generate directory indexes deterministically.
 - `X-Linger-Output-Language` selects the language of new pages, including
   meeting titles, notes and action items. Without it, follow the source.
@@ -56,7 +66,8 @@
   (`WIKI_RUNTIME_AUTH_REQUIRED`) is terminal; an offline Computer, an unready or
   unavailable Runtime (`WIKI_RUNTIME_UNAVAILABLE`), a timeout, or a
   normalization or infrastructure failure is retryable, and a generation stopped
-  by this process's own shutdown answers `WIKI_SERVICE_STOPPING`.
+  by this process's own shutdown answers `WIKI_SERVICE_STOPPING`. The same
+  code applies when a valid request finishes uploading after shutdown begins.
 - A model task that stalls twice, stays too large after its halvings, or does
   not start before the generation deadline is skipped with an ERROR log, never
   fails the refresh. Report the sources a failed task left unwritten, and
@@ -79,10 +90,15 @@
   `wiki-server.ts` mounts the routes.
 - `wiki-refresh-candidates.ts` materializes a request (`wiki-session-source.ts`
   renders a Session's input and citations), `wiki-initialization.ts`
-  bisects a rejected generation within its run and time budget and reports
+  isolates blamed routed Session sources once per accepted progress point
+  (falling back to binary halving if the healthy retry still fails) or bisects
+  a rejected generation within its run and time budget, skips bisection on
+  fatal page-less validation failures, aborts early on systemic consecutive
+  skips (failing closed when no run succeeded, and failing closed with
+  `WIKI_OPERATION_RETRYABLE` on zero-progress budget exhaustion), and reports
   the sources it never ran as deferred,
   `agent-wiki-backend.ts` generates with the memory Agent (`src/memory-agent.ts`):
-  routing over candidate entities, meeting Session pages, one consolidation
+  meeting Session pages, routing over candidate entities, one consolidation
   call per entity type, run in parallel and retried once on a failure that
   may not repeat (not a stall or a prompt that does not fit), that
   merges the new entities parallel routing named more than once,

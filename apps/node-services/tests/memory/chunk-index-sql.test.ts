@@ -592,7 +592,8 @@ describe.runIf(Boolean(databaseUrl))(
         identity.agent_id,
       );
       expect(second!.contentHash).toBe(first!.contentHash);
-      expect(await index.syncRawSources(identity.agent_id)).toBe(1);
+      expect(await index.syncRecordingTitle(first!)).toBe(false);
+      expect(await index.syncRecordingTitle(second!)).toBe(true);
       // A second sync with the same title and hash is a no-op.
       expect(await index.syncRawSources(identity.agent_id)).toBe(0);
 
