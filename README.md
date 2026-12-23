@@ -127,7 +127,9 @@ We evaluate full personal-agent workflows end to end across 36 real-world tasks 
 
 ### Wiki and memory: It remembers your business
 
-<a href="docs/wiki-and-memory.md"><img src="assets/feature-locomo.webp" width="100%" alt="Wiki and memory: 95% on the LoCoMo memory benchmark. LoCoMo accuracy on questions about long conversations, higher is better: Linger 95%, Zep 94.7%, Mem0 92.5%, EverMemOS 92.3%, Hindsight 92%, Backboard 90%, MemOS 88.83%, Memobase 75.78%, Letta 74%, GPT-4o-mini Full Context 72.9%, OpenAI Memory 52.9%"></a>
+<a href="docs/wiki-and-memory.md"><img src="assets/feature-locomo.webp" width="100%" alt="Wiki and memory: 95% on the LoCoMo memory benchmark. LoCoMo accuracy on questions about long conversations, higher is better: Linger 95%, Zep 94.7%, EverOS 94.61%, Mem0 92.5%, Hindsight 92%, Backboard 90%, MemOS 88.83%, Memobase 75.78%, Letta 74%, GPT-4o-mini Full Context 72.9%, OpenAI Memory 52.9%"></a>
+
+<sub>EverOS (formerly EverMemOS): 94.61% is its published <code>openai/gpt-4.1-mini</code> headline score on LoCoMo (1,540 questions, best of three <code>agentic</code> runs, re-judged via <code>dial481/locomo-audit</code>; 93.25% best / 93.03% mean on unmodified gold; up to 95.78% re-judged / 94.74% original across configs — see <a href="https://github.com/EverMind-AI/EverOS/blob/main/benchmarks/locomo.md">EverOS LoCoMo results</a> and <a href="https://github.com/EverMind-AI/EverOS/blob/main/benchmarks/README.md">reproduction guide</a>). Other scores are from public reports and were not rerun under one setup, so test configurations differ.</sub>
 
 Tell one agent, and every agent knows. Another Me reads back through your inbox, then each night files your mail, chats and meetings into wiki pages that every agent can search. It keeps the information, preferences and decisions that matter across conversations, on your device instead of in a provider's account.
 
