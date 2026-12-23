@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -32,16 +33,18 @@ type localModelsStopCLIResponse struct {
 	Errors           []string `json:"errors,omitempty"`
 }
 
-// runLocalModelsCLI executes stateless localmodels subcommands: stop, update,
-// setup-inspect, setup-check, and prepare. stop and update delegate to a live
+// runLocalModelsCLI executes stateless library and discovery subcommands.
+// Stop and update delegate to a live
 // Daemon when reachable. prepare fences when that Daemon owns the state
 // directory and never creates operation.sqlite.
 func runLocalModelsCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {
 	if len(args) == 0 {
-		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop, update, setup-inspect, setup-check, or prepare.")
+		writeLocalModelsCLIError(stdout, true, "localmodels requires a subcommand: stop, update, setup-inspect, setup-check, prepare, or runtimes.")
 		return 2
 	}
 	switch args[0] {
+	case "runtimes":
+		return runKitRuntimes(ctx, args[1:], os.Stdin, stdout)
 	case "stop":
 		return runLocalModelsStopCLI(ctx, args[1:], environment, stdout)
 	case "update":
@@ -56,6 +59,34 @@ func runLocalModelsCLI(ctx context.Context, args []string, environment map[strin
 		writeLocalModelsCLIError(stdout, true, fmt.Sprintf("Unsupported localmodels subcommand %q.", args[0]))
 		return 2
 	}
+}
+
+// Discovery requires no Computer config, local interpreter or installation.
+// Accept the deployment credential only on stdin, never on the command line.
+func runKitRuntimes(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) int {
+	if len(args) != 2 || args[0] != "--url" {
+		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Expected runtimes --url ORIGIN and a token on stdin.")
+		return 2
+	}
+	token, err := io.ReadAll(io.LimitReader(stdin, 259))
+	if err != nil || len(token) > 258 {
+		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Invalid Kit credential.")
+		return 2
+	}
+	client, err := localmodels.NewKitClient(args[1], strings.TrimSpace(string(token)))
+	if err != nil {
+		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Invalid Kit connection.")
+		return 2
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	models, err := client.Runtimes(ctx)
+	if err != nil {
+		writeModelSourceCLIError(stdout, localmodels.CodeToolFailed, "Could not read Kit runtimes.")
+		return 1
+	}
+	return writeModelSourceCLIJSON(stdout, models)
 }
 
 func runLocalModelsStopCLI(ctx context.Context, args []string, environment map[string]string, stdout io.Writer) int {

@@ -1439,7 +1439,7 @@ func (l *Library) resetStateAfterStop(stateDir string) {
 	l.specs = nil
 	l.healthURLs = make(map[string]cachedHealthEndpoint)
 	clear(l.piInstances)
-	l.syncCacheReaderLocked()
+	l.syncKitProcessLocked()
 	l.diskEngines = make(map[string]piServingHints)
 	l.lastRefreshAt = time.Time{}
 	if l.progressTimer != nil {

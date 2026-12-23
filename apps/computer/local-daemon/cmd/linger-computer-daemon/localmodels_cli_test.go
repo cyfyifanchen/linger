@@ -427,3 +427,26 @@ func TestRunLocalModelsStopCLIOfflineHonorsConfigUpdateChannel(t *testing.T) {
 		t.Fatalf("expected active-next kit invoked via computer.json update_channel, got %q", string(invoked))
 	}
 }
+
+func TestKitRuntimesDoesNotNeedLocalInstallation(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	token := strings.Repeat("a", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(token))
+			return
+		}
+		_, _ = w.Write([]byte(`{"schema":"localmodels.runtimes/v1","models":[]}`))
+	}))
+	defer server.Close()
+	var out bytes.Buffer
+	args := []string{"--url", server.URL}
+	if runKitRuntimes(t.Context(), args, strings.NewReader(token+"\n"), &out) != 0 || out.String() != "[]\n" {
+		t.Fatalf("discovery failed: %q", out.String())
+	}
+	out.Reset()
+	if runKitRuntimes(t.Context(), args, strings.NewReader(strings.Repeat("b", 43)), &out) == 0 || strings.Contains(out.String(), token) {
+		t.Fatal("credential rejection or redaction failed")
+	}
+}

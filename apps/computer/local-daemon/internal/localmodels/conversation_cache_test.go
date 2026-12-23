@@ -104,10 +104,10 @@ for line in sys.stdin:
 		}
 	}
 	lib.mu.Lock()
-	lib.syncCacheReaderLocked()
+	lib.syncKitProcessLocked()
 	lib.mu.Unlock()
 	lib.wg.Wait()
-	first := lib.cacheReader
+	first := lib.kitProcess
 	if first == nil {
 		t.Fatal("model discovery did not start the reader")
 	}
@@ -123,7 +123,7 @@ for line in sys.stdin:
 		wg.Go(func() { lookup("miss", true) })
 	}
 	wg.Wait()
-	if first != lib.cacheReader {
+	if first != lib.kitProcess {
 		t.Fatal("concurrent lookups did not share the reader")
 	}
 	lib.toolHandle.Swap(&fake.tool)
@@ -137,22 +137,22 @@ for line in sys.stdin:
 		lookup(id, false)
 		lookup("hit", true)
 	}
-	lib.cacheGate <- struct{}{}
+	lib.kitGate <- struct{}{}
 	lib.markModelsUnloaded(unloaded)
-	<-lib.cacheGate
+	<-lib.kitGate
 	lib.wg.Wait()
-	if lib.cacheReader != nil {
+	if lib.kitProcess != nil {
 		t.Fatal("idle library kept the reader")
 	}
 	lookup("hit", false)
-	if lib.cacheReader != nil {
+	if lib.kitProcess != nil {
 		t.Fatal("retired load started another reader")
 	}
 	next := observeCacheModel(lib, "hit")
 	lookup("hit", false)
 	instances["hit"] = next
 	lookup("hit", true)
-	reader := lib.cacheReader
+	reader := lib.kitProcess
 	lib.resetStateAfterStop(fake.state)
 	lib.wg.Wait()
 	select {

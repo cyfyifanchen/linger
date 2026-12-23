@@ -27,7 +27,7 @@ func (l *Library) roomWarmupTarget(model string) (runtimeObservation, string, ui
 				continue
 			}
 			o := l.runtimeByModel[row.ID]
-			if !o.matches(row) || o.roomWarmupDisabled || !kitpolicy.SupportsRoomWarmup(o.engineFamily) {
+			if !o.matches(row) || o.roomWarmupDisabled {
 				break
 			}
 			var ram uint64
@@ -44,14 +44,29 @@ func (l *Library) roomWarmupTarget(model string) (runtimeObservation, string, ui
 	return runtimeObservation{}, "", 0
 }
 
-// ProbeRoomWarmup resolves credentials locally and fences the decision against a reload.
+// ProbeRoomWarmup asks the deployment for a decision and fences it against a reload.
 func (l *Library) ProbeRoomWarmup(ctx context.Context, model string) RoomWarmupPlan {
 	o, keyFile, ram := l.roomWarmupTarget(model)
 	if o.instanceID == "" {
 		return RoomWarmupPlan{}
 	}
-	result := InspectRoomWarmup(ctx, o.engineFamily, o.baseURL, l.roomWarmupKey(o, keyFile), ram)
-	if current, _, _ := l.roomWarmupTarget(model); current.instanceID != o.instanceID || current.baseURL != o.baseURL {
+	tool, gen := l.toolHandle.Snapshot()
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	client, err := l.modelClient(probe, tool, gen)
+	if err != nil {
+		return RoomWarmupPlan{Reason: "unavailable"}
+	}
+	var result RoomWarmupPlan
+	if client != nil {
+		raw, err := client.readInstance(probe, o.modelID, o.instanceID, "room-warmup", 8192)
+		if err != nil || json.Unmarshal(raw, &result) != nil || !result.valid() {
+			return RoomWarmupPlan{Reason: "unavailable"}
+		}
+	} else if kitpolicy.SupportsRoomWarmup(o.engineFamily) {
+		result = InspectRoomWarmup(ctx, o.engineFamily, o.baseURL, l.roomWarmupKey(o, keyFile), ram)
+	}
+	if current, _, _ := l.roomWarmupTarget(model); current.instanceID != o.instanceID || current.baseURL != o.baseURL || gen != l.toolHandle.Generation() {
 		return RoomWarmupPlan{}
 	}
 	return result
@@ -101,10 +116,14 @@ func InspectRoomWarmup(ctx context.Context, engine, baseURL, apiKey string, host
 		}
 		return map[string]any{"doc": json.RawMessage(body)}, nil
 	}, &plan)
-	if err != nil || !requested || !plan.Probed || !optionName.MatchString(plan.Reason) || (plan.Request != nil && !validWarmupRequest(*plan.Request, "", true)) {
+	if err != nil || !requested || !plan.valid() {
 		return RoomWarmupPlan{Reason: "unavailable"}
 	}
 	return plan
+}
+
+func (plan RoomWarmupPlan) valid() bool {
+	return plan.Probed && optionName.MatchString(plan.Reason) && (plan.Request == nil || validWarmupRequest(*plan.Request, "", true))
 }
 
 var errAdapterAction = errors.New("invalid Kit probe action")

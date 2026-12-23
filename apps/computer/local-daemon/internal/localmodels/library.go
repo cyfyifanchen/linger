@@ -214,10 +214,10 @@ type Library struct {
 	activity map[string]*modelActivity
 	// piInstances keeps a stable identity for each continuous model load.
 	piInstances map[string]*PiModelInstance
-	// cacheGate serializes the reader's pipe without holding mu across I/O.
-	cacheGate        chan struct{}
-	cacheReader      *cacheReader
-	cacheSyncPending bool // guarded by mu
+	// kitGate protects child startup, shutdown and legacy pipe I/O. HTTP calls run outside it.
+	kitGate        chan struct{}
+	kitProcess     *kitProcess
+	kitSyncPending bool // guarded by mu
 	// unloading tracks model IDs currently being unloaded by the idle sweeper
 	// so EnsureLoaded and IsLoadedHealthy never take the cached-loaded fast path
 	// against a model server that is shutting down.
@@ -344,7 +344,7 @@ func New(options Options) *Library {
 		changed: make(chan struct{}), leaseChanged: make(chan struct{}), idlePreempt: make(map[string][]*idleWarmupHandle), jobEnded: make(map[string]uint64), ensures: make(map[string]*ensureLoad),
 		activity: make(map[string]*modelActivity), unloading: make(map[string]struct{}),
 		piInstances:           make(map[string]*PiModelInstance),
-		cacheGate:             make(chan struct{}, 1),
+		kitGate:               make(chan struct{}, 1),
 		pendingEngineUpgrades: make(map[string]pendingEngineUpgrade),
 		engineUpgrades:        make(map[string]*engineUpgradeOverlay),
 		engineUpgradeNotices:  make(map[string]*engineUpgradeNotice),
@@ -520,9 +520,9 @@ func (l *Library) Close() {
 	l.mu.Unlock()
 	l.notifyBeforeModelTeardown()
 	l.wg.Wait()
-	l.cacheGate <- struct{}{}
-	l.stopCacheReader()
-	<-l.cacheGate
+	l.kitGate <- struct{}{}
+	l.stopKitProcess()
+	<-l.kitGate
 }
 
 // track reserves n goroutines for Close to wait for, or reports false once
@@ -1044,7 +1044,7 @@ func (l *Library) ensureDiskPiProfileSynced(records []diskModelRecord, targetSpe
 	l.recordDiskEnginesLocked(records)
 	if rec, ok := matchDiskModelByPiModel(records, targetSpec.PiModel); ok {
 		l.observePiModelLocked(rec.ID, targetSpec.PiModel, targetSpec.BaseURL)
-		l.syncCacheReaderLocked()
+		l.syncKitProcessLocked()
 	}
 	// Merge only targetSpec (never pre-unload disk records) and do not bump
 	// specGen so an authoritative Refresh still prunes unloaded providers.
@@ -1606,7 +1606,7 @@ func (l *Library) markModelsUnloaded(unloadedIDs map[string]struct{}) {
 			unloadedProviders[pid] = struct{}{}
 		}
 	}
-	l.syncCacheReaderLocked()
+	l.syncKitProcessLocked()
 	if l.current != nil {
 		for i := range l.current.Models {
 			row := &l.current.Models[i]
@@ -1728,13 +1728,13 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 }
 
 func (l *Library) read(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
-	tool := l.currentTool()
+	tool, gen := l.toolHandle.Snapshot()
 	if tool == nil || !tool.installed() {
 		return unavailable(CodeToolNotInstalled, "", l.now()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)
 	defer cancel()
-	stdout, exitCode, err := l.runOnceWithTool(ctx, tool, Action{Name: ActionRefresh})
+	stdout, exitCode, err := l.libraryStatus(ctx, tool, gen)
 	if err != nil || exitCode != 0 {
 		slog.Warn("local_models.status_failed", "exit_code", exitCode, "error", err)
 		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now()), nil
@@ -3815,7 +3815,7 @@ func (l *Library) syncLoadedActivityLocked(snapshot wire.LocalModelsSnapshot) {
 			delete(l.piInstances, id)
 		}
 	}
-	l.syncCacheReaderLocked()
+	l.syncKitProcessLocked()
 	for id, act := range l.activity {
 		if _, stillLoaded := loaded[id]; !stillLoaded && act.activeLeases == 0 {
 			delete(l.activity, id)

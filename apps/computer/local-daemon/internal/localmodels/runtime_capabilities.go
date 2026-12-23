@@ -28,18 +28,20 @@ type runtimeObservation struct {
 	warmup                                *PrefixWarmupPlan
 }
 
-// modelRuntime is the public projection of one load. The local-only serving
+// ModelRuntime is the public projection of one load. The local-only serving
 // record still supplies validated Pi options and warmup instructions.
-type modelRuntime struct {
+type ModelRuntime struct {
 	Schema     string `json:"schema"`
 	ModelID    string `json:"model_id"`
 	InstanceID string `json:"instance_id"`
 	Revision   string `json:"revision"`
 	State      string `json:"state"`
 	Resources  struct {
-		Window      uint64  `json:"effective_context_window"`
-		Concurrency *uint64 `json:"effective_concurrency"`
-		Degraded    *bool   `json:"degraded"`
+		Window            uint64  `json:"effective_context_window"`
+		Concurrency       *uint64 `json:"effective_concurrency,omitempty"`
+		RequestedWindow   uint64  `json:"requested_context_window,omitempty"`
+		DegradationReason string  `json:"degradation_reason,omitempty"`
+		Degraded          *bool   `json:"degraded"`
 	} `json:"resources"`
 	Inference struct {
 		Protocol   string   `json:"protocol"`
@@ -57,26 +59,35 @@ type modelRuntime struct {
 
 var runtimeRevision = regexp.MustCompile("^[0-9a-f]{16}$")
 
-func (spec *DirectPiModelSpec) applyModelRuntime(row *wire.LocalModel, raw json.RawMessage) {
-	var r modelRuntime
+func decodeModelRuntime(raw json.RawMessage) (ModelRuntime, bool) {
+	var r ModelRuntime
 	if len(raw) == 0 || len(raw) > 8192 || json.Unmarshal(raw, &r) != nil ||
-		r.Schema != "localmodels.model-runtime/v1" || r.State != "loaded" || r.ModelID != row.ID ||
-		!spec.runtime.matches(*row) || r.InstanceID != spec.runtime.instanceID || !runtimeRevision.MatchString(r.Revision) {
-		return
+		r.Schema != "localmodels.model-runtime/v1" || r.State != "loaded" || !ValidModelID(r.ModelID) ||
+		!runtimeInstanceID.MatchString(r.InstanceID) || !runtimeRevision.MatchString(r.Revision) {
+		return ModelRuntime{}, false
 	}
 	limits, api, opts := r.Resources, r.Inference, r.Optimizations
 	if limits.Window < 1 || limits.Window > maxWireInteger || limits.Degraded == nil ||
 		(limits.Concurrency != nil && (*limits.Concurrency == 0 || *limits.Concurrency > maxLocalModelConcurrency)) ||
 		opts.PrefixWarmup == nil || opts.RoomWarmup == nil || opts.ConversationCache == nil || opts.PrefillProgress == nil ||
-		spec.API == "" || piAPIForProtocol(api.Protocol) != spec.API || api.Vision == nil ||
-		api.Efforts == nil || !slices.Equal(api.Efforts, spec.Efforts) {
-		return
+		piAPIForProtocol(api.Protocol) == "" || api.Vision == nil || api.Efforts == nil {
+		return ModelRuntime{}, false
 	}
 	switch api.JSONSchema {
 	case piNativeJSONSchemaSupportedStreaming, piNativeJSONSchemaSupportedBuffered, piNativeJSONSchemaUnsupported:
+		return r, true
 	default:
+		return ModelRuntime{}, false
+	}
+}
+
+func (spec *DirectPiModelSpec) applyModelRuntime(row *wire.LocalModel, raw json.RawMessage) {
+	r, ok := decodeModelRuntime(raw)
+	if !ok || r.ModelID != row.ID || !spec.runtime.matches(*row) || r.InstanceID != spec.runtime.instanceID ||
+		piAPIForProtocol(r.Inference.Protocol) != spec.API || !slices.Equal(r.Inference.Efforts, spec.Efforts) {
 		return
 	}
+	limits, api, opts := r.Resources, r.Inference, r.Optimizations
 	if limits.Concurrency != nil {
 		row.Concurrency = limits.Concurrency
 	}

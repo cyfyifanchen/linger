@@ -235,8 +235,7 @@ spends model quota and is not part of the default tests.
 
 ## Local models
 
-The Daemon runs the stateless model library of the installer's `localmodels`
-tool for the Local models page. The Computer config's `local_models` section
+The Daemon uses the installer's `localmodels` library for the Local models page. The Computer config's `local_models` section
 names the tool: `python`, `module_directory` (the sealed kit, used as
 `PYTHONPATH` and working directory), `state_directory` (`LOCALMODELS_STATE`)
 and `base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
@@ -253,7 +252,25 @@ legacy `<home>/runtime/region.json` is consulted only for `method: "user"` and
 removed on convergence). When the installer
 recorded a shared tools directory in the sibling `tools-dir` file (a home from
 before per-home isolation), the Daemon reuses that directory as
-`LOCALMODELS_TOOLS_DIR`. No Bifrost gateway or port allocation is used.
+`LOCALMODELS_TOOLS_DIR`. Pi continues to use the selected inference endpoint directly.
+
+For Kits shipping `localmodels.model_server`, a Library starts one supervised
+loopback server on demand. A private startup pipe provides its ephemeral port
+and bearer token. The server exits on parent EOF. The Daemon retires the child
+when the Library closes, the last model unloads or the active Kit changes.
+The resident Library reads private status, live conversation cache evidence
+and Room warm-up decisions over HTTP. The Kit resolves the deployment key and
+engine metadata for Room warm-up. Pi still constructs the prompt. Installer
+operations, one-shot lifecycle calls and candidate Kit verification retain the
+CLI contract. Older Kits keep their original transport. HTTP failures never
+trigger a retry through an older transport.
+
+Use `linger-computer-daemon localmodels runtimes --url ORIGIN < TOKEN_FILE`
+to inspect an independent Kit's loaded runtimes. The same client accepts an
+HTTPS origin or an explicit loopback HTTP port, bypasses environment proxies,
+and refuses redirects. It needs no local Kit, Python, Computer configuration
+or Pi credentials. It returns the validated public model projections only.
+Discovery leaves the selected model source and existing BYOK URLs unchanged.
 
 `packages/local-installation` writes the CLI Computer's `local_models` config.
 Desktop writes its own. Managed local configurations require a verified Kit.
@@ -343,15 +360,12 @@ a Run the Daemon can load the downloaded model that the Agent names.
   after a yield skips rotation because the Agent Service cannot retry it in
   a fresh session. New sessions and known warm sessions also skip the
   check. For other managed Pi resumes, the Daemon asks the active Kit once
-  via a private stdin/stdout pipe to `localmodels.library_cache_reader`.
-  Discovery starts one reader per library in the background when it observes
-  a loaded model. A resume can start it on demand. Requests share the
-  interpreter and serialize within the 500 ms budget, including queue time.
-  The library discards a failed reader and fences replies across Kit swaps.
-  The reader stops on library close, StopAll or the last unload, even when
-  a lookup is in flight.
-  Kits without the reader use the single-call `library conversation-cache`
-  command. Only the Kit interprets model-wide
+  over its Model Runtime API. The active load ID fences both sides of the
+  query when available. During cold recovery from a disk index only, the
+  private server can check the model before the first status observation.
+  The Daemon discards stale replies across model reloads and Kit swaps.
+  Kits predating HTTP use the private `localmodels.library_cache_reader`
+  pipe or `library conversation-cache`. Only the Kit interprets model-wide
   cache files and excludes static prefix pins. The result is valid for
   this lookup only. The per-session `cache.session_lookup` capability is
   independent of this check. A hit allows the original resume. An unsupported
