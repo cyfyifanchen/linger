@@ -241,7 +241,8 @@ func (q *Queries) ListProactiveTrackingItems(ctx context.Context, arg ListProact
 }
 
 const listRunFollowUpOrigins = `-- name: ListRunFollowUpOrigins :many
-SELECT coalesce(wake.source,'task')::text AS source,
+SELECT (relation.relation='initial')::boolean AS initial,
+       coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
        coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
        wake.plan_item_ids
 FROM agent_local_run_inputs relation
@@ -257,8 +258,8 @@ LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%
  AND callback.task_id=substr(input.source_inbox_id,10)
  AND callback.coordinator_context_key=relation.context_key
  AND callback.tracking_item_id IS NOT NULL
-WHERE relation.run_id=$2::text AND relation.relation='initial'
-  AND (wake.id IS NOT NULL OR callback.task_id IS NOT NULL)
+WHERE relation.run_id=$2::text
+  AND NOT agent_local_run_serves_chat(relation.run_id)
   AND NOT EXISTS (
     SELECT 1 FROM agent_local_run_inputs human_relation
     JOIN agent_runtime_inputs human_input
@@ -272,7 +273,7 @@ WHERE relation.run_id=$2::text AND relation.relation='initial'
     WHERE human_relation.run_id=relation.run_id
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
-ORDER BY wake.delivered_at, wake.id
+ORDER BY relation.relation, wake.delivered_at, wake.id
 `
 
 type ListRunFollowUpOriginsParams struct {
@@ -281,16 +282,14 @@ type ListRunFollowUpOriginsParams struct {
 }
 
 type ListRunFollowUpOriginsRow struct {
+	Initial        bool     `json:"initial"`
 	Source         string   `json:"source"`
 	TrackingItemID string   `json:"tracking_item_id"`
 	PlanItemIds    []string `json:"plan_item_ids"`
 }
 
-// Delivered wakes and linked Task callbacks that started this Run in this
-// Room, if one did. A Room notification input names the Messages it carries
-// in payload invocationMessageIds. A wake steered into a Run already answering
-// the Human does not make that Run proactive. Mixed initial inputs and any
-// Human input already attached when this Message is sent keep it ordinary.
+// Attribute only the initial wake, but include every applied steer when
+// deciding whether a Run still has work. Pending steers have no relation.
 func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowUpOriginsParams) ([]ListRunFollowUpOriginsRow, error) {
 	rows, err := q.db.Query(ctx, listRunFollowUpOrigins, arg.RoomID, arg.RunID)
 	if err != nil {
@@ -300,7 +299,12 @@ func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowU
 	items := []ListRunFollowUpOriginsRow{}
 	for rows.Next() {
 		var i ListRunFollowUpOriginsRow
-		if err := rows.Scan(&i.Source, &i.TrackingItemID, &i.PlanItemIds); err != nil {
+		if err := rows.Scan(
+			&i.Initial,
+			&i.Source,
+			&i.TrackingItemID,
+			&i.PlanItemIds,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -322,6 +326,47 @@ func (q *Queries) LockConnectionAutoReminders(ctx context.Context, id string) (b
 	var auto_reminders bool
 	err := row.Scan(&auto_reminders)
 	return auto_reminders, err
+}
+
+const lockReplyTrackingItems = `-- name: LockReplyTrackingItems :many
+SELECT id, revision FROM memory_index.tracking_items
+WHERE tenant_id=$1::text AND owner_actor_id=$2::text
+  AND id=ANY($3::text[]) AND status='open'
+ORDER BY id FOR NO KEY UPDATE
+`
+
+type LockReplyTrackingItemsParams struct {
+	TenantID     string   `json:"tenant_id"`
+	OwnerActorID string   `json:"owner_actor_id"`
+	Ids          []string `json:"ids"`
+}
+
+type LockReplyTrackingItemsRow struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+}
+
+// Explicit and inferred IDs must lock in the same order before any Room
+// sequence is allocated. A later notification append must not upgrade a
+// shared lock held by another sender.
+func (q *Queries) LockReplyTrackingItems(ctx context.Context, arg LockReplyTrackingItemsParams) ([]LockReplyTrackingItemsRow, error) {
+	rows, err := q.db.Query(ctx, lockReplyTrackingItems, arg.TenantID, arg.OwnerActorID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockReplyTrackingItemsRow{}
+	for rows.Next() {
+		var i LockReplyTrackingItemsRow
+		if err := rows.Scan(&i.ID, &i.Revision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertProactivePotentialItem = `-- name: UpsertProactivePotentialItem :execrows

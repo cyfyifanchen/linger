@@ -96,6 +96,11 @@ components:
           type: array
           maxItems: 200
           items: { $ref: "#/components/schemas/TrackingItemVersion" }
+        close_if_idle:
+          type: array
+          maxItems: 200
+          description: Idle review only. Skip an item if its revision changed or a Routine is now active.
+          items: { $ref: "#/components/schemas/TrackingItemVersion" }
         prune:
           type: boolean
           description: Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup.
@@ -106,6 +111,9 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/TrackingItem" }
+        planned:
+          type: boolean
+          description: TeamHub handled planning in the write transaction. If absent or false, request planning separately.
         deleted:
           type: array
           items: { type: string }

@@ -236,10 +236,17 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Closing an item also deletes linked Routines with Room events and removes
   undelivered single-item wakes in the same transaction. Closed IDs reject
   further edits and scheduling. Quiet plans carry their IDs and reload open
-  items before delivery. A delegated preparation can bind one open item in
+  items before delivery. A legacy plan without IDs rebuilds the owner's
+  current open set once per delivery batch. Memory can opt into transactional
+  planning with `X-TeamHub-Plan-On-Apply`. Idle closures use `close_if_idle`
+  to recheck the revision, deadline and enabled Routines under lock.
+  A delegated preparation can bind one open item in
   its coordinator callback. A stopped preparation settles privately. Its
   callback and a late reply to an exclusively closed set of items are
-  suppressed. A Run with Human input remains an ordinary conversation.
+  suppressed. Sends lock referenced items before allocating a Room sequence.
+  Presentation sequences check at admission and before each bubble. Applied
+  steers count toward eligibility. Only initial wakes attribute output.
+  A Human chat or card decision keeps ordinary replies available.
   A single-item wake can supply a missing Task link. An ambiguous batch
   keeps its quiet Task unbound if any matter remains open.
   Nightly cleanup repairs leftover schedules and deletes completions after

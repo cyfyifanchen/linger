@@ -285,7 +285,7 @@ func taskOrigin(ctx context.Context, queries *store.Queries, auth agentauth.Auth
 		}
 		return true, itemID, err
 	}
-	return len(origins) > 0 && origins[0].Source != reminder.SourceScheduled, "", nil
+	return len(origins) > 0 && origins[0].Initial && origins[0].Source != "" && origins[0].Source != reminder.SourceScheduled, "", nil
 }
 
 func hashRequest(input CreateInput) ([]byte, error) {

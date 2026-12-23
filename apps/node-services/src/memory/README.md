@@ -733,13 +733,18 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   Outcome tracking continues through partial progress, missed dates and unavailable evidence.
   A confirmed change updates the business date. Explicit cancellation closes the obligation.
   Reconciliation skips unchanged facts and uses retained completions to avoid duplicate
-  creations. TeamHub commits up to 200 changes per batch. AnotherMe plans
-  Routines for new or changed open items.
+  creations. TeamHub commits up to 200 changes per batch. With
+  `X-TeamHub-Plan-On-Apply`, TeamHub queues AnotherMe's planning wake for new or
+  changed open items in the same transaction. A planning failure rolls back
+  the changes for retry. A server that omits the `planned` acknowledgement
+  needs the separate planning request after each batch.
   Daily also runs maintenance on days without Sessions. On each local monthly anniversary
   from month three after the last substantive update (clamped to month end), Memory reviews
   open items with no future deadline or active Routine. The model can close only IDs from that
   page whose evidence shows no follow-up remains. Uncertain outcomes and ongoing commitments
-  stay open. A day without Sessions or review candidates needs no tracking model call.
+  stay open. TeamHub rechecks `close_if_idle` against the current revision,
+  deadline and Routines. Memory skips idle review for legacy item lists.
+  A day without Sessions or review candidates needs no tracking model call.
   The final nightly batch sets `X-TeamHub-Prune-Closed: true` with `prune: false` in the
   body. Older TeamHub servers ignore the header, apply edits and skip cleanup. Meeting
   and Pocket Note updates omit the header. Each person's Daily retries independently.

@@ -162,14 +162,21 @@ func postRecordedReply(t *testing.T, pool *pgxpool.Pool, actorID, roomID, body, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	output, err := proactive.PrepareWakeAnswer(t.Context(), queries, acmeTenant, roomID, runID, author.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	created, err := messagecreation.Create(t.Context(), queries, messagecreation.Draft{
 		TenantID: acmeTenant, RoomID: roomID, Author: author, Content: content, TrustedRunID: runID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := proactive.RecordWakeAnswer(t.Context(), queries, acmeTenant, roomID, created.Message.ID, runID, author); err != nil {
-		t.Fatal(err)
+	if output != nil {
+		output.MessageID = created.Message.ID
+		if err := queries.CreateProactiveOutput(t.Context(), *output); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)

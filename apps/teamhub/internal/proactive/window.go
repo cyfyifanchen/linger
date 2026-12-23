@@ -162,43 +162,8 @@ func (s *Service) QueuePlanWake(ctx context.Context, owner Owner, itemIDs []stri
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	queries := store.New(tx)
-	items, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{
-		TenantID: owner.TenantID, OwnerActorID: owner.ActorID, Ids: itemIDs,
-	})
-	if err != nil || len(items) == 0 {
+	if err := reminder.QueueTrackingPlanTx(ctx, tx, reminder.TrackingOwner{TenantID: owner.TenantID, ActorID: owner.ActorID}, itemIDs); err != nil {
 		return err
-	}
-	chat, err := queries.GetAnotherMeChat(ctx, store.GetAnotherMeChatParams{
-		TenantID: owner.TenantID, HumanActorID: owner.ActorID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !chat.RoomID.Valid {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	human, err := queries.GetActor(ctx, store.GetActorParams{ID: owner.ActorID, TenantID: owner.TenantID})
-	if err != nil {
-		return err
-	}
-	agent, err := queries.GetActor(ctx, store.GetActorParams{ID: chat.AgentActorID, TenantID: owner.TenantID})
-	if err != nil {
-		return err
-	}
-	guideline, err := s.guideline(ctx, owner)
-	if err != nil {
-		return err
-	}
-	for len(items) > 0 {
-		body, ids := reminder.PlanPrompt(guideline.Specific, items)
-		if err := reminder.EnqueueTx(ctx, tx, reminder.Wake{
-			Source: reminder.SourcePlan, TenantID: owner.TenantID, RoomID: chat.RoomID.String, Author: human, Agent: agent,
-			Body: body, PlanItemIDs: ids,
-		}); err != nil {
-			return err
-		}
-		items = items[len(ids):]
 	}
 	return tx.Commit(ctx)
 }

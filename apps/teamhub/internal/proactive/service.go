@@ -5,9 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -80,42 +80,61 @@ func record(ctx context.Context, queries *store.Queries, owner Owner, candidate 
 // ErrFollowUpEnded prevents late output from a wake whose matters all ended.
 var ErrFollowUpEnded = errors.New("tracking follow-up has ended")
 
-// RecordWakeAnswer runs in the transaction of a Message an agent posts: when it
-// is the AnotherMe of this direct Room speaking in a Run that a delivered
-// proactive wake started, its first Message there answers that wake and is
-// recorded, with the wake's source, for the Human's nightly learning. Messages
-// of other Runs, such as a late result of something the Human asked for, are
-// never outputs, however soon after a wake they come.
-func RecordWakeAnswer(ctx context.Context, queries *store.Queries, tenantID, roomID, messageID, localRunID string, author store.Actor) error {
-	if author.Kind != "agent" || localRunID == "" {
-		return nil
+// PrepareWakeAnswer locks explicit links and autonomous origins before Room
+// publication. Only an initial wake attributes an answer for nightly learning.
+// The caller records a non-nil output with the committed Message ID.
+func PrepareWakeAnswer(ctx context.Context, q *store.Queries, tenantID, roomID, runID, agentID string, links []reminder.TrackingVersion) (*store.CreateProactiveOutputParams, error) {
+	if runID == "" && len(links) == 0 {
+		return nil, nil
 	}
-	direct, err := queries.GetAnotherMeDirectRoomAgent(ctx, store.GetAnotherMeDirectRoomAgentParams{RoomID: roomID, TenantID: tenantID})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && direct.AgentActorID != author.ID {
-		return nil
-	}
+	direct, ok, err := reminder.AnotherMeRoom(ctx, q, tenantID, roomID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	origins, err := queries.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: localRunID, RoomID: roomID})
-	if err != nil || len(origins) == 0 {
-		return err
+	if !ok || direct.AgentActorID != agentID {
+		if len(links) != 0 {
+			return nil, reminder.ErrTrackingConflict
+		}
+		return nil, nil
 	}
-	if ids := reminder.RunTrackingIDs(origins); len(ids) > 0 {
-		open, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: tenantID, OwnerActorID: direct.HumanActorID, Ids: ids})
+	var origins []store.ListRunFollowUpOriginsRow
+	if runID != "" {
+		origins, err = q.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: runID, RoomID: roomID})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if len(open) == 0 {
-			return ErrFollowUpEnded
+	}
+	tracked := reminder.RunTrackingIDs(origins)
+	ids := tracked
+	for _, link := range links {
+		ids = append(ids, link.ID)
+	}
+	if len(ids) > 0 {
+		rows, err := q.LockReplyTrackingItems(ctx, store.LockReplyTrackingItemsParams{TenantID: tenantID, OwnerActorID: direct.HumanActorID, Ids: ids})
+		if err != nil {
+			return nil, err
 		}
+		open := make(map[string]int64, len(rows))
+		for _, row := range rows {
+			open[row.ID] = row.Revision
+		}
+		for _, link := range links {
+			if open[link.ID] != link.ExpectedRevision {
+				return nil, reminder.ErrTrackingConflict
+			}
+		}
+		if len(tracked) > 0 && !slices.ContainsFunc(tracked, func(id string) bool { return open[id] > 0 }) {
+			return nil, ErrFollowUpEnded
+		}
+	}
+	if len(origins) == 0 || !origins[0].Initial {
+		return nil, nil
 	}
 	source := origins[0].Source
-	if source == reminder.SourceScheduled || source == "task" {
-		return nil
+	if source == "" || source == reminder.SourceScheduled || source == "task" {
+		return nil, nil
 	}
-	return queries.CreateProactiveOutput(ctx, store.CreateProactiveOutputParams{
-		MessageID: messageID, TenantID: tenantID, OwnerActorID: direct.HumanActorID, RoomID: roomID,
-		Source: source, LocalRunID: localRunID,
-	})
+	return &store.CreateProactiveOutputParams{
+		TenantID: tenantID, OwnerActorID: direct.HumanActorID, RoomID: roomID, Source: source, LocalRunID: runID,
+	}, nil
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -188,7 +190,7 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), `UPDATE agent_runtime_inputs SET source_inbox_id=$2,payload=CASE WHEN $3 THEN '{}'::jsonb ELSE payload END WHERE local_run_id=$1`, runID, source, source == "taskmeta:"+linked); err != nil {
 			t.Fatal(err)
 		}
-		if err := proactive.RecordWakeAnswer(t.Context(), q, acmeTenant, roomID, "suppressed", runID, author); !errors.Is(err, proactive.ErrFollowUpEnded) {
+		if _, err := proactive.PrepareWakeAnswer(t.Context(), q, acmeTenant, roomID, runID, author.ID, nil); !errors.Is(err, proactive.ErrFollowUpEnded) {
 			t.Fatalf("late %s reply: %v", source, err)
 		}
 	}
@@ -220,4 +222,90 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 	if code, body := postDelegatedTask(t, env, issued, "late-batch", "Check the plan", "Check the plan.", inRun(planRun)); code != http.StatusForbidden {
 		t.Fatalf("all-closed legacy batch: %d %s", code, body)
 	}
+
+	t.Run("applied steers and queued replies", func(t *testing.T) {
+		ctx := t.Context()
+		// A second matter arrives after a plan for already closed items.
+		steer, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+			IdempotencyKey: "extra-check", TrackingFields: reminder.TrackingFields{Kind: "todo", Content: "Check delivery", SourceRef: "message:parcel", SourceDate: "2026-12-22", SourceTimezone: "UTC"},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := steer.Items[0]
+		var msg string
+		if err := pool.QueryRow(ctx, `UPDATE proactive_pending_wakes SET source='routine', tracking_item_id=$1
+ WHERE room_id=$2 AND source='review' RETURNING message_id`, active.ID, roomID).Scan(&msg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id)
+ VALUES ($1,'extra-steer',$2,jsonb_build_object('invocationMessageIds',jsonb_build_array($3::text)),decode(repeat('a',64),'hex'),'inbox',$4,'handled',$5)`,
+			ensured.Context.ContextKey, sequence+1000, msg, "room:"+roomID, planRun); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
+ VALUES ($1,$2,'extra-steer','steer',0)`, planRun, ensured.Context.ContextKey); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out == nil || out.Source != "plan" {
+			t.Fatalf("steered reply lost its initial attribution: %+v %v", out, err)
+		}
+
+		service := agentsendmessage.NewPresentationSequenceService(pool)
+		admit := func(key, run string) (string, error) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			result, err := service.CreateAuthorizedInTx(messagecreation.WithRunClaim(ctx, run), tx, agentsendmessage.AuthorizedPresentationSequenceInput{
+				RoomID: roomID, TenantID: acmeTenant, AgentActorID: agentID, AgentManagementID: managementID, IdempotencyKey: key,
+				Items: []agentsendmessage.PresentationItem{{Content: key + " first", PauseBefore: agentsendmessage.PresentationPauseNone}, {Content: key + " second", PauseBefore: agentsendmessage.PresentationPauseNone}},
+			})
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE agent_presentation_sequence_items SET not_before=now()+interval '1 hour' WHERE sequence_id=$1 AND position=2", result.SequenceID); err != nil {
+				t.Fatal(err)
+			}
+			return result.SequenceID, tx.Commit(ctx)
+		}
+		queued, err := admit("follow-up", planRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.RunOnce(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", queued) != 1 {
+			t.Fatal("open steer did not deliver")
+		}
+		if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: active.ID, ExpectedRevision: active.Revision}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admit("late", planRun); !errors.Is(err, agentsendmessage.ErrPresentationSequenceReplySourceUnavailable) {
+			t.Fatalf("accepted a closed sequence: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE agent_presentation_sequence_items SET not_before=now() WHERE sequence_id=$1", queued); err != nil {
+			t.Fatal(err)
+		}
+		independent, err := admit("ordinary", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.RunOnce(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+		if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequences WHERE id=$1 AND status='canceled'", queued) != 1 ||
+			countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", queued) != 1 ||
+			countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", independent) != 1 {
+			t.Fatal("closure did not isolate the remaining bubble")
+		}
+		if _, err := pool.Exec(ctx, `UPDATE agent_runtime_inputs SET payload=payload || '{"acceptedNotification":{"messages":[{"messageKind":"agent_runtime","humanWaiting":true}]}}'::jsonb WHERE input_id='extra-steer'`); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out != nil {
+			t.Fatalf("Human card decision treated as an autonomous follow-up: %+v %v", out, err)
+		}
+	})
 }

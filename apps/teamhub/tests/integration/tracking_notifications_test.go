@@ -1,16 +1,19 @@
 package integration_test
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 func TestTrackingItemsNotificationHistory(t *testing.T) {
@@ -167,5 +170,58 @@ func TestTrackingItemsNotificationHistory(t *testing.T) {
 	if len(history) != 4 || !slices.Equal(history[:2], []string{shared, latest}) ||
 		!slices.Contains(history[2:], results[0].MessageID) || !slices.Contains(history[2:], results[1].MessageID) {
 		t.Fatalf("concurrent sends lost history: %v", history)
+	}
+
+	// Hold the closure's item lock until the sender blocks. Deleting the
+	// Routine must still be able to allocate its Room sequence immediately.
+	agent := anotherMeActorID(t, env, acmeTenant, owner.ActorID)
+	if _, err := pool.Exec(ctx, `INSERT INTO room_reminders
+ (id,tenant_id,room_id,created_by_actor_id,name,instruction,mention_actor_id,cadence_kind,timezone,run_at,enabled,next_run_at,tracking_item_id,tracking_purpose)
+ VALUES ('closing',$1,$2,$3,'Status','Check status',$3,'once','UTC',now()+interval '1 day',true,now()+interval '1 day',$4,'check again')`, acmeTenant, room, agent, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	before = count()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM memory_index.tracking_items WHERE id=$1 FOR UPDATE", a.ID); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		input := agentSendInput("room:"+room, "agent-invocation-sha256:"+strings.Repeat("e", 64), agentsendmessage.PreparedSegment{Type: "text", Content: "late"})
+		input.Atomic.TrackingItems = []reminder.TrackingVersion{version(written.Items[0])}
+		_, err := service.Send(target, issued.AccessToken, input)
+		sent <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		var waiting bool
+		if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sender never waited for the item")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM rooms WHERE id=$1 FOR NO KEY UPDATE NOWAIT", room); err != nil {
+		t.Fatalf("sender locked the Room before its item: %v", err)
+	}
+	if n, err := store.New(tx).CompleteTrackingItem(ctx, store.CompleteTrackingItemParams{TenantID: acmeTenant, OwnerActorID: owner.ActorID, ID: a.ID, ExpectedRevision: written.Items[0].Revision}); err != nil || n != 1 {
+		t.Fatalf("close: %d %v", n, err)
+	}
+	if err := reminder.DeleteTrackingItemRoutinesTx(ctx, tx, acmeTenant, []string{a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; !errors.Is(err, reminder.ErrTrackingConflict) || count() != before {
+		t.Fatalf("late send: %v", err)
 	}
 }

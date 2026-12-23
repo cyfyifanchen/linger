@@ -268,6 +268,13 @@ func (s *Service) Send(
 			return Result{}, err
 		}
 	}
+	output, err := proactive.PrepareWakeAnswer(ctx, queries, resolved.tenantID, resolved.roomID, localRunID.String, resolved.author.ID, normalized.trackingItems)
+	if errors.Is(err, proactive.ErrFollowUpEnded) {
+		return Result{}, ErrReplySourceUnavailable
+	}
+	if err != nil {
+		return Result{}, err
+	}
 	content, resources, preparedVersions, err := s.prepareAtomic(ctx, tx, authorization, resolved, input, idempotencyKey)
 	if err != nil {
 		return Result{}, err
@@ -311,12 +318,11 @@ func (s *Service) Send(
 			return Result{}, reminder.ErrTrackingConflict
 		}
 	}
-	// AnotherMe's answers to proactive wakes feed nightly learning.
-	if err := proactive.RecordWakeAnswer(ctx, queries, resolved.tenantID, resolved.roomID, created.Message.ID, created.Message.LocalRunID, resolved.author); err != nil {
-		if errors.Is(err, proactive.ErrFollowUpEnded) {
-			return Result{}, ErrReplySourceUnavailable
+	if output != nil {
+		output.MessageID = created.Message.ID
+		if err := queries.CreateProactiveOutput(ctx, *output); err != nil {
+			return Result{}, err
 		}
-		return Result{}, err
 	}
 	stored := persistedResult{
 		Resources: resources,

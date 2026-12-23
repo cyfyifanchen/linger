@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -79,16 +80,19 @@ type TrackingUpdate struct {
 
 // TrackingChanges is one batch of creates, updates, and deletes.
 type TrackingChanges struct {
-	Create []TrackingCreate  `json:"create"`
-	Update []TrackingUpdate  `json:"update"`
-	Delete []TrackingVersion `json:"delete"`
-	Prune  bool              `json:"prune"`
+	Create      []TrackingCreate  `json:"create"`
+	Update      []TrackingUpdate  `json:"update"`
+	Delete      []TrackingVersion `json:"delete"`
+	Prune       bool              `json:"prune"`
+	CloseIfIdle []TrackingVersion `json:"close_if_idle,omitempty"`
+	Plan        bool              `json:"-"`
 }
 
 // TrackingResult lists the items a batch wrote and the IDs it deleted.
 type TrackingResult struct {
 	Items   []TrackingItem `json:"items"`
 	Deleted []string       `json:"deleted"`
+	Planned bool           `json:"planned,omitempty"`
 }
 
 // TrackingPage is one keyset page of tracking items.
@@ -183,7 +187,7 @@ func (s *TrackingService) List(ctx context.Context, owner TrackingOwner, cursor 
 // Apply validates the complete batch before writing. Revisions prevent a model
 // using an earlier snapshot from overwriting concurrent Agent changes.
 func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, changes TrackingChanges) (TrackingResult, error) {
-	if owner.TenantID == "" || owner.ActorID == "" || len(changes.Create)+len(changes.Update)+len(changes.Delete) > 200 {
+	if owner.TenantID == "" || owner.ActorID == "" || len(changes.Create)+len(changes.Update)+len(changes.Delete)+len(changes.CloseIfIdle) > 200 {
 		return TrackingResult{}, ErrTrackingInvalid
 	}
 	seen := map[string]bool{}
@@ -209,7 +213,7 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		}
 		seen[item.ID] = true
 	}
-	for _, item := range changes.Delete {
+	for _, item := range slices.Concat(changes.Delete, changes.CloseIfIdle) {
 		if item.ID == "" || item.ExpectedRevision < 1 || seen[item.ID] {
 			return TrackingResult{}, ErrTrackingInvalid
 		}
@@ -221,16 +225,32 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	}
 	defer tx.Rollback(ctx)
 	result := TrackingResult{Items: []TrackingItem{}, Deleted: []string{}}
-	var ids []string
+	// Match the send path's lock order, including retractions, before
+	// deleting any Routines that publish Room events. A subsequent query
+	// can then see newly committed Routines from concurrent creators.
+	if len(changes.Update)+len(changes.Delete)+len(changes.CloseIfIdle) > 0 {
+		targets := make([]string, 0, len(seen))
+		for id := range seen {
+			targets = append(targets, id)
+		}
+		if _, err := tx.Exec(ctx, `SELECT id FROM memory_index.tracking_items
+ WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=ANY($3) ORDER BY id FOR UPDATE`, owner.TenantID, owner.ActorID, targets); err != nil {
+			return TrackingResult{}, err
+		}
+	}
+	var ids, plan []string
 	for _, item := range changes.Create {
 		id := trackingStableID(owner, item.IdempotencyKey)
-		_, err = tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
+		tag, err := tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
  (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
 		if err != nil {
 			return TrackingResult{}, err
 		}
 		ids = append(ids, id)
+		if tag.RowsAffected() == 1 {
+			plan = append(plan, id)
+		}
 	}
 	var stopped []string
 	for _, item := range changes.Update {
@@ -251,7 +271,35 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		ids = append(ids, item.ID)
 		if item.Status == "done" {
 			stopped = append(stopped, item.ID)
+		} else {
+			plan = append(plan, item.ID)
 		}
+	}
+	for _, item := range changes.CloseIfIdle {
+		// A Routine can be scheduled without changing the item revision.
+		// Lock even disabled Routines to serialize a concurrent resume.
+		tag, err := tx.Exec(ctx, `UPDATE memory_index.tracking_items
+ SET status='done', updated_at=now(), revision=revision+1
+ WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'
+ AND (due_at IS NULL OR due_at <= now()) AND NOT EXISTS (
+  SELECT 1 FROM (SELECT enabled FROM room_reminders WHERE tenant_id=$1
+   AND tracking_item_id=$3 ORDER BY id FOR UPDATE) r WHERE r.enabled
+ )`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision)
+		if err != nil {
+			return TrackingResult{}, err
+		}
+		if tag.RowsAffected() == 1 {
+			stopped = append(stopped, item.ID)
+			ids = append(ids, item.ID)
+		}
+	}
+	if changes.Plan {
+		if len(plan) > 0 {
+			if err := QueueTrackingPlanTx(ctx, tx, owner, plan); err != nil {
+				return TrackingResult{}, err
+			}
+		}
+		result.Planned = true
 	}
 	// Retained completion evidence must not keep Routines or pending wakes
 	// alive. The retention window applies to the fact alone.

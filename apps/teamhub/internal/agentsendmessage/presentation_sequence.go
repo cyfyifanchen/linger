@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -157,12 +158,18 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 		return PresentationSequenceResult{}, err
 	}
 	id := newID()
-	// Each bubble later records this Run, checked once as the sequence is queued.
+	// Freeze the authorized Run for eligibility checks on each later bubble.
 	localRun, err := messagecreation.ResolveRunClaim(ctx, q, tenantID, agentActorID, roomID)
 	if err != nil {
 		return PresentationSequenceResult{}, err
 	}
 	if localRun.Valid {
+		if _, err := proactive.PrepareWakeAnswer(ctx, q, tenantID, roomID, localRun.String, agentActorID, nil); err != nil {
+			if errors.Is(err, proactive.ErrFollowUpEnded) {
+				return PresentationSequenceResult{}, ErrPresentationSequenceReplySourceUnavailable
+			}
+			return PresentationSequenceResult{}, err
+		}
 		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(items))
 		for _, item := range items {
 			candidates = append(candidates, messagecreation.PlainTextFingerprint(item.Content, sourceMessageID))
@@ -291,7 +298,22 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	if err != nil {
 		return 0, err
 	}
+	// Lock the whole batch's follow-ups before taking any Room sequence lock.
+	active := items[:0]
 	for _, item := range items {
+		_, err := proactive.PrepareWakeAnswer(ctx, q, item.TenantID, item.RoomID, item.LocalRunID.String, item.AgentActorID, nil)
+		if errors.Is(err, proactive.ErrFollowUpEnded) {
+			if _, err := q.CancelAgentPresentationSequence(ctx, item.SequenceID); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		active = append(active, item)
+	}
+	for _, item := range active {
 		author, err := q.GetActor(ctx, store.GetActorParams{ID: item.AgentActorID, TenantID: item.TenantID})
 		if err != nil {
 			return 0, err
@@ -320,7 +342,7 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	if err = tx.Commit(ctx); err != nil {
 		return 0, err
 	}
-	return len(items), nil
+	return len(active), nil
 }
 
 func validPause(value PresentationPause) bool {

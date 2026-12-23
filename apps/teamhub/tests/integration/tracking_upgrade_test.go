@@ -5,6 +5,7 @@ package integration_test
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
@@ -65,5 +66,15 @@ VALUES ('plan_upgrade','tenant_document_a','room_upgrade','actor_human_a','actor
 	if err := pool.QueryRow(ctx, `SELECT plan_item_ids IS NULL AND delivered_at IS NULL AND body='Existing nightly plan'
  FROM proactive_pending_wakes WHERE id='plan_upgrade'`).Scan(&kept); err != nil || !kept {
 		t.Fatalf("legacy plan changed: %v", err)
+	}
+	if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if wait, err := reminder.Deliver(ctx, pool, "plan_upgrade", time.Now().Add(5*time.Minute), reminder.Window); err != nil || wait != 0 {
+		t.Fatalf("legacy delivery: %v %v", wait, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM proactive_pending_wakes WHERE id='plan_upgrade')
+ OR EXISTS(SELECT FROM messages WHERE room_id='room_upgrade')`).Scan(&kept); err != nil || kept {
+		t.Fatalf("legacy plan survived closure: %v", err)
 	}
 }

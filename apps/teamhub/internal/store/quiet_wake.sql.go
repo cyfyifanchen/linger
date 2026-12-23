@@ -169,6 +169,12 @@ WHERE m.room_id=$1::text AND m.message_kind='conversation'
              AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
     WHERE relation.run_id=m.local_run_id AND relation.relation='initial'
       AND NOT EXISTS (
+        SELECT 1 FROM agent_local_run_inputs chat
+        JOIN agent_runtime_inputs chat_input USING (context_key,input_id)
+        WHERE chat.run_id=m.local_run_id AND chat.created_at<=m.created_at
+          AND agent_runtime_input_is_chat(chat_input.payload)
+      )
+      AND NOT EXISTS (
         SELECT 1 FROM agent_local_run_inputs human_relation
         JOIN agent_runtime_inputs human_input
           ON human_input.context_key=human_relation.context_key
@@ -240,17 +246,20 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 }
 
 const listOpenTrackingItemsByID = `-- name: ListOpenTrackingItemsByID :many
-SELECT id, kind, content, due_at, due_text
-FROM memory_index.tracking_items
-WHERE tenant_id=$1::text AND owner_actor_id=$2::text
-  AND id = ANY($3::text[]) AND status='open'
+SELECT id, kind, content, due_at, due_text FROM (
+  SELECT id, kind, content, due_at, due_text
+  FROM memory_index.tracking_items
+  WHERE tenant_id=$1::text AND owner_actor_id=$2::text
+    AND ($3::boolean OR id = ANY($4::text[])) AND status='open'
+  ORDER BY id FOR SHARE
+) locked
 ORDER BY due_at NULLS LAST, id
-FOR SHARE
 `
 
 type ListOpenTrackingItemsByIDParams struct {
 	TenantID     string   `json:"tenant_id"`
 	OwnerActorID string   `json:"owner_actor_id"`
+	AllOpen      bool     `json:"all_open"`
 	Ids          []string `json:"ids"`
 }
 
@@ -262,8 +271,14 @@ type ListOpenTrackingItemsByIDRow struct {
 	DueText pgtype.Text        `json:"due_text"`
 }
 
+// Lock in item order like sends and closures, then present by deadline.
 func (q *Queries) ListOpenTrackingItemsByID(ctx context.Context, arg ListOpenTrackingItemsByIDParams) ([]ListOpenTrackingItemsByIDRow, error) {
-	rows, err := q.db.Query(ctx, listOpenTrackingItemsByID, arg.TenantID, arg.OwnerActorID, arg.Ids)
+	rows, err := q.db.Query(ctx, listOpenTrackingItemsByID,
+		arg.TenantID,
+		arg.OwnerActorID,
+		arg.AllOpen,
+		arg.Ids,
+	)
 	if err != nil {
 		return nil, err
 	}

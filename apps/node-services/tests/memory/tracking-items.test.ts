@@ -83,6 +83,7 @@ describe("nightly tracking reconciliation", () => {
       expect(requests).toHaveLength(1);
       const request = requests[0]!;
       expect(await request.json()).toEqual({ ...changes, prune: false });
+      expect(request.headers.get("X-TeamHub-Plan-On-Apply")).toBe("true");
       expect(request.headers.get("X-TeamHub-Prune-Closed")).toBe(
         prune ? "true" : null,
       );
@@ -333,8 +334,8 @@ describe("nightly tracking reconciliation", () => {
     const old = { ...item(1), updated_at: "2026-01-31T12:00:00" };
     const uncertain = { ...old, id: item(2).id };
     const { store, apply, plan } = setup([
-      old,
-      uncertain,
+      { ...old, notified_message_ids: [] },
+      { ...uncertain, notified_message_ids: [] },
       { ...old, id: item(3).id, due_at: "2026-09-01T08:00:00Z" },
       {
         ...old,
@@ -344,6 +345,11 @@ describe("nightly tracking reconciliation", () => {
       { ...old, id: item(5).id, status: "done" },
       { ...old, id: item(6).id, updated_at: "2026-03-31T12:00:00" },
     ]);
+    apply.mockResolvedValue({
+      items: [{ ...old, status: "done" }],
+      deleted: [],
+      planned: true,
+    });
     const result = await updateTrackingItems(
       { ...input, date: "2026-04-30", sessions: [] },
       store,
@@ -358,21 +364,65 @@ describe("nightly tracking reconciliation", () => {
     expect(apply.mock.calls[0]![1]).toMatchObject({
       prune: true,
       delete: [],
-      update: [
-        {
-          id: old.id,
-          expected_revision: 3,
-          status: "done",
-          source_ref: source,
-        },
-      ],
+      update: [],
+      close_if_idle: [{ id: old.id, expected_revision: 3 }],
     });
     expect(plan).not.toHaveBeenCalled();
   });
 
+  it("uses the atomic plan acknowledgement and keeps legacy servers on the separate call", async () => {
+    for (const atomic of [true, false]) {
+      const current = item(1);
+      const { store, apply, plan } = setup([current]);
+      apply.mockResolvedValue({
+        items: [{ ...current, content: "Rescheduled" }],
+        deleted: [],
+        ...(atomic ? { planned: true } : {}),
+      });
+      const result = await updateTrackingItems(
+        input,
+        store,
+        async ({ user }) =>
+          JSON.parse(user).phase === "extract"
+            ? { create: [] }
+            : {
+                matched: [],
+                update: [
+                  {
+                    ...fields,
+                    id: current.id,
+                    content: "Rescheduled",
+                    status: "open",
+                  },
+                ],
+              },
+      );
+      expect(result.planned).toBe(1);
+      expect(plan).toHaveBeenCalledTimes(atomic ? 0 : 1);
+    }
+  });
+
+  it("skips idle closure on a legacy server that cannot recheck Routines", async () => {
+    const { store, apply } = setup([
+      { ...item(1), updated_at: "2026-01-12T12:00:00" },
+    ]);
+    const model = vi.fn();
+    await updateTrackingItems(
+      { ...input, date: "2026-04-12", sessions: [] },
+      store,
+      model,
+    );
+    expect(model).not.toHaveBeenCalled();
+    expect(apply.mock.calls[0]![1]).not.toHaveProperty("close_if_idle");
+  });
+
   it("skips routine daytime passes and does not review the same matter every day", async () => {
     const { store } = setup([
-      { ...item(1), updated_at: "2026-01-12T12:00:00" },
+      {
+        ...item(1),
+        notified_message_ids: [],
+        updated_at: "2026-01-12T12:00:00",
+      },
     ]);
     const model = vi.fn().mockResolvedValue({ close: [] });
     for (const date of [
@@ -393,7 +443,11 @@ describe("nightly tracking reconciliation", () => {
 
   it("cannot close a different item through an idle review", async () => {
     const { store, apply } = setup([
-      { ...item(1), updated_at: "2026-01-12T12:00:00" },
+      {
+        ...item(1),
+        notified_message_ids: [],
+        updated_at: "2026-01-12T12:00:00",
+      },
     ]);
     await expect(
       updateTrackingItems(

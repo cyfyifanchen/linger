@@ -43,6 +43,45 @@ func TestTrackingItemsMixedMemoryCleanup(t *testing.T) {
 	}
 }
 
+func TestTrackingItemsPlanFailureRollsBackDeadline(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, pool := newConnectedAnotherMeEnv(t, nil)
+	ctx := t.Context()
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	svc := reminder.NewTrackingService(pool)
+	fields := reminder.TrackingFields{Kind: "todo", Content: "Submit report", SourceRef: "message:report", SourceDate: "2026-12-22", SourceTimezone: "UTC"}
+	created, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "report"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := created.Items[0]
+	due := time.Now().Add(48 * time.Hour)
+	fields.DueAt = &due
+	changes := reminder.TrackingChanges{Plan: true, Update: []reminder.TrackingUpdate{{
+		TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}, Status: "open",
+	}}}
+	// Fail only the plan insert, after the deadline update has executed.
+	if _, err := pool.Exec(ctx, "ALTER TABLE proactive_pending_wakes ADD CONSTRAINT reject_plan CHECK (source <> 'plan') NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Apply(ctx, owner, changes); err == nil {
+		t.Fatal("accepted a deadline without its plan")
+	}
+	if countRows(t, env, "SELECT count(*) FROM memory_index.tracking_items WHERE id=$1 AND revision=$2 AND due_at IS NULL", item.ID, item.Revision) != 1 {
+		t.Fatal("failed planning committed the deadline")
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE proactive_pending_wakes DROP CONSTRAINT reject_plan"); err != nil {
+		t.Fatal(err)
+	}
+	code, _, body := taskWorkerJSONRequest(t, env, http.MethodPost, "/v0/tracking-items/actor_acme_alice/apply", teamHubInternalToken, changes, http.Header{"X-Teamhub-Plan-On-Apply": {"true"}})
+	var result reminder.TrackingResult
+	decode(t, body, &result)
+	if code != http.StatusOK || !result.Planned || len(result.Items) != 1 || result.Items[0].DueAt == nil ||
+		countRows(t, env, "SELECT count(*) FROM proactive_pending_wakes WHERE source='plan' AND plan_item_ids=ARRAY[$1]::text[]", item.ID) != 1 {
+		t.Fatalf("retry lost the plan: %d %s", code, body)
+	}
+}
+
 func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	pool, err := pgxpool.New(t.Context(), newIntegrationDatabase(t))
@@ -183,6 +222,14 @@ func TestTrackingItemsPagesAndOpenRetention(t *testing.T) {
 	if err != nil || !progress.Items[0].UpdatedAt.After(check.UpdatedAt) {
 		t.Fatalf("new progress did not refresh the clock: %v", err)
 	}
+	review, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{CloseIfIdle: []reminder.TrackingVersion{
+		{ID: first.Items[0].ID, ExpectedRevision: first.Items[0].Revision},
+		{ID: first.Items[1].ID, ExpectedRevision: first.Items[1].Revision},
+		{ID: refundID, ExpectedRevision: check.Revision},
+	}})
+	if err != nil || len(review.Items) != 1 || review.Items[0].ID != first.Items[0].ID || review.Items[0].Status != "done" {
+		t.Fatalf("idle review must skip future deadlines and revised matters: %+v %v", review, err)
+	}
 }
 
 func TestTrackingItemsLongPlansKeepEveryOpenID(t *testing.T) {
@@ -264,6 +311,12 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 		t.Fatal(err)
 	}
 	version := reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision}
+	// The review snapshot predates the new Routine. Scheduling it did not
+	// change the item's revision, so the server must check again.
+	review, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{CloseIfIdle: []reminder.TrackingVersion{version}})
+	if err != nil || len(review.Items) != 0 || countRows(t, env, "SELECT count(*) FROM room_reminders WHERE id='refund_next' AND enabled") != 1 {
+		t.Fatalf("review removed a new Routine: %+v %v", review, err)
+	}
 	if viaUpdate {
 		_, err = svc.Apply(t.Context(), owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{{
 			TrackingVersion: version, TrackingFields: item.TrackingFields, Status: "done",
@@ -332,6 +385,11 @@ func checkTrackingStop(t *testing.T, viaUpdate bool) {
 
 func TestTrackingItemsPlanRechecksEachIDAfterRestart(t *testing.T) {
 	allowParallelIntegrationTest(t)
+	t.Run("linked", func(t *testing.T) { checkTrackingPlanRestart(t, false) })
+	t.Run("legacy", func(t *testing.T) { checkTrackingPlanRestart(t, true) })
+}
+
+func checkTrackingPlanRestart(t *testing.T, legacy bool) {
 	env, pool := newConnectedAnotherMeEnv(t, nil)
 	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
 	roomID := anotherMeRoomID(t, pool, owner.ActorID)
@@ -354,6 +412,11 @@ func TestTrackingItemsPlanRechecksEachIDAfterRestart(t *testing.T) {
 	if err := plan.QueuePlanWake(t.Context(), human, []string{first.ID}); err != nil {
 		t.Fatal(err)
 	}
+	if legacy {
+		if _, err := pool.Exec(t.Context(), "UPDATE proactive_pending_wakes SET plan_item_ids=NULL,body='Stale snapshot' WHERE id=$1", wake); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: first.ID, ExpectedRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +435,7 @@ func TestTrackingItemsPlanRechecksEachIDAfterRestart(t *testing.T) {
 		}
 	}
 	var body string
-	if err := pool.QueryRow(t.Context(), `SELECT m.body FROM messages m JOIN proactive_pending_wakes w ON m.id=w.message_id WHERE w.id=$1`, wake).Scan(&body); err != nil {
+	if err := pool.QueryRow(t.Context(), `SELECT m.body FROM messages m JOIN proactive_pending_wakes w ON m.id=w.message_id WHERE w.room_id=$1 AND w.plan_item_ids=ARRAY[$2]::text[]`, roomID, second.ID).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(body, first.ID) || strings.Contains(body, "original delivery") || !strings.Contains(body, second.ID) || !strings.Contains(body, fields.Content) || !strings.Contains(body, revised.In(time.Local).Format("2006-01-02 15:04")) {

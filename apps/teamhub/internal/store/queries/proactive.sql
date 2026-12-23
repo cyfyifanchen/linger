@@ -1,10 +1,8 @@
 -- name: ListRunFollowUpOrigins :many
--- Delivered wakes and linked Task callbacks that started this Run in this
--- Room, if one did. A Room notification input names the Messages it carries
--- in payload invocationMessageIds. A wake steered into a Run already answering
--- the Human does not make that Run proactive. Mixed initial inputs and any
--- Human input already attached when this Message is sent keep it ordinary.
-SELECT coalesce(wake.source,'task')::text AS source,
+-- Attribute only the initial wake, but include every applied steer when
+-- deciding whether a Run still has work. Pending steers have no relation.
+SELECT (relation.relation='initial')::boolean AS initial,
+       coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
        coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
        wake.plan_item_ids
 FROM agent_local_run_inputs relation
@@ -20,8 +18,8 @@ LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%
  AND callback.task_id=substr(input.source_inbox_id,10)
  AND callback.coordinator_context_key=relation.context_key
  AND callback.tracking_item_id IS NOT NULL
-WHERE relation.run_id=sqlc.arg(run_id)::text AND relation.relation='initial'
-  AND (wake.id IS NOT NULL OR callback.task_id IS NOT NULL)
+WHERE relation.run_id=sqlc.arg(run_id)::text
+  AND NOT agent_local_run_serves_chat(relation.run_id)
   AND NOT EXISTS (
     SELECT 1 FROM agent_local_run_inputs human_relation
     JOIN agent_runtime_inputs human_input
@@ -35,7 +33,16 @@ WHERE relation.run_id=sqlc.arg(run_id)::text AND relation.relation='initial'
     WHERE human_relation.run_id=relation.run_id
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
-ORDER BY wake.delivered_at, wake.id;
+ORDER BY relation.relation, wake.delivered_at, wake.id;
+
+-- name: LockReplyTrackingItems :many
+-- Explicit and inferred IDs must lock in the same order before any Room
+-- sequence is allocated. A later notification append must not upgrade a
+-- shared lock held by another sender.
+SELECT id, revision FROM memory_index.tracking_items
+WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
+  AND id=ANY(sqlc.arg(ids)::text[]) AND status='open'
+ORDER BY id FOR NO KEY UPDATE;
 
 -- name: CreateProactiveOutput :exec
 -- Only the first Message of a wake Run is its output.

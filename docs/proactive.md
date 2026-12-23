@@ -55,8 +55,9 @@ or predate tracking, so check current evidence before repeating a reminder.
 Closing a matter withdraws its Routines and undelivered single-item wakes
 immediately. A linked preparation may still finish privately. TeamHub checks
 the matter before notifying the coordinator and checks autonomous replies
-again before committing a Message. A Human joining a Run keeps ordinary
-replies available. Nightly maintenance reviews idle items after three months
+again before committing a Message, including each bubble in a sequence.
+Applied follow-ups keep the Run eligible while any linked item is open.
+A Human chat or card decision keeps ordinary replies available. Nightly maintenance reviews idle items after three months
 and keeps completion evidence for three months from closure.
 
 ## Rolling upgrades
@@ -68,6 +69,11 @@ job during the overlap. New Memory sends `prune: false` with a closed-only
 cleanup header that old servers ignore. New TeamHub uses the closed-only
 policy for either request. A rollback to both old services restores the old
 cleanup behavior.
+
+Upgrade TeamHub first for atomic Memory planning. New services commit the
+item and its pending plan together. A legacy peer still uses a separate
+planning request. A queued plan without IDs is rebuilt from the owner's
+current open items at delivery. If none remain, TeamHub drops the plan.
 
 Another Me checks the local command schema and the current item's
 `notified_message_ids` field before adding optional message or Task links.

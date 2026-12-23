@@ -220,6 +220,15 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 	if err != nil {
 		return 0, err
 	}
+	// Complete item checks before publishing the first Room event.
+	ready := deliver[:0]
+	// Any legacy plan covers the same owner's other due plans too.
+	reconcile := make(map[string]bool)
+	for _, item := range deliver {
+		if item.Source == SourcePlan && len(item.PlanItemIds) == 0 {
+			reconcile[item.AuthorActorID] = true
+		}
+	}
 	for _, item := range deliver {
 		if item.TrackingItemID.Valid {
 			_, err := queries.LockOpenTrackingItem(ctx, store.LockOpenTrackingItemParams{TenantID: item.TenantID, ID: item.TrackingItemID.String})
@@ -233,9 +242,16 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 				return 0, err
 			}
 		}
-		if len(item.PlanItemIds) > 0 {
-			if err := refreshPlan(ctx, queries, &item); err != nil {
-				return 0, err
+		if item.Source == SourcePlan {
+			pending, legacy := reconcile[item.AuthorActorID]
+			if legacy {
+				item.PlanItemIds = nil
+				reconcile[item.AuthorActorID] = false
+			}
+			if !legacy || pending {
+				if err := refreshPlan(ctx, tx, queries, &item); err != nil {
+					return 0, err
+				}
 			}
 			if len(item.PlanItemIds) == 0 {
 				if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
@@ -244,6 +260,9 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 				continue
 			}
 		}
+		ready = append(ready, item)
+	}
+	for _, item := range ready {
 		if err := deliverOne(ctx, queries, item); err != nil {
 			return 0, err
 		}
@@ -376,10 +395,55 @@ func newID() string {
 	return "pwake_" + hex.EncodeToString(bytes)
 }
 
+// QueueTrackingPlanTx saves the changed items and their planning obligation
+// under the caller's commit, including the River job that delivers the wake.
+func QueueTrackingPlanTx(ctx context.Context, tx pgx.Tx, owner TrackingOwner, itemIDs []string) error {
+	queries := store.New(tx)
+	items, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{
+		TenantID: owner.TenantID, OwnerActorID: owner.ActorID, Ids: itemIDs,
+	})
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	chat, err := queries.GetAnotherMeChat(ctx, store.GetAnotherMeChatParams{
+		TenantID: owner.TenantID, HumanActorID: owner.ActorID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !chat.RoomID.Valid {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	human, err := queries.GetActor(ctx, store.GetActorParams{ID: owner.ActorID, TenantID: owner.TenantID})
+	if err != nil {
+		return err
+	}
+	agent, err := queries.GetActor(ctx, store.GetActorParams{ID: chat.AgentActorID, TenantID: owner.TenantID})
+	if err != nil {
+		return err
+	}
+	_, specific, err := ReadGuideline(ctx, queries, owner.TenantID, owner.ActorID)
+	if err != nil {
+		return err
+	}
+	return enqueuePlanBatches(ctx, tx, Wake{Source: SourcePlan, TenantID: owner.TenantID, RoomID: chat.RoomID.String, Author: human, Agent: agent}, specific, items)
+}
+
+func enqueuePlanBatches(ctx context.Context, tx pgx.Tx, wake Wake, specific []string, items []store.ListOpenTrackingItemsByIDRow) error {
+	for len(items) > 0 {
+		wake.Body, wake.PlanItemIDs = PlanPrompt(specific, items)
+		if err := EnqueueTx(ctx, tx, wake); err != nil {
+			return err
+		}
+		items = items[len(wake.PlanItemIDs):]
+	}
+	return nil
+}
+
 // A plan waits for the Room to go quiet. During that wait the Human may
 // cancel one matter or change its date without invalidating the other IDs.
-func refreshPlan(ctx context.Context, q *store.Queries, wake *store.ProactivePendingWake) error {
-	items, err := q.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: wake.TenantID, OwnerActorID: wake.AuthorActorID, Ids: wake.PlanItemIds})
+func refreshPlan(ctx context.Context, tx pgx.Tx, q *store.Queries, wake *store.ProactivePendingWake) error {
+	items, err := q.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: wake.TenantID, OwnerActorID: wake.AuthorActorID, Ids: wake.PlanItemIds, AllOpen: len(wake.PlanItemIds) == 0})
 	if err != nil {
 		return err
 	}
@@ -392,15 +456,12 @@ func refreshPlan(ctx context.Context, q *store.Queries, wake *store.ProactivePen
 		return err
 	}
 	wake.Body, wake.PlanItemIds = PlanPrompt(specific, items)
-	// An edit can lengthen a previously valid batch. Send all IDs and ask
-	// for the current page instead of silently omitting the tail.
-	if len(wake.PlanItemIds) < len(items) {
-		for i := range items {
-			items[i].Content = ""
-			items[i].DueAt.Valid = false
-			items[i].DueText.Valid = false
-		}
-		wake.Body, wake.PlanItemIds = PlanPrompt(specific, items)
+	// Edits and legacy reconciliation can exceed a single wake's text budget.
+	if tail := items[len(wake.PlanItemIds):]; len(tail) > 0 {
+		return enqueuePlanBatches(ctx, tx, Wake{
+			Source: SourcePlan, TenantID: wake.TenantID, RoomID: wake.RoomID,
+			Author: store.Actor{ID: wake.AuthorActorID}, Agent: store.Actor{ID: wake.AgentActorID},
+		}, specific, tail)
 	}
 	return nil
 }
@@ -424,6 +485,9 @@ func ReadGuideline(ctx context.Context, q *store.Queries, tenantID, ownerID stri
 // RunTrackingIDs returns the matters behind an autonomous Run. If any
 // independent source also needs a reply, the Run cannot be cancelled as a unit.
 func RunTrackingIDs(origins []store.ListRunFollowUpOriginsRow) []string {
+	if len(origins) == 0 || !origins[0].Initial {
+		return nil
+	}
 	var ids []string
 	for _, origin := range origins {
 		switch {

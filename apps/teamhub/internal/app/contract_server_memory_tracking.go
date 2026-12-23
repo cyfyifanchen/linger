@@ -64,8 +64,9 @@ func (a *App) applyMemoryTrackingItems(c *gin.Context) {
 	}
 	// Earlier Memory clients request cleanup in the body. Both forms use
 	// the same closed-only retention policy here.
-	prune := contractParams[teamhubinternal.ApplyMemoryTrackingItemsParams](c).XTeamHubPruneClosed
-	input.Prune = input.Prune || (prune != nil && *prune)
+	params := contractParams[teamhubinternal.ApplyMemoryTrackingItemsParams](c)
+	input.Prune = input.Prune || (params.XTeamHubPruneClosed != nil && *params.XTeamHubPruneClosed)
+	input.Plan = params.XTeamHubPlanOnApply != nil && *params.XTeamHubPlanOnApply
 	result, err := a.tracking.Apply(c.Request.Context(), owner, input)
 	if !a.memoryTrackingError(c, err) {
 		c.JSON(200, result)
