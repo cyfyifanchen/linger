@@ -144,6 +144,29 @@ function resetDocumentPersistence(documentId: string) {
   publish(documentId, { epoch: previous.epoch + 1 });
 }
 
+// Closed editors no longer receive IndexedDB versionchange. Only a successful
+// deletion retires the matching in-memory copy in the other tabs.
+let deletions: BroadcastChannel | undefined;
+function copyDeletions() {
+  if (deletions || typeof BroadcastChannel === "undefined") return deletions;
+  try {
+    deletions = new BroadcastChannel("linger:room-document-deleted");
+  } catch {
+    // A restricted browser must still capture unsaved edits and allow logout.
+    return undefined;
+  }
+  deletions.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (typeof data !== "string") return;
+    const copy = parseLocalCopyName(data);
+    if (
+      copy &&
+      persistenceRecords.get(copy.documentId)?.recovery?.copyName === data
+    )
+      resetDocumentPersistence(copy.documentId);
+  };
+  return deletions;
+}
+
 function nextGeneration(snapshot: DocumentPersistenceSnapshot) {
   return Math.max(snapshot.dirtyGeneration, snapshot.savedGeneration) + 1;
 }
@@ -203,20 +226,22 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       record.snapshot.sessionActorId !== actorId
     )
       return;
-    if (deleting) record.recovery = undefined;
+    if (deleting) {
+      resetDocumentPersistence(documentId);
+      return;
+    }
     if (record.recovery?.editor === session) record.recovery.editor = undefined;
     if (session.hasUnsavedChanges()) {
-      if (!deleting) {
-        const previous = record.recovery;
-        record.recovery = {
-          copyName: session.copyName,
-          update: session.captureEdits?.(
-            previous?.copyName === session.copyName
-              ? previous?.update
-              : undefined,
-          ),
-        };
-      }
+      if (session.copyName) copyDeletions();
+      const previous = record.recovery;
+      record.recovery = {
+        copyName: session.copyName,
+        update: session.captureEdits?.(
+          previous?.copyName === session.copyName
+            ? previous?.update
+            : undefined,
+        ),
+      };
       publish(documentId, {
         closedWithUnsavedChanges: true,
         dirtyGeneration: nextGeneration(record.snapshot),
@@ -295,7 +320,15 @@ async function hasUnconfirmedCopies(
       !actors.has(copy.actorId)
     )
       continue;
-    if (await readUnconfirmedCopy(name)) return true;
+    const record = persistenceRecords.get(copy.documentId);
+    const recovery = record?.recovery;
+    const update = recovery?.copyName === name ? recovery.update : undefined;
+    if (await readUnconfirmedCopy(name, update)) return true;
+    // A peer can finish saving the exact edit we closed. Never retire a
+    // different edit captured while this read was in flight.
+    if (update && record && record.recovery === recovery && !recovery?.editor) {
+      record.recovery = undefined;
+    }
   }
   return false;
 }
@@ -310,22 +343,29 @@ export async function probePersistedDocumentUnsavedChanges(input: {
   if (!hasIndexedDbSupport()) return false;
   if (!actorIds.length) return true;
   const { checkedActors, sessionActorId } = recordFor(documentId).snapshot;
-  if (
-    (checkedActors && !matchesActors(checkedActors, actorIds)) ||
-    (sessionActorId && !actorIds.includes(sessionActorId))
-  )
+  // Workspace membership changes invalidate the scan, not the editor's copy.
+  const scopeChanged =
+    checkedActors !== undefined && !matchesActors(checkedActors, actorIds);
+  if (sessionActorId ? !actorIds.includes(sessionActorId) : scopeChanged)
     resetDocumentPersistence(documentId);
   const record = recordFor(documentId);
   const before = record.snapshot;
-  if (!fresh) {
+  if (!fresh && !scopeChanged) {
     if (record.probe) return record.probe;
     if (isPersistedCopyCheckedForActors(before, actorIds))
       return before.closedWithUnsavedChanges;
   }
-  const actors = before.checkedActors ?? new Set(actorIds);
+  const actors =
+    scopeChanged || !before.checkedActors
+      ? new Set(actorIds)
+      : before.checkedActors;
   const probe = hasUnconfirmedCopies(actors, documentId);
   record.probe = probe;
-  publish(documentId, { checkedActors: actors, checkFailed: false });
+  publish(documentId, {
+    checkedActors: actors,
+    checkFailed: false,
+    persistedCopyChecked: !scopeChanged && before.persistedCopyChecked,
+  });
   try {
     const dirty = (await probe) || record.recovery !== undefined;
     if (record !== persistenceRecords.get(documentId) || record.probe !== probe)
@@ -335,8 +375,11 @@ export async function probePersistedDocumentUnsavedChanges(input: {
       current.hasOpenUnsavedChanges ||
       current.dirtyGeneration !== before.dirtyGeneration ||
       current.savedGeneration !== before.savedGeneration
-    )
+    ) {
+      // The scan covered this account, but the live editor owns newer changes.
+      publish(documentId, { persistedCopyChecked: true });
       return true;
+    }
     publish(documentId, {
       persistedCopyChecked: true,
       closedWithUnsavedChanges: dirty,
@@ -396,9 +439,9 @@ export async function hasUnsavedAccountDocuments(actorIds: readonly string[]) {
   // An editor may change or close while we read the persisted copies.
   if (await hasUnconfirmedCopies(actors)) return true;
   if (hasUnsavedRoomDocumentChanges(actors)) return true;
-  for (const { snapshot } of persistenceRecords.values()) {
+  for (const { snapshot, recovery } of persistenceRecords.values()) {
     if (
-      snapshot.closedWithUnsavedChanges &&
+      recovery &&
       snapshot.sessionActorId &&
       actors.has(snapshot.sessionActorId)
     )
@@ -465,13 +508,19 @@ function parseLocalCopyName(name: string) {
 function deleteDatabase(name: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(name);
-    request.onsuccess = () => resolve();
+    request.onsuccess = () => {
+      copyDeletions()?.postMessage(name);
+      resolve();
+    };
     request.onerror = () =>
       reject(request.error ?? new Error("IndexedDB deletion failed"));
   });
 }
 
-function readUnconfirmedCopy(name: string): Promise<boolean> {
+function readUnconfirmedCopy(
+  name: string,
+  recovery?: Uint8Array,
+): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name);
     let createdFresh = false;
@@ -501,7 +550,7 @@ function readUnconfirmedCopy(name: string): Promise<boolean> {
           resolve(
             import("./room-document-save-tracker").then(
               ({ hasUnconfirmedUpdates }) =>
-                hasUnconfirmedUpdates(updates.result, stamp.result),
+                hasUnconfirmedUpdates(updates.result, stamp.result, recovery),
             ),
           );
         };

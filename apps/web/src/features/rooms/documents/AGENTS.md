@@ -33,7 +33,10 @@
   clients' copies, as pending until a matching durable ACK. An older editor
   cannot clear a newer editor's unsaved close. Keep unconfirmed edits in
   this tab until a matching editor recovers and acknowledges them or the copy
-  is discarded. A clean disk read cannot prove that a write reached storage.
+  is discarded. A peer's checkpoint must cover both the disk history and the
+  in-memory edits, including deletions. Broadcast a successful copy deletion
+  to closed editors by copy name. A workspace membership change invalidates
+  scan coverage without dropping a still-authorized editor's recovery data.
   Load the Yjs check lazily so importing logout does not pull the editor into
   the initial bundle.
 - Test state invariants through the collaboration-session interface and test

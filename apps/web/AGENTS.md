@@ -747,7 +747,9 @@ computer` group. An absent model is downloadable unless the Computer refuses
   finish saving. A failed local check or digest refresh offers an inline Retry that
   only repeats the failed read. Send and decline share one decision mutation.
   Its result retires older reads and belongs only to the originating cache
-  entry. Only the chat card can send mail to the provider.
+  entry. Retire earlier reads when a save refresh starts. A later focus
+  refresh or poll owns the newer delivery state, even for an unknown outcome.
+  Only the chat card can send mail to the provider.
 - Active product data comes from TeamHub, never retired Workspace APIs. Web has
   no fixture backend and no build mode that swaps TeamHub out.
 - Unit tests that need TeamHub use `createTestTeamHubRuntime`

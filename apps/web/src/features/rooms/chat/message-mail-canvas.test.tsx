@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -43,15 +47,98 @@ async function showDraft(documentId: string) {
   return { client, key, runtime, send, unmount };
 }
 
+function pendingRead() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
+function saveDraft(documentId: string, actorId: string) {
+  act(() => {
+    let dirty = true;
+    const session = registerOpenDocumentSession({
+      actorId,
+      documentId,
+      hasUnsavedChanges: () => dirty,
+      close: async () => undefined,
+    });
+    dirty = false;
+    session.reportSaveState({ saved: true, durableSequence: 2 });
+    session.unregister();
+  });
+}
+
+it.each(["unknown", "queued", "sent"] as const)(
+  "keeps a newer %s delivery when a save refresh finishes after focus",
+  async (status) => {
+    const documentId = "focus-" + status;
+    const { runtime, client, key, send } = await showDraft(documentId);
+    const saved = { ...draft, source_digest: "saved" };
+    const { pending, release } = pendingRead();
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(pending.then(() => saved))
+      .mockReturnValue({ ...saved, status });
+    runtime.server.on("GET", "/v0/documents/{documentId}/mail", read);
+    saveDraft(documentId, runtime.seed.identity.actors[0]!.id);
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    expect(send).toBeDisabled();
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      focusManager.setFocused(undefined);
+    });
+    await waitFor(() =>
+      expect(client.getQueryData(key)).toMatchObject({ status }),
+    );
+    await act(async () => release());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(client.getQueryData(key)).toMatchObject({ status });
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    if (status === "unknown") {
+      expect(
+        await screen.findByRole("button", { name: "Send again" }),
+      ).toBeEnabled();
+    }
+  },
+);
+
+it("waits for the newer delivery read even when the earlier save read finishes first", async () => {
+  const documentId = "pending-delivery";
+  const { runtime, client, key, send } = await showDraft(documentId);
+  const save = pendingRead();
+  const delivery = pendingRead();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(
+      save.pending.then(() => ({ ...draft, subject: "Older" })),
+    )
+    .mockReturnValueOnce(
+      delivery.pending.then(() => ({ ...draft, status: "unknown" })),
+    );
+  runtime.server.on("GET", "/v0/documents/{documentId}/mail", read);
+  saveDraft(documentId, runtime.seed.identity.actors[0]!.id);
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  void client.refetchQueries({ queryKey: key, exact: true });
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await act(async () => save.release());
+  expect(send).toBeDisabled();
+  expect(screen.queryByText("Older")).toBeNull();
+  await act(async () => delivery.release());
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Send again" })).toBeEnabled(),
+  );
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it.each(["save", "background"])(
   "keeps a decline when an older %s read resolves",
   async (origin) => {
     const documentId = "decline-" + origin;
     const { runtime, client, key, send } = await showDraft(documentId);
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { pending, release } = pendingRead();
     const read = vi.fn(async () => {
       await pending;
       return { ...draft, source_digest: "older" };
@@ -64,18 +151,7 @@ it.each(["save", "background"])(
     );
 
     if (origin === "save") {
-      act(() => {
-        let dirty = true;
-        const session = registerOpenDocumentSession({
-          actorId: runtime.seed.identity.actors[0]!.id,
-          documentId,
-          hasUnsavedChanges: () => dirty,
-          close: async () => undefined,
-        });
-        dirty = false;
-        session.reportSaveState({ saved: true, durableSequence: 2 });
-        session.unregister();
-      });
+      saveDraft(documentId, runtime.seed.identity.actors[0]!.id);
       expect(send).toBeDisabled();
     } else {
       void client.refetchQueries({ queryKey: key });
@@ -90,16 +166,13 @@ it.each(["save", "background"])(
   },
 );
 
-it.each(["logout", "switch", "sent"])(
+it.each(["logout", "switch", "sent", "unknown"])(
   "ignores a late queued response after %s",
   async (action) => {
     const { runtime, client, key, send, unmount } = await showDraft(
       "late-" + action,
     );
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { pending, release } = pendingRead();
     const post = vi.fn(async () => {
       await pending;
       return { ...draft, status: "queued" };
@@ -107,17 +180,20 @@ it.each(["logout", "switch", "sent"])(
     runtime.server.on("POST", "/v0/documents/{documentId}/mail", post);
     fireEvent.click(send);
     await waitFor(() => expect(post).toHaveBeenCalledOnce());
-    if (action !== "sent") {
+    if (action === "logout" || action === "switch") {
       unmount();
       clearTeamHubQueries(client);
     }
     const next =
-      action === "sent"
-        ? { ...draft, status: "sent" }
+      action === "sent" || action === "unknown"
+        ? { ...draft, status: action }
         : action === "switch"
           ? { ...draft, can_edit: false, subject: "New session" }
           : undefined;
-    if (next) client.setQueryData(key, next);
+    if (next) {
+      runtime.server.on("GET", "/v0/documents/{documentId}/mail", () => next);
+      client.setQueryData(key, next);
+    }
     release();
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(client.getQueryData(key)).toEqual(next);

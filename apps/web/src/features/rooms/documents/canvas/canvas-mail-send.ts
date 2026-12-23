@@ -88,27 +88,15 @@ function mailKey(documentId: string) {
   return ["teamhub", "mail-canvas", documentId] as const;
 }
 
-// A decision supersedes both ordinary and save-triggered reads. A digest
-// refresh supersedes only the ordinary read, never its own query.
-async function publishMail(
-  queries: QueryClient,
-  documentId: string,
-  state: MailCanvasState,
-  source: "digest" | "decision",
-  current: () => boolean,
+// Delivery is final even if a different reader or a delayed POST still sees a draft.
+function mergeMail(
+  previous: MailCanvasState | undefined,
+  next: MailCanvasState,
 ) {
-  const queryKey = mailKey(documentId);
-  if (!current()) return false;
-  await queries.cancelQueries({ queryKey, exact: source === "digest" });
-  if (!current()) return false;
-  const previous = queries.getQueryData<MailCanvasState>(queryKey);
-  if (
-    previous?.status === "sent" ||
-    (previous?.status === "declined" && state.status !== "sent")
-  )
-    return false;
-  queries.setQueryData(queryKey, state);
-  return true;
+  return previous?.status === "sent" ||
+    (previous?.status === "declined" && next.status !== "sent")
+    ? previous
+    : next;
 }
 
 const inFlight = new Set<MailCanvasState["status"]>([
@@ -137,7 +125,10 @@ export function mailCanvasQueryOptions(
 ) {
   return queryOptions({
     queryKey: mailKey(documentId),
-    queryFn: ({ signal }) => readMail(client, documentId, signal),
+    queryFn: async ({ signal, client: queries, queryKey }) => {
+      const next = await readMail(client, documentId, signal);
+      return mergeMail(queries.getQueryData<MailCanvasState>(queryKey), next);
+    },
     // The email's latest content may still be rendering right after an edit.
     retry: (failures, error) =>
       failures < 5 && error instanceof TeamHubError && error.status === 503,
@@ -206,8 +197,32 @@ export function useMailCanvasDigestSync(
           !hasPendingEdits(now)
         );
       };
-      const state = await readMail(client, documentId, signal);
-      return publishMail(queryClient, documentId, state, "digest", current);
+      // Retire reads that predate the save. A later focus refresh or poll
+      // also reads the saved revision and owns the newer delivery status.
+      const queryKey = mail.queryKey;
+      const updates = () =>
+        queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      if (!current()) return false;
+      const start = updates();
+      let state: MailCanvasState;
+      try {
+        state = await readMail(client, documentId, signal);
+      } catch (error) {
+        if (current() && updates() !== start) return true;
+        throw error;
+      }
+      if (!current()) return false;
+      // Join an outstanding read without initiating a third GET.
+      if (queryClient.isFetching({ queryKey, exact: true })) {
+        await queryClient.fetchQuery(mail);
+        return current();
+      }
+      if (updates() === start)
+        queryClient.setQueryData(queryKey, (previous) =>
+          mergeMail(previous, state),
+        );
+      return true;
     },
   });
   return { epoch, retryDigest: digest.refetch };
@@ -276,7 +291,10 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
   // gets a different cache entry and cannot inherit the old request's result.
   const owner = () => queryClient.getQueryCache().find({ queryKey });
   const mutation = useMutation({
-    onMutate: owner,
+    onMutate: () => {
+      const query = owner();
+      return { query, updates: query?.state.dataUpdateCount };
+    },
     mutationFn: async (action: "send" | "decline") => {
       if (action === "decline")
         return teamHubData(
@@ -321,12 +339,28 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
         }),
       );
     },
-    onSettled: (state, error, _action, original) => {
-      const current = () => original !== undefined && owner() === original;
-      if (state)
-        return publishMail(queryClient, documentId, state, "decision", current);
-      if (error && current())
+    onSettled: async (state, error, _action, original) => {
+      const query = original?.query;
+      if (!query || owner() !== query) return;
+      if (error)
         return queryClient.invalidateQueries({ queryKey, exact: true });
+      if (!state) return;
+      await queryClient.cancelQueries({ queryKey });
+      if (owner() !== query) return;
+      // A delayed enqueue response cannot identify which attempt a later
+      // delivery read describes. Ask TeamHub instead of rewinding the card.
+      if (
+        inFlight.has(state.status) &&
+        query.state.dataUpdateCount !== original.updates
+      ) {
+        const previous = queryClient.getQueryData<MailCanvasState>(queryKey);
+        if (previous?.status === "sent" || previous?.status === "declined")
+          return;
+        return queryClient.invalidateQueries({ queryKey, exact: true });
+      }
+      queryClient.setQueryData<MailCanvasState>(queryKey, (previous) =>
+        mergeMail(previous, state),
+      );
     },
   });
   const declining = mutation.isPending && mutation.variables === "decline";

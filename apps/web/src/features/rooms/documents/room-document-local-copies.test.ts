@@ -278,46 +278,150 @@ describe("Room Document local copies", () => {
     }
   });
 
-  it("keeps a closed edit pending when only the previously acknowledged copy reached disk", async () => {
-    const documentId = "dropped-write";
-    const actorIds = ["owner"];
-    const doc = new Y.Doc();
-    const copy = new IndexeddbPersistence(copyName("owner", documentId), doc);
-    await copy.whenSynced;
-    doc.getText("draft").insert(0, "Original");
-    await copy.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, documentCopyStamp(doc));
-    await copy.destroy();
-    doc.destroy();
+  it.each(["insert", "delete"])(
+    "preserves a lost %s after a workspace change until the recovering editor saves",
+    async (edit) => {
+      const documentId = "dropped-write-" + edit;
+      const actorIds = ["owner"];
+      const doc = new Y.Doc();
+      const copy = new IndexeddbPersistence(copyName("owner", documentId), doc);
+      await copy.whenSynced;
+      doc.getText("draft").insert(0, "Original");
+      await copy.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, documentCopyStamp(doc));
+      await copy.destroy();
+      if (edit === "delete") doc.getText("draft").delete(0, 1);
+      else doc.getText("draft").insert(0, "Edited ");
+      const update = Y.encodeStateAsUpdate(doc);
+      doc.destroy();
 
-    const editor = {
-      actorId: "owner",
+      const editor = {
+        actorId: "owner",
+        documentId,
+        copyName: copyName("owner", documentId),
+        captureEdits: () => update,
+        close: async () => undefined,
+        hasUnsavedChanges: () => true,
+      };
+      registerOpenDocumentSession(editor).unregister();
+      const probe = () =>
+        probePersistedDocumentUnsavedChanges({
+          actorIds,
+          documentId,
+          fresh: true,
+        });
+      expect(await probe()).toBe(true);
+      actorIds.push("new-workspace");
+      expect(await probe()).toBe(true);
+      expect(getDocumentPersistenceSnapshot(documentId).savedGeneration).toBe(
+        0,
+      );
+      expect(getMailCanvasPersistenceStatus(documentId, actorIds)).toBe(
+        "unsaved_closed",
+      );
+      expect(await hasUnsavedAccountDocuments(actorIds)).toBe(true);
+
+      const restoreEdits = vi.fn();
+      const reopened = registerOpenDocumentSession({
+        ...editor,
+        restoreEdits,
+        hasUnsavedChanges: () => false,
+      });
+      expect(restoreEdits).toHaveBeenCalledWith(update);
+      expect(await probe()).toBe(true);
+      reopened.reportSaveState({ saved: true, durableSequence: 2 });
+      reopened.unregister();
+      expect(await probe()).toBe(false);
+      expect(await hasUnsavedAccountDocuments(actorIds)).toBe(false);
+    },
+  );
+
+  it("keeps an active editor's save reports across a workspace membership change", async () => {
+    const actorId = "active-owner";
+    const documentId = "active-scope";
+    let dirty = true;
+    const editor = registerOpenDocumentSession({
+      actorId,
       documentId,
+      hasUnsavedChanges: () => dirty,
       close: async () => undefined,
-      hasUnsavedChanges: () => true,
-    };
-    registerOpenDocumentSession(editor).unregister();
-    const probe = () =>
+    });
+    const probe = (actorIds: string[]) =>
       probePersistedDocumentUnsavedChanges({
         actorIds,
         documentId,
         fresh: true,
       });
-    expect(await probe()).toBe(true);
-    expect(getDocumentPersistenceSnapshot(documentId).savedGeneration).toBe(0);
-    expect(getMailCanvasPersistenceStatus(documentId, actorIds)).toBe(
-      "unsaved_closed",
-    );
-    expect(await hasUnsavedAccountDocuments(actorIds)).toBe(true);
-
-    const reopened = registerOpenDocumentSession({
-      ...editor,
-      hasUnsavedChanges: () => false,
+    await probe([actorId]);
+    await probe([actorId, "new-workspace"]);
+    dirty = false;
+    editor.reportSaveState({ saved: true, durableSequence: 2 });
+    editor.unregister();
+    expect(getDocumentPersistenceSnapshot(documentId)).toMatchObject({
+      sessionActorId: actorId,
+      persistedCopyChecked: true,
+      hasOpenUnsavedChanges: false,
     });
-    expect(await probe()).toBe(true);
-    reopened.reportSaveState({ saved: true, durableSequence: 2 });
-    reopened.unregister();
-    expect(await probe()).toBe(false);
-    expect(await hasUnsavedAccountDocuments(actorIds)).toBe(false);
+    expect(
+      getDocumentPersistenceSnapshot(documentId).savedGeneration,
+    ).toBeGreaterThan(0);
+  });
+
+  it("does not restore a closed draft after another tab discards the copy", async () => {
+    const documentId = "cross-tab-delete";
+    const actorId = "closed-editor";
+    const editor = await openSession({ actorId, documentId });
+    editor.document.getText("draft").insert(0, "discarded");
+    await editor.destroy();
+    expect(await hasUnsavedAccountDocuments([actorId])).toBe(true);
+    vi.resetModules();
+    const other = await import("./room-document-local-copies");
+    await other.deleteRoomDocumentLocalCopies({
+      actorIds: [actorId],
+      documentId,
+    });
+    await vi.waitFor(async () =>
+      expect(await hasUnsavedAccountDocuments([actorId])).toBe(false),
+    );
+    const reopened = await openSession({ actorId, documentId });
+    try {
+      expect(reopened.document.getText("draft").toJSON()).toBe("");
+    } finally {
+      await reopened.destroy();
+    }
+  });
+
+  it("recognizes another tab's matching checkpoint for a closed draft", async () => {
+    const documentId = "cross-tab-save";
+    const actorId = "closed-writer";
+    const editor = await openSession({ actorId, documentId });
+    editor.document.getText("draft").insert(0, "confirmed");
+    await editor.destroy();
+    const document = new Y.Doc();
+    const copy = new IndexeddbPersistence(
+      copyName(actorId, documentId),
+      document,
+    );
+    await copy.whenSynced;
+    await copy.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, documentCopyStamp(document));
+    await copy.destroy();
+    document.destroy();
+    expect(await hasUnsavedAccountDocuments([actorId])).toBe(false);
+    expect(
+      await probePersistedDocumentUnsavedChanges({
+        actorIds: [actorId],
+        documentId,
+        fresh: true,
+      }),
+    ).toBe(false);
+    expect(
+      getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+    ).toBe(false);
+    const reopened = await openSession({ actorId, documentId });
+    try {
+      expect(hasUnsavedRoomDocumentChanges()).toBe(false);
+    } finally {
+      await reopened.destroy();
+    }
   });
 
   it("ignores an older editor's ACK after a second editor closed offline", () => {

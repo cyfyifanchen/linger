@@ -483,10 +483,15 @@ export function hasUnconfirmedContent(
 export function hasUnconfirmedUpdates(
   updates: Uint8Array[],
   stamp: unknown,
+  recovery?: Uint8Array,
 ): boolean {
   const document = new Y.Doc();
   try {
     for (const update of updates) Y.applyUpdate(document, update);
+    if (hasUnconfirmedContent(document, stamp)) return true;
+    if (!recovery) return false;
+    // A clean checkpoint must also cover any writes that missed IndexedDB.
+    Y.applyUpdate(document, recovery);
     return hasUnconfirmedContent(document, stamp);
   } finally {
     document.destroy();
