@@ -87,6 +87,12 @@ func AnotherMeRoom(ctx context.Context, queries *store.Queries, tenantID, roomID
 // EnqueueTx queues a wake in the caller's transaction. Each wake gets its own
 // job; whichever job finds the Room quiet first delivers the whole queue.
 func EnqueueTx(ctx context.Context, tx pgx.Tx, wake Wake) error {
+	return saveWakeTx(ctx, tx, wake, "")
+}
+
+// An immediate Routine has already delivered its trigger. Keep the same
+// provenance as a scheduled wake without scheduling a second delivery.
+func saveWakeTx(ctx context.Context, tx pgx.Tx, wake Wake, messageID string) error {
 	switch wake.Source {
 	case SourceReview, SourceRoutine, SourceEvent, SourcePlan, SourceScheduled:
 	default:
@@ -121,9 +127,12 @@ func EnqueueTx(ctx context.Context, tx pgx.Tx, wake Wake) error {
 		ID: id, TenantID: wake.TenantID, RoomID: wake.RoomID, AuthorActorID: wake.Author.ID,
 		ConnectionGrant: grant, AgentActorID: wake.Agent.ID, Body: wake.Body, TrackingItemID: tracking, PlanItemIds: wake.PlanItemIDs, Source: wake.Source,
 		FiredRoutineID: firedRoutineID, FiredRoutineInstruction: firedRoutineInstruction,
-		DeliverAt: deliverAt, Urgent: wake.Urgent,
+		DeliverAt: deliverAt, Urgent: wake.Urgent, MessageID: pgtype.Text{String: messageID, Valid: messageID != ""},
 	}); err != nil {
 		return err
+	}
+	if messageID != "" {
+		return nil
 	}
 	if wake.DeliverAt == nil || !wake.DeliverAt.After(now) {
 		if err := store.New(tx).NotifyVoiceLiveRoomAlert(ctx, store.NotifyVoiceLiveRoomAlertParams{RoomID: wake.RoomID, WakeID: id}); err != nil {
@@ -261,7 +270,9 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 				item.PlanItemIds = all
 				rebuild[item.AuthorActorID] = nil
 			} else {
-				item.PlanItemIds = slices.DeleteFunc(item.PlanItemIds, func(id string) bool { return open[id].OwnerActorID != item.AuthorActorID })
+				item.PlanItemIds = slices.DeleteFunc(item.PlanItemIds, func(id string) bool {
+					return open[id].OwnerActorID != item.AuthorActorID || open[id].CreatedAt.Time.After(item.CreatedAt.Time)
+				})
 			}
 			if len(item.PlanItemIds) > 0 {
 				if err := refreshPlan(ctx, tx, queries, &item); err != nil {
@@ -512,24 +523,4 @@ func ReadGuideline(ctx context.Context, q *store.Queries, tenantID, ownerID stri
 		return 0, nil, err
 	}
 	return int(row.Version), specific[:min(20, len(specific))], nil
-}
-
-// RunTrackingIDs returns the matters behind an autonomous Run. If any
-// independent source also needs a reply, the Run cannot be cancelled as a unit.
-func RunTrackingIDs(origins []store.ListRunFollowUpOriginsRow) []string {
-	if len(origins) == 0 || !origins[0].Initial {
-		return nil
-	}
-	var ids []string
-	for _, origin := range origins {
-		switch {
-		case origin.TrackingItemID != "":
-			ids = append(ids, origin.TrackingItemID)
-		case len(origin.PlanItemIds) > 0:
-			ids = append(ids, origin.PlanItemIds...)
-		default:
-			return nil
-		}
-	}
-	return ids
 }

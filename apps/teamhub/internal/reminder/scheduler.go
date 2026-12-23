@@ -195,25 +195,27 @@ func deliverReminder(ctx context.Context, tx pgx.Tx, queries *store.Queries, rec
 			TenantID: record.TenantID, RoomID: record.RoomID, ActorID: record.CreatedByActorID,
 		}, record.ID, "fired", record.Revision, record.Name)
 	}
-	if queue && mention != nil {
-		room, ok, err := AnotherMeRoom(ctx, queries, record.TenantID, record.RoomID)
-		if err != nil {
-			return 0, "", dropped, err
+	var wake Wake
+	if mention != nil && (queue || record.TrackingItemID.Valid) {
+		wake = Wake{
+			Source: SourceScheduled, TenantID: record.TenantID, RoomID: record.RoomID, Author: author, Agent: *mention,
+			Body: scheduleLabel(record.Name) + instruction, TrackingItemID: record.TrackingItemID.String, FiredRoutine: origin,
 		}
-		if ok && room.AgentActorID == mention.ID {
-			source := SourceScheduled
-			if record.TrackingItemID.Valid {
-				source = SourceRoutine
-			}
-			if err := EnqueueTx(ctx, tx, Wake{
-				Source: source, TenantID: record.TenantID, RoomID: record.RoomID, Author: author, Agent: *mention,
-				Body: scheduleLabel(record.Name) + instruction, TrackingItemID: record.TrackingItemID.String,
-				FiredRoutine: origin,
-			}); err != nil {
+		if record.TrackingItemID.Valid {
+			wake.Source = SourceRoutine
+		}
+		if queue {
+			room, ok, err := AnotherMeRoom(ctx, queries, record.TenantID, record.RoomID)
+			if err != nil {
 				return 0, "", dropped, err
 			}
-			value, err := seq()
-			return value, "", dropped, err
+			if ok && room.AgentActorID == mention.ID {
+				if err := EnqueueTx(ctx, tx, wake); err != nil {
+					return 0, "", dropped, err
+				}
+				value, err := seq()
+				return value, "", dropped, err
+			}
 		}
 	}
 	content, err := fireContent(scheduleLabel(record.Name), instruction, mention)
@@ -229,6 +231,11 @@ func deliverReminder(ctx context.Context, tx pgx.Tx, queries *store.Queries, rec
 	created, err := messagecreation.Create(ctx, queries, draft)
 	if err != nil {
 		return 0, "", dropped, err
+	}
+	if wake.TrackingItemID != "" {
+		if err := saveWakeTx(ctx, tx, wake, created.Message.ID); err != nil {
+			return 0, "", dropped, err
+		}
 	}
 	value, err := seq()
 	if err != nil {

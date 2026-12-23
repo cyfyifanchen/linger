@@ -339,13 +339,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, sqlc.narg(notice)::jsonb, sqlc.narg(
 RETURNING id, tenant_id, room_id, author_actor_id, body, segments,
           card_context_message_id, message_kind, created_at, local_run_id, card_title;
 
--- A Run an Agent request names owns the Message only while it runs, belongs
--- to the author and shows its status in the Message's collaboration Room.
+-- Verify provenance even if the Run finished while a send was staged.
+-- Only a running Run can own a new Message.
 -- name: ResolveMessageRunClaim :one
-SELECT run.run_id
+SELECT run.run_id, (run.status='running')::boolean AS running
 FROM agent_local_runs run
 JOIN agent_execution_contexts context ON context.context_key=run.context_key
-WHERE run.run_id=sqlc.arg(run_id)::text AND run.status='running'
+WHERE run.run_id=sqlc.arg(run_id)::text AND run.status IN ('running','succeeded','failed','canceled')
   AND context.tenant_id=sqlc.arg(tenant_id)::text
   AND context.agent_actor_id=sqlc.arg(agent_actor_id)::text
   AND collaboration_membership_room_id(run.status_room_id)=collaboration_membership_room_id(sqlc.arg(room_id)::text);

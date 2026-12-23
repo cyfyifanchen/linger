@@ -56,10 +56,12 @@ Closing a matter withdraws its Routines and undelivered single-item wakes
 immediately. A linked preparation may still finish privately. TeamHub checks
 the matter before notifying the coordinator and checks autonomous replies
 again before committing a Message, including each bubble in a sequence.
-Each queued sequence uses the inputs attached at admission. Later follow-ups,
-Human chat and card decisions can authorize fresh replies without reviving
-old ones. Withdrawing a Pocket Note removes its item and preserves the ID
-on delivered wakes so late replies remain suppressed. Nightly maintenance
+The same check applies to direct messages, manual Routine runs and replies
+that arrive after a Run finishes. A queued sequence uses only inputs the
+executor had accepted at admission. A later Human request can authorize a
+fresh reply without reviving old ones. Withdrawing a Pocket Note removes
+its item. Restoring it under the same ID starts a new follow-up. Earlier
+Tasks and queued messages stay canceled. Nightly maintenance
 reviews idle items after three months and keeps completion evidence for
 three months from closure.
 

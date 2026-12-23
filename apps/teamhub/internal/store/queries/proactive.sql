@@ -1,6 +1,6 @@
 -- name: ListRunFollowUpOrigins :many
 -- Attribute only the initial wake, but include every applied steer when
--- deciding whether a Run still has work. Pending steers have no relation.
+-- deciding whether a Run still has work. Assignment alone is provisional.
 -- Resolve each input's Message IDs once. Human checks and wake matches
 -- then use IDs without scanning the Room's conversation history.
 WITH run_inputs AS MATERIALIZED (
@@ -13,7 +13,11 @@ WITH run_inputs AS MATERIALIZED (
   JOIN agent_execution_contexts context ON context.context_key=relation.context_key
   WHERE relation.run_id=sqlc.arg(run_id)::text
     -- Later steers can authorize new replies, never text already queued.
-    AND (sqlc.narg(admitted_at)::timestamptz IS NULL OR relation.created_at<=sqlc.narg(admitted_at))
+    AND (relation.relation='initial' OR
+         (input.status='handled' AND input.steer_outcome='applied' AND input.local_run_id=relation.run_id))
+    AND (sqlc.narg(admitted_at)::timestamptz IS NULL OR
+         CASE WHEN relation.relation='initial' THEN relation.created_at ELSE input.updated_at END
+           <=sqlc.narg(admitted_at))
 ),
 message_refs AS MATERIALIZED (
   SELECT input_id, source_message_id AS message_id
@@ -35,7 +39,7 @@ wakes AS (
 SELECT (input.relation='initial')::boolean AS initial,
        coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
        coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
-       wake.plan_item_ids
+       wake.plan_item_ids, coalesce(wake.delivered_at,callback.created_at)::timestamptz AS origin_at
 FROM run_inputs input
 LEFT JOIN wakes wake ON wake.input_id=input.input_id
 LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
@@ -56,7 +60,7 @@ ORDER BY input.relation, wake.delivered_at, wake.id;
 -- Explicit and inferred IDs must lock in the same order before any Room
 -- sequence is allocated. A later notification append must not upgrade a
 -- shared lock held by another sender.
-SELECT id, revision FROM memory_index.tracking_items
+SELECT id, revision, created_at FROM memory_index.tracking_items
 WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
   AND id=ANY(sqlc.arg(ids)::text[]) AND status='open'
 ORDER BY id FOR NO KEY UPDATE;

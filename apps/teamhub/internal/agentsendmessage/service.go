@@ -249,16 +249,21 @@ func (s *Service) Send(
 	if s.documents == nil || s.objects == nil {
 		return Result{}, ErrUnavailable
 	}
-	localRunID, err := messagecreation.ResolveRunClaim(ctx, queries, resolved.tenantID, resolved.author.ID, resolved.roomID)
+	run, output, err := proactive.PrepareReply(ctx, queries, resolved.tenantID, resolved.roomID, resolved.author.ID, normalized.trackingItems)
+	if errors.Is(err, proactive.ErrFollowUpEnded) {
+		return Result{}, ErrReplySourceUnavailable
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	if localRunID.Valid {
+	var localRunID string
+	if run.Running {
+		localRunID = run.RunID
 		if err := messagecreation.CheckRunDuplicateVisibleMessages(
 			ctx,
 			queries,
 			messagecreation.RunDedupScope{
-				RunID:         localRunID.String,
+				RunID:         localRunID,
 				TenantID:      resolved.tenantID,
 				RoomID:        resolved.roomID,
 				AuthorActorID: resolved.author.ID,
@@ -267,13 +272,6 @@ func (s *Service) Send(
 		); err != nil {
 			return Result{}, err
 		}
-	}
-	output, err := proactive.PrepareWakeAnswer(ctx, queries, resolved.tenantID, resolved.roomID, localRunID.String, resolved.author.ID, normalized.trackingItems)
-	if errors.Is(err, proactive.ErrFollowUpEnded) {
-		return Result{}, ErrReplySourceUnavailable
-	}
-	if err != nil {
-		return Result{}, err
 	}
 	content, resources, preparedVersions, err := s.prepareAtomic(ctx, tx, authorization, resolved, input, idempotencyKey)
 	if err != nil {
@@ -296,7 +294,7 @@ func (s *Service) Send(
 		CardTitle:      input.CardTitle,
 		CardKind:       input.CardKind,
 		Continues:      input.Continues,
-		TrustedRunID:   localRunID.String,
+		TrustedRunID:   localRunID,
 	})
 	if err != nil {
 		if errors.Is(err, messagecreation.ErrInvalid) ||

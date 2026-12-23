@@ -251,7 +251,11 @@ WITH run_inputs AS MATERIALIZED (
   JOIN agent_execution_contexts context ON context.context_key=relation.context_key
   WHERE relation.run_id=$2::text
     -- Later steers can authorize new replies, never text already queued.
-    AND ($3::timestamptz IS NULL OR relation.created_at<=$3)
+    AND (relation.relation='initial' OR
+         (input.status='handled' AND input.steer_outcome='applied' AND input.local_run_id=relation.run_id))
+    AND ($3::timestamptz IS NULL OR
+         CASE WHEN relation.relation='initial' THEN relation.created_at ELSE input.updated_at END
+           <=$3)
 ),
 message_refs AS MATERIALIZED (
   SELECT input_id, source_message_id AS message_id
@@ -273,7 +277,7 @@ wakes AS (
 SELECT (input.relation='initial')::boolean AS initial,
        coalesce(wake.source, CASE WHEN callback.task_id IS NOT NULL THEN 'task' ELSE '' END)::text AS source,
        coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
-       wake.plan_item_ids
+       wake.plan_item_ids, coalesce(wake.delivered_at,callback.created_at)::timestamptz AS origin_at
 FROM run_inputs input
 LEFT JOIN wakes wake ON wake.input_id=input.input_id
 LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
@@ -298,14 +302,15 @@ type ListRunFollowUpOriginsParams struct {
 }
 
 type ListRunFollowUpOriginsRow struct {
-	Initial        bool     `json:"initial"`
-	Source         string   `json:"source"`
-	TrackingItemID string   `json:"tracking_item_id"`
-	PlanItemIds    []string `json:"plan_item_ids"`
+	Initial        bool               `json:"initial"`
+	Source         string             `json:"source"`
+	TrackingItemID string             `json:"tracking_item_id"`
+	PlanItemIds    []string           `json:"plan_item_ids"`
+	OriginAt       pgtype.Timestamptz `json:"origin_at"`
 }
 
 // Attribute only the initial wake, but include every applied steer when
-// deciding whether a Run still has work. Pending steers have no relation.
+// deciding whether a Run still has work. Assignment alone is provisional.
 // Resolve each input's Message IDs once. Human checks and wake matches
 // then use IDs without scanning the Room's conversation history.
 func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowUpOriginsParams) ([]ListRunFollowUpOriginsRow, error) {
@@ -322,6 +327,7 @@ func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowU
 			&i.Source,
 			&i.TrackingItemID,
 			&i.PlanItemIds,
+			&i.OriginAt,
 		); err != nil {
 			return nil, err
 		}
@@ -347,7 +353,7 @@ func (q *Queries) LockConnectionAutoReminders(ctx context.Context, id string) (b
 }
 
 const lockReplyTrackingItems = `-- name: LockReplyTrackingItems :many
-SELECT id, revision FROM memory_index.tracking_items
+SELECT id, revision, created_at FROM memory_index.tracking_items
 WHERE tenant_id=$1::text AND owner_actor_id=$2::text
   AND id=ANY($3::text[]) AND status='open'
 ORDER BY id FOR NO KEY UPDATE
@@ -360,8 +366,9 @@ type LockReplyTrackingItemsParams struct {
 }
 
 type LockReplyTrackingItemsRow struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
+	ID        string             `json:"id"`
+	Revision  int64              `json:"revision"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 // Explicit and inferred IDs must lock in the same order before any Room
@@ -376,7 +383,7 @@ func (q *Queries) LockReplyTrackingItems(ctx context.Context, arg LockReplyTrack
 	items := []LockReplyTrackingItemsRow{}
 	for rows.Next() {
 		var i LockReplyTrackingItemsRow
-		if err := rows.Scan(&i.ID, &i.Revision); err != nil {
+		if err := rows.Scan(&i.ID, &i.Revision, &i.CreatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

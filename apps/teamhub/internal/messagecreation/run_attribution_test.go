@@ -30,16 +30,18 @@ func TestMessageRunWithoutClaimLookup(t *testing.T) {
 func TestResolveRunClaimDoesNotHideLookupFailure(t *testing.T) {
 	unavailable := errors.New("database unavailable")
 	for _, test := range []struct {
-		name string
-		err  error
-		want string
+		name     string
+		finished bool
+		err      error
+		want     string
 	}{
 		{name: "eligible Run", want: "claimed-run"},
+		{name: "finished Run", finished: true},
 		{name: "ineligible Run", err: pgx.ErrNoRows},
 		{name: "dependency failure", err: unavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			db := &runClaimDB{err: test.err}
+			db := &runClaimDB{err: test.err, finished: test.finished}
 			got, err := ResolveRunClaim(WithRunClaim(t.Context(), "claimed-run"), store.New(db), "tenant", "agent", "room")
 			if errors.Is(test.err, unavailable) {
 				if !errors.Is(err, unavailable) {
@@ -56,18 +58,23 @@ func TestResolveRunClaimDoesNotHideLookupFailure(t *testing.T) {
 
 type runClaimDB struct {
 	store.DBTX
-	err error
+	err      error
+	finished bool
 }
 
 func (db *runClaimDB) QueryRow(context.Context, string, ...any) pgx.Row {
-	return runClaimRow{err: db.err}
+	return runClaimRow{err: db.err, finished: db.finished}
 }
 
-type runClaimRow struct{ err error }
+type runClaimRow struct {
+	err      error
+	finished bool
+}
 
 func (row runClaimRow) Scan(dest ...any) error {
 	if row.err == nil {
 		*dest[0].(*string) = "claimed-run"
+		*dest[1].(*bool) = !row.finished
 	}
 	return row.err
 }

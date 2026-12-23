@@ -244,8 +244,8 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	for _, item := range changes.Create {
 		id := trackingStableID(owner, item.IdempotencyKey)
 		tag, err := tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
- (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
+ (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone,created_at,updated_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,statement_timestamp(),statement_timestamp()) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
 		if err != nil {
 			return TrackingResult{}, err
 		}

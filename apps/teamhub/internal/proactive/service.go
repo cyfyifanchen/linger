@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,66 +74,4 @@ func record(ctx context.Context, queries *store.Queries, owner Owner, candidate 
 		Content: withDue(candidate), Source: candidate.Source, SourceKey: candidate.SourceKey, Reminded: reminded,
 	})
 	return err
-}
-
-// ErrFollowUpEnded prevents late output from a wake whose matters all ended.
-var ErrFollowUpEnded = errors.New("tracking follow-up has ended")
-
-// PrepareWakeAnswer locks explicit links and autonomous origins before Room
-// publication. Only an initial wake attributes an answer for nightly learning.
-// The caller records a non-nil output with the committed Message ID.
-func PrepareWakeAnswer(ctx context.Context, q *store.Queries, tenantID, roomID, runID, agentID string, links []reminder.TrackingVersion) (*store.CreateProactiveOutputParams, error) {
-	if runID == "" && len(links) == 0 {
-		return nil, nil
-	}
-	direct, ok, err := reminder.AnotherMeRoom(ctx, q, tenantID, roomID)
-	if err != nil {
-		return nil, err
-	}
-	if !ok || direct.AgentActorID != agentID {
-		if len(links) != 0 {
-			return nil, reminder.ErrTrackingConflict
-		}
-		return nil, nil
-	}
-	var origins []store.ListRunFollowUpOriginsRow
-	if runID != "" {
-		origins, err = q.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: runID, RoomID: roomID})
-		if err != nil {
-			return nil, err
-		}
-	}
-	tracked := reminder.RunTrackingIDs(origins)
-	ids := tracked
-	for _, link := range links {
-		ids = append(ids, link.ID)
-	}
-	if len(ids) > 0 {
-		rows, err := q.LockReplyTrackingItems(ctx, store.LockReplyTrackingItemsParams{TenantID: tenantID, OwnerActorID: direct.HumanActorID, Ids: ids})
-		if err != nil {
-			return nil, err
-		}
-		open := make(map[string]int64, len(rows))
-		for _, row := range rows {
-			open[row.ID] = row.Revision
-		}
-		for _, link := range links {
-			if open[link.ID] != link.ExpectedRevision {
-				return nil, reminder.ErrTrackingConflict
-			}
-		}
-		if len(tracked) > 0 && !slices.ContainsFunc(tracked, func(id string) bool { return open[id] > 0 }) {
-			return nil, ErrFollowUpEnded
-		}
-	}
-	if len(origins) == 0 || !origins[0].Initial {
-		return nil, nil
-	}
-	source := origins[0].Source
-	if source == "" || source == reminder.SourceScheduled || source == "task" {
-		return nil, nil
-	}
-	return &store.CreateProactiveOutputParams{
-		TenantID: tenantID, OwnerActorID: direct.HumanActorID, RoomID: roomID, Source: source, LocalRunID: runID,
-	}, nil
 }

@@ -60,9 +60,9 @@ func TestProactiveRecordsOnlyAnotherMesWakeAnswers(t *testing.T) {
 			"acceptedNotification": map[string]any{"cursorEncoding": "room_event_v1"},
 		})
 		inputID := runID + "-" + relation
-		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id)
-			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7)`,
-			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID); err != nil {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id,source_message_id,steer_outcome)
+			VALUES($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6,$7,CASE WHEN $8::text='steer' THEN 'applied' END)`,
+			ensured.Context.ContextKey, inputID, 1000+sequence, payload, "room:"+roomID, runID, sourceMessageID, relation); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)

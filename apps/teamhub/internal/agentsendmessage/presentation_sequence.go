@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -161,17 +160,14 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 	}
 	id := newID()
 	// Freeze the authorized Run for eligibility checks on each later bubble.
-	localRun, err := messagecreation.ResolveRunClaim(ctx, q, tenantID, agentActorID, roomID)
+	run, _, err := proactive.PrepareReply(ctx, q, tenantID, roomID, agentActorID, nil)
+	if errors.Is(err, proactive.ErrFollowUpEnded) {
+		return PresentationSequenceResult{}, ErrPresentationSequenceReplySourceUnavailable
+	}
 	if err != nil {
 		return PresentationSequenceResult{}, err
 	}
-	if localRun.Valid {
-		if _, err := proactive.PrepareWakeAnswer(ctx, q, tenantID, roomID, localRun.String, agentActorID, nil); err != nil {
-			if errors.Is(err, proactive.ErrFollowUpEnded) {
-				return PresentationSequenceResult{}, ErrPresentationSequenceReplySourceUnavailable
-			}
-			return PresentationSequenceResult{}, err
-		}
+	if run.Running {
 		candidates := make([]messagecreation.VisibleMessageFingerprint, 0, len(items))
 		for _, item := range items {
 			candidates = append(candidates, messagecreation.PlainTextFingerprint(item.Content, sourceMessageID))
@@ -180,7 +176,7 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 			ctx,
 			q,
 			messagecreation.RunDedupScope{
-				RunID:         localRun.String,
+				RunID:         run.RunID,
 				TenantID:      tenantID,
 				RoomID:        roomID,
 				AuthorActorID: agentActorID,
@@ -192,7 +188,7 @@ func (s *PresentationSequenceService) createWithAuthority(ctx context.Context, t
 	}
 	if _, err = q.CreateAgentPresentationSequence(ctx, store.CreateAgentPresentationSequenceParams{
 		ID: id, TenantID: tenantID, RoomID: roomID, AgentActorID: agentActorID,
-		LocalRunID:       localRun,
+		LocalRunID:       pgtype.Text{String: run.RunID, Valid: run.RunID != ""},
 		ReplyToMessageID: pgtype.Text{String: sourceMessageID, Valid: sourceMessageID != ""},
 	}); err != nil {
 		return PresentationSequenceResult{}, err
@@ -302,29 +298,17 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	}
 	// Reconstruct only the inputs attached when each sequence was queued.
 	// A new steer may need its own answer without reviving an older bubble.
-	type followUp struct {
-		owner string
-		ids   []string
-	}
-	origins := make([]followUp, len(items))
+	origins := make([]proactive.FollowUp, len(items))
 	var ids []string
 	for i, item := range items {
 		if !item.LocalRunID.Valid {
 			continue
 		}
-		direct, ok, err := reminder.AnotherMeRoom(ctx, q, item.TenantID, item.RoomID)
+		origins[i], err = proactive.LoadFollowUp(ctx, q, item.TenantID, item.AgentActorID, store.ListRunFollowUpOriginsParams{RoomID: item.RoomID, RunID: item.LocalRunID.String, AdmittedAt: item.AdmittedAt})
 		if err != nil {
 			return 0, err
 		}
-		if !ok || direct.AgentActorID != item.AgentActorID {
-			continue
-		}
-		inputs, err := q.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RoomID: item.RoomID, RunID: item.LocalRunID.String, AdmittedAt: item.AdmittedAt})
-		if err != nil {
-			return 0, err
-		}
-		origins[i] = followUp{direct.HumanActorID, reminder.RunTrackingIDs(inputs)}
-		ids = append(ids, origins[i].ids...)
+		ids = append(ids, origins[i].IDs()...)
 	}
 	open, err := reminder.LockDeliveryItems(ctx, q, ids, nil)
 	if err != nil {
@@ -332,11 +316,7 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	}
 	active := items[:0]
 	for i, item := range items {
-		origin := origins[i]
-		if len(origin.ids) > 0 && !slices.ContainsFunc(origin.ids, func(id string) bool {
-			row := open[id]
-			return row.TenantID == item.TenantID && row.OwnerActorID == origin.owner
-		}) {
+		if !origins[i].CanDeliver(item.TenantID, open) {
 			if _, err := q.CancelAgentPresentationSequence(ctx, item.SequenceID); err != nil {
 				return 0, err
 			}
@@ -353,9 +333,13 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 		if err != nil {
 			return 0, err
 		}
+		var attributedRun string
+		if item.Attributed {
+			attributedRun = item.LocalRunID.String
+		}
 		created, err := messagecreation.Create(ctx, q, messagecreation.Draft{
 			TenantID: item.TenantID, RoomID: item.RoomID, Author: author, Content: content,
-			ReplyToMessageID: item.ReplyToMessageID.String, TrustedRunID: item.LocalRunID.String,
+			ReplyToMessageID: item.ReplyToMessageID.String, TrustedRunID: attributedRun,
 		})
 		if err != nil {
 			return 0, err

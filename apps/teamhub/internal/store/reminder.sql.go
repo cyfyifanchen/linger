@@ -884,16 +884,18 @@ func (q *Queries) LockDueRoomReminderOccurrence(ctx context.Context, arg LockDue
 const lockOpenTrackingItem = `-- name: LockOpenTrackingItem :one
 SELECT id FROM memory_index.tracking_items
 WHERE tenant_id=$1 AND id=$2 AND status='open'
+  AND created_at<=$3::timestamptz
 FOR SHARE
 `
 
 type LockOpenTrackingItemParams struct {
-	TenantID string `json:"tenant_id"`
-	ID       string `json:"id"`
+	TenantID string             `json:"tenant_id"`
+	ID       string             `json:"id"`
+	OriginAt pgtype.Timestamptz `json:"origin_at"`
 }
 
 func (q *Queries) LockOpenTrackingItem(ctx context.Context, arg LockOpenTrackingItemParams) (string, error) {
-	row := q.db.QueryRow(ctx, lockOpenTrackingItem, arg.TenantID, arg.ID)
+	row := q.db.QueryRow(ctx, lockOpenTrackingItem, arg.TenantID, arg.ID, arg.OriginAt)
 	var id string
 	err := row.Scan(&id)
 	return id, err

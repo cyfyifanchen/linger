@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
-	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/skill"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -198,7 +198,10 @@ func (s *Service) Create(
 	if err != nil {
 		return CreateResult{}, err
 	}
-	quiet, itemID, err := taskOrigin(ctx, queries, authorization, input.TrackingItemID)
+	quiet, itemID, err := proactive.PrepareTask(ctx, queries, authorization.TenantID, authorization.RoomID, authorization.AgentActorID, input.TrackingItemID)
+	if errors.Is(err, proactive.ErrFollowUpEnded) || errors.Is(err, reminder.ErrTrackingConflict) {
+		return CreateResult{}, ErrForbidden
+	}
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -237,55 +240,6 @@ func (s *Service) Create(
 		return CreateResult{}, err
 	}
 	return CreateResult{TaskID: created.TaskID}, nil
-}
-
-// A single-item wake supplies the association for older clients. A batch
-// without an explicit choice stays quiet and unbound to any one matter.
-func taskOrigin(ctx context.Context, queries *store.Queries, auth agentauth.Authorization, itemID string) (bool, string, error) {
-	run, err := messagecreation.ResolveRunClaim(ctx, queries, auth.TenantID, auth.AgentActorID, auth.RoomID)
-	if err != nil {
-		return false, "", err
-	}
-	var origins []store.ListRunFollowUpOriginsRow
-	if run.Valid {
-		origins, err = queries.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: run.String, RoomID: auth.RoomID})
-		if err != nil {
-			return false, "", err
-		}
-	}
-	ids := reminder.RunTrackingIDs(origins)
-	if itemID == "" && len(ids) > 0 {
-		itemID = ids[0]
-		for _, id := range ids[1:] {
-			if id != itemID {
-				open, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{
-					TenantID: auth.TenantID, OwnerActorID: auth.UserArtifactOwnerActorID, Ids: ids,
-				})
-				if err != nil {
-					return false, "", err
-				}
-				if len(open) == 0 {
-					return false, "", ErrForbidden
-				}
-				return true, "", nil
-			}
-		}
-	}
-	if itemID != "" {
-		room, ok, err := reminder.AnotherMeRoom(ctx, queries, auth.TenantID, auth.RoomID)
-		if err != nil {
-			return false, "", err
-		}
-		if !ok || room.AgentActorID != auth.AgentActorID {
-			return false, "", ErrForbidden
-		}
-		_, err = queries.GetAgentOwnedTrackingItem(ctx, store.GetAgentOwnedTrackingItemParams{ID: itemID, AgentActorID: auth.AgentActorID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, "", ErrForbidden
-		}
-		return true, itemID, err
-	}
-	return len(origins) > 0 && origins[0].Initial && origins[0].Source != "" && origins[0].Source != reminder.SourceScheduled, "", nil
 }
 
 func hashRequest(input CreateInput) ([]byte, error) {

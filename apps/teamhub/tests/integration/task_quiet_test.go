@@ -3,11 +3,11 @@ package integration_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
@@ -32,7 +32,10 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 		WHERE represented_human_actor_id='actor_acme_alice' AND agent_type='anotherme'`).Scan(&managementID); err != nil {
 		t.Fatal(err)
 	}
-	ensured, err := agentruntimestate.New(pool).EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{TargetResidency: "active",
+	runtime := agentruntimestate.New(pool)
+	const epoch = "tracking-follow-up"
+	startRuntimeEpoch(t, runtime, epoch)
+	ensured, err := runtime.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{TargetResidency: "active",
 		Ref: agentruntimestate.ContextRef{Kind: "meta", AgentID: managementID, RoomID: roomID},
 	})
 	if err != nil {
@@ -56,8 +59,8 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(map[string]any{"invocationMessageIds": []string{wakeMessageID}})
-		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id,started_at) VALUES($1,$2,'running',$3,now())`,
-			runID, ensured.Context.ContextKey, roomID); err != nil {
+		if _, err := pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id,started_at,epoch) VALUES($1,$2,'running',$3,now(),$4)`,
+			runID, ensured.Context.ContextKey, roomID, epoch); err != nil {
 			t.Fatal(err)
 		}
 		inputID := runID + "-input"
@@ -169,10 +172,20 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 		}
 		return message.ID
 	}
+	direct := func(key string, headers http.Header, want int) {
+		t.Helper()
+		code, _, body := taskWorkerJSONRequest(t, env, http.MethodPost, "/api/agent/v1/direct-messages", issued.AccessToken,
+			map[string]any{"invocation_id": mcpCreationInvocationID(key), "messages": []string{key + " first", key + " second"}}, headers)
+		if code != want {
+			t.Fatalf("direct %s: %d %s", key, code, body)
+		}
+	}
+	direct("receipt", inRun(runID), http.StatusOK)
 	if report() == "" {
 		t.Fatal("open matter lost its callback")
 	}
-	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: 1}); err != nil {
+	closed, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: item.Revision})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if report() != "" || countRows(t, env, "SELECT count(*) FROM task_meta_callback_messages WHERE task_id=$1", linked) != 1 {
@@ -180,6 +193,33 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 	}
 	if code := explicit(item.ID, "late-item"); code != http.StatusForbidden {
 		t.Fatalf("closed item delegated again: %d", code)
+	}
+	direct("closed", inRun(runID), http.StatusForbidden)
+	direct("ordinary", taskDelegationRoomContext(roomID), http.StatusOK)
+	// Restoring the same source with a new deadline must not transfer work.
+	restore := func(t *testing.T, key string, old reminder.TrackingItem) reminder.TrackingItem {
+		t.Helper()
+		if _, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Delete: []reminder.TrackingVersion{{ID: old.ID, ExpectedRevision: old.Revision}}}); err != nil {
+			t.Fatal(err)
+		}
+		fields := old.TrackingFields
+		due := time.Now().UTC().Add(48 * time.Hour)
+		fields.DueAt = &due
+		change := reminder.TrackingChanges{Create: []reminder.TrackingCreate{{IdempotencyKey: key, TrackingFields: fields}}}
+		result, err := svc.Apply(t.Context(), owner, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := result.Items[0]
+		retry, err := svc.Apply(t.Context(), owner, change)
+		if err != nil || fresh.ID != old.ID || !fresh.CreatedAt.After(old.CreatedAt) || !retry.Items[0].CreatedAt.Equal(fresh.CreatedAt) {
+			t.Fatalf("restored item or retry: %+v %v", fresh, err)
+		}
+		return fresh
+	}
+	restored := restore(t, "task-refund", closed)
+	if report() != "" {
+		t.Fatal("a replacement item revived a withdrawn Task")
 	}
 	// An accepted callback can already be in a Run when the Human stops it.
 	q := store.New(pool)
@@ -199,6 +239,20 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 	// A legacy CLI cannot select a single matter from a batch. The
 	// remaining open item need not be the one the Task was intended for.
 	if _, err := pool.Exec(t.Context(), `UPDATE agent_local_runs SET status='succeeded',terminal='{"type":"succeeded"}',finished_at=now() WHERE run_id=$1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	direct("receipt", inRun(runID), http.StatusOK)
+	direct("after-finish", inRun(runID), http.StatusForbidden)
+	if countRows(t, env, "SELECT count(*) FROM messages WHERE room_id=$1 AND body='receipt first'", roomID) != 1 {
+		t.Fatal("direct replay sent twice")
+	}
+	sender := newAgentSendService(t, pool, agentauth.New(pool))
+	sendCtx := messagecreation.WithRunClaim(agentauth.WithTarget(t.Context(), "room", roomID), runID)
+	sendInput := agentSendInput("room:"+roomID, mcpCreationInvocationID("finished"), agentsendmessage.PreparedSegment{Type: "text", Content: "Delayed refund response"})
+	if _, err := sender.Send(sendCtx, issued.AccessToken, sendInput); !errors.Is(err, agentsendmessage.ErrReplySourceUnavailable) {
+		t.Fatalf("finished Run sent a late reply: %v", err)
+	}
+	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: restored.ID, ExpectedRevision: restored.Revision}); err != nil {
 		t.Fatal(err)
 	}
 	more, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
@@ -234,29 +288,70 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 			t.Fatal(err)
 		}
 		active := steer.Items[0]
-		steerInput := func(ordinal int, payload any) {
+		contextKey := ensured.Context.ContextKey
+		// The synthetic running Run also needs the active residency of a claimed Run.
+		if _, err := pool.Exec(ctx, "UPDATE agent_execution_contexts SET target_residency='active' WHERE context_key=$1", contextKey); err != nil {
+			t.Fatal(err)
+		}
+		assign := func(id string, fields map[string]any) string {
 			t.Helper()
-			sequence++
-			inputID := fmt.Sprintf("applied-steer-%d", ordinal)
-			if _, err := pool.Exec(ctx, `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id)
- VALUES ($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6)`, ensured.Context.ContextKey, inputID, sequence, payload, "room:"+roomID, planRun); err != nil {
+			fields["messageId"] = id
+			payload, err := json.Marshal(fields)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
- VALUES ($1,$2,$3,'steer',$4)`, planRun, ensured.Context.ContextKey, inputID, ordinal); err != nil {
-				t.Fatal(err)
+			accepted, err := runtime.AcceptTrustedNotification(ctx, agentruntimestate.AcceptTrustedNotificationInput{ContextKey: contextKey, Epoch: epoch, ExecutionRunRef: planRun, Input: agentruntimestate.RuntimeInput{InputID: id, SourceKind: "internal", Payload: payload}})
+			if err != nil {
+				t.Fatalf("accept %s: %v", id, err)
+			}
+			group := accepted.SteerGroupID
+			if err := runtime.AssignSteerRun(ctx, agentruntimestate.AssignSteerRunInput{ContextKey: contextKey, Epoch: epoch, RunID: planRun, GroupID: group}); err != nil {
+				t.Fatalf("assign %s: %v", id, err)
+			}
+			return group
+		}
+		complete := func(group, outcome string) {
+			t.Helper()
+			if err := runtime.CompleteSteer(ctx, agentruntimestate.CompleteSteerInput{ContextKey: contextKey, Epoch: epoch, RunID: planRun, GroupID: group, Outcome: outcome}); err != nil {
+				t.Fatalf("complete %s: %v", outcome, err)
 			}
 		}
-		attachWake := func(ordinal int, source, id string) {
+		blocked := func(phase string) {
 			t.Helper()
+			if _, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); !errors.Is(err, proactive.ErrFollowUpEnded) {
+				t.Fatalf("%s allowed a late reply: %v", phase, err)
+			}
+		}
+		human := map[string]any{"acceptedNotification": map[string]any{"messages": []any{map[string]any{"messageKind": "agent_runtime", "humanWaiting": true}}}}
+		failed := assign("failed", human)
+		blocked("pending Human input")
+		if _, err := runtime.EnqueueSteer(ctx, agentruntimestate.EnqueueSteerInput{ContextKey: contextKey, Epoch: epoch, GroupID: failed}); err != nil {
+			t.Fatal(err)
+		}
+		blocked("failed application")
+		complete(assign("unconfirmed", human), "uncertain")
+		blocked("uncertain application")
+		manual := func(key, id string) {
+			t.Helper()
+			caller := reminder.AgentCaller(reminder.Authority{TenantID: acmeTenant, RoomID: roomID, ActorID: agentID})
+			routines := reminder.New(pool)
+			next := time.Now().Add(24 * time.Hour)
+			created, err := routines.Create(ctx, caller, roomID, "create-"+key, make([]byte, 32), reminder.CreateInput{Name: key, Instruction: "Check the status", MentionActorID: &agentID, Cadence: reminder.Cadence{Kind: "once", Timezone: "UTC", RunAt: &next}, TrackingItemID: id, TrackingPurpose: "Check again"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := routines.RunNow(ctx, caller, created.Value.ID, "run-"+key, make([]byte, 32)); err != nil {
+				t.Fatal(err)
+			}
 			var msg string
-			if err := pool.QueryRow(ctx, `UPDATE proactive_pending_wakes SET source='routine',tracking_item_id=$1
- WHERE room_id=$2 AND source=$3 RETURNING message_id`, id, roomID, source).Scan(&msg); err != nil {
-				t.Fatal(err)
+			if err := pool.QueryRow(ctx, `SELECT message_id FROM proactive_pending_wakes WHERE room_id=$1 AND tracking_item_id=$2 AND source='routine' AND delivered_at IS NOT NULL`, roomID, id).Scan(&msg); err != nil {
+				t.Fatalf("manual wake missing: %v", err)
 			}
-			steerInput(ordinal, map[string]any{"invocationMessageIds": []string{msg}})
+			group := assign(key, map[string]any{"invocationMessageIds": []string{msg}})
+			blocked("pending Routine input")
+			complete(group, "applied")
 		}
-		attachWake(0, "review", active.ID)
+		manual("parcel", active.ID)
 		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out == nil || out.Source != "plan" {
 			t.Fatalf("steered reply lost its initial attribution: %+v %v", out, err)
 		}
@@ -280,6 +375,9 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 			}
 			return result.SequenceID, tx.Commit(ctx)
 		}
+		if _, err := admit("finished", runID); !errors.Is(err, agentsendmessage.ErrPresentationSequenceReplySourceUnavailable) {
+			t.Fatalf("finished Run queued a late reply: %v", err)
+		}
 		queued, err := admit("follow-up", planRun)
 		if err != nil {
 			t.Fatal(err)
@@ -290,16 +388,8 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 		if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", queued) != 1 {
 			t.Fatal("open steer did not deliver")
 		}
-		// Retracting a Pocket Note must not erase the Run's reason to stop.
-		if _, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Delete: []reminder.TrackingVersion{{ID: active.ID, ExpectedRevision: active.Revision}}}); err != nil {
-			t.Fatal(err)
-		}
-		if countRows(t, env, "SELECT count(*) FROM memory_index.tracking_items WHERE id=$1", active.ID) != 0 {
-			t.Fatal("withdrawn item survived")
-		}
-		if _, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); !errors.Is(err, proactive.ErrFollowUpEnded) {
-			t.Fatalf("late reply after retraction: %v", err)
-		}
+		restore(t, "extra-check", active)
+		blocked("recreated item")
 		if _, err := admit("late", planRun); !errors.Is(err, agentsendmessage.ErrPresentationSequenceReplySourceUnavailable) {
 			t.Fatalf("accepted a closed sequence: %v", err)
 		}
@@ -330,13 +420,15 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 			t.Fatal(err)
 		}
 		flight := next.Items[0]
-		attachWake(1, "scheduled", flight.ID)
+		manual("travel", flight.ID)
+		// Assignment precedes admission, but application follows the first bubble.
+		pending := assign("human", human)
 		second := checkNext(queued, "flight")
-		// A Human takes over the same Run after its first flight bubble.
-		steerInput(2, json.RawMessage(`{"acceptedNotification":{"messages":[{"messageKind":"agent_runtime","humanWaiting":true}]}}`))
 		if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: flight.ID, ExpectedRevision: flight.Revision}); err != nil {
 			t.Fatal(err)
 		}
+		blocked("closed manual Routine")
+		complete(pending, "applied")
 		checkNext(second, "human")
 		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out != nil {
 			t.Fatalf("Human card decision treated as an autonomous follow-up: %+v %v", out, err)

@@ -1320,10 +1320,10 @@ func (q *Queries) LockRoomDocumentMessageReference(ctx context.Context, arg Lock
 }
 
 const resolveMessageRunClaim = `-- name: ResolveMessageRunClaim :one
-SELECT run.run_id
+SELECT run.run_id, (run.status='running')::boolean AS running
 FROM agent_local_runs run
 JOIN agent_execution_contexts context ON context.context_key=run.context_key
-WHERE run.run_id=$1::text AND run.status='running'
+WHERE run.run_id=$1::text AND run.status IN ('running','succeeded','failed','canceled')
   AND context.tenant_id=$2::text
   AND context.agent_actor_id=$3::text
   AND collaboration_membership_room_id(run.status_room_id)=collaboration_membership_room_id($4::text)
@@ -1336,18 +1336,23 @@ type ResolveMessageRunClaimParams struct {
 	RoomID       string `json:"room_id"`
 }
 
-// A Run an Agent request names owns the Message only while it runs, belongs
-// to the author and shows its status in the Message's collaboration Room.
-func (q *Queries) ResolveMessageRunClaim(ctx context.Context, arg ResolveMessageRunClaimParams) (string, error) {
+type ResolveMessageRunClaimRow struct {
+	RunID   string `json:"run_id"`
+	Running bool   `json:"running"`
+}
+
+// Verify provenance even if the Run finished while a send was staged.
+// Only a running Run can own a new Message.
+func (q *Queries) ResolveMessageRunClaim(ctx context.Context, arg ResolveMessageRunClaimParams) (ResolveMessageRunClaimRow, error) {
 	row := q.db.QueryRow(ctx, resolveMessageRunClaim,
 		arg.RunID,
 		arg.TenantID,
 		arg.AgentActorID,
 		arg.RoomID,
 	)
-	var run_id string
-	err := row.Scan(&run_id)
-	return run_id, err
+	var i ResolveMessageRunClaimRow
+	err := row.Scan(&i.RunID, &i.Running)
+	return i, err
 }
 
 const updateRoom = `-- name: UpdateRoom :one

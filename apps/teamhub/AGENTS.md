@@ -247,10 +247,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   Delivery workers lock all open items for the batch in ID order, then
   publish in queue order. Memory takes non-key update locks until linked
   Routines are removed so a scheduled fire can finish its foreign key check.
-  Presentation sequences recheck the items behind inputs attached by
-  `agent_presentation_sequences.created_at` before each bubble. Later steers,
-  Human chat and card decisions can authorize fresh replies only. Only initial
-  wakes attribute output.
+  `internal/proactive` resolves the verified Run's inputs for Room sends,
+  direct sends, sequences and Task delegation. Finishing a Run ends live
+  attribution but preserves the check. Manual linked Routine fires record
+  a delivered wake immediately. Only confirmed steers count, as of their
+  application time. Each bubble uses the inputs effective by
+  `agent_presentation_sequences.created_at`. Later Human chat and card
+  decisions can authorize fresh replies only. Only initial wakes attribute
+  output. Check the item's creation time against wake delivery or Task
+  delegation so restoring a deleted source cannot revive earlier work.
   A single-item wake can supply a missing Task link. An ambiguous batch
   keeps its quiet Task unbound if any matter remains open.
   Nightly cleanup repairs leftover schedules and deletes completions after

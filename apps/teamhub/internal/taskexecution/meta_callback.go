@@ -59,7 +59,7 @@ func AppendMetaCallback(ctx context.Context, queries *store.Queries, input MetaC
 	// A stopped preparation may settle privately, but its report must
 	// never advance the Meta inbox or notify a live call.
 	if callback.TrackingItemID.Valid {
-		_, err := queries.LockOpenTrackingItem(ctx, store.LockOpenTrackingItemParams{TenantID: input.TenantID, ID: callback.TrackingItemID.String})
+		_, err := queries.LockOpenTrackingItem(ctx, store.LockOpenTrackingItemParams{TenantID: input.TenantID, ID: callback.TrackingItemID.String, OriginAt: callback.CreatedAt})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return MetaCallbackMessage{}, nil
 		}

@@ -28,20 +28,27 @@ func RunClaim(ctx context.Context) string {
 // author Agent's and shows its status in the collaboration Room of roomID.
 // Anything else leaves the Message without a Run rather than failing it.
 func ResolveRunClaim(ctx context.Context, queries *store.Queries, tenantID, agentActorID, roomID string) (pgtype.Text, error) {
+	run, err := ResolveRunProvenance(ctx, queries, tenantID, agentActorID, roomID)
+	if err != nil || !run.Running {
+		return pgtype.Text{}, err
+	}
+	return pgtype.Text{String: run.RunID, Valid: true}, nil
+}
+
+// ResolveRunProvenance verifies the author and Room of the claimed Run.
+// Finishing a Run ends live attribution but cannot remove its cancellation guard.
+func ResolveRunProvenance(ctx context.Context, queries *store.Queries, tenantID, agentActorID, roomID string) (store.ResolveMessageRunClaimRow, error) {
 	claim := RunClaim(ctx)
 	if claim == "" {
-		return pgtype.Text{}, nil
+		return store.ResolveMessageRunClaimRow{}, nil
 	}
-	runID, err := queries.ResolveMessageRunClaim(ctx, store.ResolveMessageRunClaimParams{
+	run, err := queries.ResolveMessageRunClaim(ctx, store.ResolveMessageRunClaimParams{
 		RunID: claim, TenantID: tenantID, AgentActorID: agentActorID, RoomID: roomID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return pgtype.Text{}, nil
+		return store.ResolveMessageRunClaimRow{}, nil
 	}
-	if err != nil {
-		return pgtype.Text{}, err
-	}
-	return pgtype.Text{String: runID, Valid: true}, nil
+	return run, err
 }
 
 func messageRun(ctx context.Context, queries *store.Queries, draft Draft) (pgtype.Text, error) {

@@ -238,6 +238,7 @@ WHERE tenant_id=sqlc.arg(tenant_id) AND tracking_item_id=ANY(sqlc.arg(ids)::text
 -- name: LockOpenTrackingItem :one
 SELECT id FROM memory_index.tracking_items
 WHERE tenant_id=sqlc.arg(tenant_id) AND id=sqlc.arg(id) AND status='open'
+  AND created_at<=sqlc.arg(origin_at)::timestamptz
 FOR SHARE;
 
 -- name: IsTrackingItemClosed :one
