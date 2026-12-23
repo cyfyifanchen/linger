@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_PART_CHARS } from "../../src/memory/session-parts.js";
 import {
   refreshPocketNoteTrackingItems,
+  teamHubTrackingItemStore,
   trackingSessionPath,
   updateTrackingItems,
   type TrackingItem,
@@ -60,6 +61,116 @@ describe("nightly tracking reconciliation", () => {
     );
   });
 
+  it.each([true, false])(
+    "keeps legacy destructive pruning off the wire when cleanup is %s",
+    async (prune) => {
+      const requests: Request[] = [];
+      const store = teamHubTrackingItemStore({
+        baseUrl: "https://teamhub.test",
+        token: "memory-test",
+        fetch: async (url, init) => {
+          requests.push(new Request(url, init));
+          return Response.json({ items: [], deleted: [] });
+        },
+      });
+      const changes = {
+        create: [],
+        update: [],
+        delete: [{ id: item(1).id, expected_revision: 3 }],
+        prune,
+      };
+      await store.apply(owner, changes);
+      expect(requests).toHaveLength(1);
+      const request = requests[0]!;
+      expect(await request.json()).toEqual({ ...changes, prune: false });
+      expect(request.headers.get("X-TeamHub-Prune-Closed")).toBe(
+        prune ? "true" : null,
+      );
+      expect(request.headers.get("authorization")).toBe("Bearer memory-test");
+    },
+  );
+
+  it.each([
+    ["One refund reminder", "Reminder delivered", "done"],
+    ["Track refund through deposit", "Merchant accepted the claim", "open"],
+    ["Track refund through deposit", "Deposit verified", "done"],
+    ["One interview debrief", "Human already debriefed", "done"],
+    ["Track refund through deposit", "Human cancelled follow-up", "done"],
+  ] as const)(
+    "keeps the original ID for %s when %s",
+    async (goal, progress, status) => {
+      const current = { ...item(1), content: goal, kind: "question" as const };
+      const { store, apply, plan } = setup([
+        { ...current, notified_message_ids: ["sent_earlier", "sent_later"] },
+      ]);
+      const content = goal + " — " + progress;
+      await updateTrackingItems(
+        { ...input, sessions: [{ path: source, content: progress }] },
+        store,
+        async ({ user, system }) => {
+          const payload = JSON.parse(user);
+          expect(system).toContain("requested endpoint");
+          expect(system).toContain("successful delivery");
+          if (payload.phase === "extract") return { create: [] };
+          expect(payload.current_items).toEqual([current]);
+          return {
+            matched: [],
+            update: [
+              {
+                ...fields,
+                id: current.id,
+                kind: current.kind,
+                status,
+                content,
+              },
+            ],
+          };
+        },
+      );
+      expect(apply.mock.calls[0]![1]).toMatchObject({
+        create: [],
+        delete: [],
+        update: [
+          {
+            id: current.id,
+            expected_revision: current.revision,
+            status,
+            content,
+          },
+        ],
+      });
+      if (status === "done") expect(plan).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not re-plan repeated evidence or reopen a retained completion", async () => {
+    const open = item(1),
+      closed = item(2, "done");
+    const { store, apply, plan } = setup([open, closed]);
+    await updateTrackingItems(input, store, async ({ user }) =>
+      JSON.parse(user).phase === "extract"
+        ? { create: [fields] }
+        : {
+            matched: ["C1"],
+            update: [
+              { ...fields, id: open.id, status: "open" },
+              {
+                ...fields,
+                id: closed.id,
+                status: "open",
+                content: "Late update",
+              },
+            ],
+          },
+    );
+    expect(apply.mock.calls[0]![1]).toEqual({
+      create: [],
+      update: [],
+      delete: [],
+      prune: true,
+    });
+    expect(plan).not.toHaveBeenCalled();
+  });
   it("updates in place at the observed revision and retains vague time", async () => {
     const { store, apply } = setup([item(1)]);
     await updateTrackingItems(input, store, async ({ user }) =>
@@ -217,6 +328,81 @@ describe("nightly tracking reconciliation", () => {
       delete: [],
       prune: true,
     });
+  });
+  it("reviews only idle open matters on their three-month anniversary, even without Sessions", async () => {
+    const old = { ...item(1), updated_at: "2026-01-31T12:00:00" };
+    const uncertain = { ...old, id: item(2).id };
+    const { store, apply, plan } = setup([
+      old,
+      uncertain,
+      { ...old, id: item(3).id, due_at: "2026-09-01T08:00:00Z" },
+      {
+        ...old,
+        id: item(4).id,
+        routines: [{ routine_id: "r1", purpose: "Wait for the quote" }],
+      },
+      { ...old, id: item(5).id, status: "done" },
+      { ...old, id: item(6).id, updated_at: "2026-03-31T12:00:00" },
+    ]);
+    const result = await updateTrackingItems(
+      { ...input, date: "2026-04-30", sessions: [] },
+      store,
+      async ({ user }) => {
+        const request = JSON.parse(user);
+        expect(request.phase).toBe("review");
+        expect(request.current_items).toEqual([old, uncertain]);
+        return { close: [old.id] };
+      },
+    );
+    expect(result.updated).toBe(1);
+    expect(apply.mock.calls[0]![1]).toMatchObject({
+      prune: true,
+      delete: [],
+      update: [
+        {
+          id: old.id,
+          expected_revision: 3,
+          status: "done",
+          source_ref: source,
+        },
+      ],
+    });
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  it("skips routine daytime passes and does not review the same matter every day", async () => {
+    const { store } = setup([
+      { ...item(1), updated_at: "2026-01-12T12:00:00" },
+    ]);
+    const model = vi.fn().mockResolvedValue({ close: [] });
+    for (const date of [
+      "2026-04-11",
+      "2026-04-12",
+      "2026-04-13",
+      "2026-05-12",
+    ]) {
+      await updateTrackingItems({ ...input, date, sessions: [] }, store, model);
+    }
+    await updateTrackingItems(
+      { ...input, date: "2026-04-12", sessions: [], prune: false },
+      store,
+      model,
+    );
+    expect(model).toHaveBeenCalledTimes(2);
+  });
+
+  it("cannot close a different item through an idle review", async () => {
+    const { store, apply } = setup([
+      { ...item(1), updated_at: "2026-01-12T12:00:00" },
+    ]);
+    await expect(
+      updateTrackingItems(
+        { ...input, date: "2026-04-12", sessions: [] },
+        store,
+        async () => ({ close: [item(2).id] }),
+      ),
+    ).rejects.toThrow("Unknown Tracking Item review target");
+    expect(apply).not.toHaveBeenCalled();
   });
   it("propagates a revision conflict without falling back to delete and recreate", async () => {
     const { store, apply } = setup([item(1)]);

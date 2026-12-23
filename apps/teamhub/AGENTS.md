@@ -225,6 +225,27 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   preview shows the Room and the first 120 characters of the instruction,
   while its confirmation binds the whole instruction.
 
+- Tracking Item lists, proactive previews and plan lookups select open items
+  regardless of age or due date. Only enabled Routines count as active checks.
+  A change to kind, content, due time or due text on an open item, or a status
+  change, advances `updated_at`. A citation change alone leaves it unchanged.
+  A direct AnotherMe Message can name open items at their current revisions.
+  Its commit appends only that Message ID to each named item's
+  `notified_message_ids`. This leaves the revision and inactivity clock alone.
+  A conflict rolls back the entire send. A replay returns the original receipt.
+  Closing an item also deletes linked Routines with Room events and removes
+  undelivered single-item wakes in the same transaction. Closed IDs reject
+  further edits and scheduling. Quiet plans carry their IDs and reload open
+  items before delivery. A delegated preparation can bind one open item in
+  its coordinator callback. A stopped preparation settles privately. Its
+  callback and a late reply to an exclusively closed set of items are
+  suppressed. A Run with Human input remains an ordinary conversation.
+  A single-item wake can supply a missing Task link. An ambiguous batch
+  keeps its quiet Task unbound if any matter remains open.
+  Nightly cleanup repairs leftover schedules and deletes completions after
+  three calendar months. Both the legacy `prune` body flag and the
+  `X-TeamHub-Prune-Closed` header select this policy. Pocket Note
+  retractions still delete explicitly.
 - A Room permits 100 Routines: recurring ones count while they exist, and
   one-shot ones count until they fire. There is no separate one-shot limit.
   Interval Routines store `interval_minutes` (10 to 10080 in 10-minute

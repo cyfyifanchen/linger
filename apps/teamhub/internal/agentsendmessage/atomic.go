@@ -11,6 +11,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 )
 
 type PreparedUpload struct {
@@ -71,8 +73,9 @@ func (s *PreparedSegment) UnmarshalJSON(data []byte) error {
 }
 
 type AtomicInput struct {
-	Segments []PreparedSegment `json:"segments"`
-	Uploads  []PreparedUpload  `json:"uploads"`
+	Segments      []PreparedSegment          `json:"segments"`
+	Uploads       []PreparedUpload           `json:"uploads"`
+	TrackingItems []reminder.TrackingVersion `json:"tracking_items,omitempty"`
 }
 type Resource struct {
 	Kind                   string                 `json:"kind"`
@@ -106,6 +109,7 @@ const (
 
 var uploadIDPattern = regexp.MustCompile(`^upload_[0-9]+$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var trackingItemPattern = regexp.MustCompile(`^ti_[a-f0-9]{32}$`)
 
 // ValidateAtomicInput runs before staging any request bytes. Object keys are
 // transport identities and deliberately excluded from the business receipt.
@@ -264,6 +268,24 @@ func normalizeAtomicInput(input Input) (normalizedInput, error) {
 	if err != nil {
 		return normalizedInput{}, err
 	}
+	// A send names a set of matters. Use the same order for the receipt
+	// and for row locks, even when a retry lists them in reverse.
+	intent := *input.Atomic
+	if len(intent.TrackingItems) > 0 {
+		if normalized.target.kind != "room" {
+			return normalizedInput{}, ErrInvalid
+		}
+		intent.TrackingItems = slices.Clone(intent.TrackingItems)
+		slices.SortFunc(intent.TrackingItems, func(a, b reminder.TrackingVersion) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+		for i, item := range intent.TrackingItems {
+			if !trackingItemPattern.MatchString(item.ID) || item.ExpectedRevision < 1 || (i > 0 && item.ID == intent.TrackingItems[i-1].ID) {
+				return normalizedInput{}, ErrInvalid
+			}
+		}
+		normalized.trackingItems = intent.TrackingItems
+	}
 	canonical, err := json.Marshal(struct {
 		InboxID, SourceMessageID string
 		SourceInboxIDs           []string
@@ -271,7 +293,7 @@ func normalizeAtomicInput(input Input) (normalizedInput, error) {
 		Continues                bool   `json:",omitempty"`
 		CardTitle                string `json:",omitempty"`
 		CardKind                 string `json:",omitempty"`
-	}{normalized.target.raw, input.SourceMessageID, append([]string{}, input.SourceInboxIDs...), input.Atomic, input.Continues, input.CardTitle, input.CardKind})
+	}{normalized.target.raw, input.SourceMessageID, append([]string{}, input.SourceInboxIDs...), &intent, input.Continues, input.CardTitle, input.CardKind})
 	if err != nil {
 		return normalizedInput{}, ErrInvalid
 	}

@@ -724,23 +724,25 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   for the Wiki. The day read (`day-read.ts`, one memory Agent task) reads the day's raw conversations once
   and writes the memory.md edits, then `timeline/daily/<date>.md`, which is indexed beside the Wiki pages
   as a `period_summary` source, never as Raw. Daily keeps no long-lived entities and builds no graph.
-  After the day read, the same person's `prompts/tracking/tracking-items.md` updates that Human's Tracking Items
-  (`memory_index.tracking_items`). The input is the full text of every Session that day (Pocket Notes included) and
-  the existing items; the model returns only creations and deletions, and items are never edited in place. It keeps
-  only dated arrangements from meetings and the Human's own words (appointments, classes, trips, bookings), promises
-  between people, unanswered questions, things blocked on outside conditions and things the Human explicitly asked to
-  track; ordinary tasks given to Agents, finished items and Agents' requests and suggestions are left out. The call
-  always uses low reasoning effort, and its input carries the program-computed dates and weekdays of the next 14
-  days plus the end dates of this week, next week and this month; a relative period always resolves to its last day.
-  When the day's Sessions exceed 100,000 characters in total, they are read in parts (a very large single Session is
-  split by lines), each part seeing the items left by the previous one, and only the net result is written in one
-  transaction at the end. An item with `due_at` is removed once past; an item without a time is kept three months
-  (deleting and recreating restarts the clock), and the list endpoint filters expired items too. If any check fails
-  (source numbers, deletion ownership, 200-character content, ISO times or the 100-items-per-person cap), nothing is
-  written; a failure of this step fails that person's Daily for the day, which retries as a calendar task, and the
-  Daily output is rewritten unchanged. Each person runs independently: scheduling isolates people and retries only
-  those who failed; a manual `daily` without a subject keeps going after one person fails and reports the errors at
-  the end.
+  After the day read, `prompts/memory/tracking/tracking-items.md` extracts candidates from that
+  Human's Sessions, including Pocket Notes. Memory compares them with existing Tracking Items in
+  pages of 100. It preserves the requested endpoint and supporting progress in the same item.
+  Reconciliation, Pocket Note refresh and idle review omit `notified_message_ids` from
+  model input. AnotherMe can look up relevant sends separately when deciding what to say.
+  One-time reminders and check-ins end after successful delivery or when already covered.
+  Outcome tracking continues through partial progress, missed dates and unavailable evidence.
+  A confirmed change updates the business date. Explicit cancellation closes the obligation.
+  Reconciliation skips unchanged facts and uses retained completions to avoid duplicate
+  creations. TeamHub commits up to 200 changes per batch. AnotherMe plans
+  Routines for new or changed open items.
+  Daily also runs maintenance on days without Sessions. On each local monthly anniversary
+  from month three after the last substantive update (clamped to month end), Memory reviews
+  open items with no future deadline or active Routine. The model can close only IDs from that
+  page whose evidence shows no follow-up remains. Uncertain outcomes and ongoing commitments
+  stay open. A day without Sessions or review candidates needs no tracking model call.
+  The final nightly batch sets `X-TeamHub-Prune-Closed: true` with `prune: false` in the
+  body. Older TeamHub servers ignore the header, apply edits and skip cleanup. Meeting
+  and Pocket Note updates omit the header. Each person's Daily retries independently.
 - The day read maintains memory.md in the same task as the Daily, before it: the day's raw conversations go to the model, which returns only add, replace and delete edits (a day too large for one task falls back to separate calls that read it in parts above 100,000 characters, with the Daily); an edit drawn from a Session must quote the Human's words found in that Session. The checked edits become one new TeamHub `user_memory_revisions` version for the day, projected to the read-only `me/memory.md`. Days without Sessions skip the step. Each written Weekly updates it the same way, and TeamHub calls `POST /internal/v1/profile-memory-syncs` about a minute after each Profile publication, merging the newer Revision against memory.md's `base_profile_revision_id` (the first one builds memory.md); if local publication fails after the Profile Revision is stored, the job retries the projection and its Memory revision marker without running the model again. Syncing the same Revision also restores a missing `memory.revision` marker so the Agent can mount Memory again. Apart from those Profile syncs, memory.md has no daytime writes. Rollback: `pnpm --filter @linger/node-services memory:user-memory:rollback <memory-subject-key> <version>`.
 - Weekly on its set day (`weekly`): per AnotherMe, isolated and in parallel, each Subject with its own collection and
   prompt. It still waits for the same midnight's Daily task to succeed (when every AnotherMe fails, Daily still blocks

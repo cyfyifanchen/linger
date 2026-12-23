@@ -94,51 +94,6 @@ func (q *Queries) GetLatestProactiveGuideline(ctx context.Context, arg GetLatest
 	return i, err
 }
 
-const getRunProactiveWakeSource = `-- name: GetRunProactiveWakeSource :one
-SELECT wake.source FROM agent_local_run_inputs relation
-JOIN agent_runtime_inputs input
-  ON input.context_key=relation.context_key AND input.input_id=relation.input_id
-JOIN proactive_pending_wakes wake
-  ON wake.room_id=$1::text AND wake.message_id IS NOT NULL
- AND (input.source_message_id=wake.message_id
-      OR jsonb_typeof(input.payload->'invocationMessageIds')='array'
-         AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
-WHERE relation.run_id=$2::text AND relation.relation='initial'
-  AND wake.delivered_at IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM agent_local_run_inputs human_relation
-    JOIN agent_runtime_inputs human_input
-      ON human_input.context_key=human_relation.context_key
-     AND human_input.input_id=human_relation.input_id
-    JOIN messages human_message ON human_message.room_id=wake.room_id
-     AND (human_input.source_message_id=human_message.id
-          OR jsonb_typeof(human_input.payload->'invocationMessageIds')='array'
-             AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
-    JOIN actors human_author ON human_author.id=human_message.author_actor_id
-    WHERE human_relation.run_id=relation.run_id
-      AND human_message.message_kind='conversation' AND human_author.kind='human'
-  )
-ORDER BY wake.delivered_at, wake.id
-LIMIT 1
-`
-
-type GetRunProactiveWakeSourceParams struct {
-	RoomID string `json:"room_id"`
-	RunID  string `json:"run_id"`
-}
-
-// The source of the delivered proactive wake that started this Run in this
-// Room, if one did. A Room notification input names the Messages it carries
-// in payload invocationMessageIds. A wake steered into a Run already answering
-// the Human does not make that Run proactive. Mixed initial inputs and any
-// Human input already attached when this Message is sent keep it ordinary.
-func (q *Queries) GetRunProactiveWakeSource(ctx context.Context, arg GetRunProactiveWakeSourceParams) (string, error) {
-	row := q.db.QueryRow(ctx, getRunProactiveWakeSource, arg.RoomID, arg.RunID)
-	var source string
-	err := row.Scan(&source)
-	return source, err
-}
-
 const hasProactiveSignalForSource = `-- name: HasProactiveSignalForSource :one
 SELECT EXISTS(
   SELECT 1 FROM proactive_potential_items
@@ -242,9 +197,8 @@ func (q *Queries) ListAnotherMeConnectionsWithoutListener(ctx context.Context, a
 const listProactiveTrackingItems = `-- name: ListProactiveTrackingItems :many
 SELECT id,kind,content,due_at FROM memory_index.tracking_items
 WHERE tenant_id=$1::text AND owner_actor_id=$2::text AND status='open'
-  AND coalesce(due_at>=now(),created_at>=now()-interval '3 months')
-ORDER BY due_at NULLS LAST,created_at
-LIMIT 100
+ORDER BY abs(extract(epoch FROM (due_at - now()))) NULLS LAST, updated_at DESC, id
+LIMIT 101
 `
 
 type ListProactiveTrackingItemsParams struct {
@@ -259,8 +213,8 @@ type ListProactiveTrackingItemsRow struct {
 	DueAt   pgtype.Timestamptz `json:"due_at"`
 }
 
-// The Human's current Tracking Items, by Memory's rule: current until due, or
-// for three months when undated.
+// Use the nearest deadlines on both sides of now. One lookahead row lets
+// the Agent distinguish a complete list from a bounded prompt preview.
 func (q *Queries) ListProactiveTrackingItems(ctx context.Context, arg ListProactiveTrackingItemsParams) ([]ListProactiveTrackingItemsRow, error) {
 	rows, err := q.db.Query(ctx, listProactiveTrackingItems, arg.TenantID, arg.OwnerActorID)
 	if err != nil {
@@ -276,6 +230,77 @@ func (q *Queries) ListProactiveTrackingItems(ctx context.Context, arg ListProact
 			&i.Content,
 			&i.DueAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunFollowUpOrigins = `-- name: ListRunFollowUpOrigins :many
+SELECT coalesce(wake.source,'task')::text AS source,
+       coalesce(wake.tracking_item_id,callback.tracking_item_id,'')::text AS tracking_item_id,
+       wake.plan_item_ids
+FROM agent_local_run_inputs relation
+JOIN agent_runtime_inputs input
+  ON input.context_key=relation.context_key AND input.input_id=relation.input_id
+LEFT JOIN proactive_pending_wakes wake
+  ON wake.room_id=$1::text AND wake.message_id IS NOT NULL
+ AND (input.source_message_id=wake.message_id
+      OR jsonb_typeof(input.payload->'invocationMessageIds')='array'
+         AND input.payload->'invocationMessageIds' @> to_jsonb(wake.message_id))
+ AND wake.delivered_at IS NOT NULL
+LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%'
+ AND callback.task_id=substr(input.source_inbox_id,10)
+ AND callback.coordinator_context_key=relation.context_key
+ AND callback.tracking_item_id IS NOT NULL
+WHERE relation.run_id=$2::text AND relation.relation='initial'
+  AND (wake.id IS NOT NULL OR callback.task_id IS NOT NULL)
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_local_run_inputs human_relation
+    JOIN agent_runtime_inputs human_input
+      ON human_input.context_key=human_relation.context_key
+     AND human_input.input_id=human_relation.input_id
+    JOIN messages human_message ON human_message.room_id=$1::text
+     AND (human_input.source_message_id=human_message.id
+          OR jsonb_typeof(human_input.payload->'invocationMessageIds')='array'
+             AND human_input.payload->'invocationMessageIds' @> to_jsonb(human_message.id))
+    JOIN actors human_author ON human_author.id=human_message.author_actor_id
+    WHERE human_relation.run_id=relation.run_id
+      AND human_message.message_kind='conversation' AND human_author.kind='human'
+  )
+ORDER BY wake.delivered_at, wake.id
+`
+
+type ListRunFollowUpOriginsParams struct {
+	RoomID string `json:"room_id"`
+	RunID  string `json:"run_id"`
+}
+
+type ListRunFollowUpOriginsRow struct {
+	Source         string   `json:"source"`
+	TrackingItemID string   `json:"tracking_item_id"`
+	PlanItemIds    []string `json:"plan_item_ids"`
+}
+
+// Delivered wakes and linked Task callbacks that started this Run in this
+// Room, if one did. A Room notification input names the Messages it carries
+// in payload invocationMessageIds. A wake steered into a Run already answering
+// the Human does not make that Run proactive. Mixed initial inputs and any
+// Human input already attached when this Message is sent keep it ordinary.
+func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowUpOriginsParams) ([]ListRunFollowUpOriginsRow, error) {
+	rows, err := q.db.Query(ctx, listRunFollowUpOrigins, arg.RoomID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunFollowUpOriginsRow{}
+	for rows.Next() {
+		var i ListRunFollowUpOriginsRow
+		if err := rows.Scan(&i.Source, &i.TrackingItemID, &i.PlanItemIds); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

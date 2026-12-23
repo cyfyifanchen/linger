@@ -1069,20 +1069,21 @@ type MemoryIndexSourceVersion struct {
 }
 
 type MemoryIndexTrackingItem struct {
-	ID             string             `json:"id"`
-	TenantID       string             `json:"tenant_id"`
-	OwnerActorID   string             `json:"owner_actor_id"`
-	Kind           string             `json:"kind"`
-	Content        string             `json:"content"`
-	DueAt          pgtype.Timestamptz `json:"due_at"`
-	SourceRef      string             `json:"source_ref"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	DueText        pgtype.Text        `json:"due_text"`
-	SourceDate     pgtype.Date        `json:"source_date"`
-	SourceTimezone string             `json:"source_timezone"`
-	Status         string             `json:"status"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	Revision       int64              `json:"revision"`
+	ID                 string             `json:"id"`
+	TenantID           string             `json:"tenant_id"`
+	OwnerActorID       string             `json:"owner_actor_id"`
+	Kind               string             `json:"kind"`
+	Content            string             `json:"content"`
+	DueAt              pgtype.Timestamptz `json:"due_at"`
+	SourceRef          string             `json:"source_ref"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	DueText            pgtype.Text        `json:"due_text"`
+	SourceDate         pgtype.Date        `json:"source_date"`
+	SourceTimezone     string             `json:"source_timezone"`
+	Status             string             `json:"status"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	Revision           int64              `json:"revision"`
+	NotifiedMessageIds []string           `json:"notified_message_ids"`
 }
 
 type MemorySourceAnotherMeSubject struct {
@@ -1484,6 +1485,7 @@ type ProactivePendingWake struct {
 	FiredRoutineInstruction pgtype.Text        `json:"fired_routine_instruction"`
 	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
 	Urgent                  bool               `json:"urgent"`
+	PlanItemIds             []string           `json:"plan_item_ids"`
 }
 
 type ProactivePotentialItem struct {
@@ -1933,6 +1935,7 @@ type TaskMetaCallback struct {
 	ThroughSeq            int64              `json:"through_seq"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	TrackingItemID        pgtype.Text        `json:"tracking_item_id"`
 }
 
 type TaskMetaCallbackMessage struct {

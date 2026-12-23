@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -26,23 +25,8 @@ type GuidelineSource func(context.Context, Owner) (Guideline, error)
 // Memory's nightly dreaming; a Human without one uses the default.
 func StoredGuideline(pool *pgxpool.Pool) GuidelineSource {
 	return func(ctx context.Context, owner Owner) (Guideline, error) {
-		row, err := store.New(pool).GetLatestProactiveGuideline(ctx, store.GetLatestProactiveGuidelineParams{
-			TenantID: owner.TenantID, OwnerActorID: owner.ActorID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return DefaultGuideline(), nil
-		}
-		if err != nil {
-			return Guideline{}, err
-		}
-		guideline := Guideline{Version: int(row.Version)}
-		if err := json.Unmarshal(row.Specific, &guideline.Specific); err != nil {
-			return Guideline{}, err
-		}
-		if len(guideline.Specific) > MaxSpecific {
-			guideline.Specific = guideline.Specific[:MaxSpecific]
-		}
-		return guideline, nil
+		version, specific, err := reminder.ReadGuideline(ctx, store.New(pool), owner.TenantID, owner.ActorID)
+		return Guideline{Version: version, Specific: specific}, err
 	}
 }
 
@@ -93,6 +77,9 @@ func record(ctx context.Context, queries *store.Queries, owner Owner, candidate 
 	return err
 }
 
+// ErrFollowUpEnded prevents late output from a wake whose matters all ended.
+var ErrFollowUpEnded = errors.New("tracking follow-up has ended")
+
 // RecordWakeAnswer runs in the transaction of a Message an agent posts: when it
 // is the AnotherMe of this direct Room speaking in a Run that a delivered
 // proactive wake started, its first Message there answers that wake and is
@@ -110,12 +97,22 @@ func RecordWakeAnswer(ctx context.Context, queries *store.Queries, tenantID, roo
 	if err != nil {
 		return err
 	}
-	source, err := queries.GetRunProactiveWakeSource(ctx, store.GetRunProactiveWakeSourceParams{RunID: localRunID, RoomID: roomID})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && source == reminder.SourceScheduled {
-		return nil
-	}
-	if err != nil {
+	origins, err := queries.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: localRunID, RoomID: roomID})
+	if err != nil || len(origins) == 0 {
 		return err
+	}
+	if ids := reminder.RunTrackingIDs(origins); len(ids) > 0 {
+		open, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: tenantID, OwnerActorID: direct.HumanActorID, Ids: ids})
+		if err != nil {
+			return err
+		}
+		if len(open) == 0 {
+			return ErrFollowUpEnded
+		}
+	}
+	source := origins[0].Source
+	if source == reminder.SourceScheduled || source == "task" {
+		return nil
 	}
 	return queries.CreateProactiveOutput(ctx, store.CreateProactiveOutputParams{
 		MessageID: messageID, TenantID: tenantID, OwnerActorID: direct.HumanActorID, RoomID: roomID,

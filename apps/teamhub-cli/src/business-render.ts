@@ -251,15 +251,32 @@ export function renderBusinessResult(command: string, result: Json): string {
   if (command === "tracking-items list")
     return list(
       "tracking item",
-      result.items as Json[],
+      (result.items as Json[]).map((item) => ({
+        ...item,
+        due: item.due_at ?? item.due_text,
+        notified: (item.notified_message_ids as string[] | undefined)?.join(
+          ", ",
+        ),
+        routines:
+          ((item.routines ?? []) as Json[])
+            .map(
+              (routine) =>
+                `${String(routine.routine_id)} (${String(routine.purpose)})`,
+            )
+            .join(", ") || undefined,
+      })),
       [
         ["ID", "id"],
+        ["REVISION", "revision"],
+        ["STATUS", "status"],
         ["KIND", "kind"],
-        ["DUE", "due_at"],
+        ["DUE", "due"],
         ["CONTENT", "content"],
-        ["SESSION", "session_path"],
+        ["SOURCE", "source_ref"],
+        ["ROUTINES", "routines"],
+        ["NOTIFIED MESSAGE IDS", "notified"],
       ],
-      undefined,
+      result.next_cursor || undefined,
     );
   if (
     command === "tracking-items add" ||

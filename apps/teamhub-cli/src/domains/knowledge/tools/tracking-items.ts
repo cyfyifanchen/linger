@@ -66,6 +66,12 @@ export const trackingItemSchema = z
       .int()
       .positive()
       .describe("Current concurrency version."),
+    notified_message_ids: z
+      .array(z.string().describe("ID of one sent message."))
+      .optional()
+      .describe(
+        "Sent message IDs, oldest first. Read relevant messages with teamhub message read when needed.",
+      ),
     routines: z
       .array(
         z
@@ -96,7 +102,7 @@ export const listTrackingItemsInputSchema = z
     include_closed: z
       .boolean()
       .optional()
-      .describe("Include done or expired items for reconciliation."),
+      .describe("Include retained done items for reconciliation."),
   })
   .strict()
   .describe("List current owner items by stable ID.");

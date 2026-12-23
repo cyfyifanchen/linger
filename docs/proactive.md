@@ -30,6 +30,54 @@ mail and a calendar change about the same meeting, share one run.
 
 A due reminder still arrives when its lookup adds nothing. A monitoring check stays silent unless something relevant changed or action is now due.
 
+Conversation and event reviews preview up to 100 open Tracking Items, giving
+priority to the nearest dates on either side of now. When the count or text
+budget cuts the list short, Another Me is prompted to check further pages
+before ruling out a match. Nightly planning splits long batches between
+items and checks each ID again when the Room is quiet.
+
+The Human's request determines when to stop. A one-time reminder ends on
+successful delivery. A requested debrief already covered by the Human needs
+no further prompt. A requested result stays open through partial progress.
+For an important deadline, check while action is possible and again at the
+promised time. Keep an overdue date until a new date is confirmed. Use a
+separate Routine for a retry, and explain a consequential delay once.
+
+The open-item preview stays short. The full list includes `notified_message_ids`
+in send order. Another Me checks relevant earlier messages when a repeated
+trigger, a delay or an outcome depends on what it already said. Each send
+explicitly names the open items it reports. The message and its links commit
+together. Retrying the same operation preserves one entry per item. Ordinary
+chat and silent checks add nothing. A sent message alone establishes neither
+acknowledgment nor the requested outcome. Earlier sends may be unavailable
+or predate tracking, so check current evidence before repeating a reminder.
+
+Closing a matter withdraws its Routines and undelivered single-item wakes
+immediately. A linked preparation may still finish privately. TeamHub checks
+the matter before notifying the coordinator and checks autonomous replies
+again before committing a Message. A Human joining a Run keeps ordinary
+replies available. Nightly maintenance reviews idle items after three months
+and keeps completion evidence for three months from closure.
+
+## Rolling upgrades
+
+Apply the tracking migrations before starting the new TeamHub. During the
+rollout, keep legacy Memory cleanup away from legacy TeamHub instances.
+Finish upgrading either side before the next nightly cleanup or pause that
+job during the overlap. New Memory sends `prune: false` with a closed-only
+cleanup header that old servers ignore. New TeamHub uses the closed-only
+policy for either request. A rollback to both old services restores the old
+cleanup behavior.
+
+Another Me checks the local command schema and the current item's
+`notified_message_ids` field before adding optional message or Task links.
+If either side lacks support, the ordinary command remains available.
+Only linked sends accumulate IDs. Missing history may omit earlier sends.
+Keep the same operation ID and payload when recovering an unknown outcome.
+Never drop a link to bypass a conflict. For unlinked preparation, a single
+wake item provides the Task link. A batch with several possible items stays
+quiet and unbound. Recheck the matter before delivering late work.
+
 ## Learning rules
 
 Each night, a model reads every message Another Me sent on its own with the 20

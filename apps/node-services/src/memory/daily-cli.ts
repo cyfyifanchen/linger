@@ -228,7 +228,6 @@ async function refreshDailyTracking(options: DailyOptions): Promise<void> {
         content: await fs.readFile(file, "utf8"),
       });
   }
-  if (files.length === 0) return;
   const sorted = files.sort((a, b) => a.path.localeCompare(b.path));
   // Only skip re-reading when the day's sole Session source is an unchanged
   // meeting already reconciled during the day. When other Session sources exist

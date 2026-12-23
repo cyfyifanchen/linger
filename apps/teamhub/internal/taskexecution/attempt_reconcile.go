@@ -274,7 +274,7 @@ func settleTaskTurn(
 // for. Only an idle report carries it; a failure is told in plain words.
 func taskDoneReminder(taskID string, quiet bool) string {
 	if quiet {
-		return quietTaskNote + "If it is done, send the user one reminder about the matter it prepared for, " +
+		return quietTaskNote + "If the result is still needed and due, send the user one reminder about the matter it prepared for, " +
 			"with its files from ./playground/" + taskID + "/ attached or its Document as a card, and nothing else about the Task."
 	}
 	return "If it is done, deliver it to the user with teamhub message card: a title, " +
@@ -283,7 +283,7 @@ func taskDoneReminder(taskID string, quiet bool) string {
 }
 
 // quietTaskNote tells the Meta that the user never saw a quiet Task start.
-const quietTaskNote = "You started it during a proactive wake or a Routine that serves a Tracking Item, so the user never saw it start. "
+const quietTaskNote = "You started this preparation privately. The user never saw it start. Recheck the linked Tracking Item before delivery. Skip stopped or superseded work. A Task report alone does not resolve the requested outcome. "
 
 func failTaskAttempt(
 	ctx context.Context,

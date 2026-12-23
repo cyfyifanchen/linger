@@ -59,6 +59,65 @@ func (q *Queries) AdvanceRoomReminderSchedule(ctx context.Context, arg AdvanceRo
 	return i, err
 }
 
+const appendTrackingNotification = `-- name: AppendTrackingNotification :execrows
+UPDATE memory_index.tracking_items
+SET notified_message_ids=array_append(notified_message_ids, $1::text)
+WHERE tenant_id=$2 AND owner_actor_id=$3
+  AND id=$4 AND revision=$5 AND status='open'
+  AND NOT ($1::text=ANY(notified_message_ids))
+`
+
+type AppendTrackingNotificationParams struct {
+	MessageID        string `json:"message_id"`
+	TenantID         string `json:"tenant_id"`
+	OwnerActorID     string `json:"owner_actor_id"`
+	ID               string `json:"id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+}
+
+// Delivery is evidence of a send, not progress on the matter. Keep the
+// business revision and inactivity clock unchanged.
+func (q *Queries) AppendTrackingNotification(ctx context.Context, arg AppendTrackingNotificationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, appendTrackingNotification,
+		arg.MessageID,
+		arg.TenantID,
+		arg.OwnerActorID,
+		arg.ID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const completeTrackingItem = `-- name: CompleteTrackingItem :execrows
+UPDATE memory_index.tracking_items SET status='done',revision=revision+1,
+ updated_at=CASE WHEN status='open' THEN now() ELSE updated_at END
+WHERE tenant_id=$1 AND owner_actor_id=$2
+  AND id=$3 AND revision=$4
+`
+
+type CompleteTrackingItemParams struct {
+	TenantID         string `json:"tenant_id"`
+	OwnerActorID     string `json:"owner_actor_id"`
+	ID               string `json:"id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+}
+
+func (q *Queries) CompleteTrackingItem(ctx context.Context, arg CompleteTrackingItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeTrackingItem,
+		arg.TenantID,
+		arg.OwnerActorID,
+		arg.ID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countRoomReminders = `-- name: CountRoomReminders :one
 SELECT count(*)::bigint
 FROM room_reminders
@@ -337,6 +396,21 @@ func (q *Queries) DeleteTrackingItemRoomReminders(ctx context.Context, arg Delet
 	return items, nil
 }
 
+const deleteUndeliveredTrackingWakes = `-- name: DeleteUndeliveredTrackingWakes :exec
+DELETE FROM proactive_pending_wakes
+WHERE tenant_id=$1 AND tracking_item_id=ANY($2::text[]) AND delivered_at IS NULL
+`
+
+type DeleteUndeliveredTrackingWakesParams struct {
+	TenantID string   `json:"tenant_id"`
+	Ids      []string `json:"ids"`
+}
+
+func (q *Queries) DeleteUndeliveredTrackingWakes(ctx context.Context, arg DeleteUndeliveredTrackingWakesParams) error {
+	_, err := q.db.Exec(ctx, deleteUndeliveredTrackingWakes, arg.TenantID, arg.Ids)
+	return err
+}
+
 const finishRoomReminderSchedule = `-- name: FinishRoomReminderSchedule :one
 UPDATE room_reminders
 SET enabled=false,
@@ -394,6 +468,8 @@ JOIN agent_registrations registration ON registration.represented_human_actor_id
  AND registration.tenant_id=item.tenant_id
 WHERE item.id=$1::text AND registration.actor_id=$2::text
   AND registration.agent_type='anotherme' AND registration.status<>'revoked'
+  AND item.status='open'
+FOR SHARE OF item
 `
 
 type GetAgentOwnedTrackingItemParams struct {
@@ -803,6 +879,24 @@ func (q *Queries) LockDueRoomReminderOccurrence(ctx context.Context, arg LockDue
 		&i.IntervalMinutes,
 	)
 	return i, err
+}
+
+const lockOpenTrackingItem = `-- name: LockOpenTrackingItem :one
+SELECT id FROM memory_index.tracking_items
+WHERE tenant_id=$1 AND id=$2 AND status='open'
+FOR SHARE
+`
+
+type LockOpenTrackingItemParams struct {
+	TenantID string `json:"tenant_id"`
+	ID       string `json:"id"`
+}
+
+func (q *Queries) LockOpenTrackingItem(ctx context.Context, arg LockOpenTrackingItemParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockOpenTrackingItem, arg.TenantID, arg.ID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockRoomReminder = `-- name: LockRoomReminder :one

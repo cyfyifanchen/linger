@@ -39,6 +39,47 @@ const command = (name: string) =>
   messageCommandDefinitions.find((item) => item.command[1] === name)!;
 
 describe("redesigned message inputs", () => {
+  it.each(["send", "card"])(
+    "names the reported matters on a %s",
+    async (name) => {
+      const first = "ti_" + "a".repeat(32);
+      const second = "ti_" + "b".repeat(32);
+      const entries: [string, string][] = [["--content", "Update"]];
+      if (name === "card") entries.push(["--title", "Results"]);
+      const normalize = (...refs: string[]) =>
+        command(name).normalize(
+          args([
+            ...entries,
+            ...refs.map((ref): [string, string] => ["--notify-item", ref]),
+          ]),
+          reader,
+        );
+      expect((await normalize()).input).not.toHaveProperty("tracking_items");
+      expect(
+        (await normalize(first + "@2", second + "@7")).input.tracking_items,
+      ).toEqual([
+        { id: first, expected_revision: 2 },
+        { id: second, expected_revision: 7 },
+      ]);
+      for (const invalid of [
+        first,
+        first + "@0",
+        first + "@1.5",
+        "bad@1",
+        first + "@9007199254740992",
+      ])
+        await expect(normalize(invalid)).rejects.toMatchObject({
+          code: "invalid_input",
+        });
+      await expect(normalize(first + "@1", first + "@2")).rejects.toMatchObject(
+        { code: "invalid_input" },
+      );
+      entries.push(["--thread", "thread_one"]);
+      await expect(normalize(first + "@1")).rejects.toMatchObject({
+        code: "usage",
+      });
+    },
+  );
   it("normalizes ordinary send into the same segments as complete input", async () => {
     const plain = await command("send").normalize(
       args([["--content", "Hello"]]),

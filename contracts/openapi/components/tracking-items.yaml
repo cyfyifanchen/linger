@@ -52,6 +52,10 @@ components:
             created_at: { type: string, format: date-time }
             updated_at: { type: string, format: date-time }
             revision: { type: integer, format: int64 }
+            notified_message_ids:
+              type: array
+              items: { type: string }
+              description: Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions.
             routines:
               type: array
               items:
@@ -92,7 +96,9 @@ components:
           type: array
           maxItems: 200
           items: { $ref: "#/components/schemas/TrackingItemVersion" }
-        prune: { type: boolean }
+        prune:
+          type: boolean
+          description: Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup.
     TrackingItemResult:
       type: object
       required: [items, deleted]

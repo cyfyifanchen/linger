@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // Tracking item errors map to invalid input, a stale revision, and a missing
@@ -48,12 +49,13 @@ type TrackingFields struct {
 // TrackingItem is one stored follow-up fact with the Routines that follow it.
 type TrackingItem struct {
 	TrackingFields
-	ID        string            `json:"id"`
-	Status    string            `json:"status"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-	Revision  int64             `json:"revision"`
-	Routines  []TrackingRoutine `json:"routines"`
+	ID                 string            `json:"id"`
+	Status             string            `json:"status"`
+	CreatedAt          time.Time         `json:"created_at"`
+	UpdatedAt          time.Time         `json:"updated_at"`
+	Revision           int64             `json:"revision"`
+	NotifiedMessageIDs []string          `json:"notified_message_ids"`
+	Routines           []TrackingRoutine `json:"routines"`
 }
 
 // TrackingCreate adds a tracking item; the idempotency key fixes its ID.
@@ -128,14 +130,14 @@ func trackingStableID(owner TrackingOwner, key string) string {
 }
 
 const trackingColumns = `i.id,i.kind,i.content,i.due_at,i.due_text,i.source_ref,
- i.source_date::text,i.source_timezone,i.status,i.created_at,i.updated_at,i.revision,
+ i.source_date::text,i.source_timezone,i.status,i.created_at,i.updated_at,i.revision,i.notified_message_ids,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('routine_id',r.id,'purpose',r.tracking_purpose) ORDER BY r.id)
- FROM room_reminders r WHERE r.tracking_item_id=i.id), '[]'::jsonb)`
+ FROM room_reminders r WHERE r.tracking_item_id=i.id AND r.enabled), '[]'::jsonb)`
 
 func scanTrackingItem(row pgx.Row) (TrackingItem, error) {
 	var item TrackingItem
 	var routines []byte
-	err := row.Scan(&item.ID, &item.Kind, &item.Content, &item.DueAt, &item.DueText, &item.SourceRef, &item.SourceDate, &item.SourceTimezone, &item.Status, &item.CreatedAt, &item.UpdatedAt, &item.Revision, &routines)
+	err := row.Scan(&item.ID, &item.Kind, &item.Content, &item.DueAt, &item.DueText, &item.SourceRef, &item.SourceDate, &item.SourceTimezone, &item.Status, &item.CreatedAt, &item.UpdatedAt, &item.Revision, &item.NotifiedMessageIDs, &routines)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TrackingItem{}, ErrTrackingNotFound
 	}
@@ -154,7 +156,7 @@ func (s *TrackingService) List(ctx context.Context, owner TrackingOwner, cursor 
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+trackingColumns+` FROM memory_index.tracking_items i
  WHERE tenant_id=$1 AND owner_actor_id=$2 AND i.id>$3
- AND ($5 OR (status='open' AND (due_at IS NULL OR due_at>=now()) AND created_at>now()-interval '3 months'))
+ AND ($5 OR status='open')
  ORDER BY i.id LIMIT $4`, owner.TenantID, owner.ActorID, cursor, limit+1, includeClosed)
 	if err != nil {
 		return TrackingPage{}, err
@@ -230,10 +232,16 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		}
 		ids = append(ids, id)
 	}
+	var stopped []string
 	for _, item := range changes.Update {
+		// A fresh citation alone leaves the progress clock unchanged. Late
+		// evidence cannot overwrite the endpoint of an already closed matter.
 		tag, e := tx.Exec(ctx, `UPDATE memory_index.tracking_items SET kind=$5,content=$6,due_at=$7,due_text=$8,
- source_ref=$9,source_date=$10::date,source_timezone=$11,status=$12,updated_at=now(),revision=revision+1
- WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.Status)
+ source_ref=$9,source_date=$10::date,source_timezone=$11,status=$12,
+ updated_at=CASE WHEN status IS DISTINCT FROM $12 OR
+   (kind,content,due_at,due_text) IS DISTINCT FROM ($5,$6,$7,$8)
+   THEN now() ELSE updated_at END,revision=revision+1
+ WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.Status)
 		if e != nil {
 			return TrackingResult{}, e
 		}
@@ -241,25 +249,35 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 			return TrackingResult{}, ErrTrackingConflict
 		}
 		ids = append(ids, item.ID)
+		if item.Status == "done" {
+			stopped = append(stopped, item.ID)
+		}
 	}
-	var pruned []string
+	// Retained completion evidence must not keep Routines or pending wakes
+	// alive. The retention window applies to the fact alone.
+	var closed []string
 	if changes.Prune {
-		rows, e := tx.Query(ctx, `SELECT id FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2
- AND (status='done' OR due_at<now() OR created_at<=now()-interval '3 months') FOR UPDATE`, owner.TenantID, owner.ActorID)
+		rows, e := tx.Query(ctx, `SELECT i.id FROM memory_index.tracking_items i
+ WHERE i.tenant_id=$1 AND i.owner_actor_id=$2 AND i.status='done'
+ AND (i.updated_at + interval '3 months' <= now()
+   OR i.id IN (SELECT tracking_item_id FROM room_reminders WHERE tenant_id=$1 AND tracking_item_id IS NOT NULL)
+   OR i.id IN (SELECT tracking_item_id FROM proactive_pending_wakes
+               WHERE tenant_id=$1 AND tracking_item_id IS NOT NULL AND delivered_at IS NULL))
+ FOR UPDATE`, owner.TenantID, owner.ActorID)
 		if e != nil {
 			return TrackingResult{}, e
 		}
-		if pruned, e = pgx.CollectRows(rows, pgx.RowTo[string]); e != nil {
+		if closed, e = pgx.CollectRows(rows, pgx.RowTo[string]); e != nil {
 			return TrackingResult{}, e
 		}
 	}
-	// The Routines serving deleted items go first, so each deletion is
+	// The Routines serving closed or retracted items go first, so each deletion is
 	// recorded in its Room instead of cascading silently.
-	deleting := append([]string{}, pruned...)
+	stopped = append(stopped, closed...)
 	for _, item := range changes.Delete {
-		deleting = append(deleting, item.ID)
+		stopped = append(stopped, item.ID)
 	}
-	if err := DeleteTrackingItemRoutinesTx(ctx, tx, owner.TenantID, deleting); err != nil {
+	if err := stopTrackingTx(ctx, tx, owner, stopped); err != nil {
 		return TrackingResult{}, err
 	}
 	for _, item := range changes.Delete {
@@ -272,8 +290,9 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		}
 		result.Deleted = append(result.Deleted, item.ID)
 	}
-	if len(pruned) > 0 {
-		rows, e := tx.Query(ctx, `DELETE FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=ANY($3) RETURNING id`, owner.TenantID, owner.ActorID, pruned)
+	if len(closed) > 0 {
+		rows, e := tx.Query(ctx, `DELETE FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2
+ AND id=ANY($3) AND updated_at + interval '3 months' <= now() RETURNING id`, owner.TenantID, owner.ActorID, closed)
 		if e != nil {
 			return TrackingResult{}, e
 		}
@@ -284,7 +303,7 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		result.Deleted = append(result.Deleted, ids...)
 	}
 	for _, id := range ids {
-		item, e := scanTrackingItem(tx.QueryRow(ctx, `SELECT `+trackingColumns+` FROM memory_index.tracking_items i WHERE tenant_id=$1 AND owner_actor_id=$2 AND i.id=$3`, owner.TenantID, owner.ActorID, id))
+		item, e := readTrackingItem(ctx, tx, owner, id)
 		if errors.Is(e, ErrTrackingNotFound) && changes.Prune {
 			continue
 		}
@@ -299,14 +318,45 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	return result, nil
 }
 
-// Done marks one tracking item done at its expected revision.
+// stopTrackingTx keeps the Room audit, schedule and pending delivery in the
+// same transaction as the decision to stop. A plan may still serve other IDs.
+func stopTrackingTx(ctx context.Context, tx pgx.Tx, owner TrackingOwner, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := DeleteTrackingItemRoutinesTx(ctx, tx, owner.TenantID, ids); err != nil {
+		return err
+	}
+	return store.New(tx).DeleteUndeliveredTrackingWakes(ctx, store.DeleteUndeliveredTrackingWakesParams{TenantID: owner.TenantID, Ids: ids})
+}
+
+// Done closes the item and stops its follow-ups at the expected revision.
 func (s *TrackingService) Done(ctx context.Context, owner TrackingOwner, version TrackingVersion) (TrackingItem, error) {
 	if version.ID == "" || version.ExpectedRevision < 1 {
 		return TrackingItem{}, ErrTrackingInvalid
 	}
-	// One statement keeps the revision check and state transition atomic.
-	return scanTrackingItem(s.pool.QueryRow(ctx, `WITH changed AS (
- UPDATE memory_index.tracking_items SET status='done',revision=revision+1,updated_at=now()
- WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 RETURNING *)
- SELECT `+trackingColumns+` FROM changed i`, owner.TenantID, owner.ActorID, version.ID, version.ExpectedRevision))
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return TrackingItem{}, err
+	}
+	defer tx.Rollback(ctx)
+	n, err := store.New(tx).CompleteTrackingItem(ctx, store.CompleteTrackingItemParams{TenantID: owner.TenantID, OwnerActorID: owner.ActorID, ID: version.ID, ExpectedRevision: version.ExpectedRevision})
+	if err != nil {
+		return TrackingItem{}, err
+	}
+	if n != 1 {
+		return TrackingItem{}, ErrTrackingConflict
+	}
+	if err := stopTrackingTx(ctx, tx, owner, []string{version.ID}); err != nil {
+		return TrackingItem{}, err
+	}
+	item, err := readTrackingItem(ctx, tx, owner, version.ID)
+	if err != nil {
+		return TrackingItem{}, err
+	}
+	return item, tx.Commit(ctx)
+}
+
+func readTrackingItem(ctx context.Context, tx pgx.Tx, owner TrackingOwner, id string) (TrackingItem, error) {
+	return scanTrackingItem(tx.QueryRow(ctx, `SELECT `+trackingColumns+` FROM memory_index.tracking_items i WHERE tenant_id=$1 AND owner_actor_id=$2 AND i.id=$3`, owner.TenantID, owner.ActorID, id))
 }

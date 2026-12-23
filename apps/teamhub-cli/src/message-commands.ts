@@ -25,6 +25,7 @@ import { CliError } from "./errors.js";
 import {
   conflictingFlags,
   inputIssue,
+  invalidFlag,
   invalidInput,
   missingFlag,
   missingMessage,
@@ -383,6 +384,39 @@ function assertNotStructuredMessageEnvelope(
   );
 }
 
+const notifyOption: CommandOption = {
+  description:
+    "Record this send on an open Tracking Item in your AnotherMe direct Room. Give <id>@<revision> from tracking-items list. Repeat for each matter actually reported.",
+  repeatable: true,
+};
+
+function notificationItems(args: CommandArguments) {
+  const refs = values(args, "--notify-item");
+  if (!refs.length) return {};
+  if (option(args, "--thread") !== undefined)
+    throw conflictingFlags(["--notify-item", "--thread"]);
+  const seen = new Set<string>();
+  const tracking_items = refs.map((ref) => {
+    const match = /^(ti_[a-f0-9]{32})@([1-9]\d*)$/u.exec(ref);
+    if (!match || !Number.isSafeInteger(Number(match[2])))
+      throw invalidFlag(
+        "--notify-item",
+        "invalid_format",
+        "use <id>@<revision> from tracking-items list.",
+      );
+    const id = match[1]!;
+    if (seen.has(id))
+      throw invalidFlag(
+        "--notify-item",
+        "conflict",
+        "give each Tracking Item only once.",
+      );
+    seen.add(id);
+    return { id, expected_revision: Number(match[2]) };
+  });
+  return { tracking_items };
+}
+
 async function normalizeSend(
   args: CommandArguments,
   reader: CommandInputReader,
@@ -446,7 +480,13 @@ async function normalizeSend(
     option(args, "--continuing") !== undefined ? { continues: true } : {};
   return {
     ...destination,
-    input: { ...routing, message_segments, ...source, ...continues },
+    input: {
+      ...routing,
+      message_segments,
+      ...source,
+      ...continues,
+      ...notificationItems(args),
+    },
   };
 }
 // A card is one light Message in the Room: a one-line title, a one-line result
@@ -481,6 +521,7 @@ async function normalizeCard(
     ...destination,
     input: {
       ...routing,
+      ...notificationItems(args),
       card_title: title,
       ...(kind ? { card_kind: kind } : {}),
       message_segments,
@@ -664,6 +705,7 @@ export const messageCommandDefinitions: readonly CommandDefinition[] = [
       ...targetOptions,
       ...bodyOptions,
       ...completeOptions,
+      "--notify-item": notifyOption,
       "--attach": {
         description:
           "Public file delivery appended after the body; repeatable, no directories.",
@@ -719,6 +761,7 @@ export const messageCommandDefinitions: readonly CommandDefinition[] = [
     ],
     options: {
       ...targetOptions,
+      "--notify-item": notifyOption,
       "--title": {
         description: "The card's title: one line, at most 120 characters.",
       },

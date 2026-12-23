@@ -254,6 +254,22 @@ describe("business command normalization", () => {
         )
       ).input,
     ).toEqual({ name: "Review", requirement: "Check the report." });
+    expect(
+      (
+        await definition.normalize(
+          args({
+            "--name": "Review",
+            "--requirement": "Check the report.",
+            "--tracking-item": "ti_report",
+          }),
+          reader,
+        )
+      ).input,
+    ).toEqual({
+      name: "Review",
+      requirement: "Check the report.",
+      tracking_item_id: "ti_report",
+    });
     expect(definition.options).not.toHaveProperty("--member-id");
     expect(definition.options).not.toHaveProperty("--title");
   });
@@ -863,6 +879,37 @@ describe("profile command text output", () => {
       ).toBe("Name: Alice\nBio: Line one\\nLine two\nOrganization: ");
     },
   );
+  it("shows Tracking Item evidence, edit revision, Routines and the next page", () => {
+    const result = {
+      items: [
+        {
+          id: "ti_1",
+          revision: 3,
+          status: "open",
+          kind: "question",
+          content: "Wait for pricing",
+          due_at: null,
+          due_text: "next week",
+          source_ref: "message:quote",
+          notified_message_ids: ["first", "later"],
+          routines: [{ routine_id: "routine_1", purpose: "Check inbox" }],
+        },
+      ],
+      next_cursor: "ti_1",
+    };
+    const text = renderBusinessResult("tracking-items list", result);
+    expect(text).toContain(
+      "ti_1  3  open  question  next week  Wait for pricing  message:quote  routine_1 (Check inbox)",
+    );
+    expect(text).toContain("Next cursor: ti_1");
+    expect(text).toContain("first, later");
+    expect(
+      renderBusinessResult("tracking-items list", {
+        ...result,
+        next_cursor: "",
+      }),
+    ).not.toContain("Next cursor");
+  });
   it("renders a written Tracking Item with the revision for later edits", () => {
     expect(
       renderBusinessResult("tracking-items add", {

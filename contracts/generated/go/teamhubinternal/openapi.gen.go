@@ -6106,8 +6106,11 @@ type TrackingItem struct {
 	DueText   *string          `json:"due_text"`
 	Id        string           `json:"id"`
 	Kind      TrackingItemKind `json:"kind"`
-	Revision  int64            `json:"revision"`
-	Routines  []struct {
+
+	// NotifiedMessageIds Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions.
+	NotifiedMessageIds *[]string `json:"notified_message_ids,omitempty"`
+	Revision           int64     `json:"revision"`
+	Routines           []struct {
 		Purpose   string `json:"purpose"`
 		RoutineId string `json:"routine_id"`
 	} `json:"routines"`
@@ -6128,8 +6131,10 @@ type TrackingItemStatus string
 type TrackingItemChanges struct {
 	Create []TrackingItemCreate  `json:"create"`
 	Delete []TrackingItemVersion `json:"delete"`
-	Prune  bool                  `json:"prune"`
-	Update []TrackingItemUpdate  `json:"update"`
+
+	// Prune Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup.
+	Prune  bool                 `json:"prune"`
+	Update []TrackingItemUpdate `json:"update"`
 }
 
 // TrackingItemCreate defines model for TrackingItemCreate.
@@ -6769,6 +6774,12 @@ type HeartbeatTaskExecutionParams struct {
 // TransitionTaskExecutionParams defines parameters for TransitionTaskExecution.
 type TransitionTaskExecutionParams struct {
 	TaskLeaseToken string `json:"Task-Lease-Token"`
+}
+
+// ApplyMemoryTrackingItemsParams defines parameters for ApplyMemoryTrackingItems.
+type ApplyMemoryTrackingItemsParams struct {
+	// XTeamHubPruneClosed Request closed-item retention with body prune=false so older servers safely skip cleanup.
+	XTeamHubPruneClosed *bool `json:"X-TeamHub-Prune-Closed,omitempty"`
 }
 
 // IssueManagedAgentAccessCredentialJSONRequestBody defines body for IssueManagedAgentAccessCredential for application/json ContentType.

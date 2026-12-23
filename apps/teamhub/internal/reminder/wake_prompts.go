@@ -3,6 +3,10 @@ package reminder
 import (
 	_ "embed"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
 // promptFile holds the proactive wake labels, one per "## " section.
@@ -52,4 +56,35 @@ func parsePrompts(text string) map[string]string {
 		parsed[name] = strings.Join(sections[name], "\n")
 	}
 	return parsed
+}
+
+// PlanPrompt returns a complete prefix of the plan and the exact IDs it covers.
+// PostgreSQL limits one wake to 20,000 characters, including the guidance.
+func PlanPrompt(specific []string, items []store.ListOpenTrackingItemsByIDRow) (string, []string) {
+	rules := "(none learned yet)"
+	if len(specific) > 0 {
+		rules = "- " + strings.Join(specific, "\n- ")
+	}
+	header := Prompt(NightlyPlan, nil) + "\n<part-1>\n" + rules + "\n</part-1>\n<items>\n"
+	trailer := "</items>\n" + Prompt(Arranging, nil)
+	remaining := 20_000 - utf8.RuneCountInString(header) - utf8.RuneCountInString(trailer)
+	var part strings.Builder
+	var ids []string
+	for _, item := range items {
+		line := "- " + item.ID + " (" + item.Kind + ") " + item.Content
+		if item.DueAt.Valid {
+			line += "; due: " + item.DueAt.Time.In(time.Local).Format("2006-01-02 15:04 -07:00")
+		}
+		if item.DueText.Valid {
+			line += "; due text: " + item.DueText.String
+		}
+		remaining -= utf8.RuneCountInString(line) + 1
+		if remaining < 0 && len(ids) > 0 {
+			break
+		}
+		ids = append(ids, item.ID)
+		part.WriteString(line)
+		part.WriteByte('\n')
+	}
+	return header + part.String() + trailer, ids
 }

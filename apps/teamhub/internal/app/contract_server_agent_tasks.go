@@ -27,6 +27,7 @@ func (a *App) createAgentTask(c *gin.Context) {
 	}
 	input := taskdelegation.CreateInput{
 		InvocationID: request.InvocationId, Name: request.Name, Requirement: request.Requirement,
+		TrackingItemID: valueOrEmpty(request.TrackingItemId),
 	}
 	if request.Skills != nil {
 		input.Skills = *request.Skills

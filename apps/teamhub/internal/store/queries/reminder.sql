@@ -212,7 +212,33 @@ FROM memory_index.tracking_items item
 JOIN agent_registrations registration ON registration.represented_human_actor_id=item.owner_actor_id
  AND registration.tenant_id=item.tenant_id
 WHERE item.id=sqlc.arg(id)::text AND registration.actor_id=sqlc.arg(agent_actor_id)::text
-  AND registration.agent_type='anotherme' AND registration.status<>'revoked';
+  AND registration.agent_type='anotherme' AND registration.status<>'revoked'
+  AND item.status='open'
+FOR SHARE OF item;
+
+-- name: AppendTrackingNotification :execrows
+-- Delivery is evidence of a send, not progress on the matter. Keep the
+-- business revision and inactivity clock unchanged.
+UPDATE memory_index.tracking_items
+SET notified_message_ids=array_append(notified_message_ids, sqlc.arg(message_id)::text)
+WHERE tenant_id=sqlc.arg(tenant_id) AND owner_actor_id=sqlc.arg(owner_actor_id)
+  AND id=sqlc.arg(id) AND revision=sqlc.arg(expected_revision) AND status='open'
+  AND NOT (sqlc.arg(message_id)::text=ANY(notified_message_ids));
+
+-- name: CompleteTrackingItem :execrows
+UPDATE memory_index.tracking_items SET status='done',revision=revision+1,
+ updated_at=CASE WHEN status='open' THEN now() ELSE updated_at END
+WHERE tenant_id=sqlc.arg(tenant_id) AND owner_actor_id=sqlc.arg(owner_actor_id)
+  AND id=sqlc.arg(id) AND revision=sqlc.arg(expected_revision);
+
+-- name: DeleteUndeliveredTrackingWakes :exec
+DELETE FROM proactive_pending_wakes
+WHERE tenant_id=sqlc.arg(tenant_id) AND tracking_item_id=ANY(sqlc.arg(ids)::text[]) AND delivered_at IS NULL;
+
+-- name: LockOpenTrackingItem :one
+SELECT id FROM memory_index.tracking_items
+WHERE tenant_id=sqlc.arg(tenant_id) AND id=sqlc.arg(id) AND status='open'
+FOR SHARE;
 
 -- name: IsTrackingItemClosed :one
 -- A Routine serving a done Tracking Item has nothing left to do.

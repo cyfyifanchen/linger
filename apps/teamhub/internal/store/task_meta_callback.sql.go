@@ -9,6 +9,25 @@ import (
 	"context"
 )
 
+const bindTaskTrackingItem = `-- name: BindTaskTrackingItem :execrows
+UPDATE task_meta_callbacks SET tracking_item_id=$1::text
+WHERE task_id=$2 AND tenant_id=$3
+`
+
+type BindTaskTrackingItemParams struct {
+	TrackingItemID string `json:"tracking_item_id"`
+	TaskID         string `json:"task_id"`
+	TenantID       string `json:"tenant_id"`
+}
+
+func (q *Queries) BindTaskTrackingItem(ctx context.Context, arg BindTaskTrackingItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bindTaskTrackingItem, arg.TrackingItemID, arg.TaskID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createTaskMetaCallbackMessage = `-- name: CreateTaskMetaCallbackMessage :one
 INSERT INTO task_meta_callback_messages(
     id,task_id,tenant_id,generation,meta_seq,author_actor_id,body,segments
@@ -84,7 +103,7 @@ func (q *Queries) EnsureTaskMetaCallback(ctx context.Context, arg EnsureTaskMeta
 
 const getTaskMetaCallbackForUpdate = `-- name: GetTaskMetaCallbackForUpdate :one
 SELECT task_id,tenant_id,generation,coordinator_actor_id,coordinator_context_key,
-       through_seq,created_at,updated_at
+       through_seq,created_at,updated_at,tracking_item_id
 FROM task_meta_callbacks
 WHERE task_id=$1 AND tenant_id=$2
 FOR UPDATE
@@ -107,6 +126,7 @@ func (q *Queries) GetTaskMetaCallbackForUpdate(ctx context.Context, arg GetTaskM
 		&i.ThroughSeq,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TrackingItemID,
 	)
 	return i, err
 }

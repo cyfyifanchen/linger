@@ -21,6 +21,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -113,6 +114,7 @@ type canonicalRequest struct {
 
 type normalizedInput struct {
 	target               inboxTarget
+	trackingItems        []reminder.TrackingVersion
 	content              messagecreation.Content
 	sourceInboxIDs       []string
 	sourceMessageID      string
@@ -220,6 +222,15 @@ func (s *Service) Send(
 		return replay, nil
 	}
 
+	if len(normalized.trackingItems) > 0 {
+		direct, ok, err := reminder.AnotherMeRoom(ctx, queries, resolved.tenantID, resolved.roomID)
+		if err != nil {
+			return Result{}, err
+		}
+		if !ok || direct.AgentActorID != resolved.author.ID || direct.HumanActorID != authorization.UserArtifactOwnerActorID {
+			return Result{}, ErrForbidden
+		}
+	}
 	if normalized.sourceMessageID != "" {
 		err = messagecreation.ValidateAgentReplySource(ctx, queries, resolved.tenantID, resolved.roomID, resolved.author.ID, normalized.sourceMessageID)
 		if err != nil {
@@ -288,8 +299,23 @@ func (s *Service) Send(
 		}
 		return Result{}, err
 	}
+	for _, item := range normalized.trackingItems {
+		n, err := queries.AppendTrackingNotification(ctx, store.AppendTrackingNotificationParams{
+			TenantID: resolved.tenantID, OwnerActorID: authorization.UserArtifactOwnerActorID,
+			ID: item.ID, ExpectedRevision: item.ExpectedRevision, MessageID: created.Message.ID,
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		if n != 1 {
+			return Result{}, reminder.ErrTrackingConflict
+		}
+	}
 	// AnotherMe's answers to proactive wakes feed nightly learning.
 	if err := proactive.RecordWakeAnswer(ctx, queries, resolved.tenantID, resolved.roomID, created.Message.ID, created.Message.LocalRunID, resolved.author); err != nil {
+		if errors.Is(err, proactive.ErrFollowUpEnded) {
+			return Result{}, ErrReplySourceUnavailable
+		}
 		return Result{}, err
 	}
 	stored := persistedResult{

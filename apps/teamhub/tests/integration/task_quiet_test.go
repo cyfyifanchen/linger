@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/taskexecution"
 )
 
 // A Task AnotherMe starts in a Run that a delivered proactive wake started is
@@ -109,5 +112,112 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 	}
 	if got := countRows(t, env, `SELECT count(*) FROM work_item_room_links WHERE work_item_id=$1 AND room_id=$2 AND link_type='origin'`, quietTask, roomID); got != 1 {
 		t.Fatalf("quiet Task origin links=%d", got)
+	}
+
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_local_runs SET status='succeeded',terminal='{"type":"succeeded"}',finished_at=now() WHERE run_id='scheduled-wake-run'`); err != nil {
+		t.Fatal(err)
+	}
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	svc := reminder.NewTrackingService(pool)
+	items, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+		IdempotencyKey: "task-refund",
+		TrackingFields: reminder.TrackingFields{Kind: "question", Content: "Wait until refund arrives", SourceRef: "message:refund", SourceDate: "2026-12-22", SourceTimezone: "UTC"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := items.Items[0]
+	runID := wakeRun("refund-run", "routine")
+	if _, err := pool.Exec(t.Context(), `UPDATE proactive_pending_wakes SET tracking_item_id=$1 WHERE source='routine' AND room_id=$2`, item.ID, roomID); err != nil {
+		t.Fatal(err)
+	}
+	linked := create("linked-task", "Check the refund", inRun(runID))
+	explicit := func(id, invocation string) int {
+		code, _, _ := taskWorkerJSONRequest(t, env, http.MethodPost, "/api/agent/v1/tasks", issued.AccessToken,
+			map[string]any{"name": "Review refund", "requirement": "Check the refund.", "invocation_id": mcpCreationInvocationID(invocation), "tracking_item_id": id}, taskDelegationRoomContext(roomID))
+		return code
+	}
+	if code := explicit(item.ID, "explicit-item"); code != http.StatusOK {
+		t.Fatalf("explicit linked Task: %d", code)
+	}
+	if countRows(t, env, "SELECT count(*) FROM task_meta_callbacks WHERE tracking_item_id=$1", item.ID) != 2 || !quiet(linked) {
+		t.Fatal("Task did not retain its Tracking Item")
+	}
+	var agentID string
+	var generation int64
+	if err := pool.QueryRow(t.Context(), "SELECT coordinator_actor_id,generation FROM task_meta_callbacks WHERE task_id=$1", linked).Scan(&agentID, &generation); err != nil {
+		t.Fatal(err)
+	}
+	report := func() string {
+		t.Helper()
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		message, err := taskexecution.AppendMetaCallback(t.Context(), store.New(tx), taskexecution.MetaCallbackAppendInput{
+			TaskID: linked, TenantID: acmeTenant, Generation: generation, AuthorActorID: agentID, Body: "Refund update", Segments: []byte(`[{"type":"text","content":"Refund update"}]`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return message.ID
+	}
+	if report() == "" {
+		t.Fatal("open matter lost its callback")
+	}
+	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: item.ID, ExpectedRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if report() != "" || countRows(t, env, "SELECT count(*) FROM task_meta_callback_messages WHERE task_id=$1", linked) != 1 {
+		t.Fatal("late callback woke the coordinator")
+	}
+	if code := explicit(item.ID, "late-item"); code != http.StatusForbidden {
+		t.Fatalf("closed item delegated again: %d", code)
+	}
+	// An accepted callback can already be in a Run when the Human stops it.
+	q := store.New(pool)
+	author, err := q.GetActor(t.Context(), store.GetActorParams{ID: agentID, TenantID: acmeTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"room:" + roomID, "taskmeta:" + linked} {
+		if _, err := pool.Exec(t.Context(), `UPDATE agent_runtime_inputs SET source_inbox_id=$2,payload=CASE WHEN $3 THEN '{}'::jsonb ELSE payload END WHERE local_run_id=$1`, runID, source, source == "taskmeta:"+linked); err != nil {
+			t.Fatal(err)
+		}
+		if err := proactive.RecordWakeAnswer(t.Context(), q, acmeTenant, roomID, "suppressed", runID, author); !errors.Is(err, proactive.ErrFollowUpEnded) {
+			t.Fatalf("late %s reply: %v", source, err)
+		}
+	}
+
+	// A legacy CLI cannot select a single matter from a batch. The
+	// remaining open item need not be the one the Task was intended for.
+	if _, err := pool.Exec(t.Context(), `UPDATE agent_local_runs SET status='succeeded',terminal='{"type":"succeeded"}',finished_at=now() WHERE run_id=$1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	more, err := svc.Apply(t.Context(), owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+		IdempotencyKey: "task-interview",
+		TrackingFields: reminder.TrackingFields{Kind: "meeting", Content: "Interview", SourceRef: "message:interview", SourceDate: "2026-12-22", SourceTimezone: "UTC"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := more.Items[0]
+	planRun := wakeRun("batch-plan", "plan")
+	if _, err := pool.Exec(t.Context(), "UPDATE proactive_pending_wakes SET plan_item_ids=$1 WHERE source='plan' AND room_id=$2", []string{item.ID, other.ID}, roomID); err != nil {
+		t.Fatal(err)
+	}
+	legacy := create("legacy-batch", "Check the plan", inRun(planRun))
+	if !quiet(legacy) || countRows(t, env, "SELECT count(*) FROM task_meta_callbacks WHERE task_id=$1 AND tracking_item_id IS NULL", legacy) != 1 {
+		t.Fatal("legacy batch was made visible or guessed a single matter")
+	}
+	if _, err := svc.Done(t.Context(), owner, reminder.TrackingVersion{ID: other.ID, ExpectedRevision: other.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := postDelegatedTask(t, env, issued, "late-batch", "Check the plan", "Check the plan.", inRun(planRun)); code != http.StatusForbidden {
+		t.Fatalf("all-closed legacy batch: %d %s", code, body)
 	}
 }

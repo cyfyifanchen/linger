@@ -32,6 +32,25 @@ func TestPlainRoutineWakeGetsNothingAdded(t *testing.T) {
 	}
 }
 
+func TestTrackingWakeUsesItemScopedSends(t *testing.T) {
+	note := trackingNote(store.RoomReminder{TrackingItemID: pgtype.Text{String: "ti_review", Valid: true}})
+	skill, err := builtinskills.FS.ReadFile(path.Join(proactiveSkillPackage(t), "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"notified_message_ids", "message read --message-ids", "--notify-item <id>@<revision>", "tracking_item_conflict",
+		"--schema --json", "input_schema.properties", "tracking_item_id", "tracking_items", "without the optional flag"} {
+		if !strings.Contains(string(skill), want) {
+			t.Errorf("proactive-response lacks %q", want)
+		}
+	}
+	for _, wake := range []string{note, Prompt(NightlyPlan, nil)} {
+		if !strings.Contains(wake, "compatibility check") || strings.Contains(wake, "--notify-item") {
+			t.Errorf("wake bypasses the Skill compatibility check: %s", wake)
+		}
+	}
+}
+
 func TestArrangingTellsHowToAskForALookUp(t *testing.T) {
 	arranging := Prompt(Arranging, nil)
 	if !strings.Contains(arranging, "--content") || !strings.Contains(arranging, `"Look up first: `) {

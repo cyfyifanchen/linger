@@ -23,6 +23,10 @@ const loadAnotherMeSubjects = vi.hoisted(() => vi.fn());
 const generateUpdate = vi.hoisted(() => vi.fn());
 const runValidatedMemoryModelUpdate = vi.hoisted(() => vi.fn());
 const syncWeeklyMemory = vi.hoisted(() => vi.fn(async () => undefined));
+const updateDailyTrackingItems = vi.hoisted(() => vi.fn());
+vi.mock("../../src/memory/tracking-items.js", () => ({
+  updateDailyTrackingItems,
+}));
 
 vi.mock("../../src/memory/collector.js", async () => ({
   ...(await vi.importActual<typeof import("../../src/memory/collector.js")>(
@@ -284,7 +288,7 @@ describe("AnotherMe memory subject boundary", () => {
   });
 
   it.each(["missing", "empty"])(
-    "skips Daily with a %s session directory",
+    "runs only tracking maintenance with a %s session directory",
     async (kind) => {
       const memoryRoot = await temporaryMemoryRoot();
       if (kind === "empty") {
@@ -304,6 +308,11 @@ describe("AnotherMe memory subject boundary", () => {
       await expect(
         runDailyCli(["run", "--date", date, "--memory-root", memoryRoot]),
       ).resolves.toEqual({ processedSubjectCount: 0 });
+      expect(updateDailyTrackingItems).toHaveBeenCalledWith(
+        subject.memorySubjectKey,
+        date,
+        [],
+      );
       expect(runValidatedMemoryModelUpdate).not.toHaveBeenCalled();
     },
   );

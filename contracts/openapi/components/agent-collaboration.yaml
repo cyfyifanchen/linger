@@ -918,6 +918,10 @@ components:
           description: Short Task title shown in Task lists.
           minLength: 1
           maxLength: 120
+        tracking_item_id:
+          type: string
+          minLength: 1
+          description: Open Tracking Item this proactive preparation serves. Closing the item suppresses late reports.
         requirement:
           type: string
           description: >-

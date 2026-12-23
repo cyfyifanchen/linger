@@ -190,30 +190,15 @@ func (s *Service) QueuePlanWake(ctx context.Context, owner Owner, itemIDs []stri
 	if err != nil {
 		return err
 	}
-	lines := []string{reminder.Prompt(reminder.NightlyPlan, nil), "<part-1>"}
-	for _, rule := range guideline.Specific {
-		lines = append(lines, "- "+rule)
-	}
-	if len(guideline.Specific) == 0 {
-		lines = append(lines, "(none learned yet)")
-	}
-	lines = append(lines, "</part-1>", "<items>")
-	for _, item := range items {
-		line := "- " + item.ID + " (" + item.Kind + ") " + item.Content
-		if item.DueAt.Valid {
-			line += "; due: " + item.DueAt.Time.In(time.Local).Format("2006-01-02 15:04 -07:00")
+	for len(items) > 0 {
+		body, ids := reminder.PlanPrompt(guideline.Specific, items)
+		if err := reminder.EnqueueTx(ctx, tx, reminder.Wake{
+			Source: reminder.SourcePlan, TenantID: owner.TenantID, RoomID: chat.RoomID.String, Author: human, Agent: agent,
+			Body: body, PlanItemIDs: ids,
+		}); err != nil {
+			return err
 		}
-		if item.DueText.Valid {
-			line += "; due text: " + item.DueText.String
-		}
-		lines = append(lines, line)
-	}
-	lines = append(lines, "</items>", reminder.Prompt(reminder.Arranging, nil))
-	if err := reminder.EnqueueTx(ctx, tx, reminder.Wake{
-		Source: reminder.SourcePlan, TenantID: owner.TenantID, RoomID: chat.RoomID.String, Author: human, Agent: agent,
-		Body: strings.Join(lines, "\n"),
-	}); err != nil {
-		return err
+		items = items[len(ids):]
 	}
 	return tx.Commit(ctx)
 }

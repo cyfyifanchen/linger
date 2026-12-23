@@ -59,6 +59,53 @@ describe("proactive timeUntil", () => {
 });
 
 describe("proactive reviewRoom", () => {
+  it("distinguishes a full page from a truncated preview for reviews and events", async () => {
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      id: `ti_${i}`,
+      kind: "todo",
+      content: `follow-up-${i}`,
+    }));
+    const { client, queued } = fakeClient([
+      { ...window(0), open_items: items },
+    ]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    const event = (count: number) =>
+      eventDecideInstructions(
+        {
+          specific: [],
+          openItems: items.slice(0, count),
+        },
+        new Date(),
+      );
+    expect(event(100)).not.toContain("next_cursor");
+    for (const prompt of [queued[0], event(101)]) {
+      expect(prompt).toContain("follow-up-99");
+      expect(prompt).not.toContain("follow-up-100");
+      expect(prompt).toContain("tracking-items list --json");
+      expect(prompt).toContain("only as supported per Skill");
+      expect(prompt).toContain("next_cursor");
+    }
+  });
+
+  it("keeps long open matters from crowding the conversation out of the wake", async () => {
+    const open_items = Array.from({ length: 100 }, (_, i) => ({
+      id: `ti_${i}`,
+      kind: "todo",
+      content: "a".repeat(200),
+    }));
+    const { client, queued } = fakeClient([{ ...window(0), open_items }]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    expect(queued[0]!.length).toBeLessThan(20000);
+    expect(queued[0]).toContain("next_cursor");
+    expect(queued[0]).toContain("Human: Remind me");
+    const event = eventDecideInstructions(
+      { specific: [], openItems: open_items },
+      new Date(),
+    );
+    expect(event).toContain("next_cursor");
+    expect(event.length + 12000).toBeLessThan(19000);
+  });
+
   it("wakes AnotherMe to judge every window itself", async () => {
     const owned = {
       ...window(0),

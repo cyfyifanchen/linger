@@ -31,9 +31,6 @@ type Guideline struct {
 	Specific []string `json:"specific"`
 }
 
-// MaxSpecific bounds the learned part so every evaluation stays small.
-const MaxSpecific = 20
-
 // DefaultGuideline is a new Human's guideline: general rules only.
 func DefaultGuideline() Guideline { return Guideline{Version: 1} }
 

@@ -71,6 +71,41 @@ function result(body: FormData) {
   });
 }
 describe("atomic message resource execution", () => {
+  it("submits the selected item revisions with the original message commit", async () => {
+    const cwd = await root();
+    const tracking_items = [
+      { id: "ti_" + "a".repeat(32), expected_revision: 4 },
+    ];
+    const transport = client(async (body) => {
+      expect(
+        JSON.parse(displayText(body.get("metadata"))).tracking_items,
+      ).toEqual(tracking_items);
+      return Response.json({
+        accepted: true,
+        target: { type: "room", id: "room_example" },
+        inbox_id: "room_example",
+        message_id: "message_example",
+        resources: [],
+        duplicate_request: false,
+      });
+    });
+    await executeMessageSend(
+      {
+        inbox_id: "room_example",
+        tracking_items,
+        message_segments: [
+          { type: "text", content: "The refund was approved." },
+        ],
+      },
+      {
+        client: transport,
+        cwd,
+        stateRoot: cwd,
+        operationId: "operation-track",
+        target: { type: "room", id: "room_example" },
+      },
+    );
+  });
   it("retains the operation ID when a successful message response is unreadable", async () => {
     const cwd = await root();
     const fetcher = vi

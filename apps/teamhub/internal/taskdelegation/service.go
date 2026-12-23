@@ -44,10 +44,11 @@ var (
 
 // CreateInput is the brief and Skill selection submitted by a Room Meta.
 type CreateInput struct {
-	InvocationID string
-	Name         string
-	Requirement  string
-	Skills       []string
+	InvocationID   string
+	Name           string
+	Requirement    string
+	Skills         []string
+	TrackingItemID string
 }
 
 // UnavailableSkillsError describes requested names outside the Agent's effective Skill set.
@@ -197,7 +198,7 @@ func (s *Service) Create(
 	if err != nil {
 		return CreateResult{}, err
 	}
-	quiet, err := startedByProactiveWake(ctx, queries, authorization)
+	quiet, itemID, err := taskOrigin(ctx, queries, authorization, input.TrackingItemID)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -215,6 +216,15 @@ func (s *Service) Create(
 	if err != nil {
 		return CreateResult{}, err
 	}
+	if itemID != "" {
+		n, err := queries.BindTaskTrackingItem(ctx, store.BindTaskTrackingItemParams{TaskID: created.TaskID, TenantID: authorization.TenantID, TrackingItemID: itemID})
+		if err != nil {
+			return CreateResult{}, err
+		}
+		if n != 1 {
+			return CreateResult{}, ErrUnavailable
+		}
+	}
 	body, err := json.Marshal(persistedCreate{TaskID: created.TaskID})
 	if err != nil {
 		return CreateResult{}, err
@@ -229,25 +239,63 @@ func (s *Service) Create(
 	return CreateResult{TaskID: created.TaskID}, nil
 }
 
-// startedByProactiveWake tells whether the Run creating the Task was started by
-// a proactive wake (a review, plan, event or a Routine serving a Tracking Item)
-// rather than by the Human, from the Run its request names. A plain Routine the
-// Human set up is the Human's own request, so its Tasks stay ordinary.
-func startedByProactiveWake(ctx context.Context, queries *store.Queries, authorization agentauth.Authorization) (bool, error) {
-	run, err := messagecreation.ResolveRunClaim(ctx, queries, authorization.TenantID, authorization.AgentActorID, authorization.RoomID)
-	if err != nil || !run.Valid {
-		return false, err
+// A single-item wake supplies the association for older clients. A batch
+// without an explicit choice stays quiet and unbound to any one matter.
+func taskOrigin(ctx context.Context, queries *store.Queries, auth agentauth.Authorization, itemID string) (bool, string, error) {
+	run, err := messagecreation.ResolveRunClaim(ctx, queries, auth.TenantID, auth.AgentActorID, auth.RoomID)
+	if err != nil {
+		return false, "", err
 	}
-	source, err := queries.GetRunProactiveWakeSource(ctx, store.GetRunProactiveWakeSourceParams{RunID: run.String, RoomID: authorization.RoomID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	var origins []store.ListRunFollowUpOriginsRow
+	if run.Valid {
+		origins, err = queries.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RunID: run.String, RoomID: auth.RoomID})
+		if err != nil {
+			return false, "", err
+		}
 	}
-	return err == nil && source != reminder.SourceScheduled, err
+	ids := reminder.RunTrackingIDs(origins)
+	if itemID == "" && len(ids) > 0 {
+		itemID = ids[0]
+		for _, id := range ids[1:] {
+			if id != itemID {
+				open, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{
+					TenantID: auth.TenantID, OwnerActorID: auth.UserArtifactOwnerActorID, Ids: ids,
+				})
+				if err != nil {
+					return false, "", err
+				}
+				if len(open) == 0 {
+					return false, "", ErrForbidden
+				}
+				return true, "", nil
+			}
+		}
+	}
+	if itemID != "" {
+		room, ok, err := reminder.AnotherMeRoom(ctx, queries, auth.TenantID, auth.RoomID)
+		if err != nil {
+			return false, "", err
+		}
+		if !ok || room.AgentActorID != auth.AgentActorID {
+			return false, "", ErrForbidden
+		}
+		_, err = queries.GetAgentOwnedTrackingItem(ctx, store.GetAgentOwnedTrackingItemParams{ID: itemID, AgentActorID: auth.AgentActorID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, "", ErrForbidden
+		}
+		return true, itemID, err
+	}
+	return len(origins) > 0 && origins[0].Source != reminder.SourceScheduled, "", nil
 }
 
 func hashRequest(input CreateInput) ([]byte, error) {
-	// Requests without Skills keep the same receipt hash across upgrades.
-	encoded, err := json.Marshal(append([]string{input.Name, input.Requirement}, input.Skills...))
+	// Preserve unlinked receipts. Empty Skill names are invalid, so the
+	// separator prevents a link from aliasing an extra Skill.
+	fields := append([]string{input.Name, input.Requirement}, input.Skills...)
+	if input.TrackingItemID != "" {
+		fields = append(fields, "", input.TrackingItemID)
+	}
+	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}

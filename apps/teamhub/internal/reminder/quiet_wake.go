@@ -61,6 +61,7 @@ type Wake struct {
 	Body string
 	// TrackingItemID cancels the wake when that Tracking Item is deleted.
 	TrackingItemID string
+	PlanItemIDs    []string
 	Grant          *GrantReference
 	// FiredRoutine is set only by the Routine scheduler; the delivered
 	// Message records it.
@@ -117,7 +118,7 @@ func EnqueueTx(ctx context.Context, tx pgx.Tx, wake Wake) error {
 	}
 	if err := store.New(tx).InsertPendingWake(ctx, store.InsertPendingWakeParams{
 		ID: id, TenantID: wake.TenantID, RoomID: wake.RoomID, AuthorActorID: wake.Author.ID,
-		ConnectionGrant: grant, AgentActorID: wake.Agent.ID, Body: wake.Body, TrackingItemID: tracking, Source: wake.Source,
+		ConnectionGrant: grant, AgentActorID: wake.Agent.ID, Body: wake.Body, TrackingItemID: tracking, PlanItemIds: wake.PlanItemIDs, Source: wake.Source,
 		FiredRoutineID: firedRoutineID, FiredRoutineInstruction: firedRoutineInstruction,
 		DeliverAt: deliverAt, Urgent: wake.Urgent,
 	}); err != nil {
@@ -220,6 +221,29 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 		return 0, err
 	}
 	for _, item := range deliver {
+		if item.TrackingItemID.Valid {
+			_, err := queries.LockOpenTrackingItem(ctx, store.LockOpenTrackingItemParams{TenantID: item.TenantID, ID: item.TrackingItemID.String})
+			if errors.Is(err, pgx.ErrNoRows) {
+				if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
+					return 0, err
+				}
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+		if len(item.PlanItemIds) > 0 {
+			if err := refreshPlan(ctx, queries, &item); err != nil {
+				return 0, err
+			}
+			if len(item.PlanItemIds) == 0 {
+				if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
+					return 0, err
+				}
+				continue
+			}
+		}
 		if err := deliverOne(ctx, queries, item); err != nil {
 			return 0, err
 		}
@@ -341,7 +365,7 @@ func deliverOne(ctx context.Context, queries *store.Queries, wake store.Proactiv
 	if err != nil {
 		return err
 	}
-	return queries.MarkWakeDelivered(ctx, store.MarkWakeDeliveredParams{ID: wake.ID, MessageID: created.Message.ID})
+	return queries.MarkWakeDelivered(ctx, store.MarkWakeDeliveredParams{ID: wake.ID, MessageID: created.Message.ID, Body: wake.Body, PlanItemIds: wake.PlanItemIds})
 }
 
 func newID() string {
@@ -350,4 +374,66 @@ func newID() string {
 		panic(err)
 	}
 	return "pwake_" + hex.EncodeToString(bytes)
+}
+
+// A plan waits for the Room to go quiet. During that wait the Human may
+// cancel one matter or change its date without invalidating the other IDs.
+func refreshPlan(ctx context.Context, q *store.Queries, wake *store.ProactivePendingWake) error {
+	items, err := q.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: wake.TenantID, OwnerActorID: wake.AuthorActorID, Ids: wake.PlanItemIds})
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		wake.PlanItemIds = nil
+		return nil
+	}
+	_, specific, err := ReadGuideline(ctx, q, wake.TenantID, wake.AuthorActorID)
+	if err != nil {
+		return err
+	}
+	wake.Body, wake.PlanItemIds = PlanPrompt(specific, items)
+	// An edit can lengthen a previously valid batch. Send all IDs and ask
+	// for the current page instead of silently omitting the tail.
+	if len(wake.PlanItemIds) < len(items) {
+		for i := range items {
+			items[i].Content = ""
+			items[i].DueAt.Valid = false
+			items[i].DueText.Valid = false
+		}
+		wake.Body, wake.PlanItemIds = PlanPrompt(specific, items)
+	}
+	return nil
+}
+
+// ReadGuideline reads the latest bounded set of personal rules for a wake.
+func ReadGuideline(ctx context.Context, q *store.Queries, tenantID, ownerID string) (int, []string, error) {
+	row, err := q.GetLatestProactiveGuideline(ctx, store.GetLatestProactiveGuidelineParams{TenantID: tenantID, OwnerActorID: ownerID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 1, nil, nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	var specific []string
+	if err := json.Unmarshal(row.Specific, &specific); err != nil {
+		return 0, nil, err
+	}
+	return int(row.Version), specific[:min(20, len(specific))], nil
+}
+
+// RunTrackingIDs returns the matters behind an autonomous Run. If any
+// independent source also needs a reply, the Run cannot be cancelled as a unit.
+func RunTrackingIDs(origins []store.ListRunFollowUpOriginsRow) []string {
+	var ids []string
+	for _, origin := range origins {
+		switch {
+		case origin.TrackingItemID != "":
+			ids = append(ids, origin.TrackingItemID)
+		case len(origin.PlanItemIds) > 0:
+			ids = append(ids, origin.PlanItemIds...)
+		default:
+			return nil
+		}
+	}
+	return ids
 }

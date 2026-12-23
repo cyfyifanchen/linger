@@ -75,6 +75,10 @@ paths:
   /v0/tracking-items/{actorId}/apply:
     parameters:
       - $ref: "#/components/parameters/ActorId"
+      - name: X-TeamHub-Prune-Closed
+        in: header
+        schema: { type: boolean, default: false }
+        description: Request closed-item retention with body prune=false so older servers safely skip cleanup.
     post:
       operationId: applyMemoryTrackingItems
       summary: applyMemoryTrackingItems

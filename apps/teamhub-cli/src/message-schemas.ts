@@ -95,12 +95,20 @@ const segmentArray = (items: unknown) => ({
   maxItems: 1000,
   items,
 });
+const trackingItems = {
+  type: "array",
+  items: object({
+    id: { type: "string", pattern: "^ti_[a-f0-9]{32}$" },
+    expected_revision: { type: "integer", minimum: 1 },
+  }),
+};
 export const messageSendInputSchema = {
   ...object(
     {
       inbox_id: identity,
       message_segments: segmentArray(publicMessageSegmentSchema),
       source_message_id: teamhubID,
+      tracking_items: trackingItems,
       continues: { const: true },
     },
     ["inbox_id", "message_segments"],
@@ -112,6 +120,7 @@ export const messageCardInputSchema = {
   ...object(
     {
       inbox_id: identity,
+      tracking_items: trackingItems,
       card_title: {
         type: "string",
         minLength: 1,

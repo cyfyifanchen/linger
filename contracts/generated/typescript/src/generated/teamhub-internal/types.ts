@@ -26,7 +26,10 @@ export interface paths {
   "/v0/tracking-items/{actorId}/apply": {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
+        "X-TeamHub-Prune-Closed"?: boolean;
+      };
       path: {
         actorId: components["parameters"]["ActorId"];
       };
@@ -1917,6 +1920,8 @@ export interface components {
       updated_at: string;
       /** Format: int64 */
       revision: number;
+      /** @description Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions. */
+      notified_message_ids?: string[];
       routines: {
         routine_id: string;
         purpose: string;
@@ -1967,6 +1972,7 @@ export interface components {
       create: components["schemas"]["TrackingItemCreate"][];
       update: components["schemas"]["TrackingItemUpdate"][];
       delete: components["schemas"]["TrackingItemVersion"][];
+      /** @description Legacy cleanup request. New callers send false and use X-TeamHub-Prune-Closed for nightly cleanup. */
       prune: boolean;
     };
     TrackingItemResult: {
@@ -4755,7 +4761,10 @@ export interface operations {
   applyMemoryTrackingItems: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Request closed-item retention with body prune=false so older servers safely skip cleanup. */
+        "X-TeamHub-Prune-Closed"?: boolean;
+      };
       path: {
         actorId: components["parameters"]["ActorId"];
       };

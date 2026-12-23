@@ -1,9 +1,9 @@
 -- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent)
+                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent, plan_item_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(room_id), sqlc.arg(author_actor_id),
         sqlc.arg(agent_actor_id), sqlc.arg(body), sqlc.narg(tracking_item_id), sqlc.arg(source), sqlc.arg(connection_grant),
-        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent));
+        sqlc.narg(fired_routine_id), sqlc.narg(fired_routine_instruction), sqlc.narg(deliver_at), sqlc.arg(urgent), sqlc.narg(plan_item_ids)::text[]);
 
 -- name: LockRoomPendingWakes :exec
 -- Serializes delivery for one Room so wakes go out once and in order.
@@ -18,13 +18,15 @@ WHERE room_id=sqlc.arg(room_id)::text AND delivered_at IS NULL
 ORDER BY created_at, id;
 
 -- name: MarkWakeDelivered :exec
-UPDATE proactive_pending_wakes SET delivered_at=clock_timestamp(), message_id=sqlc.arg(message_id)::text
+UPDATE proactive_pending_wakes SET delivered_at=clock_timestamp(), message_id=sqlc.arg(message_id)::text,
+    body=sqlc.arg(body)::text, plan_item_ids=sqlc.narg(plan_item_ids)::text[]
 WHERE id=sqlc.arg(id)::text;
 
 -- name: DeleteOldDeliveredWakes :exec
 -- Keep recent wake provenance for reply attribution; older replies are already quiet.
 DELETE FROM proactive_pending_wakes
-WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day';
+WHERE room_id=sqlc.arg(room_id)::text AND delivered_at < now() - interval '1 day'
+  AND (tracking_item_id IS NULL AND plan_item_ids IS NULL OR delivered_at < now() - interval '3 months');
 
 -- name: GetRoomLastConversationAt :one
 -- Only answers from a Run started by a delivered wake are excluded. Ordinary
@@ -109,7 +111,8 @@ SELECT id, kind, content, due_at, due_text
 FROM memory_index.tracking_items
 WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
   AND id = ANY(sqlc.arg(ids)::text[]) AND status='open'
-ORDER BY due_at NULLS LAST, id;
+ORDER BY due_at NULLS LAST, id
+FOR SHARE;
 
 -- name: DeletePendingWake :exec
 DELETE FROM proactive_pending_wakes WHERE id=sqlc.arg(id)::text AND delivered_at IS NULL;

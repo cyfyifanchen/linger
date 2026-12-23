@@ -90,7 +90,7 @@ func (a *App) agentServiceRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/task-executions/:taskId", teamhubinternal.GetTaskExecutionParams{}, agentService, a.getTaskExecution),
 		route(http.MethodPost, "/v0/task-executions/:taskId/heartbeat", teamhubinternal.HeartbeatTaskExecutionParams{}, agentService, a.heartbeatTaskExecution),
 		route(http.MethodPost, "/v0/task-executions/:taskId/transitions", teamhubinternal.TransitionTaskExecutionParams{}, agentService, a.transitionTaskExecution),
-		route(http.MethodPost, "/v0/tracking-items/:actorId/apply", nil, memoryService, a.applyMemoryTrackingItems),
+		route(http.MethodPost, "/v0/tracking-items/:actorId/apply", teamhubinternal.ApplyMemoryTrackingItemsParams{}, memoryService, a.applyMemoryTrackingItems),
 		route(http.MethodPost, "/v0/tracking-items/:actorId/list", nil, memoryService, a.listMemoryTrackingItems),
 		route(http.MethodPost, "/v0/tracking-items/:actorId/plan", nil, memoryService, a.planMemoryTrackingItems),
 	}

@@ -288,6 +288,15 @@ func (s *Service) RunNow(ctx context.Context, caller Caller, routineID, key stri
 		if err := requireTemplateAgentActive(ctx, queries, record); err != nil {
 			return Result{}, err
 		}
+		if record.TrackingItemID.Valid {
+			closed, err := queries.IsTrackingItemClosed(ctx, record.TrackingItemID.String)
+			if err != nil {
+				return Result{}, err
+			}
+			if closed {
+				return Result{}, ErrNotFound
+			}
+		}
 		if _, _, _, err := deliverReminder(ctx, tx, queries, record, false); err != nil {
 			return Result{}, err
 		}
