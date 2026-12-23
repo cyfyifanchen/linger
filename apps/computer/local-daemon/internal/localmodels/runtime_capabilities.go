@@ -20,16 +20,16 @@ var runtimeProbeKey = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // A runtime observation belongs to the same loaded status row as its Pi selector.
 type runtimeObservation struct {
-	modelID, instanceID, piModel, baseURL string
-	revision                              string
-	engineFamily, probeKey, progress      string
-	jsonSchema, streamingJSONSchema       bool
-	cacheDisabled, roomWarmupDisabled     bool
-	warmup                                *PrefixWarmupPlan
+	modelID, instanceID, piModel, baseURL          string
+	revision                                       string
+	concurrency                                    uint64
+	engineFamily, probeKey, progress               string
+	jsonSchema, streamingJSONSchema                bool
+	cacheDisabled, roomWarmupDisabled, countTokens bool
+	warmup                                         *PrefixWarmupPlan
 }
 
-// ModelRuntime is the public projection of one load. The local-only serving
-// record still supplies validated Pi options and warmup instructions.
+// ModelRuntime describes one managed load, independent of the deployment host.
 type ModelRuntime struct {
 	Schema     string `json:"schema"`
 	ModelID    string `json:"model_id"`
@@ -44,16 +44,21 @@ type ModelRuntime struct {
 		Degraded          *bool   `json:"degraded"`
 	} `json:"resources"`
 	Inference struct {
-		Protocol   string   `json:"protocol"`
-		JSONSchema string   `json:"json_schema"`
-		Vision     *bool    `json:"vision"`
-		Efforts    []string `json:"reasoning_efforts"`
+		Protocol      string          `json:"protocol"`
+		JSONSchema    string          `json:"json_schema"`
+		Vision        *bool           `json:"vision"`
+		Efforts       []string        `json:"reasoning_efforts"`
+		DefaultEffort string          `json:"default_effort,omitempty"`
+		Adapter       json.RawMessage `json:"pi_adapter,omitempty"`
+		CountTokens   bool            `json:"count_tokens,omitempty"`
 	} `json:"inference"`
 	Optimizations struct {
-		RoomWarmup        *bool `json:"room_warmup"`
-		ConversationCache *bool `json:"conversation_cache"`
-		PrefixWarmup      *bool `json:"prefix_warmup"`
-		PrefillProgress   *bool `json:"prefill_progress"`
+		RoomWarmup        *bool           `json:"room_warmup"`
+		ConversationCache *bool           `json:"conversation_cache"`
+		PrefixWarmup      *bool           `json:"prefix_warmup"`
+		PrefillProgress   *bool           `json:"prefill_progress"`
+		PrefixPlan        json.RawMessage `json:"prefix_plan,omitempty"`
+		Progress          json.RawMessage `json:"progress,omitempty"`
 	} `json:"optimizations"`
 }
 
@@ -61,7 +66,7 @@ var runtimeRevision = regexp.MustCompile("^[0-9a-f]{16}$")
 
 func decodeModelRuntime(raw json.RawMessage) (ModelRuntime, bool) {
 	var r ModelRuntime
-	if len(raw) == 0 || len(raw) > 8192 || json.Unmarshal(raw, &r) != nil ||
+	if len(raw) == 0 || len(raw) > 16<<10 || json.Unmarshal(raw, &r) != nil ||
 		r.Schema != "localmodels.model-runtime/v1" || r.State != "loaded" || !ValidModelID(r.ModelID) ||
 		!runtimeInstanceID.MatchString(r.InstanceID) || !runtimeRevision.MatchString(r.Revision) {
 		return ModelRuntime{}, false
@@ -81,22 +86,26 @@ func decodeModelRuntime(raw json.RawMessage) (ModelRuntime, bool) {
 	}
 }
 
-func (spec *DirectPiModelSpec) applyModelRuntime(row *wire.LocalModel, raw json.RawMessage) {
-	r, ok := decodeModelRuntime(raw)
-	if !ok || r.ModelID != row.ID || !spec.runtime.matches(*row) || r.InstanceID != spec.runtime.instanceID ||
-		piAPIForProtocol(r.Inference.Protocol) != spec.API || !slices.Equal(r.Inference.Efforts, spec.Efforts) {
-		return
-	}
-	limits, api, opts := r.Resources, r.Inference, r.Optimizations
-	if limits.Concurrency != nil {
-		row.Concurrency = limits.Concurrency
-	}
-	if row.EffectivePosture != nil {
-		row.EffectivePosture.ContextTokens = limits.Window
-	}
-	spec.ContextTokens, spec.Vision = limits.Window, *api.Vision
+func (spec *DirectPiModelSpec) applyRuntimeFacts(policy *kitpolicy.Policy, r ModelRuntime) {
+	api, opts := r.Inference, r.Optimizations
+	spec.ContextTokens, spec.Vision = r.Resources.Window, *api.Vision
 	o := &spec.runtime
 	o.revision = r.Revision
+	o.countTokens = api.CountTokens
+	if len(api.Adapter) != 0 {
+		spec.Adapter = policy.Decode(api.Adapter, normalizedLocalEfforts(api.Efforts))
+		spec.DefaultEffort = api.DefaultEffort
+		o.warmup, o.progress = nil, ""
+	}
+	if len(opts.PrefixPlan) != 0 {
+		o.warmup = decodeWarmup(opts.PrefixPlan)
+	}
+	if len(opts.Progress) != 0 {
+		o.progress = decodeProgress(opts.Progress)
+	}
+	if r.Resources.Concurrency != nil {
+		o.concurrency = *r.Resources.Concurrency
+	}
 	o.jsonSchema = api.JSONSchema != piNativeJSONSchemaUnsupported
 	o.streamingJSONSchema = api.JSONSchema == piNativeJSONSchemaSupportedStreaming
 	o.cacheDisabled, o.roomWarmupDisabled = !*opts.ConversationCache, !*opts.RoomWarmup
@@ -117,7 +126,7 @@ func kitFamily(raw string) string {
 	return kitpolicy.Current().Family(raw)
 }
 
-func (spec *DirectPiModelSpec) applyServingRuntime(policy *kitpolicy.Policy, row wire.LocalModel, id string, raw json.RawMessage) {
+func (spec *DirectPiModelSpec) applyServingRuntime(policy *kitpolicy.Policy, row *wire.LocalModel, id string, raw, projection json.RawMessage) {
 	if !runtimeInstanceID.MatchString(id) || row.Endpoint == nil ||
 		!sameLocalPiModel(spec.PiModel, row.PiModel) || !sameEndpointRoot(spec.BaseURL, row.Endpoint.BaseURL) {
 		return
@@ -135,19 +144,38 @@ func (spec *DirectPiModelSpec) applyServingRuntime(policy *kitpolicy.Policy, row
 		Progress     json.RawMessage `json:"prefill_progress"`
 		Warmup       json.RawMessage `json:"warmup"`
 	}
-	if json.Unmarshal(raw, &doc) != nil || doc.Schema != "localmodels.serving/v1" {
+	r, valid := decodeModelRuntime(projection)
+	valid = valid && r.ModelID == row.ID && r.InstanceID == id && piAPIForProtocol(r.Inference.Protocol) == spec.API && slices.Equal(r.Inference.Efforts, spec.Efforts)
+	private := json.Unmarshal(raw, &doc) == nil && doc.Schema == "localmodels.serving/v1"
+	if !valid && !private {
 		return
 	}
-	o := runtimeObservation{modelID: row.ID, instanceID: id, piModel: spec.PiModel, baseURL: spec.BaseURL, engineFamily: policy.Family(rawString(doc.EngineFamily))}
-	if key := rawString(doc.ProbeKey); runtimeProbeKey.MatchString(key) {
-		o.probeKey = key
+	spec.libraryID = row.ID
+	spec.runtime = runtimeObservation{modelID: row.ID, instanceID: id, piModel: spec.PiModel, baseURL: spec.BaseURL}
+	if private {
+		// Local lifecycle and telemetry are independent of the inference contract.
+		spec.runtime.engineFamily = policy.Family(rawString(doc.EngineFamily))
+		if key := rawString(doc.ProbeKey); runtimeProbeKey.MatchString(key) {
+			spec.runtime.probeKey = key
+		}
 	}
-	o.jsonSchema = string(doc.JSONSchema) == "true"
-	o.streamingJSONSchema = o.jsonSchema && string(doc.Streaming) == "true"
-	o.warmup = decodeWarmup(doc.Warmup)
-	o.progress = decodeProgress(doc.Progress)
-	spec.libraryID, spec.runtime = row.ID, o
-	spec.Adapter = policy.Decode(doc.PiAdapter, normalizedLocalEfforts(spec.Efforts))
+	// Older Kits publish the adapter and plans only in the private row.
+	if private && (!valid || len(r.Inference.Adapter) == 0) {
+		spec.runtime.jsonSchema = string(doc.JSONSchema) == "true"
+		spec.runtime.streamingJSONSchema = spec.runtime.jsonSchema && string(doc.Streaming) == "true"
+		spec.runtime.warmup = decodeWarmup(doc.Warmup)
+		spec.runtime.progress = decodeProgress(doc.Progress)
+		spec.Adapter = policy.Decode(doc.PiAdapter, normalizedLocalEfforts(spec.Efforts))
+	}
+	if valid {
+		if r.Resources.Concurrency != nil {
+			row.Concurrency = r.Resources.Concurrency
+		}
+		if row.EffectivePosture != nil {
+			row.EffectivePosture.ContextTokens = r.Resources.Window
+		}
+		spec.applyRuntimeFacts(policy, r)
+	}
 }
 
 var (

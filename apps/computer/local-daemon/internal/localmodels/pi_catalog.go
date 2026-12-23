@@ -464,3 +464,28 @@ func (c *PiCatalog) write(models map[string]provider.RuntimeModel) {
 		_ = handle.Close()
 	}
 }
+
+// WithRemoteCapabilities adds independent Kit limits to Pi discovery without
+// introducing remote deployments into the on-device management snapshot.
+func (l *Library) WithRemoteCapabilities(diagnostics []provider.RuntimeDiagnostic) []provider.RuntimeDiagnostic {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.remote) == 0 {
+		return diagnostics
+	}
+	out := slices.Clone(diagnostics)
+	for i, d := range out {
+		if d.Type != "pi" {
+			continue
+		}
+		models := slices.Clone(d.Models)
+		for j, model := range models {
+			if load := l.remote[NormalizeLocalPiModel(model.ID)]; load != nil {
+				models[j].Concurrency = min(int(load.spec.runtime.concurrency), provider.MaxRuntimeModelConcurrency)
+				models[j].ContextWindow = clampContextWindowTokens(load.spec.ContextTokens)
+			}
+		}
+		out[i].Models = models
+	}
+	return out
+}

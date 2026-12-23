@@ -64,6 +64,8 @@ const (
 
 // Options configures a Library.
 type Options struct {
+	// StateDirectory locates the managed Pi profile even without a local installation.
+	StateDirectory string
 	// Tool is nil on a Computer the installer gave no localmodels tool.
 	Tool *Tool
 	// ToolHandle provides an atomic swappable tool handle shared across
@@ -130,6 +132,9 @@ type Options struct {
 // reads the job records localmodels keeps on disk, and polls it while a job
 // it did not start is running.
 type Library struct {
+	stateDirectory     string
+	remoteChecks       map[string]chan struct{}
+	remote             map[string]*remoteLoad
 	toolHandle         *ToolHandle
 	environment        map[string]string
 	jobDirectory       string
@@ -328,6 +333,7 @@ func New(options Options) *Library {
 	}
 	initialTool := handle.Current()
 	library := &Library{
+		stateDirectory: options.StateDirectory, remote: make(map[string]*remoteLoad), remoteChecks: make(map[string]chan struct{}),
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
@@ -506,6 +512,10 @@ func (l *Library) Close() {
 	l.stop()
 	l.mu.Lock()
 	l.closed = true
+	for _, load := range l.remote {
+		load.spec.kit.Close()
+	}
+	clear(l.remote)
 	if l.progressTimer != nil {
 		l.progressTimer.Stop()
 	}
@@ -787,7 +797,8 @@ func (l *Library) tryDiskLoadedFastPath(
 	rec diskModelRecord,
 	opts diskLoadedFastPathOptions,
 ) bool {
-	if rec.State != "loaded" {
+	// A disk record cannot authenticate the live supervised process.
+	if rec.State != "loaded" || l.currentTool().hasModelServer() {
 		return false
 	}
 	l.mu.Lock()
@@ -864,7 +875,7 @@ func (l *Library) directLoadStateFromDisk(ctx context.Context, rec diskModelReco
 // without spawning Python.
 func (l *Library) BootstrapDiskFastPath(ctx context.Context) {
 	tool := l.currentTool()
-	if tool == nil || !tool.installed() || tool.StateDirectory == "" {
+	if tool == nil || !tool.installed() || tool.StateDirectory == "" || tool.hasModelServer() {
 		return
 	}
 	stopping, startStopGen := l.stopState()
@@ -1093,7 +1104,7 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 	cachedSpecs := slices.Clone(l.specs)
 	unloadingTarget := localModelID != "" && (l.isUnloadingLocked(localModelID) || l.isEngineRestartingLocked(localModelID))
 	l.mu.Unlock()
-	if unloadingTarget {
+	if unloadingTarget || slices.ContainsFunc(cachedSpecs, DirectPiModelSpec.kitExited) {
 		return nil, "", false
 	}
 	if known && snapshotTrusted {
@@ -1126,6 +1137,9 @@ func (l *Library) FastLoadedSpecsForApply(ctx context.Context, localModelID stri
 		}
 	}
 
+	if tool.hasModelServer() {
+		return nil, "", false
+	}
 	if localModelID != "" {
 		scan, rec, found := findDiskModelByID(tool.StateDirectory, localModelID)
 		if !found || rec.State != "loaded" {
@@ -1222,7 +1236,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	return l.finishRefreshLocked(ctx, l.currentTool(), snapshot, parsedSpecs, startStopGen, readAfterSettle)
 }
 
-// refreshForKitSwap runs a single live `library status` against candidate
+// refreshForKitSwap reads the live deployment status from candidate
 // newTool while holding refreshMu so concurrent Refresh calls never observe an
 // unverified tool. If status mapping succeeds and does not wipe a previously
 // populated catalog, onVerified swaps ToolHandle before the verified snapshot
@@ -1249,7 +1263,7 @@ func (l *Library) refreshForKitSwap(
 		return fmt.Errorf("%s: localmodels tool is not installed", CodeToolNotInstalled)
 	}
 	readAfterSettle := l.settled()
-	stdout, exitCode, runErr := l.runOnceWithTool(verifyCtx, newTool, Action{Name: ActionRefresh})
+	snapshot, parsedSpecs, runErr := verifyKitCandidate(verifyCtx, newTool, l.environment, policy, l.now())
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
@@ -1262,13 +1276,6 @@ func (l *Library) refreshForKitSwap(
 	if runErr != nil {
 		return fmt.Errorf("post-swap live status failed: %w", runErr)
 	}
-	if exitCode != 0 {
-		return fmt.Errorf("post-swap live status exited %d", exitCode)
-	}
-	snapshot, parsedSpecs, mapErr := mapStatusWithPolicy(stdout, l.now(), policy)
-	if mapErr != nil {
-		return fmt.Errorf("post-swap live status failed mapping: %w", mapErr)
-	}
 	if prevAvailable && prevModelCount > 0 && len(snapshot.Models) == 0 {
 		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", prevModelCount)
 	}
@@ -1278,7 +1285,7 @@ func (l *Library) refreshForKitSwap(
 	newTool.CacheVersion(snapshot.ToolVersion)
 	populateHostModelsDir(&snapshot, newTool)
 	l.restoreCauses(&snapshot)
-	l.finishRefreshLocked(verifyCtx, newTool, snapshot, parsedSpecs, stopGenBefore, readAfterSettle)
+	committed := l.finishRefreshLocked(verifyCtx, newTool, snapshot, parsedSpecs, stopGenBefore, readAfterSettle)
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
@@ -1287,6 +1294,9 @@ func (l *Library) refreshForKitSwap(
 	}
 	if verifyCtx.Err() != nil {
 		return fmt.Errorf("post-swap library refresh timed out: %w", verifyCtx.Err())
+	}
+	if !committed.Available {
+		return errors.New("could not activate the verified Kit and Pi profile")
 	}
 	return nil
 }
@@ -1322,6 +1332,12 @@ func (l *Library) finishRefreshLocked(
 			toolStateDir = tool.StateDirectory
 		}
 		rawSpecs := specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
+		if len(rawSpecs) > 0 {
+			client, err := l.modelClient(ctx, tool, l.toolHandle.Generation())
+			if err != nil || client.bindChat(rawSpecs) != nil {
+				return l.commit(unavailable(CodeToolFailed, "Kit chat binding is unavailable", l.now()), readAfterSettle)
+			}
+		}
 		l.mu.Lock()
 		if l.stoppingCount > 0 || l.stopGen != startStopGen {
 			current := l.currentSnapshotLocked()
@@ -1334,6 +1350,7 @@ func (l *Library) finishRefreshLocked(
 		refreshGen = l.specGen
 		l.mu.Unlock()
 		if toolStateDir != "" {
+			var bindingFailed bool
 			syncProfile := func() {
 				l.mu.Lock()
 				skipStale := l.closed || l.stoppingCount > 0 || l.stopGen != startStopGen || l.specGen != refreshGen
@@ -1342,6 +1359,7 @@ func (l *Library) finishRefreshLocked(
 					return
 				}
 				if _, _, err := SyncLocalPiProfile(toolStateDir, effectiveSpecs, ""); err != nil {
+					bindingFailed = len(effectiveSpecs) > 0 && effectiveSpecs[0].kit != nil
 					slog.Warn("local_models.pi_profile_sync_failed", "error", err)
 				}
 			}
@@ -1350,12 +1368,15 @@ func (l *Library) finishRefreshLocked(
 			} else {
 				syncProfile()
 			}
+			if bindingFailed {
+				return l.commit(unavailable(CodeToolFailed, "Could not install the Kit chat profile", l.now()), readAfterSettle)
+			}
 		}
-		l.reconcilePrefixWarmups(&snapshot, startStopGen)
 	} else {
 		l.cancelAllProbes()
-		l.cancelAllPrefixWarmups()
+		l.notifyBeforeModelTeardown()
 	}
+	l.reconcilePrefixWarmups(&snapshot, startStopGen)
 	var runtimeIndexHealth map[string]cachedHealthEndpoint
 	if snapshot.Available && tool != nil && tool.StateDirectory != "" {
 		if idx, ok := readRuntimeIndex(tool.StateDirectory); ok {
@@ -3103,8 +3124,12 @@ type ensureLoad struct {
 // stops waiting leaves the load running, so the next Run finds the model
 // loaded; concurrent callers for one model share one load.
 func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
+	piModel = NormalizeLocalPiModel(piModel)
+	if IsRemoteKitModel(piModel) {
+		return l.ensureRemoteKit(ctx, piModel)
+	}
 	tool := l.currentTool()
-	if piModel == "" || tool == nil || !tool.installed() {
+	if piModel == "" || IsByokRuntimeModel(piModel) || tool == nil || !tool.installed() {
 		return nil
 	}
 	waitedFrom := time.Now()
@@ -3132,6 +3157,9 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 			// about to be unloaded; wait for the lock before trusting it.
 			return err
 		}
+	}
+	if err := l.ensureChatBinding(ctx, piModel); err != nil {
+		return err
 	}
 	l.mu.Lock()
 	read = l.current != nil
@@ -3546,7 +3574,9 @@ func loadCodeOf(err error) string {
 func (l *Library) AcquireUse(piModel string) func() {
 	l.mu.Lock()
 	var ids []string
-	if piModel == "" {
+	if IsRemoteKitModel(piModel) {
+		ids = []string{NormalizeLocalPiModel(piModel)}
+	} else if piModel == "" {
 		if l.current != nil {
 			for _, model := range l.current.Models {
 				if model.State == "loaded" {
@@ -3651,6 +3681,9 @@ func (l *Library) isUnloadingLocked(id string) bool {
 // downloaded library model in idle, loading, or failed state, false when it is
 // already loaded, not downloaded, or outside the library.
 func (l *Library) WillLoad(piModel string) bool {
+	if IsRemoteKitModel(piModel) {
+		return false
+	}
 	tool := l.currentTool()
 	if piModel == "" || tool == nil || !tool.installed() {
 		return false
@@ -3680,6 +3713,13 @@ func (l *Library) WillLoad(piModel string) bool {
 // be read, true when the library model is loaded and healthy, and false when
 // the library model is unloaded or unhealthy. Never starts a load.
 func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
+	if IsRemoteKitModel(piModel) {
+		// Remote discovery never starts or loads an engine.
+		return l.ensureRemoteKit(ctx, NormalizeLocalPiModel(piModel)) == nil
+	}
+	if err := l.ensureChatBinding(ctx, piModel); err != nil {
+		return false
+	}
 	tool := l.currentTool()
 	if piModel == "" || tool == nil || !tool.installed() {
 		return true

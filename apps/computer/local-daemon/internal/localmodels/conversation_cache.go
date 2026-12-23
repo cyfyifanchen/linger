@@ -33,6 +33,9 @@ func (l *Library) LoadedPiModel(piModel string) *PiModelInstance {
 	piModel = NormalizeLocalPiModel(piModel)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if load := l.remote[piModel]; load != nil && !load.spec.runtime.cacheDisabled {
+		return load.instance
+	}
 	if l.closed || l.stoppingCount > 0 || (l.current != nil && !l.current.Available) {
 		return nil
 	}
@@ -57,23 +60,20 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 		return false, false
 	}
 	tool, gen := l.toolHandle.Snapshot()
-	if tool == nil || tool.Python == "" || tool.StateDirectory == "" {
-		return false, false
-	}
-	client, err := l.modelClient(probe, tool, gen)
+	client, id, err := l.clientForLoad(probe, instance.piModel, model, tool, gen)
 	if err != nil {
 		return false, false
 	}
 	var raw []byte
 	if client != nil {
-		l.mu.Lock()
-		id := l.runtimeByModel[model].instanceID
-		l.mu.Unlock()
 		raw, err = client.readInstance(probe, model, id, "conversation-cache", cacheReplyLimit)
 		if err != nil {
 			return false, false
 		}
 	} else {
+		if tool == nil || tool.Python == "" || tool.StateDirectory == "" {
+			return false, false
+		}
 		raw = l.legacyCacheLookup(probe, tool, gen, instance)
 	}
 	var answer struct {
@@ -85,7 +85,7 @@ func (l *Library) HasConversationCache(ctx context.Context, instance *PiModelIns
 		answer.ModelID != model || answer.Present == nil {
 		return false, false
 	}
-	if probe.Err() != nil || l.ctx.Err() != nil || l.toolHandle.Generation() != gen || l.LoadedPiModel(instance.piModel) != instance {
+	if probe.Err() != nil || l.ctx.Err() != nil || (!IsRemoteKitModel(instance.piModel) && l.toolHandle.Generation() != gen) || l.LoadedPiModel(instance.piModel) != instance {
 		return false, false
 	}
 	return *answer.Present, true

@@ -9,7 +9,10 @@ vi.mock("@linger/local-installation/instance", () => ({
 vi.mock("@linger/local-installation/setup-selection", () => ({
   readSetupChoice: vi.fn(),
 }));
-vi.mock("@linger/local-installation/byok-source", () => ({
+vi.mock("@linger/local-installation/byok-source", async (original) => ({
+  ...(await original<
+    typeof import("@linger/local-installation/byok-source")
+  >()),
   readByokEnvironment: vi.fn(),
 }));
 vi.mock("@linger/local-installation/local-models", () => ({
@@ -411,12 +414,13 @@ test("skips synchronous localmodels tool download for BYOK and subscription inst
   expect(localmodelsComputerTool).toHaveBeenCalledTimes(1);
 });
 
-test.each(["subscription", "byok"] as const)(
-  "ignores a broken optional Kit for %s",
+test.each(["subscription", "byok", "local"] as const)(
+  "ignores a broken optional Kit for a remotely served %s source",
   async (mode) => {
     vi.mocked(readByokEnvironment).mockResolvedValueOnce({
       mode,
-      runtime: mode === "byok" ? "pi" : "claude",
+      remoteKit: mode === "local",
+      runtime: mode === "subscription" ? "claude" : "pi",
       runtimeModel: "",
       environment: {},
       gatewayUrl: undefined,

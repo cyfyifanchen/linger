@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,8 @@ import (
 // engine credentials and paths. Never resolve a URL supplied in a response.
 type KitClient struct {
 	origin, token string
+	chat          bool
+	done          <-chan struct{}
 	http          *http.Client
 }
 
@@ -43,13 +46,20 @@ func NewKitClient(origin, token string) (*KitClient, error) {
 func (c *KitClient) Close() { c.http.CloseIdleConnections() }
 
 func (c *KitClient) get(ctx context.Context, path, instance string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.origin+path, nil)
+	return c.request(ctx, http.MethodGet, path, instance, nil, limit)
+}
+
+func (c *KitClient) request(ctx context.Context, method, path, instance string, body []byte, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	if instance != "" {
-		req.Header.Set("X-LocalModels-Instance", instance)
+		req.Header.Set(kitInstanceHeader, instance)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -108,11 +118,36 @@ func (c *KitClient) Runtimes(ctx context.Context) ([]ModelRuntime, error) {
 	return models, nil
 }
 
+// Keep the load identity and credentials scoped to one deployment. A lost
+// remote binding can never fall through to the on-device Kit.
+func (l *Library) clientForLoad(ctx context.Context, selector, model string, tool *Tool, gen uint64) (*KitClient, string, error) {
+	if IsRemoteKitModel(selector) {
+		load := l.remoteFor(selector)
+		if load == nil || load.spec.libraryID != model {
+			return nil, "", errors.New("missing remote Kit load")
+		}
+		return load.spec.kit, load.spec.runtime.instanceID, nil
+	}
+	l.mu.Lock()
+	id := l.runtimeByModel[model].instanceID
+	l.mu.Unlock()
+	client, err := l.modelClient(ctx, tool, gen)
+	return client, id, err
+}
+
 func (c *KitClient) readInstance(ctx context.Context, model, instance, action string, limit int64) ([]byte, error) {
+	return c.instanceRequest(ctx, model, instance, action, nil, limit)
+}
+
+func (c *KitClient) instanceRequest(ctx context.Context, model, instance, action string, body []byte, limit int64) ([]byte, error) {
 	if !ValidModelID(model) || instance != "" && !runtimeInstanceID.MatchString(instance) {
 		return nil, errors.New("invalid Kit model identity")
 	}
-	data, err := c.get(ctx, "/v1/runtimes/"+model+"/"+action, instance, limit)
+	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+	}
+	data, err := c.request(ctx, method, "/v1/runtimes/"+model+"/"+action, instance, body, limit)
 	if err != nil {
 		return nil, err
 	}

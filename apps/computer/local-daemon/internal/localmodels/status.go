@@ -282,8 +282,7 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 				ModelRuntime json.RawMessage    `json:"model_runtime"`
 			}
 			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
-				extra.PiSpec.applyServingRuntime(policy, model, rawString(extra.InstanceID), extra.Runtime)
-				extra.PiSpec.applyModelRuntime(&model, extra.ModelRuntime)
+				extra.PiSpec.applyServingRuntime(policy, &model, rawString(extra.InstanceID), extra.Runtime, extra.ModelRuntime)
 				specs = append(specs, *extra.PiSpec)
 			}
 		}

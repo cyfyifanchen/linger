@@ -122,9 +122,8 @@
     infer an engine or probe private control paths based on an API URL.
   - For managed models the Kit owns engine classification, structured
     output support, thinking controls, prefill planning, and concurrency.
-    Consume the loaded row's `localmodels.serving/v1` runtime only for the
-    matching Pi selector and loopback endpoint. Read `runtime.pi_adapter`
-    or the matching `runtime-capabilities.json` projection for Pi compat,
+    Consume `localmodels.model-runtime/v1` on both hosts, bound to the
+    selected model and instance. Use `inference.pi_adapter` for Pi compat,
     effort mappings, structured thinking disable and the optional UI budget.
     Never infer controls from provider names, URLs or a previous Pi profile.
     After a clean `ui_exec`, use the negotiated field for 96 reaction tokens
@@ -134,9 +133,16 @@
     identity and recovery follow the existing Daemon lifecycle. The Kit's
     `session_lookup` is capability metadata only. On a cold resume, ask the
     active Kit for a live model-wide disk check. Use the shared Kit HTTP
-    client for resident status, cache evidence and Room warm-up on capable
-    Kits. Bind replies to the current load and Kit generation. Independent
+    client for resident status, cache evidence, Room warm-up and input
+    token counts on capable Kits. Keep legacy serving hints and direct
+    counters scoped to older installations. Bind replies to the current load and Kit generation. Independent
     discovery reads public projections only, with no local bootstrap.
+    Pi uses the Kit chat endpoint for supervised Kits advertising chat and
+    for explicitly connected independent Kits. Preserve supervised selectors
+    and bind them to the current library ID and load. Independent connections
+    use a provider per origin and model, with the token in private Pi state.
+    Only a resident Daemon can bind a supervised endpoint. Never recover from
+    a Kit error by switching a chat request to an engine or BYOK.
     Pre-HTTP Kits use `library_cache_reader` or `library conversation-cache`.
     Only the Kit interprets
     cache directories and files. Only a
@@ -250,12 +256,10 @@
     updates `active.json` and `computer.json`
     (`computerconfig.UpdateLocalModelsTool`), runs
     `kit migrate --base-dir <dir> --json` against the candidate kit before
-    exposing it on `ToolHandle`, and validates a single live `library status`
-    under `Library.refreshMu` before swapping `ToolHandle` and committing Pi
-    state (so total row-mapping failures, literal empty catalogs on previously
-    populated libraries, or concurrent refreshes never mutate Pi `models.json`
-    or `pi-catalog.json` or spawn duplicate status calls inside the verify
-    timeout) — rolling back automatically to the prior kit and recording
+    exposing it on `ToolHandle`. Under `Library.refreshMu`, verify status using
+    the candidate's own transport, including the supervised HTTP handshake
+    and loaded chat bindings when advertised. Commit the live Pi profile
+    with the new tool. Roll back to the prior Kit on failure and record
     `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
     (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
     verification failure (including a previously populated library silently

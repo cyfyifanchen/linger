@@ -21,6 +21,9 @@ type RoomWarmupPlan struct {
 func (l *Library) roomWarmupTarget(model string) (runtimeObservation, string, uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if remote := l.remote[NormalizeLocalPiModel(model)]; remote != nil && !remote.spec.runtime.roomWarmupDisabled {
+		return remote.spec.runtime, "", 0
+	}
 	if !l.closed && l.current != nil && l.current.Available {
 		for _, row := range l.current.Models {
 			if row.ID != model && !sameLocalPiModel(row.PiModel, model) {
@@ -53,8 +56,8 @@ func (l *Library) ProbeRoomWarmup(ctx context.Context, model string) RoomWarmupP
 	tool, gen := l.toolHandle.Snapshot()
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	client, err := l.modelClient(probe, tool, gen)
-	if err != nil {
+	client, id, err := l.clientForLoad(probe, model, o.modelID, tool, gen)
+	if err != nil || id != o.instanceID {
 		return RoomWarmupPlan{Reason: "unavailable"}
 	}
 	var result RoomWarmupPlan
@@ -66,7 +69,7 @@ func (l *Library) ProbeRoomWarmup(ctx context.Context, model string) RoomWarmupP
 	} else if kitpolicy.SupportsRoomWarmup(o.engineFamily) {
 		result = InspectRoomWarmup(ctx, o.engineFamily, o.baseURL, l.roomWarmupKey(o, keyFile), ram)
 	}
-	if current, _, _ := l.roomWarmupTarget(model); current.instanceID != o.instanceID || current.baseURL != o.baseURL || gen != l.toolHandle.Generation() {
+	if current, _, _ := l.roomWarmupTarget(model); current.instanceID != o.instanceID || current.baseURL != o.baseURL || (!IsRemoteKitModel(model) && gen != l.toolHandle.Generation()) {
 		return RoomWarmupPlan{}
 	}
 	return result

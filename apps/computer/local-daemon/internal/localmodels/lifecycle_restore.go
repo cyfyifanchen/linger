@@ -92,6 +92,10 @@ func (l *Library) StartStartupRestore(ctx context.Context, opts RestoreOptions) 
 		defer l.wg.Done()
 		defer stopAfter()
 		defer cleanupRestore()
+		// Populate the scheduler and prewarm the saved deployment off the startup path.
+		if source := ReadOverlay(l.stateDirectory); source != nil && source.Mode == "local" && IsRemoteKitModel(source.RuntimeModel) {
+			_ = l.ensureRemoteKit(restoreCtx, NormalizeLocalPiModel(source.RuntimeModel))
+		}
 		res, err := l.RestoreOnStartup(restoreCtx, opts)
 		if err != nil && restoreCtx.Err() == nil {
 			slog.Warn("local_models.startup_restore_failed", "error", err)
@@ -162,7 +166,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 	scan := readLifecycleModelRecords(stateDir)
 	overlay := ReadOverlay(stateDir)
 	savedPlanModelID := readSavedPlanModelID(stateDir)
-	isLocalSource := (overlay != nil && overlay.Mode == "local") || (overlay == nil && savedPlanModelID != "")
+	isLocalSource := overlay.UsesLocalKit() || (overlay == nil && savedPlanModelID != "")
 	savedRuntimeModel := ""
 	if overlay != nil && overlay.Mode == "local" {
 		savedRuntimeModel = overlay.RuntimeModel
@@ -411,7 +415,7 @@ func (l *Library) RestoreOnStartup(ctx context.Context, opts RestoreOptions) (Re
 	// Re-read model-source.json after the loading loop so an owner switch to
 	// subscription or BYOK during a long load is never overwritten back to local.
 	currentOverlay := ReadOverlay(stateDir)
-	currentIsLocal := (currentOverlay != nil && currentOverlay.Mode == "local") || (currentOverlay == nil && savedPlanModelID != "")
+	currentIsLocal := currentOverlay.UsesLocalKit() || (currentOverlay == nil && savedPlanModelID != "")
 	needsSourceMigration := currentOverlay == nil ||
 		currentOverlay.NeedsCleanup ||
 		strings.TrimSpace(currentOverlay.RuntimeModel) == "" ||

@@ -180,6 +180,11 @@ func invalidModelInvokeRequest(request modelInvokeRequest) string {
 func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, receivedAt time.Time) {
 	slog.Info("runner.model.invoke", "phase", "started", "invoke_id", entry.id)
 	var result provider.ModelInvokeResult
+	if command.RuntimeType == "pi" && isPiDefault(request.Model) && d.modelSource != nil {
+		if source, err := d.modelSource.Status(ctx); err == nil && source.Mode == "local" {
+			request.Model = managedPiSelector(command.RuntimeType, request.Model, source.RuntimeModel)
+		}
+	}
 	wake := request.wakeLocalModel()
 	if !wake {
 		// Take the use lease before checking health so an idle sweeper tick

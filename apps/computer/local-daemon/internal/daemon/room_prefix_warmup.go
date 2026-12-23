@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -372,11 +371,8 @@ func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec pr
 	if command.RuntimeType != "pi" || spec.OperationKind != "run.start" {
 		return roomPrefixWarmupTarget{}, false
 	}
-	model := strings.TrimSpace(spec.Model)
-	if model == "" || model == "pi-default" {
-		model = strings.TrimSpace(spec.DefaultModel)
-	}
-	if model == "" || model == "pi-default" {
+	model := managedPiSelector(spec.Provider, strings.TrimSpace(spec.Model), strings.TrimSpace(spec.DefaultModel))
+	if isPiDefault(model) {
 		return roomPrefixWarmupTarget{}, false
 	}
 	binding := d.resolvePiModel("pi", model)
@@ -392,7 +388,7 @@ func (d *Daemon) prepareRoomPrefixWarmupTarget(command protocol.Command, spec pr
 		spec.ThinkingLevel = binding.ThinkingLevel(spec.ThinkingLevel)
 		spec.ContextWindow = binding.RunContextWindow(spec.ContextWindow)
 	}
-	if !kitpolicy.SupportsRoomWarmup(spec.LocalEngine) {
+	if !binding.RoomWarmup {
 		return roomPrefixWarmupTarget{}, false
 	}
 	agentID, roomID, ok := parseMetaRoomContextKey(command.ExecutionContextKey)

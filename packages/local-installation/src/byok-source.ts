@@ -68,6 +68,7 @@ interface StoredModelSource {
   mode: ModelSourceMode;
   runtime: NativeRuntime;
   runtime_model: string;
+  remote_kit?: boolean;
   model_label: string | null;
   gateway_url: string | null;
   environment: Record<string, string>;
@@ -899,9 +900,18 @@ export async function applyNativeSource(
       );
 }
 
+// Only the deployment host needs a local Kit. Older local sources have no marker.
+export function requiresLocalKit(source: {
+  mode: ModelSourceMode;
+  remoteKit?: boolean;
+}): boolean {
+  return source.mode === "local" && !source.remoteKit;
+}
+
 export async function readByokEnvironment(home: string): Promise<
   | {
       mode: ModelSourceMode;
+      remoteKit?: boolean;
       runtime: NativeRuntime;
       runtimeModel: string;
       environment: Record<string, string>;
@@ -937,6 +947,9 @@ export async function readByokEnvironment(home: string): Promise<
         : parsed.runtime;
     return {
       mode: parsed.mode,
+      ...(parsed.mode === "local" && parsed.remote_kit === true
+        ? { remoteKit: true }
+        : {}),
       runtime,
       runtimeModel:
         typeof parsed.runtime_model === "string" ? parsed.runtime_model : "",

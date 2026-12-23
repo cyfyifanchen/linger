@@ -252,17 +252,28 @@ legacy `<home>/runtime/region.json` is consulted only for `method: "user"` and
 removed on convergence). When the installer
 recorded a shared tools directory in the sibling `tools-dir` file (a home from
 before per-home isolation), the Daemon reuses that directory as
-`LOCALMODELS_TOOLS_DIR`. Pi continues to use the selected inference endpoint directly.
+`LOCALMODELS_TOOLS_DIR`.
 
 For Kits shipping `localmodels.model_server`, a Library starts one supervised
 loopback server on demand. A private startup pipe provides its ephemeral port
 and bearer token. The server exits on parent EOF. The Daemon retires the child
 when the Library closes, the last model unloads or the active Kit changes.
-The resident Library reads private status, live conversation cache evidence
-and Room warm-up decisions over HTTP. The Kit resolves the deployment key and
-engine metadata for Room warm-up. Pi still constructs the prompt. Installer
-operations, one-shot lifecycle calls and candidate Kit verification retain the
-CLI contract. Older Kits keep their original transport. HTTP failures never
+A server advertising `chat: true` receives Pi's JSON and streaming requests at
+`POST /v1/chat/completions`. The Daemon publishes the server origin and
+bearer token in the private managed Pi profile. It keeps existing Agent
+selectors and binds each served alias to its library ID and current load
+using `X-LocalModels-Model` and `X-LocalModels-Instance`. Only the supervised
+parent can use the alias header. A restarted server gets a fresh binding.
+One-shot setup records the selection and leaves binding to the resident
+Daemon. A ready local binding adds no network lookup before a Run.
+
+The resident Library reads private local status and uses the same Model
+Runtime client on either host for cache evidence, Room warm-up and input
+token counts. Pi constructs the prompt. Installer and lifecycle operations
+retain the CLI contract. Before switching Kits, the updater starts an
+isolated candidate, verifies its actual status transport and checks loaded
+chat bindings against `/v1/models`. A failed live profile installation aborts
+the swap. Older Kits keep their original transport. HTTP failures never
 trigger a retry through an older transport.
 
 Use `linger-computer-daemon localmodels runtimes --url ORIGIN < TOKEN_FILE`
@@ -272,8 +283,29 @@ and refuses redirects. It needs no local Kit, Python, Computer configuration
 or Pi credentials. It returns the validated public model projections only.
 Discovery leaves the selected model source and existing BYOK URLs unchanged.
 
+To connect a separate deployment, run the following with the Computer
+stopped, then start it with the same state directory. Supply the origin
+without a path, a loaded library ID, and the independent Kit's token on stdin.
+
+```sh
+linger-computer-daemon model-source apply --json --mode local \
+  --state-dir "$LINGER_LOCALMODELS_STATE" --kit-url "$KIT_ORIGIN" \
+  --model "$LIBRARY_ID" < "$TOKEN_FILE"
+```
+
+Connection checks both `/v1/runtimes` and `/v1/models`. The saved source stays
+`local` with `remote_kit: true`. Only the private Pi profile holds the token.
+Pi sends the library ID as `model` and the load ID as `X-LocalModels-Instance`
+to the same chat path. Each remote Run checks the public runtime once at
+admission to refresh the context limit, capabilities and load identity.
+Only checks of the same selector wait on one another. The Daemon publishes
+the loaded window and measured concurrency to the Pi catalog and schedules
+prefix warm-up per deployment and load. Individual completions need no separate status call. An unavailable server
+or missing model fails the selection without starting a local engine.
+The deployment host retains control of loading, unloading and upgrades.
+
 `packages/local-installation` writes the CLI Computer's `local_models` config.
-Desktop writes its own. Managed local configurations require a verified Kit.
+Desktop writes its own. On-device deployments require a verified Kit.
 Subscription and saved BYOK profiles can resume offline with their existing
 state and credentials. Without a live Kit, the local library reports
 `TOOL_NOT_INSTALLED`. Standard BYOK discovery remains available.
@@ -498,16 +530,15 @@ a Run the Daemon can load the downloaded model that the Agent names.
   compatibly (unknown `engine` or out-of-range `concurrency` is omitted,
   `engine_label` is clipped) and sent only when `runner.welcome`'s
   `service_features` names `local_models_engine` (Computer 0.61.0 or later).
-  **Managed inference.** The Kit reports the serving family, thinking
-  control, JSON Schema support and prefill plan in `runtime` on a loaded
-  `library status` row. The Daemon accepts `localmodels.serving/v1` only for
-  the row's Pi selector, endpoint and instance ID. A missing or unknown
-  declaration authorizes no managed engine probes or prefill. The optional
-  `model_runtime` projection (`localmodels.model-runtime/v1`) supplies effective
-  limits, inference capabilities and available optimizations for the same
-  model and load. Compare revisions for equality only. Missing, unsupported
-  or mismatched projections leave the existing serving contract intact.
-  The projection grants no lifecycle permissions. No remote server is needed.
+  **Managed inference.** Both placements use `localmodels.model-runtime/v1`
+  for effective limits, schema support, Pi controls, progress, token counting
+  and warm-up. Bind the projection to the model and load. Compare revisions
+  for equality only. The projection grants no lifecycle permissions. A local
+  row also binds the Pi selector and loopback endpoint. Its private
+  `localmodels.serving/v1` fields support local telemetry, probe scheduling
+  and older Kits without a complete projection. Only pre-chat Kits can use
+  the legacy loopback token counter. A failed Kit count leaves the original
+  error intact.
   A valid Kit can report an engine without an optional plan or measured
   capacity. The disk fast path can read the bounded sibling
   `runtime-capabilities.json` for the matching runtime index timestamp,
@@ -623,7 +654,7 @@ a Run the Daemon can load the downloaded model that the Agent names.
   setting `headers: {"Connection": "close"}` and escaping API key literals
   (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
   env vars. The Kit supplies each model's `pi_model` selector and loopback
-  endpoint. The current load's `runtime.pi_adapter` supplies `compat`,
+  endpoint. The current load's `model_runtime.inference.pi_adapter` supplies `compat`,
   `thinkingLevelMap`, `can_disable` for native structured calls and an
   optional UI budget field. Disk readers require a sibling
   `runtime-capabilities.json` matching the index timestamp, tool version and
@@ -633,8 +664,8 @@ a Run the Daemon can load the downloaded model that the Agent names.
   The Daemon binds the UI hint to the model for both prepare and run.
   Pi consumes the descriptor once at startup and applies 96 tokens only
   after a clean UI action. A rejected hint (HTTP 400) is suppressed for
-  that model in the process. No Kit process or extra network request
-  is needed on a turn. The Daemon
+  that model in the process. Applying a hint adds no extra network
+  request to a turn. The Daemon
   also records each loaded model's resolved default effort in `settings.json`
   (`defaultThinkingLevel` and per-model `modelThinkingLevels`), repairing stale
   or unsupported saved levels and clamping equal-distance effort ties downward. Managed
@@ -874,10 +905,10 @@ limit returns to automatic scheduling. No new slot probes run.
   `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
 library status`.
   For a one-shot structured call, an uncoded HTTP 400
-  `invalid_request_error` from a managed PolyStrata model can mean that
-  the prompt is too long. Before falling back to a different schema format,
-  the Daemon asks that model's loopback `/v1/messages/count_tokens` endpoint
-  to count the system and user input without running inference. Only a count
+  `invalid_request_error` can mean that the prompt is too long. When
+  `inference.count_tokens` is advertised, the Daemon asks the same Kit at
+  `POST /v1/runtimes/{model_id}/count-tokens` to count the system and user
+  input for that instance without running inference. Only a count
   at or above the context window confirms `context_too_long`. The Daemon
   uses the loaded model's effective window first, then the Pi model spec,
   then the catalog limit.

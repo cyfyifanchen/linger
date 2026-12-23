@@ -10,7 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func (t *Tool) hasModule(name string) bool {
@@ -156,6 +160,7 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 		line, err := r.output.ReadSlice('\n')
 		var info struct {
 			Schema, Token string
+			Chat          bool
 			Port          int
 		}
 		if !stop() || ready.Err() != nil || err != nil || json.Unmarshal(line, &info) != nil || info.Schema != "localmodels.model-server/v1" || info.Port < 1 || info.Port > 65535 {
@@ -167,6 +172,36 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64,
 			l.stopKitProcess()
 			return nil
 		}
+		r.client.chat, r.client.done = info.Chat, r.done
 	}
 	return r
+}
+
+// verifyKitCandidate runs the installed transport in isolation. It cannot
+// retire the working child or publish transient credentials into Pi.
+func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	candidate := New(Options{Tool: tool, Environment: env, IdleUnloadTTL: -1})
+	defer candidate.Close()
+	raw, code, err := candidate.libraryStatus(ctx, tool, candidate.toolHandle.Generation())
+	if err != nil {
+		return wire.LocalModelsSnapshot{}, nil, err
+	}
+	if code != 0 {
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("post-swap live status exited %d", code)
+	}
+	snapshot, parsed, err := mapStatusWithPolicy(raw, now, policy)
+	if err != nil {
+		return snapshot, nil, err
+	}
+	// Only this goroutine uses the private candidate, with no idle sweeper.
+	if child := candidate.kitProcess; child != nil && child.client != nil && child.client.chat {
+		specs := specsFromSnapshot(tool.StateDirectory, snapshot, parsed)
+		if !child.client.offersChat(ctx, specs...) {
+			return snapshot, nil, errors.New("candidate Kit does not serve a loaded model")
+		}
+		if err := child.client.bindChat(slices.Clone(specs)); err != nil {
+			return snapshot, nil, err
+		}
+	}
+	return snapshot, parsed, nil
 }

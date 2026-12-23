@@ -529,6 +529,8 @@ func TestPiUncodedBadRequest(t *testing.T) {
 		want bool
 	}{
 		{`400 {"error":{"type":"invalid_request_error","message":"arbitrary"}}`, true},
+		{`400: {"type":"invalid_request_error","message":"The model rejected the request."}`, true},
+		{`400: {"type":"invalid_request_error","code":"context_length_exceeded","message":"The request exceeds the model context window."}`, false},
 		{`400 {"error":{"type":"invalid_request_error","code":"model_not_found"}}`, false},
 		{`400 {"error":{"type":"context_length_exceeded"}}`, false},
 		{`413 {"error":{"type":"invalid_request_error"}}`, false},

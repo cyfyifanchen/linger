@@ -1835,7 +1835,7 @@ func (u *KitUpdater) commitActivationLocked(
 		}
 	}
 
-	// Live verification runs a single `library status` against newTool and only
+	// Live verification uses the candidate deployment transport and only
 	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
 	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
 		return rollbackActivation("live_verify_failed", liveErr)
@@ -1975,28 +1975,11 @@ func (u *KitUpdater) verifyLiveSwap(
 	if newTool == nil || !newTool.installed() || strings.TrimSpace(newTool.BaseDirectory) == "" {
 		return nil
 	}
-	stdout, stderr, exitCode, err := newTool.runBuffered(
-		verifyCtx,
-		u.environment,
-		"",
-		"kit-live-verify",
-		maxStatusOutputBytes,
-		newTool.arguments(Action{Name: ActionRefresh}),
-		nil,
-	)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return &liveVerifyAbortError{code: "canceled", err: ctxErr}
+	_, _, err := verifyKitCandidate(verifyCtx, newTool, u.environment, policy, u.now())
+	if ctx.Err() != nil {
+		return &liveVerifyAbortError{code: "canceled", err: ctx.Err()}
 	}
-	if err != nil {
-		return fmt.Errorf("post-swap live status failed: %w", err)
-	}
-	if exitCode != 0 {
-		return fmt.Errorf("post-swap live status exited %d: %s", exitCode, summarizeSmokeStderr(stderr))
-	}
-	if _, _, mapErr := mapStatusWithPolicy(stdout, u.now(), policy); mapErr != nil {
-		return fmt.Errorf("post-swap live status failed mapping: %w", mapErr)
-	}
-	return nil
+	return err
 }
 
 // Rollback reverts the active signed kit override back to the previous verified

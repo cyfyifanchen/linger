@@ -1110,3 +1110,20 @@ func TestOperationPrepareDeadlineRetainsResumeMeasurementWithoutExecute(t *testi
 		t.Fatal("deadline started an execution")
 	}
 }
+
+func TestBindManagedPiDefault(t *testing.T) {
+	const remote = "localmodels-lib-remote.abc/qwen:Q4_K_M"
+	const byok = "localmodels-byok/vendor"
+	for _, tc := range []struct{ runtime, requested, fallback, want string }{
+		{"pi", "", remote, remote},
+		{"pi", "pi-default", "localmodels-lib-demo/alias", "localmodels-lib-demo/alias"},
+		{"pi", byok, remote, byok},
+		{"pi", "", byok, ""},
+		{"codex", "", remote, ""},
+	} {
+		got := bindOperationSpec(protocol.Command{}, provider.OperationSpec{Provider: tc.runtime, Model: tc.requested, DefaultModel: tc.fallback})
+		if got.Model != tc.want {
+			t.Errorf("binding %q default on %s returned %q instead of %q", tc.fallback, tc.runtime, got.Model, tc.want)
+		}
+	}
+}

@@ -63,17 +63,20 @@ func runLocalModelsCLI(ctx context.Context, args []string, environment map[strin
 
 // Discovery requires no Computer config, local interpreter or installation.
 // Accept the deployment credential only on stdin, never on the command line.
+func readKitClient(origin string, stdin io.Reader) (*localmodels.KitClient, error) {
+	token, err := io.ReadAll(io.LimitReader(stdin, 259))
+	if err != nil || len(token) > 258 {
+		return nil, fmt.Errorf("invalid Kit credential")
+	}
+	return localmodels.NewKitClient(origin, strings.TrimSpace(string(token)))
+}
+
 func runKitRuntimes(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) != 2 || args[0] != "--url" {
 		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Expected runtimes --url ORIGIN and a token on stdin.")
 		return 2
 	}
-	token, err := io.ReadAll(io.LimitReader(stdin, 259))
-	if err != nil || len(token) > 258 {
-		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Invalid Kit credential.")
-		return 2
-	}
-	client, err := localmodels.NewKitClient(args[1], strings.TrimSpace(string(token)))
+	client, err := readKitClient(args[1], stdin)
 	if err != nil {
 		writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Invalid Kit connection.")
 		return 2

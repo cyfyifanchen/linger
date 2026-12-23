@@ -94,7 +94,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	verb := args[0]
 	flags := flag.NewFlagSet("model-source "+verb, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var stateDir, mode, runtimeName, modelID string
+	var stateDir, mode, runtimeName, modelID, kitURL string
 	var pythonPath, moduleDir, baseDir string
 	var claudePath, codexPath, piPath, antigravityPath, bundledPiPath string
 	var configStdin, asJSON bool
@@ -102,6 +102,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 	flags.StringVar(&mode, "mode", "", "target model source mode (local, subscription, byok)")
 	flags.StringVar(&runtimeName, "runtime", "", "target runtime (claude, codex, pi, antigravity)")
 	flags.StringVar(&modelID, "model", "", "local model ID for inference")
+	flags.StringVar(&kitURL, "kit-url", "", "independent Kit origin for a loaded local model (token on stdin)")
 	flags.StringVar(&pythonPath, "python", "", "optional localmodels python executable for inference")
 	flags.StringVar(&moduleDir, "module-dir", "", "optional localmodels module directory for inference")
 	flags.StringVar(&baseDir, "base-dir", "", "optional localmodels models base directory")
@@ -130,6 +131,20 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 		return 2
 	}
 
+	var remoteKit *localmodels.KitClient
+	if kitURL != "" {
+		if verb != "apply" || mode != "local" || !localmodels.ValidModelID(modelID) || runtimeName != "" && runtimeName != "pi" || configStdin || pythonPath != "" || moduleDir != "" || baseDir != "" {
+			writeModelSourceCLIError(stdout, "MODEL_SOURCE_INVALID", "--kit-url requires apply --mode local --model ID without local tool or BYOK options.")
+			return 2
+		}
+		client, err := readKitClient(kitURL, stdin)
+		if err != nil {
+			writeModelSourceCLIError(stdout, "INVALID_ARGUMENTS", "Invalid Kit connection.")
+			return 2
+		}
+		defer client.Close()
+		remoteKit = client
+	}
 	var toolHandle *localmodels.ToolHandle
 	if mode == "local" && pythonPath != "" && moduleDir != "" && baseDir != "" && stateDir != "" {
 		configured := &localmodels.Tool{
@@ -225,6 +240,7 @@ func runModelSourceCLI(ctx context.Context, args []string, environment map[strin
 			Mode:         mode,
 			Runtime:      runtimeName,
 			LocalModelID: modelID,
+			RemoteKit:    remoteKit,
 			Byok:         byokInput,
 			RuntimePaths: runtimePaths,
 		})

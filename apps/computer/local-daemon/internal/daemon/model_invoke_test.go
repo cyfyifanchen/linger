@@ -22,6 +22,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // fakeModelInvoker holds each call until release or cancellation.
@@ -1919,5 +1920,33 @@ func TestModelInvokeUsesOnePiCapabilitySnapshot(t *testing.T) {
 	}
 	if source.calls != 1 || request.LocalEngine != "polystrata" || !request.PiNativeJSONSchema {
 		t.Fatalf("reads %d, engine %q, schema %v", source.calls, request.LocalEngine, request.PiNativeJSONSchema)
+	}
+}
+
+func TestModelInvokeManagedDefaultBinding(t *testing.T) {
+	for _, selector := range []string{localmodels.NormalizeLocalPiModel(localRunModel), "localmodels-lib-remote.abc/model"} {
+		for _, requested := range []string{"", "pi-default", "default", selector} {
+			for _, wake := range []bool{true, false} {
+				invoker := newFakeModelInvoker()
+				close(invoker.release)
+				d, stream := modelInvokeFixture(t, invoker)
+				d.modelSource = &fakeModelSourceManager{status: &wire.ModelSourceStatus{Mode: "local", Runtime: "pi", RuntimeModel: selector}}
+				library := &fakeLocalModels{nativeJSONSchema: map[string]bool{selector: true}}
+				d.localModels = library
+				cmd := modelInvokeCommand("default", map[string]any{"model": requested, "wake_local_model": wake})
+				cmd.RuntimeType = "pi"
+				if err := d.handleModelInvoke(t.Context(), stream, cmd); err != nil {
+					t.Fatal(err)
+				}
+				waitForModelInvoked(t, stream, "default")
+				var expected []string
+				if wake {
+					expected = []string{selector}
+				}
+				if got := invoker.lastRequest(); got.Model != selector || !got.PiNativeJSONSchema || !slices.Equal(library.ensured, expected) {
+					t.Fatalf("unbound default %q: got %q, schema=%t ensured=%v", requested, got.Model, got.PiNativeJSONSchema, library.ensured)
+				}
+			}
+		}
 	}
 }

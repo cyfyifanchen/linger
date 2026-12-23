@@ -62,6 +62,7 @@ func (f fakePolyStrataLibrary) ResolvePiModel(model string) localmodels.PiModelB
 		b.PiCapabilities = f.piSpec.PiCapabilities()
 	}
 	b.Engine = f.engine
+	b.RoomWarmup = f.engine == "polystrata"
 	return b
 }
 func roomRequestFixture() native.PiWarmupRequest {

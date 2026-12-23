@@ -63,7 +63,7 @@ func (d *Daemon) networkUnavailableModelInvoke(ctx context.Context, invokeID, ru
 // connection; a Runtime whose endpoints are unknown falls back to the route.
 func (d *Daemon) modelNetworkUnavailable(ctx context.Context, runtimeType, model string) bool {
 	if runtimeType == "pi" && model != "" {
-		if localmodels.IsLocalRuntimeModel(model) {
+		if localmodels.IsLocalRuntimeModel(model) && !localmodels.IsRemoteKitModel(model) {
 			return false
 		}
 		if localmodels.IsByokRuntimeModel(model) {

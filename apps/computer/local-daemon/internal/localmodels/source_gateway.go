@@ -26,6 +26,9 @@ func (m *ModelSource) GatewayMode(runtimeType string) string {
 		!GatewayRuntime(overlay.Environment, m.stateDir, runtimeType) {
 		return ""
 	}
+	if IsRemoteKitModel(overlay.RuntimeModel) {
+		return ""
+	}
 	return overlay.Mode
 }
 

@@ -280,6 +280,19 @@ func (d *Daemon) resolvePiModel(runtimeType, model string) localmodels.PiModelBi
 	return localmodels.PiModelBinding{}
 }
 
+func isPiDefault(model string) bool {
+	return model == "" || model == "default" || model == "pi-default"
+}
+
+// managedPiSelector makes implicit Pi requests bind the same live load as
+// explicit requests. Other providers keep their own default selection.
+func managedPiSelector(runtimeType, requested, fallback string) string {
+	if runtimeType == "pi" && isPiDefault(requested) && localmodels.IsLocalRuntimeModel(fallback) {
+		return fallback
+	}
+	return requested
+}
+
 // isByokRun reports whether a Run targets a Daemon-managed BYOK model, either
 // explicitly by model ID or implicitly through Pi's default model / active BYOK
 // model source when no explicit non-BYOK model was selected.
@@ -290,7 +303,7 @@ func (d *Daemon) isByokRun(spec provider.OperationSpec) bool {
 	if localmodels.IsByokRuntimeModel(spec.Model) {
 		return true
 	}
-	if spec.Model == "" || spec.Model == "default" || spec.Model == "pi-default" {
+	if isPiDefault(spec.Model) {
 		if localmodels.IsByokRuntimeModel(spec.DefaultModel) {
 			return true
 		}

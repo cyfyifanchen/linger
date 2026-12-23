@@ -610,8 +610,10 @@ Gateway and runs Agents. The daemon exits with the app.
   `runtime/bin/node` to `.../bin/node` on macOS, logged as
   `local_server.update_node_prepared`) without mutating setup/resume progress or
   getting deleted by background pruning. Preparation failures normally warn
-  as `update.prepare_failed`. If a local source lacks a compatible installed
-  Kit, a missing or unverifiable replacement blocks readiness. Preserve the
+  as `update.prepare_failed`. If an on-device deployment lacks a compatible
+  installed Kit, a missing or unverifiable replacement blocks readiness.
+  An independent Kit source uses the saved Pi profile without requiring
+  local Kit installation or repair. Preserve the
   running installation until the replacement is available.
   A prune never removes a folder a running process
   still starts from (`foldersInUse`; when processes cannot be listed, it

@@ -67,8 +67,9 @@ var (
 // emits so the Daemon can maintain pi-home/.pi/agent/models.json without
 // Bifrost or localmodels mutating Pi profiles.
 type DirectPiModelSpec struct {
-	// CLI-only correlation fields. Never serialize these into a Pi profile.
+	// Correlate a validated load with its Kit. Never serialize the client.
 	libraryID     string
+	kit           *KitClient
 	runtime       runtimeObservation
 	Provider      string             `json:"provider"`
 	Model         string             `json:"model"`
@@ -907,8 +908,12 @@ func readLocalAPIKey(path string) string {
 // and can use independent loopback ports, keys, and protocols.
 func SyncLocalPiProfile(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
 	overlay := ReadOverlay(stateDir)
-	allowByokDefault := overlay != nil && overlay.Mode == "byok"
-	return syncLocalPiProfileWithMode(stateDir, specs, preferredPiModel, allowByokDefault)
+	if preferredPiModel == "" && overlay.UsesLocalKit() && slices.ContainsFunc(specs, func(s DirectPiModelSpec) bool {
+		return s.kit != nil && sameLocalPiModel(s.PiModel, overlay.RuntimeModel)
+	}) {
+		preferredPiModel = NormalizeLocalPiModel(overlay.RuntimeModel)
+	}
+	return syncLocalPiProfileWithMode(stateDir, specs, preferredPiModel, overlay != nil && overlay.Mode == "byok")
 }
 
 func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool) (piDir, defaultPiModel string, err error) {
@@ -944,7 +949,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if spec.Provider == "" || spec.Model == "" {
 			continue
 		}
-		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
+		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok && spec.kit == nil {
 			continue
 		}
 		if spec.PiModel == "" {
@@ -978,7 +983,9 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 	prevRawProviders := maps.Clone(doc.rawProviders)
 	if replaceAllLocalProviders {
 		for id := range doc.rawProviders {
-			if isManagedLocalPiProvider(id) {
+			if IsRemoteKitModel(id) {
+				providers[id] = existingProviders[id]
+			} else if isManagedLocalPiProvider(id) {
 				delete(doc.rawProviders, id)
 			}
 		}
@@ -1008,17 +1015,23 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		if displayName == "" {
 			displayName = spec.Model
 		}
-		baseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
-		entry := piProviderEntry{
-			BaseURL: baseURL,
-			API:     api,
-			APIKey:  escapePiConfigLiteral(readLocalAPIKey(spec.APIKeyFile)),
-			// Local llama-server closes idle keep-alive sockets after ~5s;
-			// Connection: close prevents stale-socket resets on Windows.
-			Headers: map[string]string{"Connection": "close"},
-			Models:  []piModelEntry{caps.profileEntry(spec.Model, displayName, existing)},
+		entry := spec.piEndpoint()
+		if preferredPiModel == "" && IsRemoteKitModel(spec.PiModel) {
+			// A concurrent connection change owns its credentials. A background
+			// refresh can only replace the same authenticated provider.
+			current := existingProviders[spec.Provider]
+			if current.APIKey != entry.APIKey || current.BaseURL != entry.BaseURL {
+				return "", "", errors.New("remote Kit connection changed")
+			}
 		}
-		mergedRaw, encErr := mergeProviderEntryIntoRaw(prevRawProviders[spec.Provider], entry)
+		entry.API = api
+		entry.Models = []piModelEntry{caps.profileEntry(spec.Model, displayName, existing)}
+		previous := prevRawProviders[spec.Provider]
+		if spec.kit != nil {
+			// Never inherit an engine's headers or overrides into a Kit credential scope.
+			previous = nil
+		}
+		mergedRaw, encErr := mergeProviderEntryIntoRaw(previous, entry)
 		if encErr != nil {
 			return "", "", encErr
 		}
@@ -1036,8 +1049,8 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 
 	existingSettings := readManagedPiSettings(piDir)
 	localLevels := make(map[string]string, len(sortedSpecs)+len(existingSettings.ModelThinkingLevels))
-	if !replaceAllLocalProviders {
-		for key, lvl := range existingSettings.ModelThinkingLevels {
+	for key, lvl := range existingSettings.ModelThinkingLevels {
+		if !replaceAllLocalProviders || IsRemoteKitModel(key) {
 			if prefix, modelID, ok := strings.Cut(key, "/"); ok && providerHasModel(providers, prefix, modelID) {
 				localLevels[key] = lvl
 			}
@@ -1282,6 +1295,7 @@ func WriteModelSourceState(stateDir string, doc storedModelSourceFile) error {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
 	}
 	doc.Schema = modelSourceSchema
+	doc.RemoteKit = doc.Mode == "local" && IsRemoteKitModel(doc.RuntimeModel)
 	if doc.Environment == nil {
 		doc.Environment = map[string]string{}
 	}

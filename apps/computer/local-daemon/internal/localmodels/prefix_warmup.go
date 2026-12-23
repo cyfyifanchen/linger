@@ -127,7 +127,7 @@ func (l *Library) beginIdleWarmupStep(stepParentCtx, waitCtx context.Context, mo
 // reconcilePrefixWarmups schedules one-shot background prefix warm-ups for
 // loaded models without delaying availability or changing model.State.
 func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, expectedStopGen uint64) {
-	if l.warmupPrefix == nil || !snapshot.Available {
+	if l.warmupPrefix == nil {
 		return
 	}
 	l.mu.Lock()
@@ -135,14 +135,10 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 		l.mu.Unlock()
 		return
 	}
-	type pendingWarmup struct {
-		target PrefixWarmupTarget
-		fp     prefixWarmupFingerprint
-	}
-	desired := make(map[string]pendingWarmup)
+	desired := make(map[string]bool)
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
-		if model.State != "loaded" || model.PiModel == "" {
+		if !snapshot.Available || model.State != "loaded" || model.PiModel == "" {
 			continue
 		}
 		modelID := model.ID
@@ -150,47 +146,57 @@ func (l *Library) reconcilePrefixWarmups(snapshot *wire.LocalModelsSnapshot, exp
 		if !observed.matches(*model) || observed.warmup == nil {
 			continue
 		}
-		target := PrefixWarmupTarget{
-			ModelID: modelID, PiModel: model.PiModel, Plan: observed.warmup, EngineFamily: observed.engineFamily,
-			ContextTokens: effectiveContextTokens(*model),
-			BeginIdleStep: func(stepParentCtx, waitCtx context.Context) (context.Context, func() bool, func(), error) {
-				return l.beginIdleWarmupStep(stepParentCtx, waitCtx, modelID)
-			},
-		}
-		encoded, _ := json.Marshal(target.Plan.Steps)
-		fp := prefixWarmupFingerprint{
-			InstanceID: observed.instanceID, PiModel: target.PiModel, EndpointBaseURL: observed.baseURL,
-			ContextTokens: target.ContextTokens, ToolVersion: snapshot.ToolVersion,
-			Plan: string(encoded), Engine: target.EngineFamily,
-		}
-		desired[modelID] = pendingWarmup{target: target, fp: fp}
+		desired[modelID] = true
+		l.schedulePrefixWarmupLocked(modelID, observed, effectiveContextTokens(*model), snapshot.ToolVersion)
 	}
-	for id, fp := range l.prefixWarmed {
-		if want, ok := desired[id]; !ok || want.fp != fp {
-			delete(l.prefixWarmed, id)
+	// A refresh of on-device deployments cannot evict independent Kit loads.
+	for id := range l.prefixWarmed {
+		if !desired[id] && !IsRemoteKitModel(id) {
+			l.cancelPrefixWarmupLocked(id)
 		}
 	}
-	for id, active := range l.prefixWarmups {
-		if want, ok := desired[id]; !ok || active.fp != want.fp {
-			active.cancel()
-			delete(l.prefixWarmups, id)
+	for id := range l.prefixWarmups {
+		if !desired[id] && !IsRemoteKitModel(id) {
+			l.cancelPrefixWarmupLocked(id)
 		}
-	}
-	for _, pending := range desired {
-		id := pending.target.ModelID
-		if warmedFP, ok := l.prefixWarmed[id]; ok && warmedFP == pending.fp {
-			continue
-		}
-		if _, running := l.prefixWarmups[id]; running {
-			continue
-		}
-		l.wg.Add(1)
-		warmupCtx, warmupCancel := context.WithCancel(l.ctx)
-		active := &activePrefixWarmup{fp: pending.fp, cancel: warmupCancel}
-		l.prefixWarmups[id] = active
-		go l.runPrefixWarmup(warmupCtx, active, pending.target, pending.fp, expectedStopGen)
 	}
 	l.mu.Unlock()
+}
+
+// key is a local library ID or a fully qualified remote selector. Two servers
+// may serve the same library ID with unrelated idle leases and cache state.
+func (l *Library) schedulePrefixWarmupLocked(key string, observed runtimeObservation, window uint64, version string) {
+	if l.warmupPrefix == nil || l.closed || l.stoppingCount > 0 {
+		return
+	}
+	if observed.warmup == nil {
+		l.cancelPrefixWarmupLocked(key)
+		return
+	}
+	target := PrefixWarmupTarget{
+		ModelID: key, PiModel: observed.piModel, Plan: observed.warmup, EngineFamily: observed.engineFamily,
+		ContextTokens: window,
+		BeginIdleStep: func(stepParentCtx, waitCtx context.Context) (context.Context, func() bool, func(), error) {
+			return l.beginIdleWarmupStep(stepParentCtx, waitCtx, key)
+		},
+	}
+	encoded, _ := json.Marshal(target.Plan.Steps)
+	fp := prefixWarmupFingerprint{
+		InstanceID: observed.instanceID, PiModel: target.PiModel, EndpointBaseURL: observed.baseURL,
+		ContextTokens: window, ToolVersion: version, Plan: string(encoded), Engine: target.EngineFamily,
+	}
+	if warmed, ok := l.prefixWarmed[key]; ok && warmed == fp {
+		return
+	}
+	if active := l.prefixWarmups[key]; active != nil && active.fp == fp {
+		return
+	}
+	l.cancelPrefixWarmupLocked(key)
+	warmupCtx, cancel := context.WithCancel(l.ctx)
+	active := &activePrefixWarmup{fp: fp, cancel: cancel}
+	l.prefixWarmups[key] = active
+	l.wg.Add(1)
+	go l.runPrefixWarmup(warmupCtx, active, target, fp, l.stopGen)
 }
 
 func (l *Library) runPrefixWarmup(

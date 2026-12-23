@@ -22,7 +22,7 @@ func configuredKit(computer computerconfig.Config) *localmodels.Tool {
 
 func ensureInferenceKit(ctx context.Context, computer computerconfig.Config, configPath string, env map[string]string, state string, h *localmodels.ToolHandle) error {
 	overlay := localmodels.ReadOverlay(state)
-	required := overlay != nil && overlay.Mode == "local" ||
+	required := overlay.UsesLocalKit() ||
 		overlay == nil && computer.LocalModels != nil && computer.Desktop == nil
 	if !required {
 		// Only an independent local workload can activate a Kit in the

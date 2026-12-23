@@ -6,7 +6,7 @@ import { atomicPrivate, readPrivate, type Instance } from "./instance.js";
 import { runProcess } from "./process.js";
 import path from "node:path";
 import { localModelsEnvironment } from "./local-models.js";
-import { readByokEnvironment } from "./byok-source.js";
+import { readByokEnvironment, requiresLocalKit } from "./byok-source.js";
 import { readSetupChoice } from "./setup-selection.js";
 import {
   localModelsConfig,
@@ -247,7 +247,7 @@ async function managedRuntimeState(instance: Instance) {
   // Part of the fingerprint, so an install from before the Computer knew
   // its localmodels tool is rebound once on its next connect.
   const local = byok
-    ? byok.mode === "local"
+    ? requiresLocalKit(byok)
     : (await readSetupChoice(instance)) === "local-models";
   const localModels = await localmodelsComputerTool(home, pinnedToolSource(), {
     installIfMissing: local,

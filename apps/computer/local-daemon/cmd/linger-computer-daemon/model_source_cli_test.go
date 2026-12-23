@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 )
 
@@ -184,5 +185,54 @@ func TestDecodeCLIByokStdinConcurrency(t *testing.T) {
 	}
 	if withoutConcurrency.Concurrency != nil {
 		t.Fatalf("Concurrency = %v, want nil when omitted", *withoutConcurrency.Concurrency)
+	}
+}
+
+func TestRemoteKitApplyDoesNotInstallLocalKit(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	state := t.TempDir()
+	fixture, err := os.ReadFile("../../internal/localmodels/testdata/model-runtime-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("c", 43)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, token, http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/runtimes":
+			_, _ = io.WriteString(w, `{"schema":"localmodels.runtimes/v1","models":[`+string(fixture)+`]}`)
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"qwen3-4b:Q4_K_M","instance_id":"1234567890abcdef1234567890abcdef"}]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	var out bytes.Buffer
+	apply := func(mode, credential string) int {
+		out.Reset()
+		args := []string{"apply", "--json", "--state-dir", state, "--mode", mode, "--kit-url", server.URL, "--model", "qwen3-4b:Q4_K_M"}
+		result := runModelSourceCLI(t.Context(), args, nil, strings.NewReader(credential), &out)
+		if strings.Contains(out.String(), token) || strings.Contains(out.String(), credential) {
+			t.Fatal("credential exposed in output")
+		}
+		return result
+	}
+	if apply("byok", token) == 0 || apply("subscription", token) == 0 || apply("local", strings.Repeat("d", 43)) == 0 || localmodels.ReadOverlay(state) != nil {
+		t.Fatal("invalid connection changed the saved source")
+	}
+	if apply("local", token) != 0 {
+		t.Fatal(out.String())
+	}
+	source := localmodels.ReadOverlay(state)
+	if source == nil || source.Mode != "local" || source.Runtime != "pi" || !localmodels.IsRemoteKitModel(source.RuntimeModel) {
+		t.Fatal("unexpected saved source")
+	}
+	if err := ensureInferenceKit(t.Context(), computerconfig.Config{}, "", nil, state, localmodels.NewToolHandle(nil)); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -114,6 +114,7 @@ func (p *preparedOperation) cancellationCategory(err error) string {
 }
 
 func bindOperationSpec(command protocol.Command, spec provider.OperationSpec) provider.OperationSpec {
+	spec.Model = managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)
 	spec.TaskID = command.OperationID
 	spec.ComputerID = command.RunnerID
 	spec.RegistrationID = command.RegistrationID

@@ -56,6 +56,7 @@ type ModelSourceApply struct {
 	Mode         string
 	Runtime      string
 	LocalModelID string
+	RemoteKit    *KitClient
 	Byok         *wire.ByokConfigInput
 	// RuntimePaths carries optional caller-observed runtime executable paths
 	// (e.g. setup descriptors) to merge and persist atomically into
@@ -85,6 +86,7 @@ type storedModelSourceFile struct {
 	Mode         string            `json:"mode"`
 	Runtime      string            `json:"runtime"`
 	RuntimeModel string            `json:"runtime_model"`
+	RemoteKit    bool              `json:"remote_kit,omitempty"`
 	ModelLabel   string            `json:"model_label,omitempty"`
 	GatewayURL   *string           `json:"gateway_url"`
 	Environment  map[string]string `json:"environment"`
@@ -1122,7 +1124,10 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		}
 	}
 
-	if apply.Mode == "local" {
+	if apply.RemoteKit != nil && (apply.Mode != "local" || apply.LocalModelID == "" || apply.Byok != nil || apply.Runtime != "" && apply.Runtime != "pi") {
+		return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "A remote Kit requires a local model ID and Pi."}
+	}
+	if apply.Mode == "local" && apply.RemoteKit == nil {
 		if err := m.toolHandle.activate(ctx, true); err != nil {
 			return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the LocalModels Kit."}
 		}
@@ -1151,6 +1156,15 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 		case "byok":
 			return m.applyByokLocked(runCtx, apply.Byok, persistedPaths)
 		case "local":
+			if apply.RemoteKit != nil {
+				spec, err := apply.RemoteKit.remoteSpec(runCtx, apply.LocalModelID)
+				if err != nil || !apply.RemoteKit.offersChat(runCtx, spec) {
+					return wire.ModelSourceStatus{}, &ModelSourceError{Code: CodeToolFailed, Message: "Kit did not offer this loaded chat model.", Retryable: true}
+				}
+				return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+					return m.saveLocalLocked([]DirectPiModelSpec{spec}, spec.PiModel, persistedPaths)
+				})
+			}
 			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
 				return m.applyLocalLocked(runCtx, apply.LocalModelID, persistedPaths)
 			})
@@ -1178,7 +1192,13 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	}
 	explicitLocalTarget := apply.Mode == "local" && apply.LocalModelID != ""
 	returnedModel := strings.TrimSpace(status.RuntimeModel)
-	expectedPiModel, snapshotMismatch := m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
+	var expectedPiModel string
+	var snapshotMismatch bool
+	if apply.RemoteKit != nil {
+		expectedPiModel = apply.RemoteKit.remoteProvider(apply.LocalModelID) + "/" + apply.LocalModelID
+	} else {
+		expectedPiModel, snapshotMismatch = m.verifyLocalModelTarget(apply.LocalModelID, returnedModel)
+	}
 	resolvedModel, resolvedEffort := agentRuntimeModel(status.Mode, status.Runtime, returnedModel, catalogs[status.Runtime], explicitLocalTarget)
 	if explicitLocalTarget {
 		if status.Mode != "local" || !isLocalRuntimeModel(returnedModel) || snapshotMismatch ||
@@ -1457,13 +1477,29 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 			}
 		}
 	}
+	if m.oneShot && tool.hasModelServer() {
+		// Only the resident Daemon can publish a live supervised endpoint.
+		// Persist the selection without seeding Pi with an engine credential.
+		if preferredPiModel == "" && len(specs) > 0 {
+			preferredPiModel = slices.MinFunc(specs, func(a, b DirectPiModelSpec) int { return cmp.Compare(a.PiModel, b.PiModel) }).PiModel
+		}
+		creds, _ := LoadByokCredentials(m.stateDir)
+		return m.persistLocalLocked(ManagedPiDir(m.stateDir), preferredPiModel, previousPaths, creds)
+	}
+	if preferredPiModel == "" && len(specs) > 0 && IsRemoteKitModel(readManagedPiSettings(ManagedPiDir(m.stateDir)).DefaultProvider) {
+		preferredPiModel = specs[0].PiModel
+	}
+	return m.saveLocalLocked(specs, preferredPiModel, previousPaths)
+}
+
+func (m *ModelSource) saveLocalLocked(specs []DirectPiModelSpec, preferredPiModel string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
 	creds, _ := LoadByokCredentials(m.stateDir)
 	if creds != nil {
 		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
 			_, _, _ = SyncByokProviderOnly(m.stateDir, *creds, piBaseURL, piAPI)
 		}
 	}
-	piDir, activePiModel, err := syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
+	piDir, activePiModel, err := syncLocalPiProfileInternal(m.stateDir, specs, preferredPiModel, false, !IsRemoteKitModel(preferredPiModel))
 	if err != nil {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:      CodeToolFailed,
@@ -1474,6 +1510,10 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 	if activePiModel == "" && preferredPiModel != "" {
 		activePiModel = preferredPiModel
 	}
+	return m.persistLocalLocked(piDir, activePiModel, previousPaths, creds)
+}
+
+func (m *ModelSource) persistLocalLocked(piDir, activePiModel string, previousPaths map[string]string, creds *ByokCredentials) (wire.ModelSourceStatus, error) {
 	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
 		Schema:       modelSourceSchema,
 		Mode:         "local",
@@ -1596,6 +1636,11 @@ func IsByokRuntimeModel(id string) bool {
 	return id == "localmodels-byok" ||
 		strings.HasSuffix(id, "/localmodels-byok") ||
 		strings.HasPrefix(id, "localmodels-byok/")
+}
+
+// UsesLocalKit reports whether startup must prepare an on-device deployment.
+func (s *OverlayState) UsesLocalKit() bool {
+	return s != nil && s.Mode == "local" && !IsRemoteKitModel(s.RuntimeModel)
 }
 
 // IsLocalRuntimeModel reports whether id names a Daemon-managed local model.

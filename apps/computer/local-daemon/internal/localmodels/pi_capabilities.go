@@ -93,6 +93,7 @@ type PiModelBinding struct {
 	Directory            string
 	CatalogWindow        int
 	LoadedWindow         int
+	RoomWarmup           bool
 	PromptExceedsContext func(context.Context, string, string) bool
 }
 
@@ -124,6 +125,15 @@ func (l *Library) ResolvePiModel(piModel string) PiModelBinding {
 	if l == nil || norm == "" || IsByokRuntimeModel(norm) {
 		return PiModelBinding{}
 	}
+	if IsRemoteKitModel(norm) {
+		b := PiModelBinding{Directory: ManagedPiDir(l.stateDirectory)}
+		if load := l.remoteFor(norm); load != nil {
+			s := load.spec
+			b.PiCapabilities = s.PiCapabilities()
+			b.applyObservation(s, s.runtime)
+		}
+		return b
+	}
 	tool := l.currentTool()
 	l.mu.Lock()
 	binding, known := l.piBindingLocked(norm)
@@ -138,6 +148,25 @@ func (l *Library) ResolvePiModel(piModel string) PiModelBinding {
 		}
 	}
 	return binding
+}
+
+// Both Pi paths consume the same verified load. Optional counters must never
+// send a remote prompt to an unrelated local deployment.
+func (b *PiModelBinding) applyObservation(spec DirectPiModelSpec, o runtimeObservation) {
+	if o.revision != "" && b.LoadedWindow == 0 {
+		b.LoadedWindow = clampContextWindowTokens(b.ContextWindow)
+	}
+	if o.concurrency != 0 {
+		b.Concurrency = o.concurrency
+	}
+	b.Engine, b.PrefillProgress = o.engineFamily, o.progress
+	b.RoomWarmup = !o.roomWarmupDisabled && (o.revision != "" || kitpolicy.SupportsRoomWarmup(o.engineFamily))
+	b.NativeSchema, b.StreamingSchema = o.jsonSchema, o.streamingJSONSchema
+	spec.ContextTokens = uint64(b.RunContextWindow(int(spec.ContextTokens)))
+	legacyCount := spec.kit == nil && spec.Model != "" && b.Engine != "" && slices.Contains(kitpolicy.Current().MessagesTokenCountEngines, b.Engine)
+	if (spec.kit != nil && o.countTokens) || legacyCount {
+		b.PromptExceedsContext = spec.MessagesPromptExceedsContext
+	}
 }
 
 func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
@@ -158,15 +187,7 @@ func (l *Library) piBindingLocked(norm string) (PiModelBinding, bool) {
 				b.Concurrency = *row.Concurrency
 			}
 			if observed := l.runtimeByModel[row.ID]; observed.matches(*row) {
-				if observed.revision != "" && b.LoadedWindow == 0 {
-					b.LoadedWindow = clampContextWindowTokens(b.ContextWindow)
-				}
-				b.Engine, b.PrefillProgress = observed.engineFamily, observed.progress
-				b.NativeSchema, b.StreamingSchema = observed.jsonSchema, observed.streamingJSONSchema
-				if selected.Model != "" && b.Engine != "" && slices.Contains(kitpolicy.Current().MessagesTokenCountEngines, b.Engine) {
-					selected.ContextTokens = uint64(b.RunContextWindow(int(selected.ContextTokens)))
-					b.PromptExceedsContext = selected.MessagesPromptExceedsContext
-				}
+				b.applyObservation(selected, observed)
 			}
 			return b, true
 		}

@@ -367,7 +367,11 @@ from the saved choice keeps the saved source (`local`, `subscription`, or
 `subscription`. The installer reads `model-source.json` (`readByokEnvironment`)
 and delegates all writes (including `--<runtime>-path` and `--bundled-pi-path`
 filtering) solely to the Go Daemon CLI (`linger-computer-daemon model-source
-apply`), with zero TypeScript post-write. `prepareLocalModels`
+apply`), with zero TypeScript post-write. A `local` source marked
+`remote_kit: true` uses managed Pi with an independent deployment.
+Use `requiresLocalKit` to decide whether to provision a local tool.
+A saved source without the marker retains its original behavior.
+`prepareLocalModels`
 (`local-models.ts`) plans from the library document returned by
 `linger-computer-daemon localmodels setup-inspect` on explicit
 setup/approval/replan (not cold resume), honoring an explicit setup

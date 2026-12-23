@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -841,9 +842,9 @@ func managedPiMatchesLocalSpec(stateDir string, spec DirectPiModelSpec) bool {
 	if expectedAPI == "" {
 		expectedAPI = "openai-completions"
 	}
-	expectedBaseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
-	expectedKey := escapePiConfigLiteral(readLocalAPIKey(spec.APIKeyFile))
-	if entry.BaseURL != expectedBaseURL || entry.API != expectedAPI || entry.APIKey != expectedKey {
+	want := spec.piEndpoint()
+	if entry.BaseURL != want.BaseURL || entry.API != expectedAPI || entry.APIKey != want.APIKey ||
+		spec.kit != nil && !maps.Equal(entry.Headers, want.Headers) {
 		return false
 	}
 	caps := spec.PiCapabilities()

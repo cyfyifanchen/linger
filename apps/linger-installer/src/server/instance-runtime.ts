@@ -2,7 +2,10 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadInstance } from "@linger/local-installation/instance";
 import { localModelsEnvironment } from "@linger/local-installation/local-models";
-import { readByokEnvironment } from "@linger/local-installation/byok-source";
+import {
+  readByokEnvironment,
+  requiresLocalKit,
+} from "@linger/local-installation/byok-source";
 import {
   LOCALMODELS_TOOL_ENVIRONMENT,
   localmodelsComputerTool,
@@ -104,11 +107,9 @@ export async function instanceRuntime(
     const managedEnv = managedEnvResult.value;
     const modelsEnv = modelsEnvResult.value;
     let tool = toolResult.status === "fulfilled" ? toolResult.value : undefined;
-    // Only installations actively configured for local models block runtime
-    // lookup to download or repair a missing localmodels kit; BYOK and
-    // subscription never provision a Kit. Existing local libraries can coexist.
+    // Only an on-device deployment can block lookup on Kit installation.
     const requiresLocalModelsTool = byok
-      ? byok.mode === "local"
+      ? requiresLocalKit(byok)
       : setupChoice === "local-models";
     if (!tool && requiresLocalModelsTool) {
       if (toolResult.status === "rejected") throw toolResult.reason;

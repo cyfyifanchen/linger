@@ -263,7 +263,8 @@ func run(args []string) (resultErr error) {
 	}
 	var warmupPrefixFn func(context.Context, localmodels.PrefixWarmupTarget) (bool, error)
 	localModels := localmodels.New(localmodels.Options{
-		ToolHandle: localModelsToolHandle, Environment: baseProviderEnvironment,
+		StateDirectory: localModelsStateDir,
+		ToolHandle:     localModelsToolHandle, Environment: baseProviderEnvironment,
 		JobDirectory:       jobDir,
 		ManagedPiRoots:     managedPiRoots,
 		WithPiSettingsSync: withPiSettingsSync,
@@ -326,6 +327,7 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
+		result.Diagnostics = localModels.WithRemoteCapabilities(result.Diagnostics)
 		return shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
 	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
