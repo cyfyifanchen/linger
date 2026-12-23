@@ -56,9 +56,12 @@ Closing a matter withdraws its Routines and undelivered single-item wakes
 immediately. A linked preparation may still finish privately. TeamHub checks
 the matter before notifying the coordinator and checks autonomous replies
 again before committing a Message, including each bubble in a sequence.
-Applied follow-ups keep the Run eligible while any linked item is open.
-A Human chat or card decision keeps ordinary replies available. Nightly maintenance reviews idle items after three months
-and keeps completion evidence for three months from closure.
+Each queued sequence uses the inputs attached at admission. Later follow-ups,
+Human chat and card decisions can authorize fresh replies without reviving
+old ones. Withdrawing a Pocket Note removes its item and preserves the ID
+on delivered wakes so late replies remain suppressed. Nightly maintenance
+reviews idle items after three months and keeps completion evidence for
+three months from closure.
 
 ## Rolling upgrades
 

@@ -250,7 +250,7 @@ SELECT id, kind, content, due_at, due_text FROM (
   SELECT id, kind, content, due_at, due_text
   FROM memory_index.tracking_items
   WHERE tenant_id=$1::text AND owner_actor_id=$2::text
-    AND ($3::boolean OR id = ANY($4::text[])) AND status='open'
+    AND id = ANY($3::text[]) AND status='open'
   ORDER BY id FOR SHARE
 ) locked
 ORDER BY due_at NULLS LAST, id
@@ -259,7 +259,6 @@ ORDER BY due_at NULLS LAST, id
 type ListOpenTrackingItemsByIDParams struct {
 	TenantID     string   `json:"tenant_id"`
 	OwnerActorID string   `json:"owner_actor_id"`
-	AllOpen      bool     `json:"all_open"`
 	Ids          []string `json:"ids"`
 }
 
@@ -273,12 +272,7 @@ type ListOpenTrackingItemsByIDRow struct {
 
 // Lock in item order like sends and closures, then present by deadline.
 func (q *Queries) ListOpenTrackingItemsByID(ctx context.Context, arg ListOpenTrackingItemsByIDParams) ([]ListOpenTrackingItemsByIDRow, error) {
-	rows, err := q.db.Query(ctx, listOpenTrackingItemsByID,
-		arg.TenantID,
-		arg.OwnerActorID,
-		arg.AllOpen,
-		arg.Ids,
-	)
+	rows, err := q.db.Query(ctx, listOpenTrackingItemsByID, arg.TenantID, arg.OwnerActorID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -385,6 +379,46 @@ func (q *Queries) ListUndeliveredWakes(ctx context.Context, roomID string) ([]Pr
 			&i.Urgent,
 			&i.PlanItemIds,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDeliveryTrackingItems = `-- name: LockDeliveryTrackingItems :many
+SELECT id, tenant_id, owner_actor_id FROM memory_index.tracking_items
+WHERE status='open' AND (id=ANY($1::text[])
+  OR owner_actor_id=ANY($2::text[]))
+ORDER BY id FOR SHARE
+`
+
+type LockDeliveryTrackingItemsParams struct {
+	Ids           []string `json:"ids"`
+	RebuildOwners []string `json:"rebuild_owners"`
+}
+
+type LockDeliveryTrackingItemsRow struct {
+	ID           string `json:"id"`
+	TenantID     string `json:"tenant_id"`
+	OwnerActorID string `json:"owner_actor_id"`
+}
+
+// All IDs originate in persisted wakes or their Room inputs. Lock the
+// transaction's entire set before testing eligibility in delivery order.
+func (q *Queries) LockDeliveryTrackingItems(ctx context.Context, arg LockDeliveryTrackingItemsParams) ([]LockDeliveryTrackingItemsRow, error) {
+	rows, err := q.db.Query(ctx, lockDeliveryTrackingItems, arg.Ids, arg.RebuildOwners)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockDeliveryTrackingItemsRow{}
+	for rows.Next() {
+		var i LockDeliveryTrackingItemsRow
+		if err := rows.Scan(&i.ID, &i.TenantID, &i.OwnerActorID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

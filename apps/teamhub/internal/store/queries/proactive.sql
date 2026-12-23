@@ -6,10 +6,14 @@
 WITH run_inputs AS MATERIALIZED (
   SELECT relation.relation, relation.context_key, relation.input_id,
          input.source_message_id, input.source_inbox_id,
-         input.payload->'invocationMessageIds' AS invocation_ids
+         input.payload->'invocationMessageIds' AS invocation_ids,
+         context.context_kind='meta' AND agent_runtime_input_is_chat(input.payload) AS is_chat
   FROM agent_local_run_inputs relation
   JOIN agent_runtime_inputs input USING (context_key,input_id)
+  JOIN agent_execution_contexts context ON context.context_key=relation.context_key
   WHERE relation.run_id=sqlc.arg(run_id)::text
+    -- Later steers can authorize new replies, never text already queued.
+    AND (sqlc.narg(admitted_at)::timestamptz IS NULL OR relation.created_at<=sqlc.narg(admitted_at))
 ),
 message_refs AS MATERIALIZED (
   SELECT input_id, source_message_id AS message_id
@@ -38,7 +42,7 @@ LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%
  AND callback.task_id=substr(input.source_inbox_id,10)
  AND callback.coordinator_context_key=input.context_key
  AND callback.tracking_item_id IS NOT NULL
-WHERE NOT agent_local_run_serves_chat(sqlc.arg(run_id)::text)
+WHERE NOT EXISTS (SELECT 1 FROM run_inputs WHERE is_chat)
   AND NOT EXISTS (
     SELECT 1 FROM message_refs human_ref
     JOIN messages human_message ON human_message.id=human_ref.message_id

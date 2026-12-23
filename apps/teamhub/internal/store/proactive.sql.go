@@ -244,10 +244,14 @@ const listRunFollowUpOrigins = `-- name: ListRunFollowUpOrigins :many
 WITH run_inputs AS MATERIALIZED (
   SELECT relation.relation, relation.context_key, relation.input_id,
          input.source_message_id, input.source_inbox_id,
-         input.payload->'invocationMessageIds' AS invocation_ids
+         input.payload->'invocationMessageIds' AS invocation_ids,
+         context.context_kind='meta' AND agent_runtime_input_is_chat(input.payload) AS is_chat
   FROM agent_local_run_inputs relation
   JOIN agent_runtime_inputs input USING (context_key,input_id)
-  WHERE relation.run_id=$1::text
+  JOIN agent_execution_contexts context ON context.context_key=relation.context_key
+  WHERE relation.run_id=$2::text
+    -- Later steers can authorize new replies, never text already queued.
+    AND ($3::timestamptz IS NULL OR relation.created_at<=$3)
 ),
 message_refs AS MATERIALIZED (
   SELECT input_id, source_message_id AS message_id
@@ -263,7 +267,7 @@ message_refs AS MATERIALIZED (
 wakes AS (
   SELECT ref.input_id, w.id, w.tenant_id, w.room_id, w.author_actor_id, w.agent_actor_id, w.body, w.tracking_item_id, w.created_at, w.delivered_at, w.source, w.message_id, w.connection_grant, w.fired_routine_id, w.fired_routine_instruction, w.deliver_at, w.urgent, w.plan_item_ids
   FROM message_refs ref
-  JOIN proactive_pending_wakes w ON w.room_id=$2::text AND w.message_id=ref.message_id
+  JOIN proactive_pending_wakes w ON w.room_id=$1::text AND w.message_id=ref.message_id
   WHERE w.delivered_at IS NOT NULL
 )
 SELECT (input.relation='initial')::boolean AS initial,
@@ -276,20 +280,21 @@ LEFT JOIN task_meta_callbacks callback ON input.source_inbox_id LIKE 'taskmeta:%
  AND callback.task_id=substr(input.source_inbox_id,10)
  AND callback.coordinator_context_key=input.context_key
  AND callback.tracking_item_id IS NOT NULL
-WHERE NOT agent_local_run_serves_chat($1::text)
+WHERE NOT EXISTS (SELECT 1 FROM run_inputs WHERE is_chat)
   AND NOT EXISTS (
     SELECT 1 FROM message_refs human_ref
     JOIN messages human_message ON human_message.id=human_ref.message_id
     JOIN actors human_author ON human_author.id=human_message.author_actor_id
-    WHERE human_message.room_id=$2::text
+    WHERE human_message.room_id=$1::text
       AND human_message.message_kind='conversation' AND human_author.kind='human'
   )
 ORDER BY input.relation, wake.delivered_at, wake.id
 `
 
 type ListRunFollowUpOriginsParams struct {
-	RunID  string `json:"run_id"`
-	RoomID string `json:"room_id"`
+	RoomID     string             `json:"room_id"`
+	RunID      string             `json:"run_id"`
+	AdmittedAt pgtype.Timestamptz `json:"admitted_at"`
 }
 
 type ListRunFollowUpOriginsRow struct {
@@ -304,7 +309,7 @@ type ListRunFollowUpOriginsRow struct {
 // Resolve each input's Message IDs once. Human checks and wake matches
 // then use IDs without scanning the Room's conversation history.
 func (q *Queries) ListRunFollowUpOrigins(ctx context.Context, arg ListRunFollowUpOriginsParams) ([]ListRunFollowUpOriginsRow, error) {
-	rows, err := q.db.Query(ctx, listRunFollowUpOrigins, arg.RunID, arg.RoomID)
+	rows, err := q.db.Query(ctx, listRunFollowUpOrigins, arg.RoomID, arg.RunID, arg.AdmittedAt)
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -220,35 +221,49 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 	if err != nil {
 		return 0, err
 	}
-	// Complete item checks before publishing the first Room event.
-	ready := deliver[:0]
-	// Any legacy plan covers the same owner's other due plans too.
-	reconcile := make(map[string]bool)
-	for _, item := range deliver {
-		if item.Source == SourcePlan && len(item.PlanItemIds) == 0 {
-			reconcile[item.AuthorActorID] = true
-		}
-	}
+	// Lock all matters together. Wakes retain their Room order, which may
+	// be the exact reverse of the order used by a concurrent Memory batch.
+	var ids, owners []string
+	rebuild := make(map[string][]string)
 	for _, item := range deliver {
 		if item.TrackingItemID.Valid {
-			_, err := queries.LockOpenTrackingItem(ctx, store.LockOpenTrackingItemParams{TenantID: item.TenantID, ID: item.TrackingItemID.String})
-			if errors.Is(err, pgx.ErrNoRows) {
-				if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
-					return 0, err
-				}
-				continue
-			}
-			if err != nil {
-				return 0, err
-			}
+			ids = append(ids, item.TrackingItemID.String)
 		}
 		if item.Source == SourcePlan {
-			pending, legacy := reconcile[item.AuthorActorID]
-			if legacy {
-				item.PlanItemIds = nil
-				reconcile[item.AuthorActorID] = false
+			ids = append(ids, item.PlanItemIds...)
+			if len(item.PlanItemIds) == 0 {
+				owners = append(owners, item.AuthorActorID)
+				rebuild[item.AuthorActorID] = nil
 			}
-			if !legacy || pending {
+		}
+	}
+	open, err := LockDeliveryItems(ctx, queries, ids, owners)
+	if err != nil {
+		return 0, err
+	}
+	for id, row := range open {
+		if _, ok := rebuild[row.OwnerActorID]; ok {
+			rebuild[row.OwnerActorID] = append(rebuild[row.OwnerActorID], id)
+		}
+	}
+	ready := deliver[:0]
+	for _, item := range deliver {
+		if item.TrackingItemID.Valid && open[item.TrackingItemID.String].TenantID != item.TenantID {
+			if err := queries.DeletePendingWake(ctx, item.ID); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if item.Source == SourcePlan {
+			// Reconcile legacy snapshots once per owner. Restrict the second
+			// lookup to the locked set even if more items have since appeared.
+			if all, legacy := rebuild[item.AuthorActorID]; legacy {
+				item.PlanItemIds = all
+				rebuild[item.AuthorActorID] = nil
+			} else {
+				item.PlanItemIds = slices.DeleteFunc(item.PlanItemIds, func(id string) bool { return open[id].OwnerActorID != item.AuthorActorID })
+			}
+			if len(item.PlanItemIds) > 0 {
 				if err := refreshPlan(ctx, tx, queries, &item); err != nil {
 					return 0, err
 				}
@@ -274,6 +289,23 @@ func Deliver(ctx context.Context, pool *pgxpool.Pool, wakeID string, now time.Ti
 		return 0, err
 	}
 	return snooze, nil
+}
+
+// LockDeliveryItems returns the open items behind a batch of persisted
+// deliveries. Only a legacy plan needs all open items of its owner.
+func LockDeliveryItems(ctx context.Context, q *store.Queries, ids, owners []string) (map[string]store.LockDeliveryTrackingItemsRow, error) {
+	if len(ids) == 0 && len(owners) == 0 {
+		return nil, nil
+	}
+	rows, err := q.LockDeliveryTrackingItems(ctx, store.LockDeliveryTrackingItemsParams{Ids: ids, RebuildOwners: owners})
+	if err != nil {
+		return nil, err
+	}
+	open := make(map[string]store.LockDeliveryTrackingItemsRow, len(rows))
+	for _, row := range rows {
+		open[row.ID] = row
+	}
+	return open, nil
 }
 
 func isWakeDue(item store.ProactivePendingWake, now time.Time) bool {
@@ -443,7 +475,7 @@ func enqueuePlanBatches(ctx context.Context, tx pgx.Tx, wake Wake, specific []st
 // A plan waits for the Room to go quiet. During that wait the Human may
 // cancel one matter or change its date without invalidating the other IDs.
 func refreshPlan(ctx context.Context, tx pgx.Tx, q *store.Queries, wake *store.ProactivePendingWake) error {
-	items, err := q.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: wake.TenantID, OwnerActorID: wake.AuthorActorID, Ids: wake.PlanItemIds, AllOpen: len(wake.PlanItemIds) == 0})
+	items, err := q.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: wake.TenantID, OwnerActorID: wake.AuthorActorID, Ids: wake.PlanItemIds})
 	if err != nil {
 		return err
 	}

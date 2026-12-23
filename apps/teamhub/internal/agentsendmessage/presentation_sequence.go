@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -298,18 +300,47 @@ func (s *PresentationSequenceService) RunOnce(ctx context.Context, limit int32) 
 	if err != nil {
 		return 0, err
 	}
-	// Lock the whole batch's follow-ups before taking any Room sequence lock.
+	// Reconstruct only the inputs attached when each sequence was queued.
+	// A new steer may need its own answer without reviving an older bubble.
+	type followUp struct {
+		owner string
+		ids   []string
+	}
+	origins := make([]followUp, len(items))
+	var ids []string
+	for i, item := range items {
+		if !item.LocalRunID.Valid {
+			continue
+		}
+		direct, ok, err := reminder.AnotherMeRoom(ctx, q, item.TenantID, item.RoomID)
+		if err != nil {
+			return 0, err
+		}
+		if !ok || direct.AgentActorID != item.AgentActorID {
+			continue
+		}
+		inputs, err := q.ListRunFollowUpOrigins(ctx, store.ListRunFollowUpOriginsParams{RoomID: item.RoomID, RunID: item.LocalRunID.String, AdmittedAt: item.AdmittedAt})
+		if err != nil {
+			return 0, err
+		}
+		origins[i] = followUp{direct.HumanActorID, reminder.RunTrackingIDs(inputs)}
+		ids = append(ids, origins[i].ids...)
+	}
+	open, err := reminder.LockDeliveryItems(ctx, q, ids, nil)
+	if err != nil {
+		return 0, err
+	}
 	active := items[:0]
-	for _, item := range items {
-		_, err := proactive.PrepareWakeAnswer(ctx, q, item.TenantID, item.RoomID, item.LocalRunID.String, item.AgentActorID, nil)
-		if errors.Is(err, proactive.ErrFollowUpEnded) {
+	for i, item := range items {
+		origin := origins[i]
+		if len(origin.ids) > 0 && !slices.ContainsFunc(origin.ids, func(id string) bool {
+			row := open[id]
+			return row.TenantID == item.TenantID && row.OwnerActorID == origin.owner
+		}) {
 			if _, err := q.CancelAgentPresentationSequence(ctx, item.SequenceID); err != nil {
 				return 0, err
 			}
 			continue
-		}
-		if err != nil {
-			return 0, err
 		}
 		active = append(active, item)
 	}

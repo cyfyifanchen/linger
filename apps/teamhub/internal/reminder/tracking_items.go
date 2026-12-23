@@ -228,13 +228,15 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	// Match the send path's lock order, including retractions, before
 	// deleting any Routines that publish Room events. A subsequent query
 	// can then see newly committed Routines from concurrent creators.
+	// The scheduler already holds a Routine when its wake FK takes KEY SHARE.
+	// Leave that compatible until stopTrackingTx removes the Routines.
 	if len(changes.Update)+len(changes.Delete)+len(changes.CloseIfIdle) > 0 {
 		targets := make([]string, 0, len(seen))
 		for id := range seen {
 			targets = append(targets, id)
 		}
 		if _, err := tx.Exec(ctx, `SELECT id FROM memory_index.tracking_items
- WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=ANY($3) ORDER BY id FOR UPDATE`, owner.TenantID, owner.ActorID, targets); err != nil {
+ WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=ANY($3) ORDER BY id FOR NO KEY UPDATE`, owner.TenantID, owner.ActorID, targets); err != nil {
 			return TrackingResult{}, err
 		}
 	}
@@ -303,30 +305,51 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	}
 	// Retained completion evidence must not keep Routines or pending wakes
 	// alive. The retention window applies to the fact alone.
-	var closed []string
+	var expired []string
 	if changes.Prune {
-		rows, e := tx.Query(ctx, `SELECT i.id FROM memory_index.tracking_items i
+		rows, e := tx.Query(ctx, `SELECT i.id, i.updated_at + interval '3 months' <= now()
+ FROM memory_index.tracking_items i
  WHERE i.tenant_id=$1 AND i.owner_actor_id=$2 AND i.status='done'
  AND (i.updated_at + interval '3 months' <= now()
    OR i.id IN (SELECT tracking_item_id FROM room_reminders WHERE tenant_id=$1 AND tracking_item_id IS NOT NULL)
    OR i.id IN (SELECT tracking_item_id FROM proactive_pending_wakes
                WHERE tenant_id=$1 AND tracking_item_id IS NOT NULL AND delivered_at IS NULL))
- FOR UPDATE`, owner.TenantID, owner.ActorID)
+ ORDER BY i.id FOR NO KEY UPDATE`, owner.TenantID, owner.ActorID)
 		if e != nil {
 			return TrackingResult{}, e
 		}
-		if closed, e = pgx.CollectRows(rows, pgx.RowTo[string]); e != nil {
+		var id string
+		var prune bool
+		if _, e = pgx.ForEachRow(rows, []any{&id, &prune}, func() error {
+			stopped = append(stopped, id)
+			if prune {
+				expired = append(expired, id)
+			}
+			return nil
+		}); e != nil {
 			return TrackingResult{}, e
 		}
 	}
 	// The Routines serving closed or retracted items go first, so each deletion is
 	// recorded in its Room instead of cascading silently.
-	stopped = append(stopped, closed...)
+	removing := expired
 	for _, item := range changes.Delete {
+		removing = append(removing, item.ID)
 		stopped = append(stopped, item.ID)
 	}
 	if err := stopTrackingTx(ctx, tx, owner, stopped); err != nil {
 		return TrackingResult{}, err
+	}
+	// Physical deletion cascades through the single-item FK. Keep the
+	// delivered Message's origin as an ID only, like a delivered plan, so
+	// a Run already in progress still recognizes the withdrawn matter.
+	if len(removing) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE proactive_pending_wakes
+ SET plan_item_ids=ARRAY[tracking_item_id], tracking_item_id=NULL,
+     body='[Withdrawn]', fired_routine_id=NULL, fired_routine_instruction=NULL
+ WHERE tenant_id=$1 AND tracking_item_id=ANY($2) AND delivered_at IS NOT NULL`, owner.TenantID, removing); err != nil {
+			return TrackingResult{}, err
+		}
 	}
 	for _, item := range changes.Delete {
 		tag, e := tx.Exec(ctx, `DELETE FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision)
@@ -338,9 +361,9 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		}
 		result.Deleted = append(result.Deleted, item.ID)
 	}
-	if len(closed) > 0 {
+	if len(expired) > 0 {
 		rows, e := tx.Query(ctx, `DELETE FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2
- AND id=ANY($3) AND updated_at + interval '3 months' <= now() RETURNING id`, owner.TenantID, owner.ActorID, closed)
+ AND id=ANY($3) RETURNING id`, owner.TenantID, owner.ActorID, expired)
 		if e != nil {
 			return TrackingResult{}, e
 		}

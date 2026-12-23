@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentauth"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
@@ -196,19 +195,7 @@ func TestTrackingItemsNotificationHistory(t *testing.T) {
 		_, err := service.Send(target, issued.AccessToken, input)
 		sent <- err
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		var waiting bool
-		if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID()).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("sender never waited for the item")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForTrackingLock(t, env, tx)
 	if _, err := tx.Exec(ctx, "SELECT id FROM rooms WHERE id=$1 FOR NO KEY UPDATE NOWAIT", room); err != nil {
 		t.Fatalf("sender locked the Room before its item: %v", err)
 	}

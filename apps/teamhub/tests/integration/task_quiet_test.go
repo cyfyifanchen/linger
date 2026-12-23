@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -233,20 +234,29 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 			t.Fatal(err)
 		}
 		active := steer.Items[0]
-		var msg string
-		if err := pool.QueryRow(ctx, `UPDATE proactive_pending_wakes SET source='routine', tracking_item_id=$1
- WHERE room_id=$2 AND source='review' RETURNING message_id`, active.ID, roomID).Scan(&msg); err != nil {
-			t.Fatal(err)
+		steerInput := func(ordinal int, payload any) {
+			t.Helper()
+			sequence++
+			inputID := fmt.Sprintf("applied-steer-%d", ordinal)
+			if _, err := pool.Exec(ctx, `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id)
+ VALUES ($1,$2,$3,$4,decode(repeat('a',64),'hex'),'inbox',$5,'handled',$6)`, ensured.Context.ContextKey, inputID, sequence, payload, "room:"+roomID, planRun); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
+ VALUES ($1,$2,$3,'steer',$4)`, planRun, ensured.Context.ContextKey, inputID, ordinal); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO agent_runtime_inputs(context_key,input_id,input_sequence,payload,payload_hash,source_kind,source_inbox_id,status,local_run_id)
- VALUES ($1,'extra-steer',$2,jsonb_build_object('invocationMessageIds',jsonb_build_array($3::text)),decode(repeat('a',64),'hex'),'inbox',$4,'handled',$5)`,
-			ensured.Context.ContextKey, sequence+1000, msg, "room:"+roomID, planRun); err != nil {
-			t.Fatal(err)
+		attachWake := func(ordinal int, source, id string) {
+			t.Helper()
+			var msg string
+			if err := pool.QueryRow(ctx, `UPDATE proactive_pending_wakes SET source='routine',tracking_item_id=$1
+ WHERE room_id=$2 AND source=$3 RETURNING message_id`, id, roomID, source).Scan(&msg); err != nil {
+				t.Fatal(err)
+			}
+			steerInput(ordinal, map[string]any{"invocationMessageIds": []string{msg}})
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
- VALUES ($1,$2,'extra-steer','steer',0)`, planRun, ensured.Context.ContextKey); err != nil {
-			t.Fatal(err)
-		}
+		attachWake(0, "review", active.ID)
 		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out == nil || out.Source != "plan" {
 			t.Fatalf("steered reply lost its initial attribution: %+v %v", out, err)
 		}
@@ -280,30 +290,54 @@ func TestTaskStartedByProactiveWakeIsQuiet(t *testing.T) {
 		if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", queued) != 1 {
 			t.Fatal("open steer did not deliver")
 		}
-		if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: active.ID, ExpectedRevision: active.Revision}); err != nil {
+		// Retracting a Pocket Note must not erase the Run's reason to stop.
+		if _, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Delete: []reminder.TrackingVersion{{ID: active.ID, ExpectedRevision: active.Revision}}}); err != nil {
 			t.Fatal(err)
+		}
+		if countRows(t, env, "SELECT count(*) FROM memory_index.tracking_items WHERE id=$1", active.ID) != 0 {
+			t.Fatal("withdrawn item survived")
+		}
+		if _, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); !errors.Is(err, proactive.ErrFollowUpEnded) {
+			t.Fatalf("late reply after retraction: %v", err)
 		}
 		if _, err := admit("late", planRun); !errors.Is(err, agentsendmessage.ErrPresentationSequenceReplySourceUnavailable) {
 			t.Fatalf("accepted a closed sequence: %v", err)
 		}
-		if _, err := pool.Exec(ctx, "UPDATE agent_presentation_sequence_items SET not_before=now() WHERE sequence_id=$1", queued); err != nil {
-			t.Fatal(err)
+		checkNext := func(old, key string) string {
+			t.Helper()
+			if _, err := pool.Exec(ctx, "UPDATE agent_presentation_sequence_items SET not_before=now() WHERE sequence_id=$1", old); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := admit(key, planRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.RunOnce(ctx, 10); err != nil {
+				t.Fatal(err)
+			}
+			if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequences WHERE id=$1 AND status='canceled'", old) != 1 ||
+				countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", old) != 1 ||
+				countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", fresh) != 1 {
+				t.Fatal("a later steer revived queued text or blocked its own reply")
+			}
+			return fresh
 		}
-		independent, err := admit("ordinary", "")
+		// The next open Routine is legitimate work for a new reply only.
+		next, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{
+			IdempotencyKey: "travel", TrackingFields: reminder.TrackingFields{Kind: "todo", Content: "Check the flight", SourceRef: "message:flight", SourceDate: "2026-12-22", SourceTimezone: "UTC"},
+		}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := service.RunOnce(ctx, 10); err != nil {
+		flight := next.Items[0]
+		attachWake(1, "scheduled", flight.ID)
+		second := checkNext(queued, "flight")
+		// A Human takes over the same Run after its first flight bubble.
+		steerInput(2, json.RawMessage(`{"acceptedNotification":{"messages":[{"messageKind":"agent_runtime","humanWaiting":true}]}}`))
+		if _, err := svc.Done(ctx, owner, reminder.TrackingVersion{ID: flight.ID, ExpectedRevision: flight.Revision}); err != nil {
 			t.Fatal(err)
 		}
-		if countRows(t, env, "SELECT count(*) FROM agent_presentation_sequences WHERE id=$1 AND status='canceled'", queued) != 1 ||
-			countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", queued) != 1 ||
-			countRows(t, env, "SELECT count(*) FROM agent_presentation_sequence_items WHERE sequence_id=$1 AND delivered_at IS NOT NULL", independent) != 1 {
-			t.Fatal("closure did not isolate the remaining bubble")
-		}
-		if _, err := pool.Exec(ctx, `UPDATE agent_runtime_inputs SET payload=payload || '{"acceptedNotification":{"messages":[{"messageKind":"agent_runtime","humanWaiting":true}]}}'::jsonb WHERE input_id='extra-steer'`); err != nil {
-			t.Fatal(err)
-		}
+		checkNext(second, "human")
 		if out, err := proactive.PrepareWakeAnswer(ctx, q, acmeTenant, roomID, planRun, agentID, nil); err != nil || out != nil {
 			t.Fatalf("Human card decision treated as an autonomous follow-up: %+v %v", out, err)
 		}

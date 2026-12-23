@@ -112,13 +112,21 @@ ON CONFLICT (room_id) DO NOTHING;
 UPDATE proactive_conversation_windows SET judged_count=sqlc.arg(judged_count), updated_at=now()
 WHERE room_id=sqlc.arg(room_id)::text AND judged_count=sqlc.arg(expected_judged_count);
 
+-- name: LockDeliveryTrackingItems :many
+-- All IDs originate in persisted wakes or their Room inputs. Lock the
+-- transaction's entire set before testing eligibility in delivery order.
+SELECT id, tenant_id, owner_actor_id FROM memory_index.tracking_items
+WHERE status='open' AND (id=ANY(sqlc.arg(ids)::text[])
+  OR owner_actor_id=ANY(sqlc.arg(rebuild_owners)::text[]))
+ORDER BY id FOR SHARE;
+
 -- name: ListOpenTrackingItemsByID :many
 -- Lock in item order like sends and closures, then present by deadline.
 SELECT id, kind, content, due_at, due_text FROM (
   SELECT id, kind, content, due_at, due_text
   FROM memory_index.tracking_items
   WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
-    AND (sqlc.arg(all_open)::boolean OR id = ANY(sqlc.arg(ids)::text[])) AND status='open'
+    AND id = ANY(sqlc.arg(ids)::text[]) AND status='open'
   ORDER BY id FOR SHARE
 ) locked
 ORDER BY due_at NULLS LAST, id;

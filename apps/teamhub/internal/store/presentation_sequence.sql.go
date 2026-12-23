@@ -45,8 +45,8 @@ func (q *Queries) CompleteAgentPresentationSequenceIfDelivered(ctx context.Conte
 }
 
 const createAgentPresentationSequence = `-- name: CreateAgentPresentationSequence :one
-INSERT INTO agent_presentation_sequences(id,tenant_id,room_id,agent_actor_id,local_run_id,reply_to_message_id,status)
-VALUES($1::text,$2::text,$3::text,$4::text,$5::text,$6::text,'pending')
+INSERT INTO agent_presentation_sequences(id,tenant_id,room_id,agent_actor_id,local_run_id,reply_to_message_id,status,created_at,updated_at)
+VALUES($1::text,$2::text,$3::text,$4::text,$5::text,$6::text,'pending',statement_timestamp(),statement_timestamp())
 RETURNING id, tenant_id, room_id, agent_actor_id, status, created_at, updated_at, local_run_id, reply_to_message_id
 `
 
@@ -142,7 +142,7 @@ func (q *Queries) GetAgentPresentationSequence(ctx context.Context, id string) (
 const lockDueAgentPresentationSequenceItems = `-- name: LockDueAgentPresentationSequenceItems :many
 SELECT item.sequence_id,item.position,item.content,item.pause_before,item.not_before,
        sequence.tenant_id,sequence.room_id,sequence.agent_actor_id,sequence.reply_to_message_id,
-       sequence.local_run_id
+       sequence.local_run_id,sequence.created_at AS admitted_at
 FROM agent_presentation_sequence_items item
 JOIN agent_presentation_sequences sequence ON sequence.id=item.sequence_id
 WHERE sequence.status IN ('pending','delivering')
@@ -178,6 +178,7 @@ type LockDueAgentPresentationSequenceItemsRow struct {
 	AgentActorID     string             `json:"agent_actor_id"`
 	ReplyToMessageID pgtype.Text        `json:"reply_to_message_id"`
 	LocalRunID       pgtype.Text        `json:"local_run_id"`
+	AdmittedAt       pgtype.Timestamptz `json:"admitted_at"`
 }
 
 func (q *Queries) LockDueAgentPresentationSequenceItems(ctx context.Context, rowLimit int32) ([]LockDueAgentPresentationSequenceItemsRow, error) {
@@ -200,6 +201,7 @@ func (q *Queries) LockDueAgentPresentationSequenceItems(ctx context.Context, row
 			&i.AgentActorID,
 			&i.ReplyToMessageID,
 			&i.LocalRunID,
+			&i.AdmittedAt,
 		); err != nil {
 			return nil, err
 		}
