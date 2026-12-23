@@ -67,9 +67,10 @@ export async function openRoomDocumentSession(input: {
     url: input.runtimeUrl,
   });
   // Only an editor keeps a local copy; a reader shows what the Runtime sends.
+  const copyName = roomDocumentLocalCopyName(input);
   const persistence = input.readOnly
     ? undefined
-    : new IndexeddbPersistence(roomDocumentLocalCopyName(input), document);
+    : new IndexeddbPersistence(copyName, document);
   let confirmedStamp: unknown;
   if (persistence !== undefined) {
     try {
@@ -93,8 +94,6 @@ export async function openRoomDocumentSession(input: {
       throw error;
     }
   }
-  tracker.markLocalHydrated();
-
   // The connection token is valid only while the Document's permissions stay
   // unchanged, so every reconnect asks TeamHub for a new one.
   let initialCredentialAvailable = true;
@@ -149,9 +148,6 @@ export async function openRoomDocumentSession(input: {
     token,
     websocketProvider,
   });
-  provider.attach();
-  // A preconnected socket does not replay its status event on attachment.
-  if (websocketProvider.status === "connected") tracker.setConnected(true);
   let destroyed = false;
   // Only a matching durable ACK can certify a particular local copy. A failed
   // write leaves an older stamp, which cannot certify a later edit.
@@ -179,16 +175,19 @@ export async function openRoomDocumentSession(input: {
     });
   };
   let unsubscribePersistence: (() => void) | undefined;
-  const destroyWithReason = async (deletedLocalCopies: boolean) => {
+  const destroyWithReason = async (
+    reason: "close" | "delete" | "versionchange",
+  ) => {
     if (destroyed) {
       return;
     }
     destroyed = true;
     unsubscribePersistence?.();
-    if (!input.readOnly && !deletedLocalCopies) {
+    if (!input.readOnly && reason === "close") {
       reportSaveState();
     }
-    registration.unregister();
+    // Local deletion keeps recovery data until the database is actually gone.
+    registration.unregister({ deleting: reason === "versionchange" });
     window.removeEventListener("offline", markBrowserOffline);
     window.removeEventListener("online", markBrowserOnline);
     provider.destroy();
@@ -198,27 +197,44 @@ export async function openRoomDocumentSession(input: {
     await persistence?.destroy();
     document.destroy();
   };
-  const destroy = () => destroyWithReason(false);
+  const destroy = () => destroyWithReason("close");
   // Deleting the Document's local copies closes the session, whether this tab
   // or another deletes them, instead of writing to a deleted database.
-  const closeForDeletion = async () => {
+  const closeForDeletion = async (
+    reason: "delete" | "versionchange" = "delete",
+  ) => {
     if (destroyed) return;
-    await destroyWithReason(true);
+    await destroyWithReason(reason);
     input.onLocalCopiesDeleted?.();
   };
   const registration = registerOpenDocumentSession({
     actorId: input.actorId,
     close: closeForDeletion,
+    copyName,
     documentId: input.documentId,
     hasUnsavedChanges: () => tracker.hasUnsavedLocalChanges(),
     readOnly: input.readOnly,
+    captureEdits(previous) {
+      const update = Y.encodeStateAsUpdate(document);
+      return previous ? Y.mergeUpdates([previous, update]) : update;
+    },
+    restoreEdits(update) {
+      // Yjs ignores edits already restored from IndexedDB.
+      Y.applyUpdate(document, update);
+      tracker.markRestoredUnsavedLocalChanges();
+    },
   });
+  tracker.markLocalHydrated();
+
+  provider.attach();
+  // A preconnected socket does not replay its status event on attachment.
+  if (websocketProvider.status === "connected") tracker.setConnected(true);
   if (!input.readOnly) {
     unsubscribePersistence = tracker.subscribe(reportSaveState);
   }
   persistence?.db?.addEventListener(
     "versionchange",
-    () => void closeForDeletion(),
+    () => void closeForDeletion("versionchange"),
   );
 
   return {

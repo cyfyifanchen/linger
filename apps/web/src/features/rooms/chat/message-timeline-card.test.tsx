@@ -11,7 +11,9 @@ import { type ComponentProps, type ReactNode, useLayoutEffect } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import type {
+  TeamHubExternalConnection,
   TeamHubMessage,
   TeamHubRunStatus,
   TeamHubRuntimePresentationEventRecord,
@@ -1533,6 +1535,57 @@ describe("Room Message timeline cards", () => {
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Don't create" })).toBeVisible();
     expect(screen.queryByText("Only Bob can decide.")).toBeNull();
+  });
+
+  it("retires a pending connection lookup as soon as another device denies the card", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const { connections } = await runtime.client.listExternalConnections();
+    const pending: TeamHubExternalConnection = {
+      ...connections[0]!,
+      provider: "notion",
+      status: "pending",
+    };
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [pending],
+    });
+    let rejectLookup!: (error: Error) => void;
+    const lookup = vi
+      .spyOn(runtime.client, "getExternalConnection")
+      .mockReturnValue(
+        new Promise((_, reject) => {
+          rejectLookup = reject;
+        }),
+      );
+    const create = vi
+      .spyOn(runtime.client, "createExternalConnection")
+      .mockResolvedValue(pending);
+    const onCardDecision = vi.fn();
+    const message = roomCreationCardMessage();
+    const card = {
+      ...message.card!,
+      kind: "connection_auth" as const,
+      connection_auth: { app_key: "notion" as const },
+      title: "Connect Notion",
+    };
+    delete card.room_creation;
+    const view = (current: typeof message.card) => (
+      <TeamHubRuntimeProvider runtime={runtime}>
+        {timelineElement({ ...message, card: current }, { onCardDecision })}
+      </TeamHubRuntimeProvider>
+    );
+    const { rerender } = render(view(card));
+    const connect = await screen.findByRole("button", {
+      name: "Connect Notion",
+    });
+    await waitFor(() => expect(connect).toBeEnabled());
+    fireEvent.click(connect);
+    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+
+    rerender(view({ ...card, version: 2, status: "denied" }));
+    await act(async () => rejectLookup(new Error("Gone")));
+    expect(create).not.toHaveBeenCalled();
+    expect(onCardDecision).not.toHaveBeenCalled();
+    expect(connect).not.toBeInTheDocument();
   });
 
   it("auto-collapses a pending card into a 40px receipt when its local deadline expires", async () => {
@@ -5029,6 +5082,7 @@ function renderTimeline(
     runtimePresentationEventsByRunStatusId?: Readonly<
       Record<string, readonly TeamHubRuntimePresentationEventRecord[]>
     >;
+    onCardDecision?: ComponentProps<typeof MessageTimeline>["onCardDecision"];
     onMentionAuthor?: (actor: TeamHubMessage["author"]) => void;
     onOpenProfile?: (actorId: string) => void;
     onOpenAgentActivity?: ComponentProps<

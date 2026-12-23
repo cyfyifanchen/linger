@@ -31,8 +31,11 @@
   fingerprint in IndexedDB. Read this checkpoint and the updates together.
   Treat nonempty copies with a missing or stale checkpoint, including older
   clients' copies, as pending until a matching durable ACK. An older editor
-  cannot clear a newer editor's unsaved close. Load the Yjs check lazily so
-  importing logout does not pull the editor into the initial bundle.
+  cannot clear a newer editor's unsaved close. Keep unconfirmed edits in
+  this tab until a matching editor recovers and acknowledges them or the copy
+  is discarded. A clean disk read cannot prove that a write reached storage.
+  Load the Yjs check lazily so importing logout does not pull the editor into
+  the initial bundle.
 - Test state invariants through the collaboration-session interface and test
   the real browser workflow with Playwright. Do not inspect provider or
   IndexedDB internals from component tests.

@@ -882,6 +882,57 @@ describe("Room Document collaboration", () => {
     },
   );
 
+  it("restores the closed edit even when IndexedDB still has the last saved version", async () => {
+    const documentId = "dropped-update";
+    const input = {
+      actorId: "owner",
+      documentId,
+      collaborationCredential: "credential",
+      readOnly: false,
+      runtimeUrl: "wss://documents.example.test/collaboration",
+      schemaVersion: 1,
+      stateHashVersion: 1,
+      user: { actorId: "owner", color: "#0f766e", name: "Owner" },
+    };
+    const opening = openRoomDocumentSession(input);
+    fakes.resolvePersistence?.();
+    const session = await opening;
+    session.document.getText("draft").insert(0, "Original");
+    const original = Y.encodeStateAsUpdate(session.document);
+    const ack = JSON.stringify(envelope(session.document, 1, documentId));
+    providerCallbacks().onSynced({ state: true });
+    providerCallbacks().onStateless({ payload: ack });
+    expect(session.getSaveSnapshot().status).toBe("Saved");
+    await Promise.resolve();
+    providerCallbacks().onClose();
+    session.document.getText("draft").insert(0, "Edited ");
+    await session.destroy();
+
+    fakes.providerConfigurations.length = 0;
+    const reopening = openRoomDocumentSession(input);
+    Y.applyUpdate(fakes.persistenceInputs[1]!.document, original);
+    fakes.resolvePersistence?.();
+    const reopened = await reopening;
+    try {
+      const provider = providerCallbacks();
+      provider.onSynced({ state: true });
+      provider.onStateless({ payload: ack });
+      expect(reopened.document.getText("draft").toJSON()).toBe(
+        "Edited Original",
+      );
+      expect(reopened.getSaveSnapshot().status).toBe("Local pending");
+      provider.onStateless({
+        payload: JSON.stringify(envelope(reopened.document, 2, documentId)),
+      });
+      expect(reopened.getSaveSnapshot().status).toBe("Saved");
+    } finally {
+      await reopened.destroy();
+    }
+    expect(
+      getDocumentPersistenceSnapshot(documentId).closedWithUnsavedChanges,
+    ).toBe(false);
+  });
+
   it("keeps offline edits locked across a cold restart when closed before the first ACK arrives", async () => {
     fakes.webSocketPolyfill = BlackHoleWebSocket;
     const documentId = "document/cold-start-unsaved-before-ack";

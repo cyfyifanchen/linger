@@ -175,13 +175,53 @@ describe("Web search key card", () => {
     },
   );
 
+  it("lets the owner choose a different provider for an unrecognized key without submitting it", async () => {
+    const { saved } = setup({
+      ...card,
+      search_key: {
+        backend: "tavily",
+        origin: "requested",
+        reason: "quota_tip",
+      },
+    });
+    const box = await findBox();
+    await within(box).findByRole("link", { name: /Get key/ });
+    fireEvent.change(within(box).getByLabelText("Tavily API key"), {
+      target: { value: "opaque-demo-key" },
+    });
+    fireEvent.click(
+      within(box).getByRole("combobox", { name: "Search provider" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Brave Search" }),
+    );
+    expect(saved).toHaveLength(0);
+    expect(
+      within(box).getByRole("combobox", { name: "Search provider" }),
+    ).toHaveTextContent("Brave Search");
+    expect(within(box).getByLabelText("Brave Search API key")).toHaveValue(
+      "opaque-demo-key",
+    );
+    fireEvent.click(within(box).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(saved).toEqual([
+        {
+          backend: "brave",
+          body: { api_key: "opaque-demo-key", decision_id: card.decision_id },
+        },
+      ]),
+    );
+  });
+
   it("never silently submits to another provider on key-format detection; requires explicit switch confirmation", async () => {
     const { saved } = setup({
       ...card,
       search_key: { backend: "tavily", origin: "suggested", reason: "missing" },
     });
     const box = await findBox();
-    expect(within(box).queryByRole("combobox")).toBeNull();
+    expect(
+      await within(box).findByRole("combobox", { name: "Search provider" }),
+    ).toHaveValue("tavily");
     expect(
       within(box).getByRole("heading", { level: 3, name: "Add a Tavily key" }),
     ).toBeVisible();
@@ -452,6 +492,7 @@ describe("Web search key card", () => {
       await within(box).findByText(/cannot store web search keys/i),
     ).toBeVisible();
     expect(within(box).queryByRole("link", { name: /Get key/ })).toBeNull();
+    expect(within(box).queryByRole("combobox")).toBeNull();
   });
 
   it("declines with a deny decision", async () => {
@@ -475,6 +516,7 @@ describe("Web search key card", () => {
     expect(box).toHaveTextContent("Tavily");
     expect(within(box).queryByRole("button")).toBeNull();
     expect(within(box).queryByLabelText("Tavily API key")).toBeNull();
+    expect(within(box).queryByRole("combobox")).toBeNull();
   });
 
   it.each([

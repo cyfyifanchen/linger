@@ -278,6 +278,48 @@ describe("Room Document local copies", () => {
     }
   });
 
+  it("keeps a closed edit pending when only the previously acknowledged copy reached disk", async () => {
+    const documentId = "dropped-write";
+    const actorIds = ["owner"];
+    const doc = new Y.Doc();
+    const copy = new IndexeddbPersistence(copyName("owner", documentId), doc);
+    await copy.whenSynced;
+    doc.getText("draft").insert(0, "Original");
+    await copy.set(ROOM_DOCUMENT_LOCAL_ACK_KEY, documentCopyStamp(doc));
+    await copy.destroy();
+    doc.destroy();
+
+    const editor = {
+      actorId: "owner",
+      documentId,
+      close: async () => undefined,
+      hasUnsavedChanges: () => true,
+    };
+    registerOpenDocumentSession(editor).unregister();
+    const probe = () =>
+      probePersistedDocumentUnsavedChanges({
+        actorIds,
+        documentId,
+        fresh: true,
+      });
+    expect(await probe()).toBe(true);
+    expect(getDocumentPersistenceSnapshot(documentId).savedGeneration).toBe(0);
+    expect(getMailCanvasPersistenceStatus(documentId, actorIds)).toBe(
+      "unsaved_closed",
+    );
+    expect(await hasUnsavedAccountDocuments(actorIds)).toBe(true);
+
+    const reopened = registerOpenDocumentSession({
+      ...editor,
+      hasUnsavedChanges: () => false,
+    });
+    expect(await probe()).toBe(true);
+    reopened.reportSaveState({ saved: true, durableSequence: 2 });
+    reopened.unregister();
+    expect(await probe()).toBe(false);
+    expect(await hasUnsavedAccountDocuments(actorIds)).toBe(false);
+  });
+
   it("ignores an older editor's ACK after a second editor closed offline", () => {
     const documentId = "overlapping-editors";
     const editor = {
@@ -401,6 +443,10 @@ describe("Room Document local copies", () => {
     expect(await copyNames()).toEqual([]);
     await editor.destroy();
     expect(closed).toHaveBeenCalledOnce();
+
+    const reopened = await openSession({ actorId: "actor-a" });
+    expect(reopened.document.getText("draft").length).toBe(0);
+    await reopened.destroy();
   });
 });
 

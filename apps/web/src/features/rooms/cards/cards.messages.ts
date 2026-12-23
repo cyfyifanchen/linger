@@ -10,7 +10,7 @@ export const cardsMessages = defineMessages("cards", {
   addBackendKey: "Add a {backend} key",
   detectedSearchBackendHint: "Looks like a {backend} key.",
   switchSearchBackend: "Switch to {backend}",
-  savingToSearchBackend: "Saving to {backend}",
+  searchProvider: "Search provider",
   addComposioKey: "Add a Composio key",
   operationDetails: "Operation details",
   approveSend: "Send",

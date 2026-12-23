@@ -51,9 +51,8 @@ function hasPendingEdits(snapshot: DocumentPersistenceSnapshot) {
 
 function digestKey(documentId: string, snapshot: DocumentPersistenceSnapshot) {
   return [
-    "teamhub",
-    "mail-digest",
-    documentId,
+    ...mailKey(documentId),
+    "digest",
     snapshot.epoch,
     snapshot.savedGeneration,
   ] as const;
@@ -87,6 +86,29 @@ export function getMailCanvasPersistenceStatus(
 
 function mailKey(documentId: string) {
   return ["teamhub", "mail-canvas", documentId] as const;
+}
+
+// A decision supersedes both ordinary and save-triggered reads. A digest
+// refresh supersedes only the ordinary read, never its own query.
+async function publishMail(
+  queries: QueryClient,
+  documentId: string,
+  state: MailCanvasState,
+  source: "digest" | "decision",
+  current: () => boolean,
+) {
+  const queryKey = mailKey(documentId);
+  if (!current()) return false;
+  await queries.cancelQueries({ queryKey, exact: source === "digest" });
+  if (!current()) return false;
+  const previous = queries.getQueryData<MailCanvasState>(queryKey);
+  if (
+    previous?.status === "sent" ||
+    (previous?.status === "declined" && state.status !== "sent")
+  )
+    return false;
+  queries.setQueryData(queryKey, state);
+  return true;
 }
 
 const inFlight = new Set<MailCanvasState["status"]>([
@@ -185,12 +207,7 @@ export function useMailCanvasDigestSync(
         );
       };
       const state = await readMail(client, documentId, signal);
-      if (!current()) return false;
-      // An ordinary GET started before the save can still be in flight.
-      await queryClient.cancelQueries({ exact: true, queryKey: mail.queryKey });
-      if (!current()) return false;
-      queryClient.setQueryData(mail.queryKey, state);
-      return true;
+      return publishMail(queryClient, documentId, state, "digest", current);
     },
   });
   return { epoch, retryDigest: digest.refetch };
@@ -247,13 +264,6 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [checkCopy, epoch, needsLocalCopyCheck]);
-  const refresh = useCallback(
-    () =>
-      void queryClient.invalidateQueries({
-        queryKey: mailKey(documentId),
-      }),
-    [documentId, queryClient],
-  );
   const retryRefresh = () => {
     if (persistenceStatus === "check_failed") {
       void checkCopy(true);
@@ -261,8 +271,19 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
     }
     void retryDigest();
   };
+  const queryKey = mailKey(documentId);
+  // Logout removes this query. Even a new account reading the same document
+  // gets a different cache entry and cannot inherit the old request's result.
+  const owner = () => queryClient.getQueryCache().find({ queryKey });
   const mutation = useMutation({
-    mutationFn: async () => {
+    onMutate: owner,
+    mutationFn: async (action: "send" | "decline") => {
+      if (action === "decline")
+        return teamHubData(
+          client.api.POST("/v0/documents/{documentId}/mail/decline", {
+            params: { path: { documentId } },
+          }),
+        );
       if (!account)
         throw new Error(
           translate(canvasMessages.connectMailBeforeSending, { app }),
@@ -300,30 +321,25 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
         }),
       );
     },
-    onError: refresh,
-    onSuccess: (state) => queryClient.setQueryData(mailKey(documentId), state),
+    onSettled: (state, error, _action, original) => {
+      const current = () => original !== undefined && owner() === original;
+      if (state)
+        return publishMail(queryClient, documentId, state, "decision", current);
+      if (error && current())
+        return queryClient.invalidateQueries({ queryKey, exact: true });
+    },
   });
-  const decline = useMutation({
-    mutationFn: () =>
-      teamHubData(
-        client.api.POST("/v0/documents/{documentId}/mail/decline", {
-          params: { path: { documentId } },
-        }),
-      ),
-    onError: refresh,
-    onSuccess: (state) => queryClient.setQueryData(mailKey(documentId), state),
-  });
+  const declining = mutation.isPending && mutation.variables === "decline";
   const busy =
-    mutation.isPending || (status !== undefined && inFlight.has(status));
+    (mutation.isPending && !declining) ||
+    (status !== undefined && inFlight.has(status));
   const problem = mutation.error
     ? mutation.error instanceof TeamHubError && mutation.error.status === 409
       ? mutation.error.message || t(canvasMessages.emailChanged)
       : mutation.error.message
-    : decline.error
-      ? decline.error.message
-      : status === "failed"
-        ? mail.data?.error
-        : undefined;
+    : status === "failed"
+      ? mail.data?.error
+      : undefined;
   const canEdit = mail.data?.can_edit === true;
   const canSend =
     needsLocalCopyCheck &&
@@ -361,14 +377,14 @@ export function useMailCanvasSend(client: TeamHubClient, documentId: string) {
     canEdit,
     canSend,
     choose: setChosen,
-    decline: () => decline.mutate(),
-    declining: decline.isPending,
+    decline: () => mutation.mutate("decline"),
+    declining,
     refreshFailed: showRefreshError,
     mail: mail.data,
     note,
     problem: busy ? undefined : problem,
     retryRefresh,
-    send: () => mutation.mutate(),
+    send: () => mutation.mutate("send"),
     status,
   };
 }

@@ -847,7 +847,7 @@
     "addBackendKey": "添加 {backend} 密钥",
     "detectedSearchBackendHint": "看起来像 {backend} 的密钥。",
     "switchSearchBackend": "切换到 {backend}",
-    "savingToSearchBackend": "将保存到 {backend}",
+    "searchProvider": "搜索服务商",
     "alwaysAllow": "始终允许",
     "alwaysAllowRoutineWrites": "始终允许常规写入"
   },

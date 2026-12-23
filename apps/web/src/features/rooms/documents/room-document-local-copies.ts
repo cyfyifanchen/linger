@@ -36,6 +36,9 @@ interface OpenDocumentSession {
   close(): Promise<void>;
   documentId: string;
   hasUnsavedChanges(): boolean;
+  copyName?: string;
+  captureEdits?(previous?: Uint8Array): Uint8Array;
+  restoreEdits?(update: Uint8Array): void;
   readOnly?: boolean;
 }
 
@@ -43,7 +46,12 @@ interface DocumentPersistenceRecord {
   snapshot: DocumentPersistenceSnapshot;
   probe?: Promise<boolean>;
   lastDurableSequence?: number;
-  recoverySession?: OpenDocumentSession;
+  // A clean disk read cannot acknowledge an edit that failed to reach disk.
+  recovery?: {
+    copyName?: string;
+    editor?: OpenDocumentSession;
+    update?: Uint8Array;
+  };
 }
 
 const initialSnapshot: DocumentPersistenceSnapshot = {
@@ -169,8 +177,13 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
     const record = recordFor(documentId);
     record.probe = undefined;
     // Only an editor opened after an unsaved close can attest to those edits.
-    if (record.snapshot.closedWithUnsavedChanges)
-      record.recoverySession = session;
+    if (record.snapshot.closedWithUnsavedChanges) {
+      const recovery = (record.recovery ??= { copyName: session.copyName });
+      if (recovery.copyName === session.copyName) {
+        if (recovery.update) session.restoreEdits?.(recovery.update);
+        recovery.editor = session;
+      }
+    }
     publish(documentId, {
       sessionActorId: actorId,
       checkedActors: undefined,
@@ -181,7 +194,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
         : {}),
     });
   }
-  function unregister() {
+  function unregister({ deleting = false } = {}) {
     if (!openSessions.delete(session)) return;
     const record = persistenceRecords.get(documentId);
     if (
@@ -190,9 +203,20 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       record.snapshot.sessionActorId !== actorId
     )
       return;
-    if (record.recoverySession === session) record.recoverySession = undefined;
+    if (deleting) record.recovery = undefined;
+    if (record.recovery?.editor === session) record.recovery.editor = undefined;
     if (session.hasUnsavedChanges()) {
-      record.recoverySession = undefined;
+      if (!deleting) {
+        const previous = record.recovery;
+        record.recovery = {
+          copyName: session.copyName,
+          update: session.captureEdits?.(
+            previous?.copyName === session.copyName
+              ? previous?.update
+              : undefined,
+          ),
+        };
+      }
       publish(documentId, {
         closedWithUnsavedChanges: true,
         dirtyGeneration: nextGeneration(record.snapshot),
@@ -220,7 +244,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
     }
     if (
       !input.saved ||
-      (previous.closedWithUnsavedChanges && session !== record.recoverySession)
+      (previous.closedWithUnsavedChanges && session !== record.recovery?.editor)
     ) {
       publish(documentId);
       return;
@@ -240,7 +264,7 @@ export function registerOpenDocumentSession(session: OpenDocumentSession) {
       previous.dirtyGeneration > previous.savedGeneration ||
       advanced
     ) {
-      record.recoverySession = undefined;
+      record.recovery = undefined;
       publish(documentId, {
         closedWithUnsavedChanges: false,
         savedGeneration: nextGeneration(previous),
@@ -303,7 +327,7 @@ export async function probePersistedDocumentUnsavedChanges(input: {
   record.probe = probe;
   publish(documentId, { checkedActors: actors, checkFailed: false });
   try {
-    const dirty = await probe;
+    const dirty = (await probe) || record.recovery !== undefined;
     if (record !== persistenceRecords.get(documentId) || record.probe !== probe)
       return true;
     const current = record.snapshot;

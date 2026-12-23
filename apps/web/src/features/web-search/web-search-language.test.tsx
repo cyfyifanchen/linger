@@ -136,9 +136,14 @@ describe("web search in the language on screen", () => {
     const box = await screen.findByRole("region", {
       name: cards.labelSearchKey,
     });
-    expect(box).toHaveTextContent(
-      cards.addBackendKey.replace("{backend}", "Tavily"),
-    );
+    expect(
+      within(box).getByRole("heading", {
+        name: cards.addBackendKey.replace("{backend}", "Tavily"),
+      }),
+    ).toBeVisible();
+    expect(
+      await within(box).findByRole("combobox", { name: cards.searchProvider }),
+    ).toHaveTextContent("Tavily");
     expect(box).toHaveTextContent(
       zhCN.cardPrompts.searchKeyRejected.replace("{backend}", "Tavily"),
     );
@@ -166,9 +171,14 @@ describe("web search in the language on screen", () => {
         keyField.apiKey.replace("{backend}", "Firecrawl"),
       ),
     ).toHaveValue("fc-zh-demo");
-    expect(box).toHaveTextContent(
-      cards.addBackendKey.replace("{backend}", "Firecrawl"),
-    );
+    expect(
+      within(box).getByRole("heading", {
+        name: cards.addBackendKey.replace("{backend}", "Firecrawl"),
+      }),
+    ).toBeVisible();
+    expect(
+      await within(box).findByRole("combobox", { name: cards.searchProvider }),
+    ).toHaveTextContent("Firecrawl");
     expect(
       within(box).getByRole("button", { name: zhCN.common.save }),
     ).toBeEnabled();

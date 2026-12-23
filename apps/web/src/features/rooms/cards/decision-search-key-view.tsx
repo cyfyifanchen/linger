@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { Icon } from "@/components/ui/icon";
+import { Select, SelectItem } from "@/components/ui/select";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -131,6 +132,11 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
     ? describeSearchKeyError(rawSaveError, target, t)
     : undefined;
   const showInteractive = canDecide && !notice;
+  const title = t(m.addBackendKey, { backend: target.name });
+  function chooseBackend(id: TeamHubWebSearchKeyBackend) {
+    setChosenId(id);
+    clearSaveError();
+  }
   const subtitleText =
     view.reason !== "missing" || retired
       ? decisionCardHeading(card, t)
@@ -168,7 +174,37 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
           icon={<Icon icon={Search01Icon} size={19} />}
           iconVariant="system"
           subtitle={subtitleText}
-          title={t(m.addBackendKey, { backend: target.name })}
+          title={
+            showInteractive && canSave && keyBackends.length > 1 ? (
+              <h3 aria-label={title} className="-ml-2.5">
+                <Select
+                  aria-label={t(m.searchProvider)}
+                  disabled={busy || saving}
+                  onValueChange={(id) => {
+                    const backend = keyBackends.find((item) => item.id === id);
+                    if (backend) chooseBackend(backend.id);
+                  }}
+                  placeholder={title}
+                  value={target.id}
+                  variant="pill"
+                >
+                  {keyBackends.map((backend) => (
+                    <SelectItem
+                      key={backend.id}
+                      triggerLabel={
+                        <span className="card-title">{backend.name}</span>
+                      }
+                      value={backend.id}
+                    >
+                      {backend.name}
+                    </SelectItem>
+                  ))}
+                </Select>
+              </h3>
+            ) : (
+              title
+            )
+          }
         />
       }
       label={t(m.labelSearchKey)}
@@ -242,32 +278,10 @@ export function SearchKeyDecision(props: RoomMessageCardProps) {
                   <button
                     className="cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
                     disabled={busy || saving}
-                    onClick={() => {
-                      setChosenId(detectedId);
-                      clearSaveError();
-                    }}
+                    onClick={() => chooseBackend(detectedId)}
                     type="button"
                   >
                     {t(m.switchSearchBackend, { backend: detectedName })}
-                  </button>
-                </div>
-              ) : chosenId && chosenId !== fallbackId ? (
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-app-muted">
-                  <span>
-                    {t(m.savingToSearchBackend, { backend: target.name })}
-                  </span>
-                  <button
-                    className="cursor-pointer font-medium text-app-ink underline-offset-2 hover:underline"
-                    disabled={busy || saving}
-                    onClick={() => {
-                      setChosenId(null);
-                      clearSaveError();
-                    }}
-                    type="button"
-                  >
-                    {t(m.switchSearchBackend, {
-                      backend: webSearchBackendName(fallbackId),
-                    })}
                   </button>
                 </div>
               ) : null}

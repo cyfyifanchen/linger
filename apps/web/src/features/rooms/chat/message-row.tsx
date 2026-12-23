@@ -250,6 +250,18 @@ function ConversationMessageRow({
     : storedAuthorName;
   const card = knownRoomMessageCard(message.card);
   const { card: displayCard } = useEffectiveDecisionCard(card);
+  const cardProps = displayCard && {
+    actorDisplayNames,
+    card: displayCard,
+    currentActorId,
+    messageId: message.id,
+    onDecision: onCardDecision,
+    roomId: message.room_id,
+    roomMemberDecisionAllowed:
+      isAgent && workspaceAgentIds.has(message.author.id),
+    tenantId,
+  };
+  const settled = displayCard && isDecisionCardSettled(displayCard);
   // Only a card sent as the Personal Profile delivery (card_kind) links to
   // Wiki Profile; the body's wording never decides it.
   const profileDelivery =
@@ -784,56 +796,18 @@ function ConversationMessageRow({
               })
             )}
 
-            <AnimatePresence initial={false} mode="wait">
-              {displayCard ? (
-                isDecisionCardSettled(displayCard) ? (
-                  <motion.div
-                    animate={{ opacity: 1 }}
-                    initial={{ opacity: 0 }}
-                    key="receipt"
-                    transition={{
-                      duration: 0.24,
-                      ease: [0.23, 1, 0.32, 1],
-                    }}
-                  >
-                    <SettledCardReceipt
-                      actorDisplayNames={actorDisplayNames}
-                      card={displayCard}
-                      currentActorId={currentActorId}
-                      messageId={message.id}
-                      onDecision={onCardDecision}
-                      roomId={message.room_id}
-                      roomMemberDecisionAllowed={
-                        message.author.kind === "agent" &&
-                        workspaceAgentIds.has(message.author.id)
-                      }
-                      tenantId={tenantId}
-                    />
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    exit={{ opacity: 0, scale: 0.98 }}
-                    key="card"
-                    transition={{
-                      duration: 0.24,
-                      ease: [0.23, 1, 0.32, 1],
-                    }}
-                  >
-                    <RoomMessageCard
-                      actorDisplayNames={actorDisplayNames}
-                      card={displayCard}
-                      currentActorId={currentActorId}
-                      messageId={message.id}
-                      onDecision={onCardDecision}
-                      roomId={message.room_id}
-                      roomMemberDecisionAllowed={
-                        message.author.kind === "agent" &&
-                        workspaceAgentIds.has(message.author.id)
-                      }
-                      tenantId={tenantId}
-                    />
-                  </motion.div>
-                )
+            {/* Retire pending controls immediately, even while the receipt animates. */}
+            {cardProps && !settled ? <RoomMessageCard {...cardProps} /> : null}
+            <AnimatePresence initial={false}>
+              {cardProps && settled ? (
+                <motion.div
+                  animate={{ opacity: 1 }}
+                  initial={{ opacity: 0 }}
+                  key="receipt"
+                  transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
+                >
+                  <SettledCardReceipt {...cardProps} />
+                </motion.div>
               ) : null}
             </AnimatePresence>
           </div>
